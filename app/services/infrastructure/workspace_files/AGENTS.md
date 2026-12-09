@@ -13,9 +13,9 @@
 - `attachment_transfers.py` 按固定会话与 Thread 准入、交付和恢复；附件引用和原件由附件 catalog 权威持有。目录 revision、冲突和发布继续由原文件操作 owner 负责。
 - `mutation_lock.py` 提供正文保存与模型文本工具共用的写入临界区；`text_publication.py` 提供有界读取及单文件原子发布。只有带显式版本的正文 PUT 做发布前后复核；模型工具不在成功写入前后复读，不自动恢复旧内容。
 - `text_owner.py` 是容器装配并经 runtime 显式注入的唯一模型文本入口，接受具名 create/edit/patch 请求；创建与精确替换的内容准备不留在工具层。
-- `gateway_text_mutation.py` 只通过既有签名联邦 relay 传输固定 Workspace files URI；`text_transfer.py` 核逐路径归属与目标观察，禁止 source 文件代执行或自动重放。响应不确认时保留空观察 journal 和 unknown 逐路径结果，不猜原件或 diff。
+- `gateway_text_mutation.py` 只通过既有签名联邦 relay 传输固定 Workspace files URI；`text_transfer.py` 核逐路径归属与目标观察，禁止 source 文件代执行或自动重放。响应不确认时只返回 unknown 逐路径结果，不猜原件或 diff。
 - `text_mutation.py` 唯一执行模型 write/edit/patch 的路径、权限、匹配和逐文件发布；补丁整批预检后逐项重读源文件并重新匹配，移动目的仅在执行时读取，精确编辑直接用一次读取。普通成功写入不读回；只有删除失败需要回读判定效果时读回目标。`text_patch/` 唯一准备 V4A 补丁内容，目标端不依赖 Agent 或复制语法。
-- `text_journal.py` 保存实际执行时读取的原件、成功发布的后件与逐路径结果；SessionChanges 直接消费这些 URI/内容事实，不在事件到达时重读当前文件。有会话的调用通过统一解析器聚合到所属会话 `changes/text_mutations`，无会话独立工具调用只写显式工作区缓存。
+- `git_changes.py` 执行工作区权限范围内的只读 Git 状态与单文件比较。`git_status.py` 由 Workspace owner 持有，在可见订阅期间复用原文件观察和状态快照；不写 index、历史快照或补丁缓存。
 
 # 不可修改内容
 
@@ -30,7 +30,7 @@
 
 - operation 冻结明确的 workspace、scope、root、规范路径及认证 actor；不因工作区切换改投，也不把代理选项当成免认证。
 - 普通文件入口统一接受目标机器原生路径和资源 URI；业务记录、响应、游标与事件只保存或返回 URI。未注册目录根仅由原生 Gateway 绑定，后台恢复重新解析绑定，不把真实根复制进工作区存储。
-- 文件访问边界保留原 `OSError` 的实例、参数、filename、strerror 和原因链，复用共享失败出口登记 URI、阶段及已知原生原因；直接消费者不再仅为隐藏路径重建异常。未登记且没有明确 filename／errno 的错误及 Provider 来源仍按既有来源保护，不能靠正文前缀推断公开许可。写锁与 journal 的逻辑阶段说明继续由各自 owner 登记。
+- 文件访问边界保留原 `OSError` 的实例、参数、filename、strerror 和原因链，复用共享失败出口登记 URI、阶段及已知原生原因；直接消费者不再仅为隐藏路径重建异常。未登记且没有明确 filename／errno 的错误及 Provider 来源仍按既有来源保护，不能靠正文前缀推断公开许可。写锁和发布的逻辑阶段说明继续由各自 owner 登记。
 - Windows 扩展路径只在原生 I/O 边界复用 `native_io_path`；目录扫描与归档仍以逻辑 child 路径校验归属和实际操作 staging，不把扩展前缀用于 URI、目录键或业务持久化。
 - 同目标及祖先链依赖沿既有 operation 语义；前序创建者提供 accepted 身份和 revision，禁止从执行时当前版本补缺。
 - upload 必须先完整持久保存 payload 与校验清单再返回 202，后台不持有请求 UploadFile 句柄。同一批上传按目录冻结一次前置 revision，不为该目录下每个文件重复扫描或登记相同前置条件；执行与发布前仍复核各目录的原版本。

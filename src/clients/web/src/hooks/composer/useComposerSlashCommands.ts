@@ -139,9 +139,6 @@ export function useComposerSlashCommands({
         case "resources":
           switchContentView("resources");
           break;
-        case "changes":
-          switchContentView("changes");
-          break;
         case "state":
           switchContentView("agent");
           break;

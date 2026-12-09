@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 from collections.abc import Callable
 
@@ -35,11 +34,6 @@ from app.services.infrastructure.workspace_files.gateway_text_mutation import (
     GatewayTextMutation,
 )
 from app.services.infrastructure.workspace_files.paths import WorkspaceFilePaths
-from app.services.infrastructure.workspace_files.text_journal import (
-    load_text_mutation_snapshots,
-    update_text_mutation_journal,
-    write_text_mutation_journal,
-)
 from app.services.infrastructure.workspace_files.text_mutation import (
     TextEdit,
     TextMutationOutputLimitError,
@@ -78,25 +72,10 @@ class WorkspaceTextMutationOwner:
         if len(payload.model_dump_json(exclude_none=True).encode("utf-8")) + 4096 > MAX_MUTATION_REQUEST_BYTES:
             raise TextMutationOutputLimitError("文本修改请求超过传输预算，尚未发送")
         try:
-            transfer = self._gateway.execute(payload)
+            return self._gateway.execute(payload).receipt.model_dump(exclude_none=True)
         except (OSError, RuntimeError, ValueError, httpx.HTTPError, FederationError) as error:
             logger.exception("远端文本修改未得到有效回执，保留原目标核实")
-            result = unconfirmed_text_mutation(routed, error)
-            snapshots = []
-        else:
-            result = transfer.receipt.model_dump(exclude_none=True)
-            snapshots = [item.model_dump(exclude_none=True) for item in transfer.snapshots]
-        try:
-            journal_id = write_text_mutation_journal(snapshots, workspace_root=self._paths.workspace)
-            update_text_mutation_journal(journal_id, result.get("files", []), observations={}, workspace_root=self._paths.workspace)
-        except (OSError, RuntimeError, ValueError) as error:
-            # 目标效果不能被源端 journal 失败改报为“未执行”；事件消费者会明确报缺 journal。
-            logger.exception("远端文本回执无法保存到源会话")
-            result.pop("journal_id", None)
-            result.update(status="error", journal_error=type(error).__name__)
-        else:
-            result["journal_id"] = journal_id
-        return result
+            return unconfirmed_text_mutation(routed, error)
 
     def _routed_command(self, request: TextMutation) -> TextMutation | None:
         if not is_resource_uri_input(request.target):
@@ -118,30 +97,23 @@ class WorkspaceTextMutationOwner:
             result = text_mutation_failure(TextMutationOutputLimitError("文本修改请求超过目标预算，尚未发布"))
         else:
             try:
-                result = self._execute_local(command, max_journal_bytes=max(1, payload.max_response_bytes - 1024))
+                result = self._execute_local(command, max_receipt_bytes=payload.max_response_bytes)
             except (OSError, RuntimeError, ValueError) as error:
                 result = text_mutation_failure(error)
-        snapshots = []
-        if result.get("journal_id") is not None:
-            try:
-                snapshots = load_text_mutation_snapshots(json.dumps(result), workspace_root=self._paths.workspace)
-            except (OSError, RuntimeError, ValueError) as error:
-                logger.exception("目标文本修改已执行但观察 journal 无法读取")
-                result = unconfirmed_text_mutation(command, error)
-        transfer = TextMutationTransferDTO(receipt=TextMutationReceiptDTO.model_validate(result), snapshots=snapshots)
+        transfer = TextMutationTransferDTO(receipt=TextMutationReceiptDTO.model_validate(result))
         if len(transfer.model_dump_json().encode("utf-8")) + 512 > payload.max_response_bytes:
             transfer = TextMutationTransferDTO(receipt=TextMutationReceiptDTO.model_validate(
-                unconfirmed_text_mutation(command, TextMutationOutputLimitError("实际后件超过回执预算"))))
+                unconfirmed_text_mutation(command, TextMutationOutputLimitError("逐路径回执超过传输预算"))))
         return transfer
 
     def _execute_local(self, request: TextMutation, *, authorize: Callable[[str], None] | None = None,
-                       max_journal_bytes: int | None = None) -> dict[str, object]:
+                       max_receipt_bytes: int | None = None) -> dict[str, object]:
         if isinstance(request, PatchText):
             preparation = PatchPreparation(request.input)
             try:
                 result = execute_text_mutation(
                     paths=self._paths, target=request.target, edits=preparation.edits, patch=True,
-                    explanation=request.explanation, authorize=authorize, max_journal_bytes=max_journal_bytes,
+                    explanation=request.explanation, authorize=authorize, max_receipt_bytes=max_receipt_bytes,
                 )
             except ValueError as error:
                 # V4A 格式错误保留公开类型；内容版本冲突不归入补丁语法。
@@ -159,7 +131,7 @@ class WorkspaceTextMutationOwner:
             return request.content.encode("utf-8") if isinstance(request, CreateText) else _edit(request, before)
 
         result = execute_text_mutation(
-            paths=self._paths, target=parent_uri, authorize=authorize, max_journal_bytes=max_journal_bytes,
+            paths=self._paths, target=parent_uri, authorize=authorize, max_receipt_bytes=max_receipt_bytes,
             edits=[TextEdit(relative, "add" if isinstance(request, CreateText) else "update", prepare)],
         )
         result["target"] = uri

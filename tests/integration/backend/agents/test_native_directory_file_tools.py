@@ -90,9 +90,6 @@ async def test_model_tools_reopen_native_directory_without_registration(communic
     assert len(tool_results) == 8
     assert file.read_text() == "native-directory-needle Ω\n" and decoy.read_text() == "WORKSPACE REDIRECT DECOY\n"
     assert not blocked.exists() and not (decoy.parent / blocked.name).exists()
-    changes = await case.client.get(f"/api/v1/sessions/{session}/changesets/all")
-    assert changes.status_code == 200, changes.text
-    assert changes.json()["data"]["files"] == []
     assert registry() == before
     assert not (external / ".boxteam").exists()
     case.record("native-directory-tools", {"results": tool_results, "registry_before": before, "registry_after": registry()})

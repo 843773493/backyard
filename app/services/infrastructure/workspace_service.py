@@ -46,6 +46,7 @@ from app.services.infrastructure.workspace_files.attachment_transfers import (
 from app.services.infrastructure.workspace_files.filesystem import (
     PreparedFileDownload,
 )
+from app.services.infrastructure.workspace_files.git_status import WorkspaceGitStatus
 from app.services.infrastructure.workspace_files.mutation_lock import (
     workspace_file_mutation_lock,
 )
@@ -117,6 +118,7 @@ class WorkspaceService:
         self._attachment_uploads = attachment_uploads
         self._file_operations: WorkspaceFileOperations | None = None
         self.file_paths = WorkspaceFilePaths(workspace=self._workspace_root, workspace_id=self.workspace_id, bindings=native_directories, attachments=attachments)
+        self.git = WorkspaceGitStatus(self.file_paths)
 
     @property
     def file_operations(self) -> WorkspaceFileOperations:
@@ -219,7 +221,7 @@ class WorkspaceService:
                 key = owner.directory_key_for_uri(display_path)
                 with owner.observation_lock:
                     items, next_key, signature = self._scan_directory(
-                        target_path, display_path, scope, resolved_limit, cursor_key,
+                        target_path, display_path, resolved_limit, cursor_key,
                     )
                     revision = owner.store.observe([(key, key.path, signature, True)])[0].directory_revision
                 return items, next_key, revision, key, display_path
@@ -253,47 +255,46 @@ class WorkspaceService:
         self,
         target_path: Path,
         display_path: str,
-        scope: WorkspaceFileScope,
         limit: int | None,
         cursor_key: tuple[bool, str, str] | None,
     ) -> tuple[list[WorkspaceFileNodeDTO], tuple[bool, str, str] | None, str]:
-        def entry_key(entry: dict) -> tuple[bool, str, str]:
-            return (
-                entry["kind"] != "directory",
-                entry["name"].lower(),
-                entry["name"],
-            )
-
         fingerprint = 0
         count = 0
+
         def observed_entries(directory_entries):
             nonlocal fingerprint, count
             for entry in directory_entries:
                 child = target_path / entry.name
                 if self._file_operations is not None and self._file_operations.is_staging_change(child):
                     continue
-                node = self._entry_to_file_node(entry, display_path, scope=scope)
+                uri = file_uri_child(display_path, entry.name)
+                kind = ("directory" if entry.is_dir(follow_symlinks=False) else
+                        "symlink" if entry.is_symlink() else
+                        "file" if entry.is_file(follow_symlinks=False) else "other")
                 # 目录版本反映成员变化，不因已列出的文件（包括观察账本）更新正文而推进。
-                fingerprint ^= int(digest((node["name"], node["kind"])), 16)
+                fingerprint ^= int(digest((entry.name, kind)), 16)
                 count += 1
-                if cursor_key is None or entry_key(node) > cursor_key:
-                    yield node
+                key = (kind != "directory", entry.name.lower(), entry.name)
+                if cursor_key is None or key > cursor_key:
+                    yield key, entry, uri, kind
         with (file_access(display_path, "目录扫描"),
               os.scandir(native_io_path(target_path)) as directory_entries):
             resolved_directory = Path(os.path.realpath(target_path))
-            # 分页 revision 消费当前文件树的全部可见成员；响应模型只为当前页构造。
-            entries = (sorted(observed_entries(directory_entries), key=entry_key) if limit is None
-                       else heapq.nsmallest(limit + 1, observed_entries(directory_entries), key=entry_key))
+            # 全目录只校验名字和成员类型，大小与修改时间只读取响应页。
+            entries = (sorted(observed_entries(directory_entries), key=lambda row: row[0]) if limit is None
+                       else heapq.nsmallest(limit + 1, observed_entries(directory_entries), key=lambda row: row[0]))
+            page = entries[:limit]
+            items = [WorkspaceFileNodeDTO(**self._entry_to_file_node(entry, uri, kind))
+                     for _, entry, uri, kind in page]
             if Path(os.path.realpath(target_path)) != resolved_directory:
                 raise WorkspaceFileOperationConflictError("目录扫描期间路径发生改变，请重新读取目录")
-        page = entries[:limit]
         next_cursor = (
-            entry_key(page[-1])
+            page[-1][0]
             if limit is not None and len(entries) > limit and page
             else None
         )
         return (
-            [WorkspaceFileNodeDTO(**node) for node in page],
+            items,
             next_cursor,
             digest({"count": count, "members": f"{fingerprint:064x}"}),
         )
@@ -303,7 +304,7 @@ class WorkspaceService:
         if physical.is_symlink() or target.resolve() != target or not physical.is_dir():
             return (key, key.path, digest({"directory_missing": True}), False), None
         limit = self._config_service.get_workspace_file_default_limit() if include_snapshot else 0
-        items, after, signature = self._scan_directory(target, key.path, key.scope, limit, None)
+        items, after, signature = self._scan_directory(target, key.path, limit, None)
         snapshot = ({"root_path": key.root,
                      "path": key.path, "items": [item.model_dump() for item in items],
                      "limit": limit, "after": after} if include_snapshot else None)
@@ -312,28 +313,14 @@ class WorkspaceService:
     def _entry_to_file_node(
         self,
         entry: os.DirEntry[str],
-        parent_path: str,
-        *,
-        scope: WorkspaceFileScope,
+        uri: str,
+        kind: str,
     ) -> dict:
-        is_directory = entry.is_dir(follow_symlinks=False)
-        is_symlink = entry.is_symlink()
+        is_directory = kind == "directory"
         stat_result = None if is_directory else entry.stat(follow_symlinks=False)
-        # 非当前页的非法文件名也必须立即报错。
-        relative_path = file_uri_child(parent_path, entry.name)
-
-        if is_symlink:
-            kind = "symlink"
-        elif is_directory:
-            kind = "directory"
-        elif entry.is_file(follow_symlinks=False):
-            kind = "file"
-        else:
-            kind = "other"
-
         return {
             "name": entry.name,
-            "path": relative_path,
+            "path": uri,
             "kind": kind,
             "has_children": is_directory,
             "size": None if stat_result is None else stat_result.st_size,

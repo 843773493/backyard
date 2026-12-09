@@ -118,7 +118,7 @@ async def test_patch_resolution_failure_preserves_receipt_and_allows_explicit_re
     )
     assert receipt["error_type"] in {"RuntimeError", "OSError"}
     assert str(case.root) not in failed.text
-    assert not receipt["journal_id"] and not receipt["files"]
+    assert not receipt["files"]
     assert file_rows(case) == before and loop.is_symlink()
     assert str(loop) in caplog.text or native_control_sink is not None
     if native_control_sink is not None:
@@ -421,7 +421,7 @@ async def test_text_preflight_uses_shared_error_and_creates_nothing_until_retry(
     )
     assert receipt["error_type"] == "OSError" and f"errno={errno.EIO}" in receipt["error"]
     assert "stage=目标解析" in receipt["error"] and uri in receipt["error"]
-    assert not receipt["journal_id"] and not receipt["files"]
+    assert not receipt["files"]
     assert original.strerror is not None
     assert str(target) in receipt["error"] and original.strerror in receipt["error"]
     assert any(record.exc_info and record.exc_info[1] is original for record in caplog.records)
@@ -665,7 +665,7 @@ async def test_file_access_log_failure_preserves_original_result_and_retry(
         if stage == "text":
             receipt = body["data"]["receipt"]
             assert (receipt["status"], receipt["effect"], receipt["error_type"]) == ("error", "not_executed", "FileNotFoundError")
-            assert not receipt["journal_id"] and not receipt["files"] and not target.exists()
+            assert not receipt["files"] and not target.exists()
         assert original in errors and any(str(blocked_log) in note for note in original.__notes__)
         assert file_rows(case) == before
         assert (case.directory / "seed.txt").read_bytes() == b"original\n"

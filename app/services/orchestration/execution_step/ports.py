@@ -13,7 +13,6 @@ from app.services.orchestration.thread_residency import ThreadRuntimeLease
 if TYPE_CHECKING:
     from app.abstractions.background_mailbox import BackgroundMailboxProtocol
     from app.abstractions.job_event_bus import JobEventBusProtocol
-    from app.abstractions.session_changes import SessionChangesRecorderProtocol
     from app.abstractions.tool_selection import ToolSelectionReader
     from app.agents.graph_binding import GraphBinding
     from app.domain.itemized.execution_admission import ExecutionAdmission
@@ -64,7 +63,6 @@ class StepExecutionPorts:
     config_service: ConfigService
     job_event_bus: JobEventBusProtocol
     tool_selection_store: ToolSelectionReader
-    session_changes_service: SessionChangesRecorderProtocol
     message_stream_store: MessageStreamStore
     background_mailbox: BackgroundMailboxProtocol
     committed_item_observer: Callable[[str, str, Sequence[CanonicalItemRecord]], None]

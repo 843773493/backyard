@@ -294,11 +294,6 @@ def get_cache_dir() -> Path:
     return get_boxteam_root() / "cache"
 
 
-def get_session_changes_dir(session_id: str) -> Path:
-    """获取某个会话的可读文件变更记录目录。"""
-    return get_session_path(session_id) / "changes"
-
-
 def initialize_directories(workspace_id: str, workspace_root: Path) -> None:
     """初始化 mount 集合中一个显式工作区的业务数据目录与 catalog。"""
     resolved_root = workspace_root.expanduser().resolve(strict=True)

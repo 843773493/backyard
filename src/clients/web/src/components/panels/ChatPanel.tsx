@@ -12,7 +12,6 @@ import type {
 } from "react-virtuoso";
 import type {
   AttachmentRef,
-  SessionChangesSummary,
   InternalDisplayProvenance,
 } from "../../types/backend";
 import type { ConversationView } from "../../types/frontend";
@@ -193,9 +192,6 @@ export default function ChatPanel({
   onLoadTurnDetails,
   onRetainTurnBodies,
   onLoadAgentStateMessageRawContent,
-  sessionChangeSummary,
-  sessionChangesLoading,
-  onOpenChanges,
   onReplayTurn,
   onOpenAttachment,
   onForkConversation,
@@ -233,9 +229,6 @@ export default function ChatPanel({
     sessionId: string,
     messageId: string,
   ) => Promise<string>;
-  sessionChangeSummary?: SessionChangesSummary | null;
-  sessionChangesLoading?: boolean;
-  onOpenChanges?: () => void;
   onOpenAttachment?: (sessionId: string, attachment: AttachmentRef) => void;
   onOpenChildReport?: (source: InternalDisplayProvenance) => void;
   viewState?: SessionViewState | null;
@@ -388,9 +381,6 @@ export default function ChatPanel({
           <ChatHistoryEmptyState
             historyLoading={historyLoading}
             projectionState={projectionState}
-            sessionChangeSummary={sessionChangeSummary}
-            sessionChangesLoading={sessionChangesLoading}
-            onOpenChanges={onOpenChanges}
           />
         ) : (
           <div className="chat-stream-blank" aria-hidden="true" />

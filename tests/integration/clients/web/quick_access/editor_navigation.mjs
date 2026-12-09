@@ -6,6 +6,8 @@ export async function verifyEditorNavigation({ page, command, owner, fileUri, re
   const groups = page.locator('.editor-group-container');
   const quick = page.locator('.quick-input-widget');
   const diffs = () => quick.getByRole('option', { name: /diff-history\.txt/ });
+  const editor = index => groups.nth(index).locator('.editor-instance .monaco-editor').filter({ visible: true });
+  const currentDiff = index => expect(groups.nth(index).locator('.monaco-diff-editor .editor.modified .lines-content > .view-lines')).toContainText('history v2 line 01');
   const activeGroup = index => expect(groups.nth(index)).toHaveClass(/\bactive\b/);
   const searchReads = [];
   const observe = request => {
@@ -16,7 +18,7 @@ export async function verifyEditorNavigation({ page, command, owner, fileUri, re
     result.phase = 'native-editor-navigation';
     // 关闭只读来源标签，原组内仍保留真实 Diff。
     await command('workbench.action.closeActiveEditor');
-    await expect(groups.nth(1).locator('.monaco-diff-editor').filter({ visible: true })).toHaveCount(1);
+    await currentDiff(1);
     await command('workbench.action.quickOpen', 'edt active ');
     await expect(diffs()).toHaveCount(1);
     await expect(quick).not.toContainText(owner.title);
@@ -30,7 +32,7 @@ export async function verifyEditorNavigation({ page, command, owner, fileUri, re
     await expect(firstDiff).toHaveCount(1); await expect(secondDiff).toHaveCount(1);
     await firstDiff.click();
     await activeGroup(0);
-    await expect(groups.nth(0).locator('.monaco-diff-editor').filter({ visible: true })).toHaveCount(1);
+    await currentDiff(0);
 
     await command('workbench.action.quickOpen', 'edt mru ');
     await expect(diffs()).toHaveCount(2);
@@ -38,7 +40,7 @@ export async function verifyEditorNavigation({ page, command, owner, fileUri, re
     await expect(diffs().first()).toHaveAttribute('aria-label', /编辑器组1/);
     await secondDiff.click();
     await activeGroup(1);
-    await expect(groups.nth(1).locator('.monaco-diff-editor').filter({ visible: true })).toHaveCount(1);
+    await currentDiff(1);
     result.editorGroupAndMru = true;
 
     result.phase = 'native-editor-dirty-close';
@@ -46,12 +48,11 @@ export async function verifyEditorNavigation({ page, command, owner, fileUri, re
     await command('_workbench.open', fileUri);
     const editableTab = groups.nth(1).getByRole('tab', { name: /^diff-history\.txt(?:[，,]|$)/ });
     await expect(editableTab).toBeVisible();
-    const editor = groups.nth(1).locator('.editor-instance .monaco-editor').filter({ visible: true });
-    await expect(editor.locator('.view-lines')).toContainText('history v2 line 01');
-    await editor.getByRole('textbox').focus();
+    await expect(editor(1).locator('.view-lines')).toContainText('history v2 line 01');
+    await editor(1).getByRole('textbox').focus();
     await page.keyboard.press('ControlOrMeta+Home');
     await page.keyboard.insertText('DIRTY_EDITOR_PROBE\n');
-    await expect(editor.locator('.view-lines')).toContainText('DIRTY_EDITOR_PROBE');
+    await expect(editor(1).locator('.view-lines')).toContainText('DIRTY_EDITOR_PROBE');
     await command('workbench.action.quickOpen', 'edt active diff-history.txt');
     await expect(diffs()).toHaveCount(2);
     const dirty = quick.getByRole('option', { name: /未保存的更改/ });
@@ -66,7 +67,8 @@ export async function verifyEditorNavigation({ page, command, owner, fileUri, re
     await expect(dirty).toHaveCount(0);
     await page.keyboard.press('Escape');
     await expect(quick).not.toBeVisible();
-    await expect(groups.nth(0).locator('.monaco-diff-editor').filter({ visible: true })).toHaveCount(1);
+    await currentDiff(0);
+    await currentDiff(1);
     await expect(groups.nth(1).locator('.monaco-diff-editor .editor.modified').getByRole('textbox')).toBeFocused();
     result.editorDirtyClose = true;
 
@@ -79,7 +81,7 @@ export async function verifyEditorNavigation({ page, command, owner, fileUri, re
     await expect(diffs().first()).toHaveAttribute('aria-label', /编辑器组2/);
     await page.keyboard.press('Escape');
     await expect(groups.nth(0).locator(`section.boxteam-thread[data-thread-id="${owner.threadId}"] textarea`)).toBeEnabled({ timeout: 30_000 });
-    await expect(groups.nth(1).locator('.monaco-diff-editor').filter({ visible: true })).toHaveCount(1);
+    await currentDiff(1);
     expect(searchReads).toEqual([]);
     result.editorCloseIsolated = true;
   } finally { page.off('request', observe); }
@@ -112,7 +114,7 @@ export async function verifyViewNavigation({ page, command, owner, result }) {
   await view('会话').click();
   await expect(page.getByTestId("workspace-navigation-root-drop-target")).toBeVisible();
   const panels = [
-    ['工作区终端', 'terminal'], ['输出', 'output'], ['自动化', 'automation'],
+    ['工作区终端', 'terminal'], ['输出', 'output'], ['任务', 'automation'],
     ['端口', 'ports'], ['MCP 连接', 'mcp'], ['浏览器', 'browser'],
   ];
   const visited = [];

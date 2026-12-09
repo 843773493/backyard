@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { parseTree, printParseErrorCode } from 'jsonc-parser';
 
 export const actionTitleKeys = [
-  'workbench.changes.openPatch', 'workbench.debug.startScript', 'workbench.debug.attachRun',
+  'workbench.debug.startScript', 'workbench.debug.attachRun',
   'workbench.debug.manage', 'workbench.debug.workspace', 'workbench.debug.threadConfigurations',
   'workbench.identityRecovery.import', 'localData.manage', 'workbench.mcp.openServer',
   'workbench.workspaceAction.activate', 'workbench.workspaceAction.reconnect',

@@ -58,7 +58,7 @@ ${detail}`, command: 'boxteam.debug.manage',
     // 业务编辑器优先于导航的活动工作区；设置等全局编辑器沿用导航上下文。
     const resource = EditorResourceAccessor.getCanonicalUri(this.editors.activeEditor, { supportSideBySide: SideBySideEditor.PRIMARY });
     const hasOwner = this.editors.activeEditor instanceof ThreadInput || this.editors.activeEditor instanceof AutomationInput
-      || ['boxteam-file', 'boxteam-change', 'boxteam-source'].includes(resource?.scheme ?? '');
+      || ['boxteam-file', 'boxteam-git-comparison', 'boxteam-source'].includes(resource?.scheme ?? '');
     if (!snapshot.loading && !snapshot.error && snapshot.gatewayId && (workspace || hasOwner)) {
       const owner = captureSearchOwner(this.editors, this.editors.activeEditor);
       workspace = snapshot.workspaces.find(item => item.gateway_id === owner.gatewayId && item.workspace_id === owner.workspaceId);

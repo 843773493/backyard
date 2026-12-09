@@ -24,7 +24,9 @@ async function api(path, init = {}) {
     return body;
   }, { path, init });
 }
-const command = (id, ...args) => page.evaluate(({ id, args }) => globalThis.workbench.commands.executeCommand(id, ...args), { id, args });
+const command = (id, ...args) => page.evaluate(async ({ id, args }) => {
+  await globalThis.workbench.commands.executeCommand(id, ...args);
+}, { id, args });
 const open = uri => command('_workbench.open', uri, [undefined, { pinned: true }]);
 const key = owner => JSON.stringify([owner.gatewayId, owner.workspaceId]);
 const threadUri = owner => `boxteam-thread://${owner.gatewayId}/${owner.workspaceId}/${owner.sessionId}/${owner.threadId}`;
@@ -81,6 +83,41 @@ try {
   expect(targets[0].workspace_id).toBe(targets[1].workspace_id);
   expect(targets[0].gateway_id).not.toBe(targets[1].gateway_id);
   expect(targets[0].name).toBe(targets[1].name);
+  result.phase = 'independent-files-and-scm-target';
+  const files = page.locator('.browse-workspace-files');
+  const filesHeader = page.locator('.pane-header').filter({ hasText: /^文件$/ });
+  if (!await files.isVisible()) await filesHeader.click();
+  await expect(files.getByText('only-owner-A.txt', { exact: true })).toBeVisible();
+  const ready = Promise.withResolvers(), release = Promise.withResolvers();
+  const oldRequest = '**/api/v1/workspace/git/status?refresh=true';
+  await page.route(oldRequest, async route => {
+    const response = await route.fetch();
+    ready.resolve(response.status());
+    await release.promise;
+    await route.fulfill({ response });
+  });
+  try {
+    await command('boxteam.workspaceGit.refresh');
+    const previousReply = await ready.promise;
+    expect(previousReply).toBe(200);
+    await files.getByRole('button', { name: targets[0].name, exact: true }).click();
+    await page.locator('.quick-input-widget').getByRole('option').filter({ hasText: targets[1].gateway_id }).click();
+    await expect(files.getByText('only-owner-B.txt', { exact: true })).toBeVisible();
+    release.resolve();
+    await page.unrouteAll({ behavior: 'wait' });
+    await expect(files.getByText('only-owner-A.txt', { exact: true })).toHaveCount(0);
+    expect((await api('/api/gateway/workspaces')).data.active_workspace).toEqual(listing.data.active_workspace);
+    await command('workbench.view.scm');
+    const scm = page.locator('.scm-view');
+    await expect(scm.getByRole('treeitem').filter({ hasText: 'only-owner-B.txt' })).toBeVisible();
+    await expect(scm.getByRole('treeitem').filter({ hasText: 'only-owner-A.txt' })).toHaveCount(0);
+    await scm.getByRole('treeitem').filter({ hasText: 'identity-owner.txt' }).click();
+    await expect(page.locator('.monaco-diff-editor .editor.original .view-lines')).toContainText('identityowner B Git 基线');
+    await expect(page.locator('.monaco-diff-editor .editor.modified .view-lines')).toContainText('identityowner B 正文');
+    await command('workbench.action.closeActiveEditor');
+    await command('workbench.view.explorer');
+    result.browse = { from: targets[0].gateway_id, to: targets[1].gateway_id, previousReply };
+  } finally { release.resolve(); }
   const owners = [];
   for (const [index, target] of targets.entries()) {
     const headers = { 'X-BoxTeam-Workspace-Id': target.workspace_id, 'X-BoxTeam-Target-Gateway-Id': target.gateway_id };

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import React from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 
-import WorkspaceFileTree from "./WorkspaceFileTree";
+import SessionWorkspaceFileTree from "./SessionWorkspaceFileTree";
 import { restoreGlobalDescriptor } from "../../../tests/testGlobals";
 import { gatewayWorkspaceKey } from "../../../api/workspaceIdentity";
 
@@ -147,7 +147,7 @@ async function mountTree(
 
   await act(async () => {
     handle.renderer = create(
-      <WorkspaceFileTree
+      <SessionWorkspaceFileTree
         active
         apiPort={port}
         workspaceId={WORKSPACE_KEY}

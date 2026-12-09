@@ -12,14 +12,12 @@ import type {
   ComposerDelivery,
   SessionResourceAction,
   SessionResourceKind,
-  SessionFileChange,
   Session,
   SessionCompactResult,
   SessionForkRequest,
   SessionForkResult,
   SessionGoal,
   SessionGoalUpdateRequest,
-  SessionChangesetList,
   WebUiSettings,
   WebUiSettingsUpdate,
 } from "../../types/backend";
@@ -137,16 +135,6 @@ export interface AppContextType {
     kind: SessionResourceKind,
     resourceId: string,
     action: SessionResourceAction,
-  ) => Promise<void>;
-  loadSessionChangesets: (sessionId: string) => Promise<SessionChangesetList>;
-  refreshSessionChanges: (
-    sessionId: string,
-    changesetId?: string | null,
-    options?: { refreshList?: boolean },
-  ) => Promise<void>;
-  reviewSessionChangeFile: (
-    file: SessionFileChange,
-    reviewed: boolean,
   ) => Promise<void>;
   toggleAgentSessionsPanel: () => void;
   toggleExpandDetails: (expand: boolean) => void;

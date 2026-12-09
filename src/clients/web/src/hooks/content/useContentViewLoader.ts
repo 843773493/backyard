@@ -4,7 +4,6 @@ import type { Session } from "../../types/backend";
 import type { ConversationContentView } from "../../types/frontend";
 import { resetAgentStateFields, useAgentStateSnapshotLoader } from "../runtime/useAgentStateSnapshot";
 import { useRequestLogLoader } from "../runtime/useRequestLogLoader";
-import { useSessionChangesLoader } from "../session/useSessionChangesLoader";
 import { useSessionResourceLoader } from "../session/useSessionResourceLoader";
 import type { SetAppState } from "../contentViewLoaderTypes";
 
@@ -13,13 +12,11 @@ export function useContentViewLoader({
   currentSession,
   currentSessionGatewayWorkspaceId,
   setState,
-  displayChangesInChat = true,
 }: {
   apiPort: number;
   currentSession: Session | null;
   currentSessionGatewayWorkspaceId: string | null;
   setState: SetAppState;
-  displayChangesInChat?: boolean;
 }) {
   const {
     invalidateAgentState,
@@ -39,18 +36,6 @@ export function useContentViewLoader({
     setState,
   });
   const {
-    invalidateSessionChanges,
-    loadSessionChangesets,
-    refreshSessionChanges,
-    reviewSessionChangeFile,
-  } = useSessionChangesLoader({
-    apiPort,
-    currentSession,
-    workspaceId: currentSessionGatewayWorkspaceId,
-    setState,
-    displayInChat: displayChangesInChat,
-  });
-  const {
     controlSessionResource,
     invalidateSessionResources,
     refreshSessionResources,
@@ -66,7 +51,6 @@ export function useContentViewLoader({
       if (view !== "requests") invalidateLLMRequestLogs();
       if (view === "default") {
         invalidateAgentState();
-        invalidateSessionChanges();
         invalidateSessionResources();
         setState((prev) => ({
           ...prev,
@@ -75,8 +59,6 @@ export function useContentViewLoader({
           agentStateError: null,
           llmRequestLogsLoading: false,
           llmRequestLogsError: null,
-          sessionChangesLoading: false,
-          sessionChangesError: null,
           sessionResourcesLoading: false,
           sessionResourcesError: null,
           status: t("content.default"),
@@ -86,7 +68,6 @@ export function useContentViewLoader({
 
       if (view === "events") {
         invalidateAgentState();
-        invalidateSessionChanges();
         invalidateSessionResources();
         setState((prev) => ({
           ...prev,
@@ -95,8 +76,6 @@ export function useContentViewLoader({
           agentStateError: null,
           llmRequestLogsLoading: false,
           llmRequestLogsError: null,
-          sessionChangesLoading: false,
-          sessionChangesError: null,
           sessionResourcesLoading: false,
           sessionResourcesError: null,
           status: t("content.events"),
@@ -106,7 +85,6 @@ export function useContentViewLoader({
 
       if (view === "requests") {
         invalidateAgentState();
-        invalidateSessionChanges();
         invalidateSessionResources();
         if (!currentSession) {
           setState((prev) => ({
@@ -130,36 +108,8 @@ export function useContentViewLoader({
         return;
       }
 
-      if (view === "changes") {
-        invalidateAgentState();
-        invalidateSessionResources();
-        if (!currentSession) {
-          setState((prev) => ({
-            ...prev,
-            contentView: "changes",
-            sessionChangesets: [],
-            selectedChangesetId: null,
-            activeChangeset: null,
-            sessionChangesLoadedAt: new Date().toISOString(),
-            sessionChangesLoading: false,
-            sessionChangesError: t("content.noChanges"),
-            status: t("content.noChangesStatus"),
-          }));
-          return;
-        }
-        setState((prev) => ({
-          ...prev,
-          contentView: "changes",
-          sessionChangesLoading: true,
-          sessionChangesError: null,
-          status: t("content.loadingChanges"),
-        }));
-        return;
-      }
-
       if (view === "resources") {
         invalidateAgentState();
-        invalidateSessionChanges();
         if (!currentSession) {
           setState((prev) => ({
             ...prev,
@@ -200,7 +150,6 @@ export function useContentViewLoader({
     [
       currentSession,
       invalidateAgentState,
-      invalidateSessionChanges,
       invalidateLLMRequestLogs,
       invalidateSessionResources,
       refreshAgentStateSnapshot,
@@ -212,12 +161,9 @@ export function useContentViewLoader({
     controlSessionResource,
     invalidateAgentState,
     loadAgentStateMessageRawContent,
-    loadSessionChangesets,
-    refreshSessionChanges,
     refreshAgentStateSnapshot,
     refreshLLMRequestLogs,
     refreshSessionResources,
-    reviewSessionChangeFile,
     switchContentView,
   };
 }

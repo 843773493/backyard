@@ -22,6 +22,16 @@ FILE_WATCH_DEBOUNCE_MS = 200
 FILE_WATCH_STEP_MS = 50
 FILE_WATCH_QUEUE_SIZE = 32
 WORKSPACE_FILE_WATCH_FILTER = DefaultFilter()
+_FILE_CHANGE = {"create": Change.added, "edit": Change.modified, "delete": Change.deleted}
+
+
+@dataclass(frozen=True, slots=True)
+class _WorktreeFilter:
+    root: Path
+
+    def __call__(self, _: Change, path: str) -> bool:
+        parts = Path(path).relative_to(self.root).parts
+        return all(part.casefold() != ".git" for part in parts)
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,7 +52,7 @@ class WorkspaceFileChangeBatch:
 
 
 WorkspaceFileChangeFilter = Callable[[WorkspaceFileChange], bool]
-_WatcherKey = tuple[Path, bool, int | None]
+_WatcherKey = tuple[Path, bool, int | None, bool]
 
 
 @dataclass(slots=True)
@@ -105,6 +115,8 @@ class WorkspaceFileWatchService:
         recursive: bool = True,
         change_filter: WorkspaceFileChangeFilter | None = None,
         ready: asyncio.Event | None = None,
+        git_metadata: bool = False,
+        git_worktree: bool = False,
     ) -> AsyncGenerator[WorkspaceFileChangeBatch, None]:
         queue: asyncio.Queue[WorkspaceFileChangeBatch] = asyncio.Queue(
             maxsize=FILE_WATCH_QUEUE_SIZE,
@@ -114,19 +126,28 @@ class WorkspaceFileWatchService:
             queue,
             recursive=recursive,
             change_filter=change_filter,
+            git_metadata=git_metadata,
         )
         try:
             if ready is not None:
                 ready.set()
             while True:
-                yield await queue.get()
+                batch = await queue.get()
+                if batch.changes and not (git_worktree or git_metadata):
+                    # 普通目录继续沿用旧过滤；Git 能看到过滤项中实际受版本管理的文件。
+                    changes = tuple(change for change in batch.changes
+                                    if WORKSPACE_FILE_WATCH_FILTER(_FILE_CHANGE[change.kind], change.path))
+                    if changes:
+                        yield WorkspaceFileChangeBatch(changes=changes)
+                else:
+                    yield batch
         finally:
             # 订阅者通过 starlette StreamingResponse 驱动；客户端断开时后续 await
             # 会被二次取消。释放必须屏蔽取消跑完，否则 watchfiles 任务与订阅队列
             # 永久泄漏。
             await run_cleanup_shielded(
                 lambda: self._release(
-                    roots, queue, recursive=recursive, change_filter=change_filter,
+                    roots, queue, recursive=recursive, change_filter=change_filter, git_metadata=git_metadata,
                 )
             )
 
@@ -201,8 +222,9 @@ class WorkspaceFileWatchService:
         *,
         recursive: bool = True,
         change_filter: WorkspaceFileChangeFilter | None = None,
+        git_metadata: bool = False,
     ) -> None:
-        keys = tuple(dict.fromkeys(self._watcher_key(root.resolve(), recursive, change_filter) for root in roots))
+        keys = tuple(dict.fromkeys(self._watcher_key(root.resolve(), recursive, change_filter, git_metadata) for root in roots))
         while True:
             async with self._lock:
                 self._require_open()
@@ -223,7 +245,7 @@ class WorkspaceFileWatchService:
                             task = asyncio.create_task(
                                 self._watch_root(
                                     key[0], subscribers, ready,
-                                    recursive=recursive, change_filter=change_filter,
+                                    recursive=recursive, change_filter=change_filter, git_metadata=git_metadata,
                                 ),
                                 name=f"boxteam-file-watch:{key[0]}",
                             )
@@ -244,7 +266,7 @@ class WorkspaceFileWatchService:
         except BaseException as error:
             try:
                 await run_cleanup_shielded(lambda: self._release(
-                    roots, queue, recursive=recursive, change_filter=change_filter,
+                    roots, queue, recursive=recursive, change_filter=change_filter, git_metadata=git_metadata,
                 ))
             except BaseException as release_error:  # noqa: BLE001 - 同时保留订阅原错和清理失败。
                 raise BaseExceptionGroup("文件监听订阅与清理均失败", [error, release_error]) from None
@@ -257,11 +279,12 @@ class WorkspaceFileWatchService:
         *,
         recursive: bool = True,
         change_filter: WorkspaceFileChangeFilter | None = None,
+        git_metadata: bool = False,
     ) -> None:
         watchers_to_stop: dict[_WatcherKey, _SharedWatcher] = {}
         async with self._lock:
             for root in roots:
-                key = self._watcher_key(root.resolve(), recursive, change_filter)
+                key = self._watcher_key(root.resolve(), recursive, change_filter, git_metadata)
                 watcher = self._watchers.get(key)
                 if watcher is None:
                     continue
@@ -280,13 +303,17 @@ class WorkspaceFileWatchService:
         *,
         recursive: bool,
         change_filter: WorkspaceFileChangeFilter | None,
+        git_metadata: bool,
     ) -> None:
         try:
+            watch_filter = (None if git_metadata else
+                            _WorktreeFilter(root) if root == self._workspace_root and recursive else
+                            WORKSPACE_FILE_WATCH_FILTER)
             first_iteration = True
             async for raw_changes in self._runtime.watch(
                 root,
                 recursive=recursive,
-                watch_filter=WORKSPACE_FILE_WATCH_FILTER,
+                watch_filter=watch_filter,
                 debounce=FILE_WATCH_DEBOUNCE_MS,
                 step=FILE_WATCH_STEP_MS,
                 rust_timeout=FILE_WATCH_STEP_MS,
@@ -332,8 +359,9 @@ class WorkspaceFileWatchService:
         root: Path,
         recursive: bool,
         change_filter: WorkspaceFileChangeFilter | None,
+        git_metadata: bool = False,
     ) -> _WatcherKey:
-        return (root, recursive, id(change_filter) if change_filter is not None else None)
+        return (root, recursive, id(change_filter) if change_filter is not None else None, git_metadata)
 
     @staticmethod
     def _publish(

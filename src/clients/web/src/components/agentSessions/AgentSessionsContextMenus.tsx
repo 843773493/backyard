@@ -5,6 +5,7 @@ import {
   readTextFromClipboard,
 } from "../../utils/clipboard";
 import AnchoredOverlay from "../overlays/AnchoredOverlay";
+import TooltipButton from "../overlays/TooltipButton";
 import { errorMessage, isErrorReported } from "../../utils/errorMessage";
 
 export interface SessionContextMenu {
@@ -353,19 +354,23 @@ export default function AgentSessionsContextMenus({
             <span className="codicon codicon-archive agent-sessions-menu-item-icon" aria-hidden="true" />
             <span className="agent-sessions-menu-item-label">{t('thread.archive.sessions')}</span>
           </button> : null}
-          {workspaceMenu.isDefault ? (
-            <div className="agent-sessions-menu-disabled-note">{t('navigation.workspace.defaultCurrent')}</div>
-          ) : workspaceMenu.canSetDefault && onSetDefaultWorkspace ? (
-            <button type="button" role="menuitem" onClick={() => {
-              const { workspaceId } = workspaceMenu;
-              onCloseWorkspaceMenu();
-              void onSetDefaultWorkspace(workspaceId).catch((error: unknown) => {
-                if (!isErrorReported(error)) onError(errorMessage(error));
-              });
-            }}>
+          {workspaceMenu.isDefault || (workspaceMenu.canSetDefault && onSetDefaultWorkspace) ? (
+            <TooltipButton
+              type="button"
+              role="menuitem"
+              aria-disabled={workspaceMenu.isDefault || undefined}
+              tooltip={workspaceMenu.isDefault ? t('navigation.workspace.defaultCurrent') : undefined}
+              onClick={workspaceMenu.isDefault || !onSetDefaultWorkspace ? undefined : () => {
+                const { workspaceId } = workspaceMenu;
+                onCloseWorkspaceMenu();
+                void onSetDefaultWorkspace(workspaceId).catch((error: unknown) => {
+                  if (!isErrorReported(error)) onError(errorMessage(error));
+                });
+              }}
+            >
               <span className="codicon codicon-home agent-sessions-menu-item-icon" aria-hidden="true" />
               <span className="agent-sessions-menu-item-label">{t('navigation.workspace.setDefault')}</span>
-            </button>
+            </TooltipButton>
           ) : null}
           {workspaceMenu.canMigrate && onMigrateWorkspace ? (
             <button type="button" role="menuitem" onClick={() => {
@@ -435,25 +440,21 @@ export default function AgentSessionsContextMenus({
             <span className="codicon codicon-info agent-sessions-menu-item-icon" aria-hidden="true" />
             <span className="agent-sessions-menu-item-label">{t('navigation.clipboard.copyWorkspace')}</span>
           </button>
-          {workspaceMenu.removable ? (
-            <button
-              type="button"
-              role="menuitem"
-              className="danger agent-sessions-menu-item-separated"
-              onClick={() => {
-                const target = workspaceMenu;
-                onCloseWorkspaceMenu();
-                onRemoveWorkspace(target.workspaceId, target.name);
-              }}
-            >
-              <span className="codicon codicon-trash agent-sessions-menu-item-icon" aria-hidden="true" />
-              <span className="agent-sessions-menu-item-label">{t('navigation.workspace.delete')}</span>
-            </button>
-          ) : (
-            <div className="agent-sessions-menu-disabled-note">
-              {t(workspaceMenu.isDefault ? 'navigation.workspace.defaultCannotDelete' : 'navigation.workspace.cannotRemove')}
-            </div>
-          )}
+          <TooltipButton
+            type="button"
+            role="menuitem"
+            className="danger agent-sessions-menu-item-separated"
+            aria-disabled={!workspaceMenu.removable || undefined}
+            tooltip={workspaceMenu.removable ? undefined
+              : t(workspaceMenu.isDefault ? 'navigation.workspace.defaultCannotDelete' : 'navigation.workspace.cannotRemove')}
+            onClick={workspaceMenu.removable ? () => {
+              onCloseWorkspaceMenu();
+              onRemoveWorkspace(workspaceMenu.workspaceId, workspaceMenu.name);
+            } : undefined}
+          >
+            <span className="codicon codicon-trash agent-sessions-menu-item-icon" aria-hidden="true" />
+            <span className="agent-sessions-menu-item-label">{t('navigation.workspace.delete')}</span>
+          </TooltipButton>
         </div>
         </AnchoredOverlay>
       ) : null}

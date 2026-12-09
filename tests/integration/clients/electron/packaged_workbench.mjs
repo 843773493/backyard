@@ -462,7 +462,7 @@ try {
 
   await chooseTheme(page, 'Dark Modern', 'dark');
   // 保留只读 Diff 的两个编辑器组供下一次原生启动核对。
-  await readonlyDocuments.prepare(page, { owner, gatewayId: imageOwner.gatewayId, turnId: accepted.turn_id });
+  await readonlyDocuments.prepare(page, { owner, gatewayId: imageOwner.gatewayId });
   thread = threadSurface(page);
   await showConversation(thread);
   await thread.getByTestId('composer-input').fill(draft);

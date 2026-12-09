@@ -107,7 +107,6 @@ async function mount(
           apiPort={port}
           workspaceId={WORKSPACE_KEY}
           workspaceName="project"
-          sessionId=""
           activeFilePath={activeFilePath}
           searchOpen={searchOpen}
           collapseVersion={0}

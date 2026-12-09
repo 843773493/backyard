@@ -11,7 +11,6 @@ from typing import Any
 
 from langgraph.types import Command, StateSnapshot
 
-from app.abstractions.session_changes import SessionChangesRecorderProtocol
 from app.core.job_event_bus import EventType
 from app.domain.itemized.execution_admission import ExecutionAdmission
 from app.domain.itemized.execution_steering import SteerPendingError
@@ -104,7 +103,6 @@ async def run_agent_with_retries(
     next_input_messages: list[Any],
     extension_skill_names_resolver: Callable[[str, str], tuple[str, ...]],
     publish: Callable[[str, dict[str, Any]], Awaitable[None]],
-    session_changes_service: SessionChangesRecorderProtocol,
     workspace_root: Path,
     model_timeout_seconds: float | None,
     message_stream_runtime: Any,
@@ -162,7 +160,6 @@ async def run_agent_with_retries(
             agent_id=resolved_agent_id,
             extension_skill_names_resolver=extension_skill_names_resolver,
             publish=publish,
-            session_changes_service=session_changes_service,
             workspace_root=workspace_root,
             message_stream_runtime=message_stream_runtime,
             cancellation_signal=(

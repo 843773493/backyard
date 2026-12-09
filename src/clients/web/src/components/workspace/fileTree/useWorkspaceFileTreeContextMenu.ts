@@ -1,18 +1,12 @@
 import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type RefObject } from "react";
 import { t } from "../../../../../shared/core/i18n/index.js";
 import {
-  addSessionFileTreeShortcut,
-  applyFileTreeShortcutToWorkspace,
   createWorkspaceFileDownloadRequest,
   decodeFileTreePath,
-  getSessionFileTreeSettings,
-  removeSessionFileTreeShortcut,
   revealWorkspaceFileEntry,
   type WorkspaceFileLocation,
 } from "../../../api";
 import type {
-  FileTreeShortcut,
-  SessionFileTreeSettings,
   WorkspaceDirectoryRevision,
   WorkspaceDirectoryKey,
   WorkspaceFileList,
@@ -57,14 +51,12 @@ export function contextTargetDirectory(target: FileTreeContextMenuTarget): strin
 export interface WorkspaceFileTreeContextMenuOptions {
   port: number;
   workspaceId: string | null;
-  sessionId: string;
   referenceForTreePath: (treePath: string) => string;
   reconcileDirectories: (directories: readonly WorkspaceDirectoryRevision[], forcePath?: string) => Promise<void>;
   acceptSnapshots: (snapshots: readonly WorkspaceFileList[], forcePath?: string) => void;
   directoryVersion: (path: string) => { key: WorkspaceDirectoryKey; revision: number } | null;
   onCommitted: (directoryPath: string) => void;
   loadDirectory: (path: string, force?: boolean, append?: boolean) => Promise<boolean>;
-  acceptFileTreeSettings: (result: SessionFileTreeSettings) => void;
   onStatusChange: (text: string) => void;
 }
 
@@ -99,50 +91,22 @@ export interface WorkspaceFileTreeContextMenuApi {
   downloadEntry: (target: FileTreeContextMenuTarget) => Promise<void>;
   revealEntry: (target: FileTreeContextMenuTarget) => Promise<void>;
   refreshTargetDirectory: (target: FileTreeContextMenuTarget) => Promise<void>;
-  addShortcut: (treePath: string, label: string) => Promise<void>;
-  addShortcutAndDefault: (treePath: string, label: string) => Promise<void>;
-  removeShortcut: (path: string) => Promise<void>;
-  removeShortcutAndDefault: (shortcut: FileTreeShortcut) => Promise<void>;
-  toggleDefaultShortcut: (shortcut: FileTreeShortcut, isDefault: boolean) => Promise<void>;
-}
-
-export async function runCurrentAndDefaultShortcutMutation(
-  updateCurrentSession: () => Promise<SessionFileTreeSettings>,
-  updateWorkspaceDefault: () => Promise<SessionFileTreeSettings>,
-  recoverAuthoritativeState: () => Promise<void>,
-): Promise<SessionFileTreeSettings> {
-  try {
-    await updateCurrentSession();
-    return await updateWorkspaceDefault();
-  } catch (mutationError) {
-    try {
-      await recoverAuthoritativeState();
-    } catch (recoveryError) {
-      throw new AggregateError(
-        [mutationError, recoveryError],
-        t("fileTree.shortcut.mutationAndRecoveryFailed"),
-      );
-    }
-    throw mutationError;
-  }
 }
 
 /**
  * 文件树右键菜单的唯一所有者：菜单目标与位置、剪贴板条目、动作错误横幅，
- * 以及所有菜单触发的文件操作与快捷路径动作。菜单渲染由
+ * 以及所有通用文件操作。菜单渲染由
  * WorkspaceFileTreeContextMenu 组件承担，两者共享这里的 API。
  */
 export function useWorkspaceFileTreeContextMenu({
   port,
   workspaceId,
-  sessionId,
   referenceForTreePath,
   reconcileDirectories,
   acceptSnapshots,
   directoryVersion,
   onCommitted,
   loadDirectory,
-  acceptFileTreeSettings,
   onStatusChange,
 }: WorkspaceFileTreeContextMenuOptions): WorkspaceFileTreeContextMenuApi {
   const [contextMenu, setContextMenu] = useState<FileTreeContextMenuTarget | null>(null);
@@ -298,80 +262,6 @@ export function useWorkspaceFileTreeContextMenu({
     onStatusChange(t("fileTree.status.directoryRefreshed", referenceForTreePath(directoryPath)));
   };
 
-  const addShortcut = async (treePath: string, label: string) => {
-    if (!sessionId) {
-      throw new Error(t("fileTree.shortcut.addRequiresSession"));
-    }
-    const result = await addSessionFileTreeShortcut(
-      port,
-      sessionId,
-      { path: referenceForTreePath(treePath), label },
-      workspaceId,
-    );
-    acceptFileTreeSettings(result);
-    onStatusChange(t("fileTree.shortcut.sessionAdded", label));
-  };
-
-  const refreshShortcutSettings = async () => {
-    if (!sessionId) {
-      throw new Error(t("fileTree.shortcut.refreshRequiresSession"));
-    }
-    acceptFileTreeSettings(await getSessionFileTreeSettings(port, sessionId, workspaceId));
-  };
-
-  const addAbsoluteShortcutAndDefault = async (path: string, label: string) => {
-    if (!sessionId) {
-      throw new Error(t("fileTree.shortcut.addDefaultRequiresSession"));
-    }
-    const result = await runCurrentAndDefaultShortcutMutation(
-      () => addSessionFileTreeShortcut(port, sessionId, { path, label }, workspaceId),
-      () => applyFileTreeShortcutToWorkspace(port, sessionId, path, label, workspaceId),
-      refreshShortcutSettings,
-    );
-    acceptFileTreeSettings(result);
-    onStatusChange(t("fileTree.shortcut.addedCurrentAndDefault", label));
-  };
-
-  const addShortcutAndDefault = async (treePath: string, label: string) => {
-    await addAbsoluteShortcutAndDefault(referenceForTreePath(treePath), label);
-  };
-
-  const removeShortcutAndDefault = async (shortcut: FileTreeShortcut) => {
-    if (!sessionId) {
-      throw new Error(t("fileTree.shortcut.removeDefaultRequiresSession"));
-    }
-    const result = await runCurrentAndDefaultShortcutMutation(
-      () => removeSessionFileTreeShortcut(port, sessionId, shortcut.path, "session", workspaceId),
-      () => removeSessionFileTreeShortcut(port, sessionId, shortcut.path, "workspace", workspaceId),
-      refreshShortcutSettings,
-    );
-    acceptFileTreeSettings(result);
-    onStatusChange(t("fileTree.shortcut.removedCurrentAndDefault", shortcut.path));
-  };
-
-  const removeShortcut = async (path: string) => {
-    if (!sessionId) {
-      throw new Error(t("fileTree.shortcut.removeRequiresSession"));
-    }
-    const result = await removeSessionFileTreeShortcut(
-      port,
-      sessionId,
-      path,
-      "session",
-      workspaceId,
-    );
-    acceptFileTreeSettings(result);
-    onStatusChange(t("fileTree.shortcut.sessionRemoved", path));
-  };
-
-  const toggleDefaultShortcut = async (shortcut: FileTreeShortcut, isDefault: boolean) => {
-    if (isDefault) {
-      await removeShortcutAndDefault(shortcut);
-      return;
-    }
-    await addAbsoluteShortcutAndDefault(shortcut.path, shortcut.label);
-  };
-
   const requestUpload = (target: FileTreeContextMenuTarget) => {
     uploadTargetRef.current = target;
     uploadInputRef.current?.click();
@@ -481,10 +371,5 @@ export function useWorkspaceFileTreeContextMenu({
     downloadEntry,
     revealEntry,
     refreshTargetDirectory,
-    addShortcut,
-    addShortcutAndDefault,
-    removeShortcut,
-    removeShortcutAndDefault,
-    toggleDefaultShortcut,
   };
 }

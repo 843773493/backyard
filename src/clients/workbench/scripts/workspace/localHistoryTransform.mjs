@@ -114,7 +114,7 @@ export class WorkingCopyHistoryModel {`);
     if (path === join(upstream, 'src/vs/workbench/services/history/browser/historyService.ts')) {
       // 已有稳定输入与 resolver 的项目资源沿原历史存储；不为最近记录另建账本。
       contents = replaceOnce(contents, "import { mainWindow } from '../../../../base/browser/window.js';",
-        "import { mainWindow } from '../../../../base/browser/window.js';\n\nconst boxteamHistorySchemes = new Set(['boxteam-thread', 'boxteam-file', 'boxteam-source', 'boxteam-change']);");
+        "import { mainWindow } from '../../../../base/browser/window.js';\n\nconst boxteamHistorySchemes = new Set(['boxteam-thread', 'boxteam-file', 'boxteam-source', 'boxteam-git-comparison']);");
       contents = replaceOnce(contents, 'resource?.scheme === this.pathService.defaultUriScheme;',
         'resource?.scheme === this.pathService.defaultUriScheme || !!resource && boxteamHistorySchemes.has(resource.scheme);');
       // Thread 与只读内容由原编辑器 resolver 管理，不要求虚假的文件系统 Provider 才能去重。
@@ -125,7 +125,7 @@ export class WorkingCopyHistoryModel {`);
       // 来源与更改已有稳定引用和原输入工厂；历史只保存引用，不复制模型正文。
       contents = replaceOnce(contents, '\n\toverride getName(): string {', `
   override toUntyped(): IUntypedEditorInput | undefined {
-    if (this.resource.scheme !== 'boxteam-source' && this.resource.scheme !== 'boxteam-change') return super.toUntyped();
+    if (this.resource.scheme !== 'boxteam-source' && this.resource.scheme !== 'boxteam-git-comparison') return super.toUntyped();
     return { resource: this.resource, label: this.getName(), description: this.getDescription(), options: { override: this.editorId } };
   }
 

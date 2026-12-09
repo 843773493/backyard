@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { SessionFileTreeSettings } from "../../../types/backend";
 import { readFilePathTextFromClipboardData } from "../../../utils/clipboard";
 import WorkspaceFileTree from "./WorkspaceFileTree";
-import { runCurrentAndDefaultShortcutMutation } from "./useWorkspaceFileTreeContextMenu";
+import { runCurrentAndDefaultShortcutMutation } from "./SessionWorkspaceFileTree";
 import { parseClipboardFilePaths } from "./workspaceFileTreePaths";
 
 const emptySettings: SessionFileTreeSettings = {
@@ -23,7 +23,6 @@ describe("工作区文件树根节点", () => {
         apiPort={8014}
         workspaceId="gw_workspace"
         workspaceName="project"
-        sessionId="ses_file_tree"
         activeFilePath={null}
         searchOpen={false}
         collapseVersion={0}
@@ -36,15 +35,10 @@ describe("工作区文件树根节点", () => {
     );
 
     expect(html).toContain("project");
-    expect(html).toContain("正在读取文件根");
+    expect(html).toContain('role="tree" aria-label="工作区文件树" aria-busy="true"');
     expect(html).toContain("文件系统");
     expect(html).toContain('disabled=""');
 
-    const notificationSlot = html.match(
-      /<div class="files-tree-notifications">([\s\S]*?)<\/div>/,
-    )?.[1] ?? "";
-    expect(notificationSlot).toContain('class="files-tree-notification-loading"');
-    expect(notificationSlot).toContain("正在读取文件根…");
   });
 
   test("解析纯路径、file URI 和多文件剪贴板", () => {

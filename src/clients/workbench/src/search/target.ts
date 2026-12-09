@@ -8,7 +8,7 @@ import { gatewayWorkspaceRequestHeaders, onGatewayTokenInvalidated } from '../..
 import { awaitWithAbort } from '../../../web/src/utils/abortable.js';
 import type { WorkspaceFileRootsDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
 import { gateway } from '../workspace/agentApi.js';
-import { changeFileSource } from '../resources/readonlyDocuments.js';
+import { gitComparisonScheme, gitComparisonSource } from '../resources/gitComparisonDocuments.js';
 import { ThreadInput } from '../sessions/threadInput.js';
 import { AutomationInput } from '../automation/input.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
@@ -65,8 +65,8 @@ export function captureSearchOwner(editors: IEditorService, input: IEditorServic
     const { gatewayId, workspaceId } = workspaceFileSource(resource);
     return { gatewayId, workspaceId };
   }
-  if (resource?.scheme === 'boxteam-change') {
-    const { gatewayId, workspaceId } = changeFileSource(resource).owner;
+  if (resource?.scheme === gitComparisonScheme) {
+    const { gatewayId, workspaceId } = gitComparisonSource(resource);
     return { gatewayId, workspaceId };
   }
   if (resource?.scheme === 'boxteam-source') {

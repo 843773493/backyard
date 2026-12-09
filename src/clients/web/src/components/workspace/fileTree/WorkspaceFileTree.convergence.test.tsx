@@ -12,6 +12,9 @@ import {
 import { restoreGlobalDescriptor } from "../../../tests/testGlobals";
 import { installWorkspaceFileIntentStoreMock } from "../../../tests/workspaceFileIntentStoreMock";
 import { gatewayWorkspaceKey } from "../../../api/workspaceIdentity";
+import { useRealtimeSocket } from "../../../../../../../tests/harness/js/realtime-socket";
+
+useRealtimeSocket();
 
 const OWNER = { gatewayId: "gateway_00000000000040008000000000000001", workspaceId: "00000000-0000-4000-8000-000000000001" };
 const WORKSPACE_KEY = gatewayWorkspaceKey(OWNER);
@@ -54,7 +57,7 @@ function installWindow(port: number, promptValue: string | null = null): Documen
   Object.defineProperty(globalThis, "window", {
     configurable: true,
     value: {
-      location: { port: String(port) },
+      location: { port: String(port), origin: `http://127.0.0.1:${port}` },
       setTimeout: globalThis.setTimeout.bind(globalThis),
       clearTimeout: globalThis.clearTimeout.bind(globalThis),
       prompt: () => promptValue,
@@ -105,6 +108,7 @@ async function mountTree(port: number, promptValue: string | null = null): Promi
     [`${ROOT}/other`, [fileNode(`${ROOT}/other/b.ts`, "file")]],
   ]);
   const receipts = new Map<string, Record<string, unknown>>();
+  const observeOperation = new Map<string, () => void>();
   globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : String(input), "http://127.0.0.1");
     if (url.pathname.startsWith("/api/v1/")) {
@@ -120,6 +124,21 @@ async function mountTree(port: number, promptValue: string | null = null): Promi
     }
     if (url.pathname === "/api/v1/workspace/files/roots") return apiResponse({ workspace_uri: ROOT, filesystem_uri: FILESYSTEM, filesystem_label: "/" });
     if (url.pathname === "/api/v1/workspace") return apiResponse({ workspace_id: OWNER.workspaceId, root_path: ROOT });
+    if (url.pathname === "/api/v1/workspace/files/events") {
+      const ids: string[] = JSON.parse(String(init?.body)).operation_ids ?? [];
+      const encoder = new TextEncoder();
+      return new Response(new ReadableStream({
+        start(stream) {
+          const send = (event: string, operation_ids: string[]) => stream.enqueue(encoder.encode(JSON.stringify({
+            type: "event", event, id: null,
+            data: { changes: [], overflow: false, directories: [], invalidated_roots: [], operation_ids },
+          }) + "\n"));
+          for (const id of ids) observeOperation.set(id, () => send("changes", [id]));
+          send("ready", []);
+        },
+        cancel() { for (const id of ids) observeOperation.delete(id); },
+      }), { headers: { "Content-Type": "application/x-ndjson" } });
+    }
     if (url.pathname === "/api/v1/workspace/files/operations") {
       expect(url.searchParams.get("expected_workspace_id")).toBe(OWNER.workspaceId);
       const receipt = receipts.get(url.searchParams.get("operation_id") ?? "");
@@ -151,6 +170,7 @@ async function mountTree(port: number, promptValue: string | null = null): Promi
         queue_seq: 1, kind: "create", state: "queued", receipt_revision: 1, effect: "none", items: [], directories: [], snapshots: [] };
       receipts.set(queued.operation_id, { ...queued, state: "committed", effect: "complete", receipt_revision: 3,
         directories: [{ directory_key: key, directory_revision: 2, exists: true }], snapshots: [snapshot] });
+      observeOperation.get(queued.operation_id)?.();
       return Response.json({ request_id: "request-file-tree-202", data: queued }, { status: 202 });
     }
     throw new Error("未声明请求: " + url.pathname);
@@ -164,7 +184,6 @@ async function mountTree(port: number, promptValue: string | null = null): Promi
         apiPort={port}
         workspaceId={WORKSPACE_KEY}
         workspaceName="project"
-        sessionId=""
         activeFilePath={null}
         searchOpen={false}
         collapseVersion={0}
@@ -278,10 +297,12 @@ describe("工作区文件树精确收敛", () => {
     expect(handle.identityRequests.slice(identityBefore)).toEqual(expect.arrayContaining([
       "/api/v1/workspace", "/api/v1/workspace/files/roots",
     ]));
+    const errors = handle.renderer.root.findAllByProps({ role: "alert" });
+    expect(errors.flatMap(error => error.findAllByType("span").map(span => span.props.title).filter(Boolean))).toEqual([]);
     expect(titlesOf(handle.renderer)).toContain(`${ROOT}/src/new.ts`);
   });
 
-  test("外部变更 SSE 按受影响父目录收敛，不触发整树重载", async () => {
+  test("外部变更按受影响父目录收敛，不触发整树重载", async () => {
     const port = 49_902;
     const handle = await mountTree(port);
     await settle();

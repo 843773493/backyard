@@ -50,7 +50,7 @@ class _FaultMutationResponse:
                 payload = json.loads(body)
                 result = payload["data"]
                 target = result["receipt"].get("target", "")
-                for field in ("target", "path", "uri"):
+                for field in ("target", "path", "hash"):
                     name = "invalid-" + field + ".txt"
                     if target.endswith("/" + name):
                         if (Path(os.environ["BOXTEAM_TEST_MUTATION_ARTIFACTS"]) / ("repair-" + field)).exists():
@@ -62,7 +62,7 @@ class _FaultMutationResponse:
                         elif field == "path":
                             result["receipt"]["files"][0]["path"] = native
                         else:
-                            result["snapshots"][0]["uri"] = native
+                            result["receipt"]["files"][0]["content_hash"] = native
                         _record("invalid-" + field + ".json", payload)
                         body = json.dumps(payload).encode("utf-8")
                         start["headers"] = [(key, value) for key, value in start["headers"] if key.lower() != b"content-length"]
@@ -101,7 +101,7 @@ def _fault_publish(path, *args, **options):
 
 def _fault_transfer(owner, payload):
     command = payload.command
-    if any(command.target.endswith("/invalid-" + field + ".txt") for field in ("target", "path", "uri")):
+    if any(command.target.endswith("/invalid-" + field + ".txt") for field in ("target", "path", "hash")):
         with (Path(os.environ["BOXTEAM_TEST_MUTATION_ARTIFACTS"]) / "mutation-attempts.jsonl").open("a") as output:
             output.write(json.dumps(command.model_dump()) + "\n")
     result = _transfer(owner, payload)

@@ -6,10 +6,12 @@ import json
 import os
 import shutil
 import subprocess
-from pathlib import Path
 
 import pytest
 
+from tests.harness.python.web_workbench import (
+    source_workbench_assets,
+)
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
 )
@@ -21,10 +23,11 @@ from tests.support.target_gateway_network import (
 
 @pytest.fixture(autouse=True)
 def workspace_owner_browser_environment(
-    monkeypatch: pytest.MonkeyPatch, web_workbench_assets: Path,
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest,
 ) -> None:
     # autouse 先于网络装具运行；两台 Gateway 沿原静态页面挂载服务同一正式产物。
-    monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(web_workbench_assets))
+    assets = source_workbench_assets(request, os.getenv("BOXTEAM_SOURCE_WEB_ASSETS"))
+    monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(assets))
     monkeypatch.setenv("LITELLM_LOCAL_MODEL_COST_MAP", "true")
 
 
@@ -39,7 +42,12 @@ def test_real_workbench_restores_distinct_gateway_owners(
     # 仅准备文件查询输入；Session、Thread、关联、选择与草稿全部由产品入口产生。
     for index, root in enumerate(network.workspace_roots):
         label = "A" if index == 0 else "B"
-        (root / "identity-owner.txt").write_text(f"identityowner {label} 正文\n", encoding="utf-8")
+        file = root / "identity-owner.txt"
+        file.write_text(f"identityowner {label} Git 基线\n", encoding="utf-8")
+        for args in (("init", "-q"), ("add", "--", file.name), ("commit", "-qm", "fixture")):
+            subprocess.run(("git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+                            "-c", "commit.gpgsign=false", *args), cwd=root, check=True, timeout=10, capture_output=True)
+        file.write_text(f"identityowner {label} 正文\n", encoding="utf-8")
         (root / f"only-owner-{label}.txt").touch()
         renamed = network.clients[index].patch(f"/api/gateway/workspaces/{network.workspace_id}", json={
             "name": "同名工作区 / 用于检查窄编辑器中名称的截断及目录层级",
@@ -56,7 +64,7 @@ def test_real_workbench_restores_distinct_gateway_owners(
     }
     result_path = context.artifacts_dir / "workspace-owner-result.json"
     screenshot_path = context.artifacts_dir / "workspace-owner-failure.png"
-    command = ["bun", "tests/integration/clients/web/workspace_owner_recovery.mjs"]
+    command = ["node", "tests/integration/clients/web/workspace_owner_recovery.mjs"]
     with chromium_temporary_environment(context.runtime_root_for_node("browser") / "chromium-tmp") as temporary:
         completed = subprocess.run(
             command, cwd=context.project_root, capture_output=True, text=True, timeout=150, check=False,
@@ -76,6 +84,9 @@ def test_real_workbench_restores_distinct_gateway_owners(
     assert result["phase"] == "complete"
     assert result["switches"] == [*network.gateway_ids, network.gateway_ids[0], network.gateway_ids[1]]
     assert result["restored"] == [*network.gateway_ids]
+    assert result["browse"] == {
+        "from": network.gateway_ids[0], "to": network.gateway_ids[1], "previousReply": 200,
+    }
     assert result["pageErrors"] == []
     for index, root in enumerate(network.workspace_roots):
         assert (root / "identity-owner.txt").read_text(encoding="utf-8") == f"identityowner {'A' if index == 0 else 'B'} 正文\n"

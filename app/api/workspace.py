@@ -62,6 +62,9 @@ from app.schemas.internal_v2.workspace import (
     WorkspaceFileScope,
     WorkspaceFileUpdateRequest,
     WorkspaceFileWatchRequest,
+    WorkspaceGitComparison,
+    WorkspaceGitComparisonDTO,
+    WorkspaceGitStatusDTO,
     WorkspaceIndexRebuildDTO,
     WorkspaceIndexStatusDTO,
 )
@@ -86,6 +89,10 @@ from app.services.infrastructure.workspace_files.events import (
     file_events,
     file_operation_events,
 )
+from app.services.infrastructure.workspace_files.git_changes import (
+    GitComparisonChanged,
+    GitComparisonUnavailable,
+)
 from app.services.infrastructure.workspace_files.store import (
     WorkspaceFileOperationConflictError,
 )
@@ -95,6 +102,36 @@ from app.services.infrastructure.workspace_service import (
 )
 
 router = APIRouter(prefix="/workspace", tags=["workspace"])
+
+
+@router.get("/git/status", response_model=APIResponse[WorkspaceGitStatusDTO])
+async def get_workspace_git_status(
+    _: Annotated[str, Depends(verify_local_token)],
+    workspace_service: Annotated[WorkspaceService, Depends(get_workspace_service)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    refresh: bool = False,
+):
+    return APIResponse(data=await workspace_service.git.status(refresh=refresh), request_id=request_id)
+
+
+@router.get("/git/comparison", response_model=APIResponse[WorkspaceGitComparisonDTO])
+async def get_workspace_git_comparison(
+    _: Annotated[str, Depends(verify_local_token)],
+    workspace_service: Annotated[WorkspaceService, Depends(get_workspace_service)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    repository_id: Annotated[str, Query(pattern=r"^[0-9a-f]{64}$")],
+    path: Annotated[str, Query(max_length=8192)],
+    comparison: WorkspaceGitComparison,
+):
+    try:
+        result = await workspace_service.git.compare(repository_id, path, comparison)
+    except GitComparisonChanged as error:
+        raise HTTPException(409, detail=str(error)) from error
+    except GitComparisonUnavailable as error:
+        raise HTTPException(422, detail=str(error)) from error
+    except (ValueError, OSError, ForbiddenError) as error:
+        raise file_operation_http_error(error) from error
+    return APIResponse(data=result, request_id=request_id)
 
 
 @router.get("/files/roots", response_model=APIResponse[WorkspaceFileRootsDTO])
@@ -158,7 +195,11 @@ def open_workspace_file_events(
     watch_service: WorkspaceFileWatchService,
     workspace_service: WorkspaceService,
 ) -> AsyncIterator[str]:
-    if payload.operation_ids:
+    if payload.git_status:
+        if payload.paths or payload.operation_ids or payload.expected_workspace_id != workspace_service.workspace_id:
+            raise HTTPException(409, "Git 观察必须独立指定固定工作区")
+        source = workspace_service.git.events(watch_service)
+    elif payload.operation_ids:
         if payload.paths or payload.expected_workspace_id != workspace_service.workspace_id:
             raise HTTPException(409, "文件操作观察必须指定原工作区及操作 ID")
         source = file_operation_events(

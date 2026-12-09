@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import sqlite3
+import subprocess
 from contextlib import closing
 from uuid import uuid4
 
@@ -247,7 +248,7 @@ async def test_model_file_tools_execute_on_fixed_federated_owner(communication_t
         ensure_ascii=False, indent=2) + "\n")
 
 
-async def test_model_conditional_patch_preserves_file_operations_and_changesets(communication_triad):
+async def test_model_conditional_patch_shows_current_git_diff_without_snapshots(communication_triad):
     case = communication_triad
     nodes, artifacts = case.nodes, case.artifacts
     source = nodes["b"]
@@ -255,6 +256,11 @@ async def test_model_conditional_patch_preserves_file_operations_and_changesets(
     (source.workspace / "src/patch-delete.txt").write_bytes(b"delete\n")
     root = resource_display_uri(scope="workspace", scope_id=source.workspace_id, kind="files", tail_segments=("root", "src"))
     session = await create_session(source.client, "模型条件补丁")
+    for args in (("init",), ("add", "src/patch-source.txt", "src/patch-delete.txt"), ("commit", "-m", "baseline")):
+        await asyncio.to_thread(
+            subprocess.run, ("git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", *args),
+            cwd=source.workspace, check=True, timeout=10, capture_output=True,
+        )
     patch = "*** Begin Patch\n*** Update File: patch-source.txt\n*** Move to: patch-destination.txt\n@@\n-old\n+new\n*** Delete File: patch-delete.txt\n*** Add File: patch-created.txt\n+created\n*** End Patch"
 
     read_calls = await case.plan(source, session, [
@@ -307,51 +313,34 @@ async def test_model_conditional_patch_preserves_file_operations_and_changesets(
     assert (source.workspace / "src/patch-created.txt").read_bytes() == b"edited"
     assert (source.workspace / "src/written.txt").read_bytes() == b"written\r\n"
     assert not (source.workspace / "src/patch-source.txt").exists() and not (source.workspace / "src/patch-delete.txt").exists()
-    response = await source.client.get(f"/api/v1/sessions/{session}/changesets/all")
+    response = await source.client.get("/api/v1/workspace/git/status")
     assert response.status_code == 200, response.text
-    changes = {item["file_path"]: item for item in response.json()["data"]["files"]}
-    expected_paths = {root + "/" + name for name in ("patch-source.txt", "patch-destination.txt", "patch-delete.txt", "patch-created.txt", "written.txt")}
-    assert set(changes) == expected_paths
-    assert all(not {"before_file", "after_file", "diff_file"} & item.keys() for item in changes.values())
-    changes = {"/src/" + path.rsplit("/", 1)[1]: value for path, value in changes.items()}
-    assert set(changes) == {"/src/patch-source.txt", "/src/patch-destination.txt", "/src/patch-delete.txt", "/src/patch-created.txt", "/src/written.txt"}
-    assert changes["/src/patch-source.txt"]["kind"] == changes["/src/patch-delete.txt"]["kind"] == "delete"
-    assert changes["/src/patch-destination.txt"]["kind"] == changes["/src/patch-created.txt"]["kind"] == "create"
-    assert "-old" in changes["/src/patch-source.txt"]["diff_text"] and "+new" in changes["/src/patch-destination.txt"]["diff_text"]
-    assert changes["/src/written.txt"]["kind"] == "create"
-    assert "+edited" in changes["/src/patch-created.txt"]["diff_text"]
-    assert "+written" in changes["/src/written.txt"]["diff_text"]
-    from app.core.path_utils import get_session_path_resolver
-    session_path = get_session_path_resolver(source.workspace / ".boxteam/sessions").resolve_session_node(session)
-    journals = list((session_path / "changes/text_mutations").glob("*.json"))
-    assert len(journals) == 3
-    assert all(json.loads(path.read_text())["files"] for path in journals)
-    assert not list((source.workspace / ".boxteam/cache/text_mutations").glob("*.json"))
-    file_uri = root + "/patch-created.txt"
-    review = await source.client.post(f"/api/v1/sessions/{session}/changesets/all/review",
-        json={"file_path": file_uri, "reviewed": True})
-    assert review.status_code == 200, review.text
-    assert review.json()["data"]["file_path"] == file_uri and review.json()["data"]["reviewed"]
-    refreshed = await source.client.get(f"/api/v1/sessions/{session}/changesets/all")
-    reviewed = next(item for item in refreshed.json()["data"]["files"] if item["file_path"] == file_uri)
-    assert reviewed["reviewed"] is True and "+edited" in reviewed["diff_text"]
+    expected_names = ("patch-source.txt", "patch-destination.txt", "patch-delete.txt", "patch-created.txt", "written.txt")
+    expected = {root + "/" + name for name in expected_names}
+    data = response.json()["data"]
+    assert data["repository_id"] and expected <= {change["path"] for change in data["changes"]}
+    # 后续用户编辑同一文件；详情必须显示 Git 现态而不是当时的后件。
+    (source.workspace / "src/patch-created.txt").write_text("USER CURRENT\n", encoding="utf-8")
+    detail = await source.client.get("/api/v1/workspace/git/comparison", params={
+        "repository_id": data["repository_id"], "path": root + "/patch-created.txt", "comparison": "untracked",
+    })
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["data"]["modified"] == "USER CURRENT\n"
     events = await read_job_trace(source.client, session, accepted.json()["data"]["job_id"])
     edits = [edit for event in events for edit in event["payload"].get("file_edits", [])]
-    assert {edit["file_path"] for edit in edits} == expected_paths
-    assert all(not {"before_file", "after_file", "diff_file"} & edit.keys() for edit in edits)
-    original_index = (session_path / "changes/index.jsonl").read_bytes()
-    index_records = [json.loads(line) for line in original_index.splitlines()]
-    assert all(not {"before_file", "after_file", "diff_file"} & item.keys() for item in index_records)
+    assert {edit["file_path"] for edit in edits} == {root + "/" + name for name in expected_names}
+    from app.core.path_utils import get_session_path_resolver
+    session_path = get_session_path_resolver(source.workspace / ".boxteam/sessions").resolve_session_node(session)
+    assert not (session_path / "changes").exists()
+    assert not (source.workspace / ".boxteam/cache/text_mutations").exists()
     await asyncio.to_thread(source.restart_backend)
-    cold = await source.client.get(f"/api/v1/sessions/{session}/changesets/all")
-    assert cold.status_code == 200, cold.text
-    assert cold.json()["data"]["files"] == refreshed.json()["data"]["files"]
+    cold = await source.client.get("/api/v1/workspace/git/status")
+    assert cold.status_code == 200 and expected <= {change["path"] for change in cold.json()["data"]["changes"]}, cold.text
     assert cold.json()["request_id"] == cold.headers["X-Request-ID"]
-    assert (session_path / "changes/index.jsonl").read_bytes() == original_index
     wire = json.dumps(case.requests())
     assert all(str(node.workspace) not in wire for node in nodes.values())
     (artifacts / "model-conditional-patch.json").write_text(json.dumps({"receipt": receipt,
-        "changeset": response.json(), "events": events, "cold_changeset": cold.json()}, ensure_ascii=False, indent=2) + "\n")
+        "git_changes": response.json(), "events": events, "cold_git_changes": cold.json()}, ensure_ascii=False, indent=2) + "\n")
 
 
 async def test_model_remote_text_mutations_preserve_owner_versions_and_source_changes(communication_triad):
@@ -420,24 +409,13 @@ async def test_model_remote_text_mutations_preserve_owner_versions_and_source_ch
     assert (target.workspace / "src/remote-written.txt").read_bytes() == b"target written\r\n"
     for name in names:
         assert (source.workspace / "src" / name).read_text() == "SOURCE DECOY " + name
-    response = await source.client.get(f"/api/v1/sessions/{session}/changesets/all")
+    response = await source.client.get("/api/v1/workspace/git/status")
     assert response.status_code == 200, response.text
-    changes = {item["file_path"]: item for item in response.json()["data"]["files"]}
-    assert set(changes) == {root + "/" + name for name in names}
-    assert changes[root + "/remote-edit.txt"]["kind"] == changes[root + "/remote-delete.txt"]["kind"] == "delete"
-    for name in ("remote-moved.txt", "remote-added.txt", "remote-written.txt"):
-        assert changes[root + "/" + name]["kind"] == "create"
-    assert "+target added" in changes[root + "/remote-added.txt"]["diff_text"]
-    assert "+target written" in changes[root + "/remote-written.txt"]["diff_text"]
-    assert "+\ufeffTARGET patched" in changes[root + "/remote-moved.txt"]["diff_text"]
+    assert not any(change["path"].rsplit("/", 1)[-1] in names for change in response.json()["data"]["changes"])
     from app.core.path_utils import get_session_path_resolver
     session_path = get_session_path_resolver(source.workspace / ".boxteam/sessions").resolve_session_node(session)
-    journals = list((session_path / "changes/text_mutations").glob("*.json"))
-    assert len(journals) == 3
-    for path in journals:
-        journal = json.loads(path.read_text())
-        assert journal["snapshots"] and all(item["uri"].startswith(root + "/") for item in journal["snapshots"])
-        assert all("after_content" in item for item in journal["snapshots"])
+    assert not (session_path / "changes").exists()
+    assert not (target.workspace / ".boxteam/cache/text_mutations").exists()
     wire = json.dumps(case.requests(), ensure_ascii=False)
     assert all(str(node.workspace) not in wire for node in nodes.values())
     credential = FederationCredentialStore(storage_path=nodes["a"].gateway_root / "credentials/federation.json").get("rgw_c3_c")
@@ -480,7 +458,7 @@ async def test_model_remote_text_mutations_preserve_owner_versions_and_source_ch
     readable = await source.client.post("/api/v1/resources/navigation", json={"uri": root + "/remote-moved.txt", "operation": "read"})
     assert readable.status_code == 200, readable.text
     assert readable.json()["data"]["content"] == raw.replace(b"old", b"patched").decode()
-    (artifacts / "model-remote-text-mutations.json").write_text(json.dumps({"results": results, "changeset": response.json()}, ensure_ascii=False, indent=2) + "\n")
+    (artifacts / "model-remote-text-mutations.json").write_text(json.dumps({"results": results, "git_changes": response.json()}, ensure_ascii=False, indent=2) + "\n")
 
 
 def _prepare_media_workspace(context, model_port, gateway_port):

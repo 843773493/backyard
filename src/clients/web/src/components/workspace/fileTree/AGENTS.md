@@ -5,7 +5,8 @@
 职责依赖树（当前文件仍平铺在同一目录；缩进表示调用/依赖关系）：
 
 ```text
-WorkspaceFileTree.tsx
+SessionWorkspaceFileTree.tsx   # 仅会话宿主管理快捷路径
+└── WorkspaceFileTree.tsx     # 工作区文件入口也直接复用
 ├── useWorkspaceFileTreeDirectories.ts
 │   └── workspaceFileTreeCache.ts
 ├── workspaceFileTreeRows.ts
@@ -24,7 +25,7 @@ WorkspaceFileTree.tsx
 
 - `WorkspaceFileTree.tsx`：文件树组件外壳与交互编排（展开/选择状态、渲染行、恢复与文件变更消费）；只调用下面的 hook 与纯逻辑模块，不内联路径算法、目录缓存规则或菜单动作。
 - `WorkspaceFileTreeContextMenu.tsx`：右键菜单的渲染层。菜单目标来自 useWorkspaceFileTreeContextMenu，本文件只做标记与事件绑定。
-- `useWorkspaceFileTreeContextMenu.ts`：菜单目标与位置、剪贴板条目、动作错误横幅，以及菜单交互（新建/粘贴/上传/复制/下载/系统显示/刷新/快捷路径族）的唯一所有者。四个集合写入口的持久请求与恢复委托给 `useWorkspaceFileOperations.ts`；任何菜单动作失败必须显式呈现，不得静默。
+- `useWorkspaceFileTreeContextMenu.ts`：菜单目标与位置、剪贴板条目、动作错误横幅及通用文件操作的唯一所有者。四个集合写入口的持久请求与恢复委托给 `useWorkspaceFileOperations.ts`；会话快捷路径由 `SessionWorkspaceFileTree.tsx` 绑定到具体会话，左侧工作区文件入口不消费这些动作。
 - `useWorkspaceFileOperations.ts`：已有新建、粘贴文本、复制及上传四入口的持久 intent 提交与目录视图协调；使用 `state/workspaceFiles/` 的 intent store 和唯一 dispatcher，不另存目录业务权威或定义文件执行规则。
 - `useWorkspaceFileTreeDirectories.ts`：目录缓存与懒加载的唯一所有者（并发请求去重、分页合并、失败登记、LRU 保护集、精确子树失效 `invalidateDirectoriesUnder` 与基于它的全树重同步 `reloadExpandedDirectories`）。目录失效只有精确子树这一种语义，不存在第二套 stale 标记；全树重同步也必须复用同一原语。展开态与活动文件夹在外部，经 ref 传入以读取最新值。
 - `workspaceFileTreePaths.ts`：已解析文件 URI 的父子关系、根内判断和剪贴板输入处理；根 URI 由固定目标后端提供，原生路径交目标机器解析，不在浏览器拼接真实路径。

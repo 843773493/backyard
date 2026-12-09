@@ -74,9 +74,8 @@ Thread 分支候选合同同时运行真实名称查询与最近编辑器投影�
 
 `test_quick_access_interactions.py` 使用独立的正式 Workbench 页面，通过真实 Gateway／Workspace 和 Chromium 验证原 Quick Input 的输入焦点、ARIA、键盘、焦点失去策略、预览恢复和本地设置；服务与 Query Provider 不作替身。运行资产默认沿共享 `web_workbench_assets` fixture；`BOXTEAM_QUICK_ACCESS_WEB_ASSETS` 可显式复用已准备的不可变 dist，收据记录实际路径及 main.js 指纹。独立页面不得改变共享 fixture。
 
-`change_documents.test.mjs` 使用真实只读 Provider、TextModelResolverService 和 TextResourceEditorModel，仅替换路由／HTTP及底层文本存取；核并发、版本、失败重试和最后引用释放。`test_change_documents.py` 复用 model_stream 通过真实执行创建更改，正式 Gateway 页面从会话资源打开原 Diff，验证分屏、完整补丁、旧引用归一及来源／Diff 刷新恢复，不预写历史或浏览器存储。
+`change_documents.test.mjs` 核只读模型的稳定身份、并发共享、凭据失效和最后引用释放；`test_change_documents.py` 通过真实工具写入隔离 Git 工作区，经 Gateway 和正式 Workbench 验证列表不读取正文、点开显示当前 diff、分屏共享与刷新恢复。
 
-同一更改页面先从 `resource ` 查找发起 Session 的真实 changeset 摘要，核逐键与取消零预览／审阅写入，再接受指定范围并沿原更改面板打开 Diff；原模型、引用和编辑器导航断言继续保留。
 
 `configuration_cache.test.mjs` 使用真实 ConfigurationCache、FolderConfiguration、FileService 和内存 Provider，经唯一文件投影核对非本地配置更新／删除；在目录准备边界延迟或拒绝操作，验证单条目顺序、失败传播与独立 key。默认配置／schema 更新使用原 Registry／DefaultConfiguration，事件到 reparse 为具名编排回调，核反复重解析零新增读取／缓存写入及实际信任过滤；不代表完整 WorkspaceService 编排。该检查不替代真实 IndexedDB、页面刷新或打包 Electron；本地设置保存／刷新由 `test_workspace_metadata_bootstrap.py` 的真实入口验证。
 

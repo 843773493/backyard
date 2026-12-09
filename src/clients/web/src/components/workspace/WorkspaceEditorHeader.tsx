@@ -26,12 +26,6 @@ const WORKSPACE_COMPONENT_OPTIONS: ReadonlyArray<{
     icon: "codicon-file-directory",
   },
   {
-    tab: "changes",
-    label: t("workspace.editor.changes"),
-    description: t("workspace.editor.changesDescription"),
-    icon: "codicon-diff",
-  },
-  {
     // 保持用户已保存的布局标识，展示范围为会话关联任务。
     tab: "goal",
     label: t("workspace.editor.tasks"),

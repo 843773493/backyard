@@ -71,7 +71,6 @@ from app.services.business.search.providers import (
     register_trace_search,
 )
 from app.services.business.search.service import WorkspaceSearchService
-from app.services.business.session_changes.service import SessionChangesService
 from app.services.business.session_context_fork_service import SessionContextForkService
 from app.services.business.session_context_query.gateway import (
     GatewayContextQueryService,
@@ -176,7 +175,6 @@ from app.services.infrastructure.rollout_context.activation.body import (
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
-from app.services.infrastructure.session_changes_store import SessionChangesStore
 from app.services.infrastructure.session_trace.recorder import TraceEventRecorder
 from app.services.infrastructure.session_trace.store import TraceEventStore
 from app.services.infrastructure.team.store import TeamStore
@@ -430,7 +428,6 @@ class AppContainer:
     session_context_fork_service: SessionContextForkService
     session_turn_replay_service: SessionTurnReplayService
     session_turn_history_service: SessionTurnHistoryService
-    session_changes_service: SessionChangesService
     session_information_service: SessionInformationService
     session_context_query_service: SessionContextQueryService
     workspace_session_context_transport: GatewaySessionContextClient
@@ -845,11 +842,6 @@ def _build_app_container(
         if isinstance(session_path_resolver, SessionCatalogPathResolver)
         else None,
     )
-    session_changes_store = SessionChangesStore(workspace_root=resolved_workspace_root)
-    session_changes_service = SessionChangesService(
-        session_service=session_service,
-        store=session_changes_store,
-    )
     tool_selection_store = ToolSelectionStore(boxteam_root=resolved_boxteam_root)
     mcp_connection_wait_handler = McpConnectionWaitHandler(
         connections=mcp_connection_service, saver=checkpointer, events=job_event_bus,
@@ -1031,7 +1023,6 @@ def _build_app_container(
         background_mailbox=background_mailbox,
         job_event_bus=job_event_bus,
         dependency_provider=dependency_provider,
-        session_changes_service=session_changes_service,
         tool_selection_store=tool_selection_store,
         message_stream_store=message_stream_store,
         workspace_root=resolved_workspace_root,
@@ -1332,7 +1323,6 @@ def _build_app_container(
         session_context_fork_service=session_context_fork_service,
         session_turn_replay_service=session_turn_replay_service,
         session_turn_history_service=session_turn_history_service,
-        session_changes_service=session_changes_service,
         session_information_service=session_information_service,
         session_context_query_service=session_context_query_service,
         workspace_session_context_transport=workspace_session_context_transport,

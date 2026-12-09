@@ -93,7 +93,7 @@ async def runtime_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         dependencies.get_mcp_catalog_owner.return_value = mcp_owner
         executor = AgentExecutionService(
             config_service=config, background_task_registry=MagicMock(), background_mailbox=MagicMock(),
-            job_event_bus=MagicMock(), dependency_provider=dependencies, session_changes_service=MagicMock(),
+            job_event_bus=MagicMock(), dependency_provider=dependencies,
             tool_selection_store=MagicMock(), message_stream_store=MagicMock(),
             workspace_id=load_or_create_workspace_id(workspace), workspace_root=workspace,
             session_catalog=MagicMock(), residency_tracker=ThreadResidencyTracker(),

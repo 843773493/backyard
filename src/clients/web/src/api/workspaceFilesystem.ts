@@ -413,11 +413,12 @@ export async function getSessionFileTreeSettings(
   port: number,
   sessionId: string,
   workspaceId?: string | null,
+  signal?: AbortSignal,
 ): Promise<SessionFileTreeSettings> {
   return unwrapApiData(await requestJson<APIResponse<SessionFileTreeSettings>>(
     port,
     `/api/v1/sessions/${encodeURIComponent(sessionId)}/file-tree-settings`,
-    { headers: workspaceHeader(workspaceId) },
+    { headers: workspaceHeader(workspaceId), signal },
   ));
 }
 

@@ -242,11 +242,14 @@ body > #root {
   min-width: 156px;
 }
 
-.agent-sessions-menu-disabled-note {
-  padding: 7px 9px;
-  color: var(--bt-text-subtle);
-  font-size: var(--bt-font-size-small);
-  line-height: var(--bt-line-height-small);
+.agent-sessions-session-menu button[aria-disabled="true"] {
+  background: transparent;
+  color: var(--bt-text-disabled);
+  cursor: default;
+}
+
+.agent-sessions-session-menu button[aria-disabled="true"] .agent-sessions-menu-item-icon {
+  color: inherit;
 }
 
 .session-name-dialog {

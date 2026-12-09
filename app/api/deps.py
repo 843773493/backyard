@@ -23,7 +23,6 @@ from app.services.business.derived_execution_service import DerivedExecutionServ
 from app.services.business.message_service import MessageService
 from app.services.business.persistent_task_service import PersistentTaskService
 from app.services.business.search.service import WorkspaceSearchService
-from app.services.business.session_changes.service import SessionChangesService
 from app.services.business.session_context_fork_service import SessionContextForkService
 from app.services.business.session_context_query.workspace import (
     SessionContextQueryService,
@@ -120,7 +119,6 @@ class _AppContainerProtocol(Protocol):
     context_compaction_service: ContextCompactionService
     compaction_policy_catalog_service: CompactionPolicyCatalogService
     derived_execution_service: DerivedExecutionService
-    session_changes_service: SessionChangesService
     session_information_service: SessionInformationService
     session_context_query_service: SessionContextQueryService
     session_resource_service: SessionResourceService
@@ -345,10 +343,6 @@ def get_session_skill_untrack_service(request: Request) -> SessionSkillUntrackSe
 
 def get_message_stream_store(request: Request) -> MessageStreamStore:
     return _require_service(request, "message_stream_store", MessageStreamStore, "MessageStreamStore 尚未在应用启动阶段初始化")
-
-
-def get_session_changes_service(request: Request) -> SessionChangesService:
-    return _require_service(request, "session_changes_service", SessionChangesService, "SessionChangesService 尚未在应用启动阶段初始化")
 
 
 def get_session_information_service(request: Request) -> SessionInformationService:

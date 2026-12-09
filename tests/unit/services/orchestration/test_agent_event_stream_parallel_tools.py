@@ -16,7 +16,6 @@ from langchain_core.tools import BaseTool, tool
 from langgraph.prebuilt.tool_node import ToolRuntime
 from langgraph.types import Command, Durability
 
-from app.abstractions.session_changes import ObservedFileEdit
 from app.abstractions.turn_terminal_status import ToolResultCompletion
 from app.agents.tool_invocation_context import ToolInvocationContext
 from app.agents.tools.session_messaging import create_send_message_to_session_tool
@@ -40,9 +39,6 @@ from app.core.workspace_identity import load_or_create_workspace_id
 from app.schemas.event import ModelTokenUsagePayload
 from app.services.infrastructure.rollout_context.checkpoint.message_codec import (
     LangChainMessageCodec,
-)
-from app.services.infrastructure.workspace_files.text_journal import (
-    write_text_mutation_journal,
 )
 from app.services.orchestration.event_stream.contracts import (
     AgentEventStreamTimeoutError,
@@ -337,19 +333,6 @@ class SlowlyStreamingModelAgent:
         yield {"event": "on_chat_model_end", "data": {}, **event_base}
 
 
-class FakeSessionChangesService:
-    async def record_tool_file_edit(self, **kwargs: Any) -> NoReturn:
-        raise AssertionError(f"本测试不应记录文件修改: {kwargs}")
-
-
-class RecordingSessionChangesService:
-    def __init__(self) -> None:
-        self.recorded: list[dict[str, Any]] = []
-
-    async def record_tool_file_edit(self, **kwargs: Any) -> None:
-        self.recorded.append(kwargs)
-
-
 @pytest.mark.asyncio
 async def test_agent_stream_fails_when_no_model_or_tool_event_arrives(
     workspace_root: Path,
@@ -365,7 +348,6 @@ async def test_agent_stream_fails_when_no_model_or_tool_event_arrives(
             agent_id="default",
             extension_skill_names_resolver=None,
             publish=lambda *_args, **_kwargs: _async_noop(),
-            session_changes_service=FakeSessionChangesService(),
             workspace_root=workspace_root,
             model_timeout_seconds=0.01,
         )
@@ -385,7 +367,6 @@ async def test_lifecycle_events_extend_initial_model_event_watchdog(
         agent_id="default",
         extension_skill_names_resolver=None,
         publish=lambda *_args, **_kwargs: _async_noop(),
-        session_changes_service=FakeSessionChangesService(),
         workspace_root=workspace_root,
         model_timeout_seconds=0.03,
     )
@@ -407,7 +388,6 @@ async def test_active_model_events_refresh_idle_watchdog_for_long_response(
         agent_id="default",
         extension_skill_names_resolver=None,
         publish=lambda *_args, **_kwargs: _async_noop(),
-        session_changes_service=FakeSessionChangesService(),
         workspace_root=workspace_root,
         model_timeout_seconds=0.04,
     )
@@ -472,7 +452,6 @@ async def test_model_first_response_wait_is_independent_of_agent_startup(
         agent_id="default",
         extension_skill_names_resolver=None,
         publish=lambda *_args, **_kwargs: _async_noop(),
-        session_changes_service=FakeSessionChangesService(),
         workspace_root=workspace_root,
     )
 
@@ -541,7 +520,6 @@ async def test_active_model_stream_is_not_cancelled_by_fixed_model_scope_deadlin
             agent_id="default",
             extension_skill_names_resolver=None,
             publish=lambda *_args, **_kwargs: _async_noop(),
-            session_changes_service=FakeSessionChangesService(),
             workspace_root=workspace_root,
             execution_scope=execution_scope,
             model_timeout_seconds=0.05,
@@ -558,7 +536,6 @@ async def dispatch_watchdog_case(
     tool_result_sink,
     request: pytest.FixtureRequest,
     workspace_root: Path,
-    session_changes_service: FakeSessionChangesService,
 ):
     count = getattr(request, "param", 3)
     writer = stream_writer(turn_stream_id="stream_dispatch_progress")
@@ -610,7 +587,7 @@ async def dispatch_watchdog_case(
                 turn_id="job_dispatch_progress", agent_id="default",
                 extension_skill_names_resolver=None,
                 publish=publish or (lambda *_args, **_kwargs: _async_noop()),
-                session_changes_service=session_changes_service, workspace_root=workspace_root,
+                workspace_root=workspace_root,
                 message_stream_runtime=runtime, tool_dispatch_timeout_seconds=timeout,
                 cancellation_signal=cancellation_signal,
             )
@@ -865,7 +842,6 @@ async def test_tool_dispatch_timeout_does_not_escape_as_agent_cancellation(
             agent_id="default",
             extension_skill_names_resolver=None,
             publish=lambda *_args, **_kwargs: _async_noop(),
-            session_changes_service=FakeSessionChangesService(),
             workspace_root=workspace_root,
             message_stream_runtime=runtime,
             tool_dispatch_timeout_seconds=0.01,
@@ -930,7 +906,6 @@ async def test_provider_scope_cancellation_from_event_iterator_reaches_agent_loo
             agent_id="default",
             extension_skill_names_resolver=None,
             publish=lambda *_args, **_kwargs: _async_noop(),
-            session_changes_service=FakeSessionChangesService(),
             workspace_root=workspace_root,
             cancellation_signal=cancellation_signal,
         )
@@ -988,7 +963,6 @@ async def test_tool_start_event_contains_only_model_visible_arguments(
         agent_id="default",
         extension_skill_names_resolver=None,
         publish=publish,
-        session_changes_service=FakeSessionChangesService(),
         workspace_root=workspace_root,
     )
 
@@ -1070,7 +1044,7 @@ async def test_parallel_schema_errors_keep_original_provider_arguments_and_claim
         session_id="ses_schema_observer", thread_id="thr_stream", job_id="job_schema_observer",
         turn_id="turn_schema_observer", agent_id="default",
         extension_skill_names_resolver=None, publish=publish,
-        session_changes_service=FakeSessionChangesService(), workspace_root=workspace_root,
+        workspace_root=workspace_root,
         message_stream_runtime=runtime,
     )
     scoped_ids = [f"model_schema_calls:tool-call:{call_id}" for call_id in call_ids]
@@ -1186,7 +1160,6 @@ async def test_custom_tool_execution_keeps_provider_tool_call_identity(
         agent_id="default",
         extension_skill_names_resolver=None,
         publish=lambda *_args, **_kwargs: _async_noop(),
-        session_changes_service=FakeSessionChangesService(),
         workspace_root=workspace_root,
         message_stream_runtime=runtime,
     )
@@ -1330,7 +1303,6 @@ async def test_model_failed_custom_event_is_published_to_trace(workspace_root: P
         agent_id="default",
         extension_skill_names_resolver=None,
         publish=publish,
-        session_changes_service=FakeSessionChangesService(),
         workspace_root=workspace_root,
         message_stream_runtime=runtime,
     )
@@ -1408,11 +1380,6 @@ def parallel_tool_events() -> list[dict[str, Any]]:
 
 
 @pytest.fixture
-def session_changes_service() -> FakeSessionChangesService:
-    return FakeSessionChangesService()
-
-
-@pytest.fixture
 def failing_event_source(request: pytest.FixtureRequest):
     failure_stage, primary_kind = request.param
     primary_error = (
@@ -1459,7 +1426,7 @@ def failing_event_source(request: pytest.FixtureRequest):
     indirect=True,
 )
 async def test_stream_cleanup_preserves_primary_error_and_reports_close_failure(
-    failing_event_source, workspace_root: Path, session_changes_service: FakeSessionChangesService,
+    failing_event_source, workspace_root: Path,
 ) -> None:
     case = failing_event_source
 
@@ -1473,7 +1440,7 @@ async def test_stream_cleanup_preserves_primary_error_and_reports_close_failure(
             session_id="ses_cleanup", thread_id="thr_stream", job_id="job_cleanup", turn_id="job_cleanup",
             agent_id="default", extension_skill_names_resolver=None,
             publish=lambda *_args, **_kwargs: _async_noop(),
-            session_changes_service=session_changes_service, workspace_root=workspace_root,
+            workspace_root=workspace_root,
             progress_reporter=report_progress if case.stage == "processor" else None,
         )
     assert raised.value is case.primary
@@ -1484,7 +1451,6 @@ async def test_stream_cleanup_preserves_primary_error_and_reports_close_failure(
 @pytest.mark.asyncio
 async def test_agent_stream_starts_with_isolated_callbacks_and_business_identity(
     workspace_root: Path,
-    session_changes_service: FakeSessionChangesService,
 ) -> None:
     agent = FakeAgent([])
 
@@ -1498,7 +1464,6 @@ async def test_agent_stream_starts_with_isolated_callbacks_and_business_identity
         agent_id="default",
         extension_skill_names_resolver=None,
         publish=lambda *_args, **_kwargs: _async_noop(),
-        session_changes_service=session_changes_service,
         workspace_root=workspace_root,
     )
 
@@ -1520,7 +1485,6 @@ async def test_agent_stream_starts_with_isolated_callbacks_and_business_identity
 @pytest.mark.asyncio
 async def test_agent_stream_does_not_inherit_sender_callback_context(
     workspace_root: Path,
-    session_changes_service: FakeSessionChangesService,
 ) -> None:
     inherited_callback = object()
     context_token = var_child_runnable_config.set(
@@ -1538,7 +1502,6 @@ async def test_agent_stream_does_not_inherit_sender_callback_context(
             agent_id="default",
             extension_skill_names_resolver=None,
             publish=lambda *_args, **_kwargs: _async_noop(),
-            session_changes_service=session_changes_service,
             workspace_root=workspace_root,
         )
     finally:
@@ -1559,7 +1522,6 @@ async def test_agent_stream_does_not_inherit_sender_callback_context(
 @pytest.mark.asyncio
 async def test_agent_stream_rejects_model_event_from_another_job(
     workspace_root: Path,
-    session_changes_service: FakeSessionChangesService,
 ) -> None:
     agent = FakeAgent(
         [
@@ -1588,7 +1550,6 @@ async def test_agent_stream_rejects_model_event_from_another_job(
             agent_id="default",
             extension_skill_names_resolver=None,
             publish=lambda *_args, **_kwargs: _async_noop(),
-            session_changes_service=session_changes_service,
             workspace_root=workspace_root,
         )
 
@@ -1596,7 +1557,6 @@ async def test_agent_stream_rejects_model_event_from_another_job(
 @pytest.mark.asyncio
 async def test_agent_stream_reports_model_and_tool_progress(
     workspace_root: Path,
-    session_changes_service: FakeSessionChangesService,
 ) -> None:
     @tool
     def read_file(path: str) -> str:
@@ -1644,7 +1604,6 @@ async def test_agent_stream_reports_model_and_tool_progress(
         agent_id="default",
         extension_skill_names_resolver=None,
         publish=lambda *_args, **_kwargs: _async_noop(),
-        session_changes_service=session_changes_service,
         workspace_root=workspace_root,
         progress_reporter=progress.append,
     )
@@ -1656,7 +1615,6 @@ async def test_agent_stream_reports_model_and_tool_progress(
 async def test_first_parallel_tool_end_does_not_clear_remaining_tool(
     workspace_root: Path,
     parallel_tool_events: list[dict[str, Any]],
-    session_changes_service: FakeSessionChangesService,
 ) -> None:
     session_id = "ses_parallel_event_stream"
     SessionInterruptState.clear(session_id, thread_id="thr_stream")
@@ -1683,7 +1641,6 @@ async def test_first_parallel_tool_end_does_not_clear_remaining_tool(
         agent_id="default",
         extension_skill_names_resolver=None,
         publish=publish,
-        session_changes_service=session_changes_service,
         workspace_root=workspace_root,
     )
 
@@ -1701,7 +1658,6 @@ async def test_first_parallel_tool_end_does_not_clear_remaining_tool(
 @pytest.mark.asyncio
 async def test_failed_tool_message_publishes_failed_tool_call_end(
     workspace_root: Path,
-    session_changes_service: FakeSessionChangesService,
 ) -> None:
     events = [
         {
@@ -1750,7 +1706,6 @@ async def test_failed_tool_message_publishes_failed_tool_call_end(
         agent_id="default",
         extension_skill_names_resolver=None,
         publish=publish,
-        session_changes_service=session_changes_service,
         workspace_root=workspace_root,
     )
 
@@ -1769,7 +1724,6 @@ async def test_failed_tool_message_publishes_failed_tool_call_end(
 @pytest.mark.asyncio
 async def test_structured_tool_error_is_not_treated_as_successful_apply_patch(
     workspace_root: Path,
-    session_changes_service: FakeSessionChangesService,
 ) -> None:
     """工具函数返回 status=error 时，不应再尝试读取 apply_patch journal。"""
     events = [
@@ -1822,7 +1776,6 @@ async def test_structured_tool_error_is_not_treated_as_successful_apply_patch(
         agent_id="default",
         extension_skill_names_resolver=None,
         publish=publish,
-        session_changes_service=session_changes_service,
         workspace_root=workspace_root,
     )
 
@@ -1834,7 +1787,6 @@ async def test_structured_tool_error_is_not_treated_as_successful_apply_patch(
 @pytest.mark.asyncio
 async def test_skill_load_event_does_not_expose_internal_source_metadata(
     workspace_root: Path,
-    session_changes_service: FakeSessionChangesService,
 ) -> None:
     events = [
         {
@@ -1878,7 +1830,6 @@ async def test_skill_load_event_does_not_expose_internal_source_metadata(
         agent_id="default",
         extension_skill_names_resolver=None,
         publish=publish,
-        session_changes_service=session_changes_service,
         workspace_root=workspace_root,
     )
 
@@ -1891,7 +1842,6 @@ async def test_skill_load_event_does_not_expose_internal_source_metadata(
 @pytest.mark.asyncio
 async def test_command_tool_output_extracts_nested_tool_message(
     workspace_root: Path,
-    session_changes_service: FakeSessionChangesService,
 ) -> None:
     events = [
         {
@@ -1937,7 +1887,6 @@ async def test_command_tool_output_extracts_nested_tool_message(
         agent_id="default",
         extension_skill_names_resolver=None,
         publish=publish,
-        session_changes_service=session_changes_service,
         workspace_root=workspace_root,
     )
 
@@ -1953,7 +1902,6 @@ async def test_command_tool_output_extracts_nested_tool_message(
 @pytest.mark.asyncio
 async def test_successful_tool_call_keeps_arguments_for_delegation_validation(
     workspace_root: Path,
-    session_changes_service: FakeSessionChangesService,
 ) -> None:
     events = [
         {
@@ -1996,7 +1944,6 @@ async def test_successful_tool_call_keeps_arguments_for_delegation_validation(
         agent_id="default",
         extension_skill_names_resolver=None,
         publish=publish,
-        session_changes_service=session_changes_service,
         workspace_root=workspace_root,
     )
 
@@ -2008,15 +1955,13 @@ async def test_successful_tool_call_keeps_arguments_for_delegation_validation(
 
 def _file_mutation_receipt(root: Path, path: str) -> str:
     uri = resource_display_uri(scope="workspace", scope_id=load_or_create_workspace_id(root), kind="files", tail_segments=("root", *Path(path).parts))
-    journal = write_text_mutation_journal([{"uri": uri, "before_exists": False, "before_content": "", "after_exists": True, "after_content": "ok"}], workspace_root=root)
-    return json.dumps({"status": "success", "effect": "completed", "journal_id": journal, "files": [{"path": uri, "state": "published"}]})
+    return json.dumps({"status": "success", "effect": "completed", "files": [{"path": uri, "state": "published"}]})
 
 
 @pytest.mark.asyncio
 async def test_file_edit_keeps_model_tool_call_id_and_execution_id_separate(
     workspace_root: Path,
 ) -> None:
-    changes = RecordingSessionChangesService()
     published: list[tuple[str, dict[str, Any]]] = []
     events = [
         {
@@ -2054,18 +1999,11 @@ async def test_file_edit_keeps_model_tool_call_id_and_execution_id_separate(
         agent_id="default",
         extension_skill_names_resolver=None,
         publish=publish,
-        session_changes_service=changes,
         workspace_root=workspace_root,
     )
 
-    assert len(changes.recorded) == 1
-    assert changes.recorded[0]["tool_call_id"] == "call_write"
-    assert changes.recorded[0]["execution_id"] == "run_write"
-    edit = changes.recorded[0]["edit"]
-    assert isinstance(edit, ObservedFileEdit)
-    assert (edit.before_exists, edit.before_content, edit.after_exists, edit.after_content) == (
-        False, "", True, "ok",
-    )
+    assert published[1][1]["file_edits"] == [{"file_path": json.loads(
+        _file_mutation_receipt(workspace_root, "src/example.txt"))["files"][0]["path"]}]
     assert published[0][1]["part_id"] == "run_write"
     assert published[0][1]["execution_id"] == "run_write"
     assert published[1][1]["tool_call_id"] == "call_write"
@@ -2076,7 +2014,6 @@ async def test_file_edit_keeps_model_tool_call_id_and_execution_id_separate(
 async def test_internal_file_edit_keeps_job_identity_without_turn_attribution(
     workspace_root: Path,
 ) -> None:
-    changes = RecordingSessionChangesService()
     events = [
         {
             "event": "on_tool_start",
@@ -2114,14 +2051,11 @@ async def test_internal_file_edit_keeps_job_identity_without_turn_attribution(
         agent_id="default",
         extension_skill_names_resolver=None,
         publish=publish,
-        session_changes_service=changes,
         workspace_root=workspace_root,
     )
 
-    assert len(changes.recorded) == 1
-    assert changes.recorded[0]["turn_id"] is None
-    assert changes.recorded[0]["execution_id"] == "run_internal_write"
-    assert changes.recorded[0]["tool_call_id"] == "call_internal_write"
+    assert published[1][1]["file_edits"] == [{"file_path": json.loads(
+        _file_mutation_receipt(workspace_root, "src/internal.txt"))["files"][0]["path"]}]
     assert published[0][1]["execution_id"] == "run_internal_write"
     assert published[1][1]["execution_id"] == "run_internal_write"
 
@@ -2129,7 +2063,6 @@ async def test_internal_file_edit_keeps_job_identity_without_turn_attribution(
 @pytest.mark.asyncio
 async def test_small_model_chunks_only_feed_final_text_aggregation(
     workspace_root: Path,
-    session_changes_service: FakeSessionChangesService,
 ) -> None:
     events = [
         {
@@ -2166,7 +2099,6 @@ async def test_small_model_chunks_only_feed_final_text_aggregation(
         agent_id="default",
         extension_skill_names_resolver=None,
         publish=publish,
-        session_changes_service=session_changes_service,
         workspace_root=workspace_root,
     )
 
@@ -2178,7 +2110,6 @@ async def test_small_model_chunks_only_feed_final_text_aggregation(
 async def test_model_end_output_recovers_text_missing_from_stream_callback(
     stream_writer,
     workspace_root: Path,
-    session_changes_service: FakeSessionChangesService,
 ) -> None:
     events = [
         {
@@ -2218,7 +2149,6 @@ async def test_model_end_output_recovers_text_missing_from_stream_callback(
         agent_id="default",
         extension_skill_names_resolver=None,
         publish=publish,
-        session_changes_service=session_changes_service,
         workspace_root=workspace_root,
         message_stream_runtime=runtime,
     )
@@ -2245,7 +2175,7 @@ async def test_model_end_output_recovers_text_missing_from_stream_callback(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("carrier", ["message", "chat_result", "mapping"])
 async def test_final_source_survives_model_switch(
-    stream_writer, workspace_root, session_changes_service, carrier,
+    stream_writer, workspace_root, carrier,
 ):
     from langchain_core.outputs import ChatGeneration, ChatResult
 
@@ -2271,7 +2201,7 @@ async def test_final_source_survives_model_switch(
         session_id="ses_final_source", thread_id="thr_stream", job_id="job_final_source",
         turn_id="turn_final_source", agent_id="default", extension_skill_names_resolver=None,
         publish=lambda *_args, **_kwargs: _async_noop(),
-        session_changes_service=session_changes_service, workspace_root=workspace_root,
+        workspace_root=workspace_root,
         message_stream_runtime=runtime,
     )
     assert result.final_message_id == original.id
@@ -2285,7 +2215,6 @@ async def test_final_source_survives_model_switch(
 async def test_model_end_does_not_replay_text_already_committed_by_provider_hook(
     stream_writer,
     workspace_root: Path,
-    session_changes_service: FakeSessionChangesService,
 ) -> None:
     writer = stream_writer(turn_stream_id="stream_end_dedup")
     published: list[tuple[str, dict[str, Any]]] = []
@@ -2353,7 +2282,6 @@ async def test_model_end_does_not_replay_text_already_committed_by_provider_hook
         agent_id="default",
         extension_skill_names_resolver=None,
         publish=publish,
-        session_changes_service=session_changes_service,
         workspace_root=workspace_root,
         message_stream_runtime=runtime,
     )
@@ -2378,7 +2306,6 @@ async def test_model_media_survives_stream_and_end_without_duplicate_items(
     delivery: str,
     stream_writer,
     workspace_root: Path,
-    session_changes_service: FakeSessionChangesService,
 ) -> None:
     writer = stream_writer()
     sink = AsyncMock()
@@ -2415,7 +2342,7 @@ async def test_model_media_survives_stream_and_end_without_duplicate_items(
         agent=MediaAgent(), input_payload={"messages": []}, config={},
         session_id="ses_media", thread_id="thr_stream", job_id="job-media", turn_id="turn-media",
         agent_id="default", extension_skill_names_resolver=None, publish=AsyncMock(),
-        session_changes_service=session_changes_service, workspace_root=workspace_root,
+        workspace_root=workspace_root,
         message_stream_runtime=runtime,
     )
 
@@ -2466,7 +2393,6 @@ async def test_runtime_preserves_protected_carriers_without_publishing_secrets(s
 @pytest.mark.asyncio
 async def test_resumed_authoritative_text_part_keeps_all_text_without_legacy_realtime(
     workspace_root: Path,
-    session_changes_service: FakeSessionChangesService,
 ) -> None:
     def text_chunk(text: str, *, part_id: str, index: int) -> AIMessageChunk:
         return AIMessageChunk(
@@ -2526,7 +2452,6 @@ async def test_resumed_authoritative_text_part_keeps_all_text_without_legacy_rea
         agent_id="default",
         extension_skill_names_resolver=None,
         publish=publish,
-        session_changes_service=session_changes_service,
         workspace_root=workspace_root,
     )
 
@@ -2542,7 +2467,6 @@ async def test_resumed_authoritative_text_part_keeps_all_text_without_legacy_rea
 @pytest.mark.asyncio
 async def test_model_stream_usage_keeps_only_last_call(
     workspace_root: Path,
-    session_changes_service: FakeSessionChangesService,
 ) -> None:
     events = [
         {
@@ -2612,7 +2536,6 @@ async def test_model_stream_usage_keeps_only_last_call(
         agent_id="default",
         extension_skill_names_resolver=None,
         publish=lambda *_args, **_kwargs: _async_noop(),
-        session_changes_service=session_changes_service,
         workspace_root=workspace_root,
     )
 
@@ -2630,7 +2553,6 @@ async def test_model_stream_usage_keeps_only_last_call(
 @pytest.mark.asyncio
 async def test_empty_reasoning_done_preserves_encrypted_response_item(
     workspace_root: Path,
-    session_changes_service: FakeSessionChangesService,
 ) -> None:
     response_item = {
         "type": "reasoning",
@@ -2685,7 +2607,6 @@ async def test_empty_reasoning_done_preserves_encrypted_response_item(
         agent_id="default",
         extension_skill_names_resolver=None,
         publish=lambda *_args, **_kwargs: _async_noop(),
-        session_changes_service=session_changes_service,
         workspace_root=workspace_root,
     )
 
@@ -2698,7 +2619,6 @@ async def test_empty_reasoning_done_preserves_encrypted_response_item(
 @pytest.mark.asyncio
 async def test_native_thinking_deltas_preserve_signature_and_provider_fields(
     workspace_root: Path,
-    session_changes_service: FakeSessionChangesService,
 ) -> None:
     blocks = [
         {"type": "thinking", "id": "part_thinking", "index": 0,
@@ -2723,7 +2643,7 @@ async def test_native_thinking_deltas_preserve_signature_and_provider_fields(
         session_id="ses_native_thinking", thread_id="thr_stream",
         job_id="job_native_thinking", turn_id="job_native_thinking", agent_id="default",
         extension_skill_names_resolver=None, publish=lambda *_args, **_kwargs: _async_noop(),
-        session_changes_service=session_changes_service, workspace_root=workspace_root,
+        workspace_root=workspace_root,
     )
     assert result.final_text == "完成"
     assert result.latest_model_content_blocks == (
@@ -2795,7 +2715,6 @@ async def test_task_tool_is_projected_as_subagent_activity(
         agent_id="default",
         extension_skill_names_resolver=None,
         publish=lambda *_args, **_kwargs: _async_noop(),
-        session_changes_service=FakeSessionChangesService(),
         workspace_root=workspace_root,
         message_stream_runtime=message_stream_runtime,
     )
@@ -2872,7 +2791,6 @@ async def test_resource_tool_is_projected_as_resource_activity(
         agent_id="default",
         extension_skill_names_resolver=None,
         publish=lambda *_args, **_kwargs: _async_noop(),
-        session_changes_service=FakeSessionChangesService(),
         workspace_root=workspace_root,
         message_stream_runtime=message_stream_runtime,
     )
@@ -2985,7 +2903,6 @@ async def test_retryable_resource_failure_does_not_abort_event_stream(
         agent_id="default",
         extension_skill_names_resolver=None,
         publish=lambda *_args, **_kwargs: _async_noop(),
-        session_changes_service=FakeSessionChangesService(),
         workspace_root=workspace_root,
         message_stream_runtime=message_stream_runtime,
     )

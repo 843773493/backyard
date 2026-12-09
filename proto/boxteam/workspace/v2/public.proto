@@ -1836,38 +1836,28 @@ message RuntimeStatusDTO {
   reserved "storage";
 }
 
-message SessionChangesSummaryDTO {
-  optional int64 files = 1;
-  optional int64 additions = 2;
-  optional int64 deletions = 3;
+message WorkspaceGitChangeDTO {
+  string path = 1;
+  string staged = 2;
+  string unstaged = 3;
+  bool untracked = 4;
+  bool conflicted = 5;
 }
 
-message SessionChangesetDTO {
-  string session_id = 1;
-  string changeset_id = 2;
-  string label = 3;
-  optional string description = 4;
-  string change_kind = 5;
-  optional string turn_id = 6;
-  optional string status = 7;
-  optional SessionChangesSummaryDTO summary = 8;
-  repeated SessionFileChangeDTO files = 9;
-  google.protobuf.Timestamp generated_at = 10;
+message WorkspaceGitStatusDTO {
+  string workspace_id = 1;
+  optional string repository_id = 2;
+  repeated WorkspaceGitChangeDTO changes = 3;
+  string root_uri = 4;
 }
 
-message SessionChangesetListDTO {
-  string session_id = 1;
-  repeated SessionChangesetListItemDTO items = 2;
-}
-
-message SessionChangesetListItemDTO {
-  string changeset_id = 1;
-  string label = 2;
-  optional string description = 3;
-  string change_kind = 4;
-  optional bool is_default = 5;
-  optional string turn_id = 6;
-  optional SessionChangesSummaryDTO summary = 7;
+message WorkspaceGitComparisonDTO {
+  string workspace_id = 1;
+  string repository_id = 2;
+  string path = 3;
+  string comparison = 4;
+  optional string original = 5;
+  optional string modified = 6;
 }
 
 message SessionCompactResultDTO {
@@ -2125,34 +2115,6 @@ message SessionExecutionSnapshotDTO {
   optional string status = 7;
   optional string active_step_status = 8;
   optional string last_event_id = 9;
-}
-
-message SessionFileChangeDTO {
-  string file_path = 1;
-  string kind = 2;
-  optional int64 additions = 3;
-  optional int64 deletions = 4;
-  optional bool reviewed = 5;
-  string latest_edit_id = 6;
-  repeated string tool_call_ids = 7;
-  repeated string execution_ids = 8;
-  repeated string turn_ids = 9;
-  reserved 10, 11, 12;
-  reserved "before_file", "after_file", "diff_file";
-  string diff_text = 13;
-  optional string before_preview = 14;
-  optional string after_preview = 15;
-}
-
-message SessionFileReviewRequest {
-  string file_path = 1;
-  bool reviewed = 2;
-}
-
-message SessionFileReviewResultDTO {
-  string session_id = 1;
-  string file_path = 2;
-  bool reviewed = 3;
 }
 
 message SessionFileTreeSettingsDTO {
@@ -3923,6 +3885,7 @@ message WorkspaceFileWatchRequest {
   repeated string paths = 1;
   repeated string operation_ids = 3;
   string expected_workspace_id = 4;
+  bool git_status = 5;
 }
 
 message WorkspaceIndexRebuildDTO {
@@ -4000,7 +3963,8 @@ message TextMutationReceiptDTO {
   string status = 1;
   string effect = 2;
   optional string target = 3;
-  optional string journal_id = 4;
+  reserved 4;
+  reserved "journal_id";
   repeated TextMutationFileDTO files = 5;
   bool retryable = 6;
   string explanation = 7;
@@ -4011,22 +3975,14 @@ message TextMutationReceiptDTO {
   optional string error = 12;
   optional string recovery = 13;
   optional string lock_release_error = 14;
-  optional string journal_error = 15;
-}
-
-// 后件由目标 owner 在写入锁内观察；source 不读本机同名文件。
-message TextMutationSnapshotDTO {
-  string uri = 1;
-  bool before_exists = 2;
-  string before_content = 3;
-  optional bool after_exists = 4;
-  optional string after_content = 5;
-  optional string after_error = 6;
+  reserved 15;
+  reserved "journal_error";
 }
 
 message TextMutationTransferDTO {
   TextMutationReceiptDTO receipt = 1;
-  repeated TextMutationSnapshotDTO snapshots = 2;
+  reserved 2;
+  reserved "snapshots";
 }
 
 message TaskTriggerDTO {

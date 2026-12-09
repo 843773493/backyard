@@ -13,6 +13,7 @@ export const fileEditorsSourcePaths = [
   'src/vs/workbench/contrib/mediaPreview/browser/imagePreviewEditor.ts',
   'src/vs/workbench/contrib/files/browser/editors/fileEditorInput.ts',
   'src/vs/workbench/services/textfile/common/textEditorService.ts',
+  'src/vs/workbench/contrib/scm/browser/scmViewPane.ts',
 ];
 
 export function transformFileEditors(root, path, contents, replaceOnce) {
@@ -174,7 +175,20 @@ const model = reference.object;`);
     if (path === join(upstream, 'src/vs/workbench/services/textfile/common/textEditorService.ts')) {
       contents = replaceOnce(contents, 'const textResourceEditorInput = input as IUntypedFileEditorInput;',
         'const textResourceEditorInput = normalizeReadonlyInput(input as IUntypedFileEditorInput);');
+      contents = replaceOnce(contents, 'createInstance(TextResourceEditorInput, canonicalResource,',
+        'createInstance(canonicalResource.scheme === gitComparisonScheme ? GitComparisonSideInput : TextResourceEditorInput, canonicalResource,');
+      contents = `import { gitComparisonScheme, GitComparisonSideInput } from ${JSON.stringify(join(root, 'src/resources/gitComparisonDocuments.js'))};
+` + contents;
       contents = `import { normalizeReadonlyInput } from ${JSON.stringify(join(root, 'src/resources/readonlyDocuments.js'))};\n` + contents;
+    }
+    if (path === join(upstream, 'src/vs/workbench/contrib/scm/browser/scmViewPane.ts')) {
+      const repositoryRows = "const alwaysShowRepositories = this.configurationService.getValue<boolean>('scm.alwaysShowRepositories') === true;";
+      contents = replaceOnce(contents, repositoryRows, `${repositoryRows.slice(0,-1)}
+  || this.scmViewService.visibleRepositories.some(repository => repository.provider.providerId === 'boxteam.workspaceGit');`);
+      contents = replaceOnce(contents, 'fileDecorations: { colors: false, badges: true }',
+        "fileDecorations: { colors: folder.uri.scheme === 'boxteam-file', badges: true }");
+      contents = replaceOnce(contents, 'fileDecorations: { colors: false, badges: !icon }',
+        "fileDecorations: { colors: data.uri.scheme === 'boxteam-file', badges: !icon }");
     }
     return contents;
 }

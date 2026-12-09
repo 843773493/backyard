@@ -1,5 +1,4 @@
 import { t } from '../../../shared/core/i18n/index.js';
-import { basename } from '../../upstream/src/vs/base/common/resources.js';
 import { URI, type UriComponents } from '../../upstream/src/vs/base/common/uri.js';
 import { EditorExtensions, type IEditorFactoryRegistry, type IEditorSerializer, type IUntypedFileEditorInput } from '../../upstream/src/vs/workbench/common/editor.js';
 import { EditorInput } from '../../upstream/src/vs/workbench/common/editor/editorInput.js';
@@ -7,45 +6,13 @@ import { TextResourceEditorInput } from '../../upstream/src/vs/workbench/common/
 import type { IInstantiationService } from '../../upstream/src/vs/platform/instantiation/common/instantiation.js';
 import { Registry } from '../../upstream/src/vs/platform/registry/common/platform.js';
 import { ITextEditorService } from '../../upstream/src/vs/workbench/services/textfile/common/textEditorService.js';
-import type { SessionFileChangeDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
-import type { ThreadOwner } from '../workspace/agentApi.js';
+import { gitComparisonScheme, gitComparisonSource } from './gitComparisonDocuments.js';
 import { sourceDocumentSource } from './sourceDocuments.js';
 
-type Phase = 'before' | 'after' | 'patch';
-type ChangeOwner = Pick<ThreadOwner, 'gatewayId' | 'workspaceId' | 'sessionId'>;
-export interface ChangeSource { owner: ChangeOwner; changesetId: string; filePath: string; editId: string; phase: Phase }
-
-/** 更改的内部投影只含稳定 owner 和原版本；规范文件 URI 不由客户端重新解释。 */
-export function changeFileUri(owner: ChangeOwner, changesetId: string, file: Pick<SessionFileChangeDTO, 'file_path' | 'latest_edit_id'>, phase: Phase): URI {
-  const name = basename(URI.parse(file.file_path)) + (phase === 'patch' ? '.diff' : '');
-  return URI.from({ scheme: 'boxteam-change', authority: owner.gatewayId, path: '/' + [owner.workspaceId, owner.sessionId,
-    changesetId, file.latest_edit_id, phase, file.file_path, name].map(encodeURIComponent).join('/') });
-}
-
-export function changeFileSource(resource: URI): ChangeSource {
-  const parts = resource.path.slice(1).split('/').map(decodeURIComponent);
-  if (resource.scheme !== 'boxteam-change' || !resource.authority || parts.length !== 7 || parts.some(part => !part)
-    || !['before', 'after', 'patch'].includes(parts[4]) || resource.query || resource.fragment) {
-    throw new Error(t('workbench.readonly.changeIdentityInvalid'));
-  }
-  const [workspaceId, sessionId, changesetId, editId, phase, filePath] = parts;
-  return { owner: { gatewayId: resource.authority, workspaceId, sessionId }, changesetId, editId, phase: phase as Phase, filePath };
-}
-
-/** 原输入工厂统一迁移旧展示引用；后续只保存新投影，不保留旧读取 Provider。 */
 type TextInput = Omit<IUntypedFileEditorInput, 'forceFile'> & { forceFile?: true };
 export function normalizeReadonlyInput(input: TextInput): TextInput {
-  let resource = input.resource;
-  if (resource?.scheme === 'boxteam-change' && resource.query) {
-    // TODO：一次展示格式迁移；无稳定 Gateway 身份的旧引用只能明确重新打开，不能猜当前目标。
-    const source = JSON.parse(resource.query) as ChangeSource;
-    if (!source.owner?.gatewayId || source.owner.workspaceId !== resource.authority || !source.owner.sessionId
-      || !source.changesetId || !source.editId || !source.filePath || !['before', 'after', 'patch'].includes(source.phase)) {
-      throw new Error(t('workbench.readonly.oldChangeIdentityInvalid'));
-    }
-    resource = changeFileUri(source.owner, source.changesetId, { file_path: source.filePath, latest_edit_id: source.editId }, source.phase);
-  }
-  return resource?.scheme === 'boxteam-change' || resource?.scheme === 'boxteam-source' ? { ...input, resource, forceFile: undefined } : input;
+  const scheme = input.resource?.scheme;
+  return scheme === gitComparisonScheme || scheme === 'boxteam-source' ? { ...input, forceFile: undefined } : input;
 }
 
 /** 保留无法解析的原展示记录；没有资源目标，不进行路由或正文读取。 */
@@ -60,7 +27,7 @@ export class UnavailableReadonlyDocumentInput extends EditorInput {
 export class ReadonlyDocumentSerializer implements IEditorSerializer {
   canSerialize(input: EditorInput): boolean {
     return input instanceof UnavailableReadonlyDocumentInput
-      || input instanceof TextResourceEditorInput && ['boxteam-change', 'boxteam-source'].includes(input.resource.scheme);
+      || input instanceof TextResourceEditorInput && [gitComparisonScheme, 'boxteam-source'].includes(input.resource.scheme);
   }
   serialize(input: EditorInput): string | undefined {
     if (input instanceof UnavailableReadonlyDocumentInput) return JSON.stringify({ version: 1, unavailable: input.stored,
@@ -91,9 +58,9 @@ export class ReadonlyDocumentSerializer implements IEditorSerializer {
     let resource: URI;
     try {
       resource = URI.revive(stored.resource);
-      if (!['boxteam-change', 'boxteam-source'].includes(resource.scheme)) return unavailable(t('workbench.readonly.projectResourceRequired'));
+      if (![gitComparisonScheme, 'boxteam-source'].includes(resource.scheme)) return unavailable(t('workbench.readonly.projectResourceRequired'));
       resource = normalizeReadonlyInput({ resource }).resource!;
-      if (resource.scheme === 'boxteam-change') changeFileSource(resource);
+      if (resource.scheme === gitComparisonScheme) gitComparisonSource(resource);
       else sourceDocumentSource(resource);
     } catch (error) {
       if (!(error instanceof Error)) throw error;

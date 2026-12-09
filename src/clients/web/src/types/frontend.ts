@@ -7,8 +7,6 @@ import type {
   Message,
   Session,
   ThreadSelectionDTO,
-  SessionChangeset,
-  SessionChangesetListItem,
   SessionCompactResult,
   SessionGoal,
   SessionResource,
@@ -26,7 +24,6 @@ export type ConversationContentView =
   | "default"
   | "events"
   | "requests"
-  | "changes"
   | "resources"
   | "agent";
 
@@ -218,12 +215,6 @@ export interface AppState {
   llmRequestLogsLoadedAt: string | null;
   llmRequestLogsLoading: boolean;
   llmRequestLogsError: string | null;
-  sessionChangesets: SessionChangesetListItem[];
-  selectedChangesetId: string | null;
-  activeChangeset: SessionChangeset | null;
-  sessionChangesLoadedAt: string | null;
-  sessionChangesLoading: boolean;
-  sessionChangesError: string | null;
   sessionResources: SessionResource[];
   sessionResourcesLoadedAt: string | null;
   sessionResourcesLoading: boolean;

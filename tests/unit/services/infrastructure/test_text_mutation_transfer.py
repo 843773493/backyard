@@ -27,9 +27,6 @@ from app.services.infrastructure.workspace_files.gateway_text_mutation import (
     GatewayTextMutation,
 )
 from app.services.infrastructure.workspace_files.paths import WorkspaceFilePaths
-from app.services.infrastructure.workspace_files.text_journal import (
-    load_text_mutation_snapshots,
-)
 from app.services.infrastructure.workspace_files.text_owner import (
     WorkspaceTextMutationOwner,
 )
@@ -106,8 +103,8 @@ def transfer_case(tmp_path, monkeypatch, text_mutations_factory):
             result["receipt"]["target"] = str(case.target / "file.txt")
         elif case.invalid_address == "path":
             result["receipt"]["files"][0]["path"] = str(case.target / "file.txt")
-        elif case.invalid_address == "uri":
-            result["snapshots"][0]["uri"] = str(case.target / "file.txt")
+        elif case.invalid_address == "missing_file":
+            result["receipt"]["files"] = []
         return httpx.Response(200, headers={"X-Request-ID": "req-text-owner"},
                               json=[] if case.malformed_response else {"code": 0, "data": result, "request_id": "req-text-owner"})
 
@@ -122,7 +119,7 @@ def transfer_case(tmp_path, monkeypatch, text_mutations_factory):
 
 
 @pytest.mark.parametrize("operation", ["create", "edit", "patch"])
-def test_remote_commands_publish_at_target_and_record_target_observation(transfer_case, operation):
+def test_remote_commands_publish_at_target_and_return_target_receipt(transfer_case, operation):
     case = transfer_case
     (case.source / "file.txt").write_bytes(b"SOURCE DECOY")
     raw = b"\xef\xbb\xbfTARGET old\r\n"
@@ -146,20 +143,18 @@ def test_remote_commands_publish_at_target_and_record_target_observation(transfe
     assert (case.source / "file.txt").read_bytes() == b"SOURCE DECOY"
     assert authorized == [case.target_uri + "/file.txt"]
     assert receipt["files"][0]["content_hash"] == "sha256:" + sha256_hex(expected)
-    snapshot, = load_text_mutation_snapshots(json.dumps(receipt), workspace_root=case.source)
-    assert snapshot["uri"] == case.target_uri + "/file.txt"
-    assert snapshot["before_exists"] is (operation != "create")
-    assert snapshot["before_content"] == ("" if operation == "create" else raw.decode().replace("\r\n", "\n"))
-    assert snapshot["after_content"] == expected.decode().replace("\r\n", "\n")
+    assert receipt["files"][0]["path"] == case.target_uri + "/file.txt"
+    assert not (case.source / ".boxteam/cache/text_mutations").exists()
+    assert not (case.target / ".boxteam/cache/text_mutations").exists()
     assert str(case.source) not in json.dumps(receipt) and str(case.target) not in json.dumps(receipt)
 
 
-@pytest.mark.parametrize("failure", ["lost_response", "wrong_owner", "malformed_response", "target", "path", "uri"])
+@pytest.mark.parametrize("failure", ["lost_response", "wrong_owner", "malformed_response", "target", "path", "missing_file"])
 def test_after_dispatch_failure_is_unknown_without_invented_diff_or_replay(transfer_case, failure):
     case = transfer_case
     case.lose_response, case.wrong_owner = failure == "lost_response", failure == "wrong_owner"
     case.malformed_response = failure == "malformed_response"
-    case.invalid_address = failure if failure in {"target", "path", "uri"} else None
+    case.invalid_address = failure if failure in {"target", "path", "missing_file"} else None
     (case.source / "file.txt").write_bytes(b"SOURCE DECOY")
     receipt = case.owner.execute(CreateText(target=case.target_uri + "/file.txt", content="target published"))
     assert receipt["status"] == "error" and receipt["effect"] == "unknown" and receipt["retryable"] is False
@@ -168,9 +163,7 @@ def test_after_dispatch_failure_is_unknown_without_invented_diff_or_replay(trans
     assert (case.source / "file.txt").read_bytes() == b"SOURCE DECOY"
     assert receipt["target"] == receipt["files"][0]["path"] == case.target_uri + "/file.txt"
     assert receipt["files"][0]["state"] == "unknown"
-    assert load_text_mutation_snapshots(json.dumps(receipt), workspace_root=case.source) == []
     assert str(case.target) not in json.dumps(receipt)
-    assert str(case.target) not in (case.source / ".boxteam/cache/text_mutations" / (receipt["journal_id"] + ".json")).read_text()
 
 
 def test_source_permission_denial_precedes_transport_and_target_publication(transfer_case):
@@ -182,7 +175,7 @@ def test_source_permission_denial_precedes_transport_and_target_publication(tran
     assert case.requests == [] and not (case.target / "file.txt").exists()
 
 
-def test_target_preflight_bounds_transfer_before_publication(transfer_case):
+def test_target_receipt_budget_does_not_include_file_contents(transfer_case):
     case = transfer_case
     token = set_current_gateway_id(TARGET)
     try:
@@ -190,5 +183,5 @@ def test_target_preflight_bounds_transfer_before_publication(transfer_case):
             CreateText(target=case.target_uri + "/file.txt", content="large" * 2048), max_response_bytes=4096))
     finally:
         reset_current_gateway_id(token)
-    assert transfer.receipt.effect == "not_executed" and transfer.receipt.code == "output_limit_exceeded"
-    assert not (case.target / "file.txt").exists()
+    assert transfer.receipt.effect == "completed"
+    assert (case.target / "file.txt").read_text() == "large" * 2048

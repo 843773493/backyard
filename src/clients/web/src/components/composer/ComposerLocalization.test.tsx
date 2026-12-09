@@ -22,7 +22,6 @@ const { default: TaskEditor } = await import(${JSON.stringify(new URL('../worksp
 const { default: TaskHistory } = await import(${JSON.stringify(new URL('../workspace/persistentTasks/TaskRunHistory.tsx', import.meta.url).href)});
 const { taskSchedule, taskLabel } = await import(${JSON.stringify(new URL('../workspace/persistentTasks/taskPresentation.ts', import.meta.url).href)});
 const { default: RequestLog } = await import(${JSON.stringify(new URL('../panels/inspectionPanels/RequestLogCard.tsx', import.meta.url).href)});
-const { default: Changes } = await import(${JSON.stringify(new URL('../workspace/sessionChanges/SessionChangesTree.tsx', import.meta.url).href)});
 const resourceDisplay = await import(${JSON.stringify(new URL('../../state/display/resourceDisplay.ts', import.meta.url).href)});
 const { default: ChildConversation } = await import(${JSON.stringify(new URL('../panels/sessionPanels/ChildThreadConversation.tsx', import.meta.url).href)});
 const { parsePortLiteral } = await import(${JSON.stringify(new URL('../workspace/portLiteral.ts', import.meta.url).href)});
@@ -58,9 +57,8 @@ const history = renderToStaticMarkup(React.createElement(TaskHistory, {apiPort:0
 const request = renderToStaticMarkup(React.createElement(RequestLog, {initiallyOpen:true,log:{session_id:'session-raw',timestamp:0,
   file_name:'request-original.json',request:{model_name:'模型原名',messages:[]},response:{result:[{role:'assistant',content:'',
     tool_calls:[{id:'raw-call',name:'用户工具',args:{path:'/home/alice/missing.js'}}]}]},upstream:{}}}));
-const changes = renderToStaticMarkup(React.createElement(Changes, {changesets:[],selectedChangesetId:'set-raw',loading:false,
-  error:null,loadedAt:null,activeChangeset:{summary:{files:12345,additions:12345,deletions:2},files:[{file_path:'/home/alice/用户文件 {0}.ts',
-    kind:'create',additions:12345,deletions:2,reviewed:false}]},onSelectChangeset:noop,onRefresh:noop,onOpenFile:noop,onReviewFile:noop}));
+
+
 const resource = {kind:'browser',status:'lost',resource_id:'resource-original',name:'用户浏览器',metadata:{resource_source:'历史记录'}};
 const child = renderToStaticMarkup(React.createElement(ChildConversation, {thread:{thread_id:'child-original',title:'用户子线程 {0}'},
   conversation:{snapshot:{view:'history',history:null,loading:true,sending:false,draft:'子线程草稿 {0}',accepted:{job_id:'job-original'}},
@@ -72,7 +70,7 @@ const usageUnknown = renderToStaticMarkup(React.createElement(Usage, {tokenUsage
 const usageKnown = renderToStaticMarkup(React.createElement(Usage, {modelUsage:{finalModelId:'模型原名'},
   tokenUsage:{totalTokens:0,inputTokens:0,outputTokens:0,cacheReadInputTokens:null,modelCalls:1,reportedModelCalls:1}}));
 process.stdout.write(JSON.stringify({actions, model, tools, goal, usageUnknown, usageKnown, editor, history, schedule:taskSchedule(task),
-  request, changes, child, bootstrap, portError, resourceStatus:resourceDisplay.statusLabel('lost'),
+  request, child, bootstrap, portError, resourceStatus:resourceDisplay.statusLabel('lost'),
   resourceGroup:resourceDisplay.resourceAttentionGroup(resource,null), unknownResourceStatus:resourceDisplay.statusLabel('原始未知状态'),
   unknownTaskLabel:taskLabel('未识别的原始状态'), commands:COMPOSER_SLASH_COMMANDS, activeGoal:GOAL_STATUS_LABELS.active}));
 `], { encoding: 'utf8', timeout: 10_000 });
@@ -114,10 +112,6 @@ process.stdout.write(JSON.stringify({actions, model, tools, goal, usageUnknown, 
     expect(output.request).toContain(locale === 'en' ? 'The model chose to call tools in this request, so there is no natural-language content.' : '模型在本次请求中选择调用工具，因此没有自然语言正文。');
     expect(output.request).toContain('模型原名');
     expect(output.request).not.toContain(locale === 'en' ? 'This is an intermediate request in the chain with no readable natural-language content.' : '本次是链路中的中间请求，没有可读自然语言正文。');
-    expect(output.changes).toContain(locale === 'en' ? 'Session file changes' : '会话文件变更');
-    expect(output.changes).toContain(locale === 'en' ? 'Mark as reviewed' : '标记已审查');
-    expect(output.changes).toContain('12,345');
-    expect(output.changes).toContain('/home/alice/用户文件 {0}.ts');
     expect(output.resourceStatus).toBe(locale === 'en' ? 'Disconnected (lost)' : '已断开 (lost)');
     expect(output.resourceGroup).toBe('attention');
     expect(output.unknownResourceStatus).toBe('原始未知状态');

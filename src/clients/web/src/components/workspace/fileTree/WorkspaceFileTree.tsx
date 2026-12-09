@@ -6,17 +6,19 @@ import {
   useRef,
   useState,
   type DragEvent,
+  type ReactNode,
 } from "react";
+import { searchWorkspaceFileNames } from "../../../api/composerReferences";
 import { t } from "../../../../../shared/core/i18n/index.js";
 import { Virtuoso } from "react-virtuoso";
+import TooltipButton from "../../overlays/TooltipButton";
 import {
   decodeFileTreePath,
   DEFAULT_BACKEND_PORT,
   getWorkspaceFileRoots,
-  getSessionFileTreeSettings,
 } from "../../../api";
 import type {
-  SessionFileTreeSettings,
+  FileTreeShortcut,
   WorkspaceFileNode,
 } from "../../../types/backend";
 import {
@@ -46,28 +48,48 @@ import {
 import {
   referenceForTreePath,
   changedPathToTreePath,
+  isExpandedBranch,
   isTreePathInside,
   parentFileTreePath,
   shortWorkspaceLabel,
 } from "./workspaceFileTreePaths";
 
-interface WorkspaceFileTreeProps {
+export interface WorkspaceFileTreeProps {
   active: boolean;
   apiPort: number | null;
   workspaceId: string | null;
   workspaceName: string | null;
-  sessionId: string;
   activeFilePath: string | null;
   searchOpen: boolean;
   collapseVersion: number;
-  settingsVersion?: number;
+  shortcutControls?: FileTreeShortcutControls;
   expandedPaths: string[];
   onExpandedPathsChange: (paths: string[]) => void;
   onCloseSearch: () => void;
-  onOpenFile: (node: WorkspaceFileNode) => void;
+  onOpenFile: (node: WorkspaceFileNode, pinned?: boolean) => void;
+  workspaceControls?: ReactNode;
+  searchWorkspace?: boolean;
+  decorations?: ReadonlyMap<string, FileTreeDecoration>;
   onFileOpenMenu?: import("./WorkspaceFileTreeContextMenu").FileOpenMenuHandler;
   registerFileDropTarget?: (element: HTMLElement) => () => void;
   onStatusChange: (text: string) => void;
+}
+
+export interface FileTreeShortcutControls {
+  entries?: readonly FileTreeShortcut[];
+  defaults?: readonly FileTreeShortcut[];
+  error: string | null;
+  retry: () => void;
+  add: (path: string, label: string, withDefault: boolean) => Promise<void>;
+  remove: (path: string, withDefault: boolean) => Promise<void>;
+}
+
+const NO_SHORTCUTS: readonly FileTreeShortcut[] = [];
+
+export interface FileTreeDecoration {
+  color: string;
+  marker: string;
+  label: string;
 }
 
 type WorkspaceFileTreeNotificationKind =
@@ -80,7 +102,9 @@ interface WorkspaceFileTreeNotification {
   message: string;
 }
 
-const SESSION_AUXILIARY_LOAD_DELAY_MS = 200;
+function visibleBranches(expanded: ReadonlySet<string>, root?: string): string[] {
+  return [...expanded].filter(path => (!root || isTreePathInside(path, root)) && isExpandedBranch(path, expanded));
+}
 
 function fileIcon(node: WorkspaceFileNode): string {
   if (node.kind === "directory") {
@@ -97,21 +121,26 @@ export default function WorkspaceFileTree({
   apiPort,
   workspaceId,
   workspaceName,
-  sessionId,
   activeFilePath,
   searchOpen,
   collapseVersion,
-  settingsVersion = 0,
+  shortcutControls,
   expandedPaths: restoredExpandedPaths,
   onExpandedPathsChange,
   onCloseSearch,
   onOpenFile,
+  workspaceControls,
+  searchWorkspace = false,
+  decorations,
   onFileOpenMenu,
   registerFileDropTarget,
   onStatusChange,
 }: WorkspaceFileTreeProps) {
   const port = apiPort ?? DEFAULT_BACKEND_PORT;
-  const [roots, setRoots] = useState<Awaited<ReturnType<typeof getWorkspaceFileRoots>> | null>(null);
+  const [rootResult, setRootResult] = useState<{
+    port: number; workspaceId: string | null; value: Awaited<ReturnType<typeof getWorkspaceFileRoots>>;
+  } | null>(null);
+  const roots = rootResult?.port === port && rootResult.workspaceId === workspaceId ? rootResult.value : null;
   const treeRef = useRef<HTMLDivElement>(null);
   const acceptsFileDrop = active && roots !== null;
   useEffect(() => {
@@ -123,31 +152,55 @@ export default function WorkspaceFileTree({
   const FILESYSTEM_ROOT_PATH = roots?.filesystem_uri ?? "";
   const filesystemLabel = roots?.filesystem_label ?? t("fileTree.filesystem");
   useEffect(() => {
-    let cancelled = false;
-    setRoots(null);
+    if (!active) return;
+    const controller = new AbortController();
     setRootsError(null);
-    void getWorkspaceFileRoots(port, workspaceId).then((result) => {
-      if (!cancelled) setRoots(result);
+    void getWorkspaceFileRoots(port, workspaceId, controller.signal).then((result) => {
+      if (!controller.signal.aborted) setRootResult(current => {
+        const previous = current?.value;
+        return current?.port === port && current.workspaceId === workspaceId && previous?.workspace_uri === result.workspace_uri
+          && previous.filesystem_uri === result.filesystem_uri && previous.filesystem_label === result.filesystem_label
+          ? current : { port, workspaceId, value: result };
+      });
     }).catch((error: unknown) => {
-      if (!cancelled) setRootsError(errorMessage(error));
+      if (!controller.signal.aborted) setRootsError(errorMessage(error));
     });
-    return () => { cancelled = true; };
-  }, [port, workspaceId, rootsReloadNonce]);
+    return () => controller.abort();
+  }, [active, port, workspaceId, rootsReloadNonce]);
   const [expandedPaths, setExpandedPaths] = useState<Set<string>>(
     () => new Set(restoredExpandedPaths),
   );
   const [searchQuery, setSearchQuery] = useState("");
-  const [settings, setSettings] = useState<SessionFileTreeSettings | null>(null);
-  // 快捷路径设置读取失败的独立终态：settings 保持 null 是「尚未读到」，
-  // 若无此状态，设置接口一旦失败就再也无法区分「加载中」与「加载失败」，
-  // 顶部会永久停在「正在加载工作区文件…」。
-  const [settingsError, setSettingsError] = useState<string | null>(null);
-  const [settingsReloadNonce, setSettingsReloadNonce] = useState(0);
+  const [searchResult, setSearchResult] = useState<{
+    key: string; nodes: WorkspaceFileNode[]; limited: boolean; error?: string;
+  } | null>(null);
+  const workspaceQuery = searchWorkspace && searchOpen ? searchQuery.trim() : "";
+  const searchKey = JSON.stringify([port, workspaceId, ROOT_PATH, workspaceQuery]);
+  useEffect(() => {
+    if (!active || !workspaceQuery || !workspaceId || !ROOT_PATH) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      void searchWorkspaceFileNames(port, workspaceId, ROOT_PATH, workspaceQuery, controller.signal, 100).then(page => {
+        if (controller.signal.aborted) return;
+        setSearchResult({ key: searchKey, limited: page.truncated, nodes: page.entries.map(entry => {
+          const path = entry.canonical_uri ?? entry.uri;
+          return { path, name: decodeURIComponent(path.split("/").at(-1)!), kind: "file", size: entry.stat?.size };
+        }) });
+      }).catch((error: unknown) => {
+        if (!controller.signal.aborted) setSearchResult({ key: searchKey, error: errorMessage(error), nodes: [], limited: false });
+      });
+    }, 140);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [active, workspaceId, port, ROOT_PATH, workspaceQuery, searchKey]);
+  const currentSearch = searchResult?.key === searchKey ? searchResult : null;
+  const shortcuts = shortcutControls?.entries ?? NO_SHORTCUTS;
+  const settingsError = shortcutControls?.error ?? null;
   const [activeNotificationKind, setActiveNotificationKind] =
     useState<WorkspaceFileTreeNotificationKind>("roots");
   const lastCollapseVersionRef = useRef(collapseVersion);
   const restoredExpandedPathsRef = useRef(restoredExpandedPaths);
-  const shortcutTreePathsRef = useRef<Set<string>>(new Set());
+  const shortcutTreePaths = useMemo(() => new Set(shortcuts.map(shortcut => shortcut.path)), [shortcuts]);
+  const shortcutTreePathsRef = useRef(shortcutTreePaths);
   const activeFilePathRef = useRef(activeFilePath);
   const activeRef = useRef(active);
   const previousActiveRef = useRef(active);
@@ -180,6 +233,7 @@ export default function WorkspaceFileTree({
     expandedPathsRef,
     shortcutTreePathsRef,
     activeFilePathRef,
+    reachableOnly: searchWorkspace,
     onStatusChange,
   });
 
@@ -188,15 +242,10 @@ export default function WorkspaceFileTree({
     () => shortWorkspaceLabel(workspaceRoot, workspaceName),
     [workspaceName, workspaceRoot],
   );
-  const acceptFileTreeSettings = useCallback((result: SessionFileTreeSettings) => {
-    shortcutTreePathsRef.current = new Set(
-      (result.effective_shortcuts ?? []).map((shortcut) => (
-        shortcut.path
-      )),
-    );
-    setSettings(result);
-    updateDirectories((current) => current);
-  }, [updateDirectories]);
+  useEffect(() => {
+    shortcutTreePathsRef.current = shortcutTreePaths;
+    updateDirectories(current => current);
+  }, [shortcutTreePaths, updateDirectories]);
 
   const commitExpandedPaths = (next: Set<string>) => {
     expandedPathsRef.current = next;
@@ -253,13 +302,13 @@ export default function WorkspaceFileTree({
   ]);
 
   const watchedShortcutPaths = useMemo(
-    () => (settings?.effective_shortcuts ?? [])
+    () => shortcuts
       .map((shortcut) => shortcut.path)
       .filter((path) => !/^\/$|^[A-Za-z]:[\\/]?$/.test(path.trim())),
-    [settings],
+    [shortcuts],
   );
   useWorkspaceFileWatch({
-    active: active && roots !== null && (!sessionId || settings !== null),
+    active: active && roots !== null && (!shortcutControls || shortcutControls.entries !== undefined),
     port,
     workspaceId,
     paths: watchedShortcutPaths,
@@ -310,7 +359,7 @@ export default function WorkspaceFileTree({
         if (!activeRef.current) {
           continue;
         }
-        for (const expandedPath of nextExpanded) {
+        for (const expandedPath of searchWorkspace ? visibleBranches(nextExpanded, parentPath) : nextExpanded) {
           if (isTreePathInside(expandedPath, parentPath)) {
             reloadPaths.add(expandedPath);
           }
@@ -368,7 +417,7 @@ export default function WorkspaceFileTree({
     onStatusChange,
     invalidateDirectoriesUnder,
     workspaceId,
-    workspaceRoot, ROOT_PATH, FILESYSTEM_ROOT_PATH, roots?.filesystem_label,
+    workspaceRoot, ROOT_PATH, FILESYSTEM_ROOT_PATH, roots?.filesystem_label, searchWorkspace,
   ]);
 
   const referenceForPath = referenceForTreePath;
@@ -382,46 +431,6 @@ export default function WorkspaceFileTree({
   }, [referenceForPath, rootLabel, workspaceRoot]);
 
   useEffect(() => {
-    shortcutTreePathsRef.current.clear();
-    setSettings(null);
-    setSettingsError(null);
-    updateDirectories((current) => current);
-    if (!sessionId) {
-      return;
-    }
-    let cancelled = false;
-    const timerId = window.setTimeout(() => {
-      void getSessionFileTreeSettings(port, sessionId, workspaceId)
-        .then((result) => {
-          if (!cancelled) {
-            acceptFileTreeSettings(result);
-            setSettingsError(null);
-          }
-        })
-        .catch((error: unknown) => {
-          if (!cancelled) {
-            const message = errorMessage(error);
-            setSettingsError(message);
-            onStatusChange(t("fileTree.status.shortcutLoadFailed", message));
-          }
-        });
-    }, SESSION_AUXILIARY_LOAD_DELAY_MS);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timerId);
-    };
-  }, [
-    acceptFileTreeSettings,
-    onStatusChange,
-    port,
-    sessionId,
-    settingsReloadNonce,
-    settingsVersion,
-    updateDirectories,
-    workspaceId,
-  ]);
-
-  useEffect(() => {
     abortAllDirectoryRequests();
     if (!roots) return;
     const restoredPaths = new Set(restoredExpandedPathsRef.current.filter((path) => path.startsWith("boxteam://")));
@@ -430,7 +439,7 @@ export default function WorkspaceFileTree({
     resetDirectories();
     if (activeRef.current) {
       void restoreDirectoriesInOrder(
-        [...restoredPaths],
+        searchWorkspace ? visibleBranches(restoredPaths) : [...restoredPaths],
         (path) => loadDirectory(path),
         parentFileTreePath,
       );
@@ -438,7 +447,7 @@ export default function WorkspaceFileTree({
     return () => {
       abortAllDirectoryRequests();
     };
-  }, [abortAllDirectoryRequests, loadDirectory, resetDirectories, workspaceId, roots]);
+  }, [abortAllDirectoryRequests, loadDirectory, resetDirectories, workspaceId, roots, searchWorkspace]);
 
   useEffect(() => {
     if (!roots) return;
@@ -459,7 +468,8 @@ export default function WorkspaceFileTree({
       });
       return;
     }
-    const pathsToRestore = [...expandedPathsRef.current].filter((path) => {
+    const expanded = expandedPathsRef.current;
+    const pathsToRestore = (searchWorkspace ? visibleBranches(expanded) : [...expanded]).filter((path) => {
       const entry = directoriesRef.current[path];
       return resumedAfterPause || !entry;
     });
@@ -468,7 +478,7 @@ export default function WorkspaceFileTree({
       (path) => loadDirectory(path, resumedAfterPause),
       parentFileTreePath,
     );
-  }, [abortAllDirectoryRequests, active, loadDirectory, updateDirectories, roots]);
+  }, [abortAllDirectoryRequests, active, loadDirectory, updateDirectories, roots, searchWorkspace]);
 
   useEffect(() => {
     if (lastCollapseVersionRef.current === collapseVersion) {
@@ -509,7 +519,9 @@ export default function WorkspaceFileTree({
           },
         }));
       }
-      if (!cached) {
+      if (searchWorkspace) {
+        void restoreDirectoriesInOrder(visibleBranches(next, path), (branch) => loadDirectory(branch), parentFileTreePath);
+      } else if (!cached) {
         void loadDirectory(path);
       }
     }
@@ -519,7 +531,6 @@ export default function WorkspaceFileTree({
   const menu: WorkspaceFileTreeContextMenuApi = useWorkspaceFileTreeContextMenu({
     port,
     workspaceId,
-    sessionId,
     referenceForTreePath: referenceForPath,
     reconcileDirectories,
     acceptSnapshots,
@@ -531,15 +542,15 @@ export default function WorkspaceFileTree({
       scheduleExpandedPathsPersistenceRef.current([...next].sort());
     },
     loadDirectory,
-    acceptFileTreeSettings,
     onStatusChange,
   });
   const openContextMenu = menu.openContextMenu;
 
-  const handleNodeClick = (node: WorkspaceFileNode) => {
+  const handleNodeClick = (node: WorkspaceFileNode, pinned?: boolean) => {
     if (!isExpandableFileTreeNode(node)) {
       const size = formatByteSize(node.size);
-      onOpenFile(node);
+      if (pinned) onOpenFile(node, true);
+      else onOpenFile(node);
       const uri = referenceForPath(node.path);
       onStatusChange(size ? `${uri} · ${size}` : uri);
       return;
@@ -549,10 +560,10 @@ export default function WorkspaceFileTree({
 
   // 搜索时扁平行构建和递归 DOM 渲染共用匹配缓存，避免分别深搜相同的已加载目录。
   const nodeMatchesSearch = useMemo(
-    () => searchQuery.trim()
+    () => !searchWorkspace && searchQuery.trim()
       ? createFileTreeSearchMatcher(directories, searchQuery)
       : undefined,
-    [directories, searchQuery],
+    [directories, searchQuery, searchWorkspace],
   );
 
   const renderDirectory = (path: string, depth: number) => {
@@ -645,13 +656,24 @@ export default function WorkspaceFileTree({
     expanded: boolean,
   ) => {
     const isDirectory = isExpandableFileTreeNode(node);
+    const decoration = decorations?.get(node.path);
+    const label = workspaceQuery && node.path.startsWith(ROOT_PATH + "/")
+      ? decodeURIComponent(node.path.slice(ROOT_PATH.length + 1)) : node.name;
+    const Button = searchWorkspace ? TooltipButton : "button";
+    const detail = displayPathForTreePath(node.path);
+    const hint = searchWorkspace ? { tooltip: [workspaceQuery ? label : detail, decoration?.label].filter(Boolean).join(" · ") }
+      : { title: detail };
     return (
-      <button
+      <Button
         type="button"
         className={`files-tree-item files-tree-row${isDirectory ? " directory" : ""}${activeFilePath === node.path ? " active" : ""}`}
-        title={displayPathForTreePath(node.path)}
+        {...hint}
         style={{ paddingLeft: `${8 + depth * 14}px` }}
-        onClick={() => handleNodeClick(node)}
+        aria-label={workspaceQuery
+          ? [workspaceQuery ? label : displayPathForTreePath(node.path), decoration?.label].filter(Boolean).join(" · ")
+          : decoration ? `${node.name} · ${decoration.label}` : undefined}
+        onClick={(event) => { if (!searchWorkspace || event.detail < 2) handleNodeClick(node); }}
+        onDoubleClick={searchWorkspace && !isDirectory ? () => handleNodeClick(node, true) : undefined}
         onDrop={(event) => dropFiles(event, isDirectory ? node.path : parentFileTreePath(node.path))}
         onContextMenu={(event) => openContextMenu(
           event,
@@ -665,11 +687,11 @@ export default function WorkspaceFileTree({
           aria-hidden="true"
         />
         <span className={`file-icon ${node.kind}`}>{fileIcon(node)}</span>
-        <span className="file-label">{node.name}</span>
-        {node.kind === "file" ? (
+        <span className="file-label" style={decoration ? { color: decoration.color } : undefined}>{label}</span>
+        {decoration ? <span className="files-tree-meta" style={{ color: decoration.color }} aria-hidden="true">{decoration.marker}</span> : node.kind === "file" ? (
           <span className="files-tree-meta">{formatByteSize(node.size)}</span>
         ) : null}
-      </button>
+      </Button>
     );
   };
 
@@ -684,10 +706,9 @@ export default function WorkspaceFileTree({
     );
   };
 
-  const shortcuts = settings?.effective_shortcuts ?? [];
   const defaultShortcutPaths = useMemo(
-    () => new Set((settings?.default_shortcuts ?? []).map((shortcut) => shortcut.path)),
-    [settings],
+    () => new Set(shortcutControls?.defaults?.map(shortcut => shortcut.path)),
+    [shortcutControls?.defaults],
   );
   const rootExpanded = Boolean(roots && expandedPaths.has(ROOT_PATH));
   const filesystemRootExpanded = Boolean(roots && expandedPaths.has(FILESYSTEM_ROOT_PATH));
@@ -695,7 +716,7 @@ export default function WorkspaceFileTree({
     directories,
     expandedPaths,
     shortcuts,
-    searchQuery,
+    searchQuery: searchWorkspace ? "" : searchQuery,
     searchMatcher: nodeMatchesSearch,
     workspaceLabel: rootLabel,
     workspaceTitle: workspaceRoot || rootLabel,
@@ -705,13 +726,14 @@ export default function WorkspaceFileTree({
     directories,
     expandedPaths,
     rootLabel,
-    searchQuery,
+    searchQuery, searchWorkspace,
     nodeMatchesSearch,
     shortcuts,
     workspaceRoot, ROOT_PATH, FILESYSTEM_ROOT_PATH, filesystemLabel,
   ]);
 
-  const searchStatus = useMemo(() => {
+  const localSearchStatus = useMemo(() => {
+    if (searchWorkspace) return null;
     const query = searchQuery.trim();
     if (!query) {
       return null;
@@ -745,18 +767,24 @@ export default function WorkspaceFileTree({
     return hasUnloadedDirectory
       ? t("fileTree.search.noLoadedMatches", query)
       : t("fileTree.search.noMatches", query);
-  }, [directories, searchQuery]);
+  }, [directories, searchQuery, searchWorkspace]);
+  const searchStatus = workspaceQuery
+    ? currentSearch?.error ?? (currentSearch ? currentSearch.limited ? t("fileTree.search.limited") :
+      currentSearch.nodes.length ? null : t("fileTree.search.noMatches", workspaceQuery) : t("fileTree.search.searching"))
+    : localSearchStatus;
 
   const directoryLoading = useMemo(
     () => Object.values(directories).some((directory) => directory.loading),
     [directories],
   );
   const fileTreeLoading = Boolean(
-    active && sessionId && (
-      (settings === null && settingsError === null) || directoryLoading
+    active && (
+      (!roots && rootsError === null)
+      || (shortcutControls && !shortcutControls.entries && settingsError === null)
+      || directoryLoading
     ),
   );
-  const showSettingsError = active && sessionId !== "" && settingsError !== null;
+  const showSettingsError = active && settingsError !== null;
   const notifications: WorkspaceFileTreeNotification[] = [];
   if (rootsError !== null) {
     notifications.push({ kind: "roots", message: rootsError });
@@ -892,7 +920,7 @@ export default function WorkspaceFileTree({
                   className={`button-with-icon bt-error-action${activeNotification.kind === "settings" ? " files-tree-settings-retry" : ""}`}
                   onClick={() => {
                     if (activeNotification.kind === "settings") {
-                      setSettingsReloadNonce((nonce) => nonce + 1);
+                      shortcutControls?.retry();
                     } else {
                       setRootsReloadNonce((value) => value + 1);
                     }
@@ -927,12 +955,13 @@ export default function WorkspaceFileTree({
             value={searchQuery}
             placeholder={t("fileTree.search.placeholder")}
             aria-label={t("fileTree.search.placeholder")}
-            autoFocus
+            autoFocus={!searchWorkspace}
             onChange={(event) => setSearchQuery(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === "Escape") {
                 event.preventDefault();
-                onCloseSearch();
+                if (searchWorkspace) setSearchQuery("");
+                else onCloseSearch();
               }
             }}
           />
@@ -959,6 +988,7 @@ export default function WorkspaceFileTree({
           </div>
         </div>
       ) : null}
+      {workspaceControls}
       {menu.pendingCreations.map((entry) => (
         <button type="button" className="files-tree-item files-tree-row muted" key={entry.clientRef}
           disabled={entry.state === "pending_local"}
@@ -971,7 +1001,9 @@ export default function WorkspaceFileTree({
       ))}
       <div ref={treeRef} className="files-tree-root" role="tree" aria-label={t("fileTree.ariaLabel")} aria-busy={fileTreeLoading}
         onDragOver={allowFileDrop} onDrop={(event) => { if (roots) dropFiles(event, ROOT_PATH); }}>
-        {visibleRows.length > FILE_TREE_VIRTUALIZATION_THRESHOLD ? (
+        {workspaceQuery ? currentSearch?.nodes.map(node =>
+          <div className="files-tree-node" key={node.path}>{renderNodeButton(node, 0, false)}</div>
+        ) : visibleRows.length > FILE_TREE_VIRTUALIZATION_THRESHOLD ? (
           <Virtuoso
             className="files-tree-virtualized"
             data={visibleRows}
@@ -1083,6 +1115,7 @@ export default function WorkspaceFileTree({
         menu={menu}
         shortcuts={shortcuts}
         defaultShortcutPaths={defaultShortcutPaths}
+        shortcutControls={shortcutControls}
         onFileOpenMenu={onFileOpenMenu}
       />
     </div>

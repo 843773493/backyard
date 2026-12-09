@@ -132,7 +132,6 @@ async function mountTree(port: number): Promise<Harness> {
         apiPort={port}
         workspaceId={WORKSPACE_KEY}
         workspaceName="project"
-        sessionId=""
         activeFilePath={null}
         searchOpen={false}
         collapseVersion={0}

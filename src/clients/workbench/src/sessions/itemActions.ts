@@ -139,7 +139,7 @@ export class ChatItemActions extends Disposable {
           check();
           const input = new ThreadInput(owner);
           try {
-            const uri = await resourceReference(input.resource, undefined, 'copy', location!.item_id);
+            const uri = await resourceReference(input.resource, undefined, location!.item_id);
             check();
             await this.clipboard.writeText(uri);
           } finally { input.dispose(); }

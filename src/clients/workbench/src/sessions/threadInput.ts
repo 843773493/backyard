@@ -15,11 +15,10 @@ import type { GatewayWorkspace, Session, WebUiLayoutSettings } from '../../../we
 import type { TurnAttachmentDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
 import { threadAttention } from './threadAttention.js';
 
-export type ThreadResourceTab = 'files' | 'changes' | 'tasks' | 'connections' | 'threads' | 'debug';
+export type ThreadResourceTab = 'files' | 'tasks' | 'connections' | 'threads' | 'debug';
 interface ThreadViewState {
   resourcesVisible: boolean;
   resourceTab: ThreadResourceTab;
-  selectedChangesetId?: string;
   selectedAttachment?: TurnAttachmentDTO;
   resourceRatio: number;
   filePreviewLayout: WebUiLayoutSettings;
@@ -54,7 +53,6 @@ export class ThreadInput extends EditorInput {
   restorable = true;
   resourcesVisible = false;
   resourceTab: ThreadResourceTab = 'files';
-  selectedChangesetId?: string;
   selectedAttachment?: TurnAttachmentDTO;
   resourceRatio = 0.42;
   filePreviewLayout: WebUiLayoutSettings = {};
@@ -167,14 +165,14 @@ export class ThreadInput extends EditorInput {
     return input;
   }
   getViewState(): ThreadViewState {
-    return { resourcesVisible: this.resourcesVisible, resourceTab: this.resourceTab, selectedChangesetId: this.selectedChangesetId, selectedAttachment: this.selectedAttachment, resourceRatio: this.resourceRatio,
+    return { resourcesVisible: this.resourcesVisible, resourceTab: this.resourceTab, selectedAttachment: this.selectedAttachment, resourceRatio: this.resourceRatio,
       filePreviewLayout: this.filePreviewLayout, fileTreeExpandedPaths: this.fileTreeExpandedPaths };
   }
   restoreViewState(viewState: object | undefined): void {
     const state = viewState as Partial<ThreadViewState> | undefined;
     this.resourcesVisible = state?.resourcesVisible ?? false;
-    this.resourceTab = state?.resourceTab ?? 'files';
-    this.selectedChangesetId = state?.selectedChangesetId;
+    const tab = state?.resourceTab;
+    this.resourceTab = tab && (['files', 'tasks', 'connections', 'threads', 'debug'] as const).includes(tab) ? tab : 'files';
     this.selectedAttachment = state?.selectedAttachment;
     this.resourceRatio = state?.resourceRatio ?? 0.42;
     this.filePreviewLayout = state?.filePreviewLayout ?? {};

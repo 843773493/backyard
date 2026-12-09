@@ -63,7 +63,7 @@ async def test_patch_filename_errors_are_path_free_before_any_publication(
             assert receipt["code"] == "invalid_patch" and receipt["error_type"] == "DiffError"
             assert receipt["owner"] == "resource_file_operations" and receipt["retryable"] is False
             assert "文件" in receipt["error"] and "路径" in receipt["error"]
-            assert receipt["files"] == [] and transfer["snapshots"] == []
+            assert receipt["files"] == []
             assert "patch-path-marker" not in response.text and str(root) not in response.text
             assert source.read_bytes() == b"before\n"
             assert not (root / "patch-safe-first.txt").exists() and not (root / "patch-path-marker.txt").exists()
@@ -158,10 +158,6 @@ async def test_text_file_errors_keep_uri_original_bytes_and_effects(
     else:
         file, = receipt["files"]
         assert file["path"] == uri and file["state"] == "not_published"
-        snapshot, = result.json()["data"]["snapshots"]
-        assert snapshot["uri"] == uri
-        assert snapshot["before_content"] == "before\n"
-        assert snapshot["after_error"] == "not_published" and snapshot.get("after_content") is None
         assert list(target.parent.glob(".notes.txt.*.tmp")) == []
     receipts.append({"mutation": result.json()})
 

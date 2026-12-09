@@ -1,15 +1,9 @@
 import { t } from "../../../../shared/core/i18n/index.js";
 import type { ReactNode } from "react";
-import type {
-  SessionChangeset,
-  SessionChangesetListItem,
-  SessionFileChange,
-  WorkspaceFileNode,
-} from "../../types/backend";
-import SessionChangesTree from "./sessionChanges/SessionChangesTree";
-import WorkspaceFileTree from "./fileTree/WorkspaceFileTree";
+import type { WorkspaceFileNode } from "../../types/backend";
+import SessionWorkspaceFileTree from "./fileTree/SessionWorkspaceFileTree";
 
-export type WorkspaceAuxiliaryTab = "changes" | "files" | "goal" | "resources" | "threads" | "debug";
+export type WorkspaceAuxiliaryTab = "files" | "goal" | "resources" | "threads" | "debug";
 
 interface WorkspaceAuxiliaryPanelProps {
   visible: boolean;
@@ -20,15 +14,8 @@ interface WorkspaceAuxiliaryPanelProps {
   workspaceFileTreeReady: boolean;
   workspaceName: string;
   sessionId: string;
-  sessionTitle: string;
   extensionWindow?: boolean;
   activeFilePath: string | null;
-  sessionChangesets: SessionChangesetListItem[];
-  selectedChangesetId: string | null;
-  activeChangeset: SessionChangeset | null;
-  sessionChangesLoading: boolean;
-  sessionChangesError: string | null;
-  sessionChangesLoadedAt: string | null;
   searchOpen: boolean;
   collapseVersion: number;
   settingsVersion?: number;
@@ -42,13 +29,6 @@ interface WorkspaceAuxiliaryPanelProps {
   taskPanel: ReactNode;
   onToggleSearch: () => void;
   onCollapseAll: () => void;
-  onSelectSessionChangeset: (changesetId: string) => void;
-  onRefreshSessionChanges: () => void;
-  onOpenSessionChangeFile: (file: SessionFileChange) => void;
-  onReviewSessionChangeFile: (
-    file: SessionFileChange,
-    reviewed: boolean,
-  ) => Promise<void>;
   onOpenFile: (node: WorkspaceFileNode) => void;
   onFileOpenMenu?: import("./fileTree/WorkspaceFileTreeContextMenu").FileOpenMenuHandler;
   registerFileDropTarget?: (element: HTMLElement) => () => void;
@@ -64,15 +44,8 @@ export default function WorkspaceAuxiliaryPanel({
   workspaceFileTreeReady,
   workspaceName,
   sessionId,
-  sessionTitle,
   extensionWindow = false,
   activeFilePath,
-  sessionChangesets,
-  selectedChangesetId,
-  activeChangeset,
-  sessionChangesLoading,
-  sessionChangesError,
-  sessionChangesLoadedAt,
   searchOpen,
   collapseVersion,
   settingsVersion = 0,
@@ -86,10 +59,6 @@ export default function WorkspaceAuxiliaryPanel({
   taskPanel,
   onToggleSearch,
   onCollapseAll,
-  onSelectSessionChangeset,
-  onRefreshSessionChanges,
-  onOpenSessionChangeFile,
-  onReviewSessionChangeFile,
   onOpenFile,
   onFileOpenMenu,
   registerFileDropTarget,
@@ -102,45 +71,6 @@ export default function WorkspaceAuxiliaryPanel({
       style={{ flexBasis: 0, flexGrow: flexRatio }}
       data-bt-surface="workspace"
     >
-      <div
-        className={`auxiliary-view-body auxiliary-changes-body${
-          tab === "changes" ? "" : " preserve-mounted-hidden"
-        }`}
-        hidden={tab !== "changes"}
-        data-bt-surface="layout"
-      >
-          <div className="auxiliary-scope-context" aria-label={t("workspace.auxiliary.changesScope")}>
-            <span>{t("workspace.auxiliary.changeScope")}</span>
-            <strong title={workspaceName}>{workspaceName || t("workspace.auxiliary.currentWorkspace")}</strong>
-            <span title={sessionTitle}>{sessionTitle || t("workspace.auxiliary.currentSession")} · {t("workspace.auxiliary.sessionFileChangesOnly")}</span>
-          </div>
-          <SessionChangesTree
-            changesets={sessionChangesets}
-            selectedChangesetId={selectedChangesetId}
-            activeChangeset={activeChangeset}
-            loading={sessionChangesLoading}
-            error={sessionChangesError}
-            loadedAt={sessionChangesLoadedAt}
-            onSelectChangeset={onSelectSessionChangeset}
-            onRefresh={onRefreshSessionChanges}
-            onOpenFile={onOpenSessionChangeFile}
-            onReviewFile={onReviewSessionChangeFile}
-          />
-          <section className="auxiliary-tree-section">
-            <header>{t("workspace.auxiliary.workspaceChanges")}</header>
-            <div className="auxiliary-empty-row">
-              <span className="codicon codicon-git-compare" aria-hidden="true" />
-              <span>{t("workspace.auxiliary.uncommittedNotAvailable")}</span>
-            </div>
-          </section>
-          <section className="auxiliary-tree-section">
-            <header>{t("workspace.auxiliary.otherFiles")}</header>
-            <div className="auxiliary-empty-row muted">
-              <span className="codicon-lite">◇</span>
-              <span>{t("workspace.auxiliary.noDisplayableFiles")}</span>
-            </div>
-          </section>
-      </div>
       <div
         className={`auxiliary-view-body auxiliary-files-body${
           tab === "files" ? "" : " preserve-mounted-hidden"
@@ -169,7 +99,8 @@ export default function WorkspaceAuxiliaryPanel({
             </button>
           </div>
           {attachmentPreview}
-          <WorkspaceFileTree
+          <SessionWorkspaceFileTree
+            key={JSON.stringify([workspaceId, sessionId])}
             active={workspaceFileTreeReady && visible && tab === "files"}
             apiPort={apiPort}
             workspaceId={workspaceId}

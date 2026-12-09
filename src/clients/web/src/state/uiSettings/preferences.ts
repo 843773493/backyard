@@ -21,7 +21,6 @@ export const CONVERSATION_CONTENT_VIEWS = [
   "default",
   "events",
   "requests",
-  "changes",
   "resources",
   "agent",
 ] as const satisfies readonly ConversationContentView[];

@@ -9,10 +9,6 @@ import {
   buildTraceEvent,
   rawTracePayload,
 } from "../../state/traceEvents";
-import {
-  dispatchWorkspaceFileChanges,
-  fileChangesFromTraceEvents,
-} from "../../state/workspaceFileTreeEvents";
 import type { JobDispatchSnapshot, SessionStreamEvent, TraceEvent } from "../../types/backend";
 import type { SetAppState } from "../contentViewLoaderTypes";
 
@@ -43,10 +39,6 @@ function updateCurrentSessionFromEvents(
   context: SessionStreamBatchContext,
 ): void {
   const traceEvents = events.map(buildTraceEvent);
-  dispatchWorkspaceFileChanges(
-    context.workspaceId,
-    fileChangesFromTraceEvents(traceEvents),
-  );
   context.setState((previous) => {
     if (previous.currentSession?.session_id !== context.sessionId) {
       return previous;

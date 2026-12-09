@@ -216,12 +216,11 @@ function ThreadConversation({ input, seed, active, editors, groupId, commands, o
   };
   useEffect(() => { if (state.status) console.info('会话状态：', state.status); }, [state.status]);
   useEffect(() => {
-    if (state.contentView !== 'changes' && state.contentView !== 'resources') return;
-    input.resourceTab = state.contentView === 'changes' ? 'changes' : 'connections';
+    if (state.contentView !== 'resources') return;
+    input.resourceTab = 'connections';
     input.resourcesVisible = true;
     onUpdate();
   }, [input, onUpdate, state.contentView]);
-  const openChanges = () => { input.resourcesVisible = true; input.resourceTab = 'changes'; onUpdate(); };
   const composerValue = useMemo(() => ({
     ...runtime.composerValue,
     onPickModel,
@@ -274,7 +273,6 @@ function ThreadConversation({ input, seed, active, editors, groupId, commands, o
         requestLogNavigation={requestNavigation && { ...requestNavigation, recordOnly: navigation?.kind === 'request' && navigation.recordOnly }} onCloseRequestLogNavigation={onCloseNavigation}
         onRetryRequestLogs={() => { void content.refreshLLMRequestLogs(owner.sessionId); }}
         conversations={runtime.conversations} activeTurnTimeline={timeline}
-        changesHint={null} changesHintLoading={false} activeChangeset={state.activeChangeset}
         sessionViewStates={state.sessionViewStates}
         onLoadAroundTurn={history.loadAroundTurn} onLoadNewerMessages={history.loadNewerTurns} onLoadLatestMessages={history.loadLatestTurns} onLoadOlderMessages={history.loadOlderTurns}
         messageNavigation={messageNavigation}
@@ -285,7 +283,7 @@ function ThreadConversation({ input, seed, active, editors, groupId, commands, o
         onLoadTurnDetails={history.loadTurnDetails}
         onRetainTurnBodies={history.retainTurnBodies}
         onLoadAgentStateMessageRawContent={content.loadAgentStateMessageRawContent}
-        onReplayTurn={readOnlyComposer ? undefined : replayWithFeedback} onOpenChanges={openChanges}
+        onReplayTurn={readOnlyComposer ? undefined : replayWithFeedback}
         onForkConversation={point => {
           if (point.workspaceId !== owner.workspaceKey || point.sessionId !== owner.sessionId || point.threadId !== owner.threadId) throw new Error(t('thread.host.forkOwnerMismatch'));
           fork(point);

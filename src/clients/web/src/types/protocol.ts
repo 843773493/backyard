@@ -621,12 +621,6 @@ export type SessionResourceControlResult = Omit<
   resource?: SessionResource | null;
 };
 
-export type SessionChangesSummaryDTO = WorkspaceProtocol.SessionChangesSummaryDTO;
-export type SessionChangesetDTO = WorkspaceProtocol.SessionChangesetDTO;
-export type SessionChangesetListDTO = WorkspaceProtocol.SessionChangesetListDTO;
-export type SessionChangesetListItemDTO = WorkspaceProtocol.SessionChangesetListItemDTO;
-export type SessionFileChangeDTO = WorkspaceProtocol.SessionFileChangeDTO;
-export type SessionFileReviewResultDTO = WorkspaceProtocol.SessionFileReviewResultDTO;
 
 export type TurnAttachment = Omit<WorkspaceProtocol.TurnAttachmentDTO, "name" | "content_type" | "availability"> & {
   name?: string | null;

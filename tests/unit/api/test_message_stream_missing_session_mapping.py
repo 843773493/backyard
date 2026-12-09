@@ -15,7 +15,6 @@ from app.api import messages as messages_api
 from app.api import sessions as sessions_api
 from app.core.exceptions import NotFoundError
 from app.schemas.internal_v2.message import MessageReplayRequest
-from app.schemas.internal_v2.session_changes import SessionFileReviewRequest
 
 MISSING = "ses_019c1ef767ab76f28d14b4197977b6c3"
 CATALOG_KEY_ERROR = KeyError(f"会话目录节点不存在: {MISSING}")
@@ -45,17 +44,6 @@ class _MissingSessionService:
 class _StubConfigService:
     def get_trace_stream_heartbeat_interval_seconds(self) -> float:
         raise AssertionError("会话缺失时不得读取心跳配置")
-
-
-class _MissingChangesService:
-    async def set_file_reviewed(
-        self,
-        *,
-        session_id: str,
-        file_path: str,
-        reviewed: bool,
-    ):
-        raise NOT_FOUND
 
 
 class _MissingReplayService:
@@ -149,22 +137,6 @@ async def test_trace_stream_maps_missing_session_to_404() -> None:
             _="local",
             session_service=_MissingSessionService(),
             config_service=_StubConfigService(),
-        )
-
-    assert captured.value.status_code == 404
-    assert captured.value.detail == f"Session {MISSING} not found"
-
-
-@pytest.mark.asyncio
-async def test_review_changeset_file_maps_missing_session_to_404() -> None:
-    with pytest.raises(HTTPException) as captured:
-        await sessions_api.review_session_changeset_file(
-            MISSING,
-            "cs_x",
-            SessionFileReviewRequest(file_path="/a.txt", reviewed=True),
-            _="local",
-            request_id="req",
-            session_changes_service=_MissingChangesService(),
         )
 
     assert captured.value.status_code == 404

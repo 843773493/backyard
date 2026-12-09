@@ -823,7 +823,6 @@ body.is-layout-resizing {
 }
 
 .auxiliary-empty-row,
-.auxiliary-change-summary,
 .files-tree-item {
   display: flex;
   align-items: center;
@@ -835,14 +834,6 @@ body.is-layout-resizing {
 
 .auxiliary-empty-row.muted {
   color: var(--bt-text-subtle);
-}
-
-.auxiliary-change-summary {
-  margin-top: 8px;
-}
-
-.auxiliary-change-summary-hero {
-  margin: 0 0 10px;
 }
 
 .auxiliary-tree-section {
@@ -865,15 +856,6 @@ body.is-layout-resizing {
   line-height: 1.45;
 }
 
-.auxiliary-change-stat.added {
-  color: var(--bt-status-success);
-}
-
-.auxiliary-change-stat.removed {
-  color: var(--bt-status-danger);
-}
-
-.auxiliary-change-muted,
 .files-tree-item.muted {
   color: var(--bt-text-subtle);
 }

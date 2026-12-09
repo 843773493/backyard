@@ -94,10 +94,7 @@ export {
 } from "./api/session/sessionMessages";
 export {
   controlSessionResource,
-  getSessionChangeset,
-  getSessionChangesets,
   getSessionResources,
-  reviewSessionChangeFile,
 } from "./api/session/sessionResources";
 export { streamWorkspaceFileEvents } from "./api/stream/workspaceFileEvents";
 export { getJob } from "./api/jobs";

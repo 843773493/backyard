@@ -70,7 +70,8 @@ logger = logging.getLogger(__name__)
 DirectoryObservation = tuple[WorkspaceDirectoryKeyDTO, str, str, bool]
 DirectoryChange = tuple[WorkspaceDirectoryKeyDTO, int, bool]
 _RELOCATIONS = {"move", "delete"}
-_STAGE_NAME = re.compile(r"\.boxteam-file-(op_[0-9a-f]{32})-(\d{1,5})")
+_STAGE_PREFIX = ".boxteam-file-"
+_STAGE_NAME = re.compile(rf"{re.escape(_STAGE_PREFIX)}(op_[0-9a-f]{{32}})-(\d{{1,5}})")
 
 
 def _raise_walk_error(error: OSError) -> None:
@@ -247,9 +248,11 @@ class WorkspaceFileOperations:
         key = WorkspaceDirectoryKeyDTO.model_validate(record.payload["directory_key"])
         root = self.paths.native(key.path, materialize=False)
         target = root / record.steps[index]["relative_path"]
-        return target.parent / f".boxteam-file-{record.operation_id}-{index}"
+        return target.parent / f"{_STAGE_PREFIX}{record.operation_id}-{index}"
 
     def is_staging_change(self, path: Path) -> bool:
+        if _STAGE_PREFIX not in str(path):
+            return False
         for candidate in (path, *path.parents):
             match = _STAGE_NAME.fullmatch(candidate.name)
             if match is not None:

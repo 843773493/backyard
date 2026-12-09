@@ -1,4 +1,4 @@
-"""真实执行生成更改，正式 Workbench 验只读模型、原 Diff 和刷新恢复。"""
+"""真实执行生成更改，正式 Workbench 验只读模型、当前 Git 差异 和刷新恢复。"""
 
 import asyncio
 import json
@@ -78,7 +78,7 @@ def change_document_backend(
     with model_stream_replay(
         context.run_root / "artifacts",
         runtime_root=context.runtime_root_for_node(request.node.nodeid),
-        business_assertion="real-workbench-changeset-and-diff-navigation",
+        business_assertion="real-workbench-current-git-diff-navigation",
     ) as replay, ExitStack() as services:
         for offset in (0, 10, 20):
             port_block.port(offset)
@@ -119,6 +119,7 @@ async def test_diff_and_source_models_share_references_and_restore(
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     ports = integration_ports_for_file(Path(request.node.path))
     (workspace / "AGENTS.md").write_text("只读来源模型验收\n", encoding="utf-8")
+    await asyncio.to_thread(subprocess.run, ("git", "init"), cwd=workspace, check=True, capture_output=True, timeout=10)
     before = "".join(f"history v1 line {index:02d}\n" for index in range(1, 21))
     after = before.replace("v1", "v2")
     replies = [
@@ -161,16 +162,10 @@ async def test_diff_and_source_models_share_references_and_restore(
             "supervised_command": supervised_command, "exit_code": completed.returncode}) + "\n")
         assert completed.returncode == 0, f"{completed.stdout}\n{completed.stderr}\n{result_path}"
         result = json.loads(result_path.read_text())
-        for key in ("singleDiffRead", "splitShared", "readonly", "patch", "legacyMigrated", "diffRestored", "sourceRestored", "lastCloseRereads",
-                    "sourceSplitShared", "editorGroupAndMru", "editorDirtyClose", "editorCloseIsolated", "textSymbolsAfterThread",
-                    "changesetBrowseOnly", "changesetOpened", "pasteRestored", "diffUriReopened", "diffReferenceNotOfferedAsReadable"):
+        for key in ("changeListWithoutDiff", "singleDiffRead", "splitShared", "readonly", "diffRestored", "sourceRestored",
+                    "lastCloseRereads", "sourceSplitShared", "editorGroupAndMru", "editorDirtyClose", "editorCloseIsolated",
+                    "textSymbolsAfterThread", "pasteRestored"):
             assert result[key], key
-        assert [item["phase"] for item in result["pastes"]] == [
-            "paste-diff-original", "paste-diff-modified", "paste-patch",
-        ]
-        assert [item["content"] for item in result["pastes"][:2]] == ["history v1 line 01", "history v2 line 01"]
-        assert "+history v2 line 01" in result["pastes"][2]["content"]
-        assert "-history v1 line 01" in result["pastes"][2]["content"]
         assert len(result["executions"]) == 2
         assert result["pageErrors"] == []
         assert [item["mode"] for item in result["readonlyRecovery"]] == ["unknown-version", "broken-json"]

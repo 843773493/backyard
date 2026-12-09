@@ -99,19 +99,19 @@ if _kind == "backend":
 
     _scan_directory = WorkspaceService._scan_directory
 
-    def _observed_scan_directory(self, target_path, display_path, scope, limit, cursor_key):
-        if not _trace_enabled or display_path != "concurrent" or scope != "workspace":
-            return _scan_directory(self, target_path, display_path, scope, limit, cursor_key)
+    def _observed_scan_directory(self, target_path, display_path, limit, cursor_key):
+        if not _trace_enabled or display_path != f"{self.file_paths.workspace_uri}/concurrent":
+            return _scan_directory(self, target_path, display_path, limit, cursor_key)
         started_ns = perf_counter_ns()
         prior_members = getattr(_scan_state, "members", None)
         members: list[dict[str, object]] = []
         _scan_state.members = members
         try:
-            result = _scan_directory(self, target_path, display_path, scope, limit, cursor_key)
+            result = _scan_directory(self, target_path, display_path, limit, cursor_key)
         finally:
             _scan_state.members = prior_members
         items, next_key, signature = result
-        if display_path == "concurrent" and scope == "workspace":
+        if display_path == f"{self.file_paths.workspace_uri}/concurrent":
             _record_concurrent(
                 "scan_directory",
                 started_ns=started_ns,
@@ -311,10 +311,10 @@ if _kind == "backend":
             _record("direntry_stat", self._entry.path)
             return self._entry.stat(follow_symlinks=follow_symlinks)
 
-    def _observed_entry_to_node(self, entry, parent_path, *, scope):
-        node = _entry_to_node(self, cast("os.DirEntry[str]", _ObservedEntry(entry)), parent_path, scope=scope)
+    def _observed_entry_to_node(self, entry, uri, kind):
+        node = _entry_to_node(self, cast("os.DirEntry[str]", _ObservedEntry(entry)), uri, kind)
         members = getattr(_scan_state, "members", None)
-        if _trace_enabled and members is not None and parent_path == "concurrent" and scope == "workspace":
+        if _trace_enabled and members is not None:
             members.append(node)
         return node
 

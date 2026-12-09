@@ -1,7 +1,7 @@
 import { t } from "../../../../shared/core/i18n/index.js";
 import React from "react";
 import {
-  COMPOSER_VIEW_OPTIONS,
+  VIEW_OPTIONS,
   type ViewOption,
 } from "../../state/contentViews";
 import type { ConversationContentView } from "../../types/frontend";
@@ -60,7 +60,7 @@ export default function ComposerViewControl({
         onClose={onClose}
       >
         <div className="composer-view-menu" role="menu">
-          {COMPOSER_VIEW_OPTIONS.map((option) => (
+          {VIEW_OPTIONS.map((option) => (
             <button
               key={option.id}
               type="button"

@@ -1,20 +1,13 @@
-import { t, formatNumber } from "../../../../shared/core/i18n/index.js";
+import { t } from "../../../../shared/core/i18n/index.js";
 import React from "react";
 import type { TurnProjectionState } from "../../state/session/turnTimeline";
-import type { SessionChangesSummary } from "../../types/backend";
 
 export default function ChatHistoryEmptyState({
   historyLoading,
   projectionState,
-  sessionChangeSummary,
-  sessionChangesLoading,
-  onOpenChanges,
 }: {
   historyLoading: boolean;
   projectionState: TurnProjectionState;
-  sessionChangeSummary?: SessionChangesSummary | null;
-  sessionChangesLoading?: boolean;
-  onOpenChanges?: () => void;
 }): React.ReactNode {
   return (
     <div className="chat-stream-empty-history" role="status">
@@ -40,17 +33,6 @@ export default function ChatHistoryEmptyState({
           </div>
         </>
       )}
-      {sessionChangeSummary && sessionChangeSummary.files > 0 ? (
-        <button
-          type="button"
-          className="chat-stream-empty-action"
-          onClick={onOpenChanges}
-        >
-          {t("chat.history.changes", formatNumber(sessionChangeSummary.files))}
-        </button>
-      ) : sessionChangesLoading ? (
-        <div className="chat-stream-empty-detail">{t("chat.history.changesLoading")}</div>
-      ) : null}
     </div>
   );
 }

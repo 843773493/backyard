@@ -1,7 +1,6 @@
 """工作区文本修改的唯一执行链；补丁与精确编辑匹配执行时的当前内容。"""
 from __future__ import annotations
 
-import json
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
@@ -19,10 +18,6 @@ from app.services.infrastructure.workspace_files.mutation_lock import (
     workspace_file_mutation_lock,
 )
 from app.services.infrastructure.workspace_files.paths import WorkspaceFilePaths
-from app.services.infrastructure.workspace_files.text_journal import (
-    update_text_mutation_journal,
-    write_text_mutation_journal,
-)
 from app.services.infrastructure.workspace_files.text_publication import (
     FilePreimage,
     WorkspaceFileConflictError,
@@ -64,13 +59,6 @@ class TextPublication:
     operation: str
     mode: int | None = None
 
-    def before_record(self) -> dict[str, object]:
-        return {"uri": self.target.uri, "before_exists": self.before is not None,
-                "before_content": _journal_text(None if self.before is None else self.before.content)}
-
-    def wire_bytes(self) -> int:
-        return len(json.dumps([self.before_record(), _journal_text(self.content)], ensure_ascii=False).encode("utf-8")) + 4096
-
 
 def resolve_text_target(paths: WorkspaceFilePaths, target: str) -> tuple[Path, str]:
     if is_resource_uri_input(target):
@@ -90,11 +78,11 @@ def resolve_text_target(paths: WorkspaceFilePaths, target: str) -> tuple[Path, s
 
 def execute_text_mutation(*, paths: WorkspaceFilePaths, target: str, edits: list[TextEdit],
                           authorize: Callable[[str], None] | None = None, patch: bool = False,
-                          explanation: str = "", max_journal_bytes: int | None = None) -> dict[str, object]:
+                          explanation: str = "", max_receipt_bytes: int | None = None) -> dict[str, object]:
     workspace = paths.workspace
     root, root_uri = resolve_text_target(paths, target)
     result: dict[str, object] | None = None
-    read_limit = _MAX_FILE_BYTES if max_journal_bytes is None else min(_MAX_FILE_BYTES, max_journal_bytes)
+    read_limit = _MAX_FILE_BYTES
     try:
         with paths.access(target, for_write=True), workspace_file_mutation_lock(workspace):
             if not root.is_dir():
@@ -106,29 +94,27 @@ def execute_text_mutation(*, paths: WorkspaceFilePaths, target: str, edits: list
 
             # 多文件先整批匹配。执行时每个补丁段再读源文件并重新定位；精确编辑直接使用这次读取。
             planned = []
-            remaining = max_journal_bytes
             for edit in edits:
                 group = _prepare_edit(edit, targets, read_limit, executing=False)
-                if remaining is not None:
-                    remaining = _reserve(remaining, group)
                 planned.append(group)
             if not any(step.content != (step.before.content if step.before is not None else None)
                        for group in planned for step in group):
                 raise ValueError("文本修改校验失败: 工作区文件字节未发生变化")
-            journal_id = write_text_mutation_journal(
-                [step.before_record() for group in planned for step in group], workspace_root=workspace)
-            publications, observations, failure = _publish_steps(
-                edits, planned, targets, patch=patch, read_limit=read_limit, remaining=remaining)
-            try:
-                update_text_mutation_journal(journal_id, publications, observations=observations, workspace_root=workspace)
-            except (OSError, RuntimeError, ValueError) as error:
-                failure = error
+            # 只为跨进程回执预留逐路径元数据，不计入文件正文，也不在发布后才发现回执装不下。
+            if max_receipt_bytes is not None:
+                receipt_budget = 1024 + len(explanation.encode("utf-8")) * 6 + sum(
+                    320 + len(step.target.uri.encode("utf-8")) * 2 for group in planned for step in group
+                )
+                if receipt_budget > max_receipt_bytes:
+                    raise TextMutationOutputLimitError("文本修改逐路径回执超过传输预算，尚未发布")
+            publications, failure = _publish_steps(
+                edits, planned, targets, patch=patch, read_limit=read_limit)
             states = {item["state"] for item in publications}
             effect = ("unknown" if "unknown" in states else "completed" if states == {"published"} else
                       "partial" if "published" in states else "not_executed")
             result = {
                 "status": "success" if failure is None else "error", "effect": effect,
-                "explanation": explanation, "target": root_uri, "journal_id": journal_id,
+                "explanation": explanation, "target": root_uri,
                 "files": publications, "retryable": False,
             }
             if failure is not None:
@@ -191,31 +177,16 @@ def _prepare_edit(edit: TextEdit, targets: dict[str, TextTarget], limit: int, *,
             TextPublication(source, before, None, "move")]
 
 
-def _reserve(remaining: int, steps: list[TextPublication]) -> int:
-    remaining -= sum(step.wire_bytes() for step in steps)
-    if remaining < 0:
-        raise TextMutationOutputLimitError("文本修改的原件、后件和回执超过本次传输预算，剩余修改尚未发布")
-    return remaining
-
-
-def _journal_text(content: bytes | None) -> str:
-    return "" if content is None else content.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
-
-
 def _publish_steps(edits: list[TextEdit], planned: list[list[TextPublication]], targets: dict[str, TextTarget],
-                   *, patch: bool, read_limit: int, remaining: int | None
-                   ) -> tuple[list[dict[str, object]], dict[str, dict[str, object]], Exception | None]:
+                   *, patch: bool, read_limit: int
+                   ) -> tuple[list[dict[str, object]], Exception | None]:
     publications = []
-    observations = {}
     failure: Exception | None = None
     for edit, group in zip(edits, planned, strict=True):
         preparation_failed = False
         if failure is None and patch and edit.operation != "add":
             try:
-                current = _prepare_edit(edit, targets, read_limit, executing=True)
-                if remaining is not None:
-                    remaining = _reserve(remaining + sum(step.wire_bytes() for step in group), current)
-                group = current
+                group = _prepare_edit(edit, targets, read_limit, executing=True)
             except (OSError, RuntimeError, ValueError) as error:
                 failure, preparation_failed = error, True
         for index, step in enumerate(group):
@@ -233,17 +204,14 @@ def _publish_steps(edits: list[TextEdit], planned: list[list[TextPublication]], 
                     failure = error
                     # 与 Codex 一样，仅在删除失败时读回，判断失败是否留下了副作用。
                     state = "unknown" if content is None and not _delete_unchanged(step, read_limit) else "not_published"
-                    observations[uri] = {"after_error": state}
                 else:
                     state = "published"
                     exists, content_hash = content is not None, version if content is not None else None
-                    observations[uri] = {**step.before_record(), "after_exists": exists, "after_content": _journal_text(content)}
             else:
                 state = "not_published" if preparation_failed and index == 0 else "not_attempted"
-                observations[uri] = {"after_error": state}
             publications.append({"path": uri, "operation": step.operation, "state": state,
                                  "intended_version": version, "exists": exists, "content_hash": content_hash})
-    return publications, observations, failure
+    return publications, failure
 
 
 def _delete_unchanged(step: TextPublication, limit: int) -> bool:

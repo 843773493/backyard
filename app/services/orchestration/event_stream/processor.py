@@ -11,10 +11,6 @@ from langchain_core.messages import AIMessageChunk, ToolMessage
 from langchain_core.tools import BaseTool
 from langgraph.types import Command, StateSnapshot
 
-from app.abstractions.session_changes import (
-    SessionChangesRecorderProtocol,
-    StoredFileEdit,
-)
 from app.agents.model_capability_routing import MODEL_FAILED_CUSTOM_EVENT
 from app.agents.model_tool_schema import filter_tool_event_injected_arguments
 from app.agents.tool_identity import EXTENSION_TOOL_INVOKER_NAME
@@ -67,15 +63,12 @@ from app.services.orchestration.event_stream.reader import (
     resolve_event_timeouts,
 )
 from app.services.orchestration.event_stream.tool_events import (
-    FILE_EDIT_TOOL_NAMES,
     SUBAGENT_TOOL_NAMES,
     activity_result_detail,
     build_tool_display_context,
-    file_edits_from_text_mutation_result,
     normalize_tool_args,
+    published_file_paths,
     resource_activity_binding_from_metadata,
-    stored_edit_payload,
-    text_mutation_has_file_effects,
     tool_message_from_output,
 )
 from app.services.orchestration.message_stream.runtime import MessageStreamRuntime
@@ -119,7 +112,6 @@ async def process_agent_event_stream(
     agent_id: str,
     extension_skill_names_resolver: Callable[[str, str], Sequence[str]] | None,
     publish: Callable[[str, dict[str, Any]], Awaitable[None]],
-    session_changes_service: SessionChangesRecorderProtocol,
     workspace_root: Path,
     message_stream_runtime: MessageStreamRuntime | None = None,
     cancellation_signal: CancellationSignal | None = None,
@@ -780,29 +772,6 @@ async def process_agent_event_stream(
                     )
                 if display_context.invocation_tool_name == EXTENSION_TOOL_INVOKER_NAME:
                     completed_custom_tool_names.append(display_context.tool_name)
-                stored_edits: list[StoredFileEdit] = []
-                if (
-                    run_id
-                    and display_context.tool_name in FILE_EDIT_TOOL_NAMES
-                    and (
-                        effective_tool_status == "success"
-                        or text_mutation_has_file_effects(raw_result_text)
-                    )
-                ):
-                    for observed_edit in file_edits_from_text_mutation_result(
-                        result_text=raw_result_text,
-                        workspace_root=workspace_root,
-                    ):
-                        stored_edit = await session_changes_service.record_tool_file_edit(
-                            session_id=session_id,
-                            turn_id=turn_id,
-                            tool_call_id=tool_call_id,
-                            execution_id=run_id,
-                            tool_name=display_context.tool_name,
-                            edit=observed_edit,
-                        )
-                        if stored_edit is not None:
-                            stored_edits.append(stored_edit)
                 tool_attempt_id = message_stream_tool_attempt_ids_by_run_id.get(run_id, run_id)
                 payload = {
                     "part_id": tool_attempt_id,
@@ -821,12 +790,10 @@ async def process_agent_event_stream(
                     payload["invocation_tool_name"] = display_context.invocation_tool_name
                 if skill_names:
                     payload["skill_names"] = skill_names
-                if stored_edits:
-                    payload["file_edits"] = [
-                        stored_edit_payload(stored_edit) for stored_edit in stored_edits
-                    ]
-                    if len(stored_edits) == 1:
-                        payload["file_edit"] = stored_edit_payload(stored_edits[0])
+                if display_context.invocation_tool_name is None:
+                    file_paths = published_file_paths(display_context.tool_name, raw_result_text)
+                    if file_paths:
+                        payload["file_edits"] = [{"file_path": path} for path in file_paths]
                 await publish(
                     EventType.TOOL_CALL_END,
                     payload,

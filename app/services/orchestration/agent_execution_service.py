@@ -14,7 +14,6 @@ from langchain_core.tools import BaseTool
 from app.abstractions.background_mailbox import BackgroundMailboxProtocol
 from app.abstractions.job_event_bus import JobEventBusProtocol
 from app.abstractions.job_step_executor import JobStepExecutor
-from app.abstractions.session_changes import SessionChangesRecorderProtocol
 from app.abstractions.tool_selection import ToolSelectionReader
 from app.agents.checkpoint_recovery import (
     CheckpointRecoveryRejectedError,
@@ -104,7 +103,6 @@ class AgentExecutionService(JobStepExecutor):
         background_mailbox: BackgroundMailboxProtocol,
         job_event_bus: JobEventBusProtocol,
         dependency_provider: AgentRuntimeDependencyProvider,
-        session_changes_service: SessionChangesRecorderProtocol,
         tool_selection_store: ToolSelectionReader,
         message_stream_store: MessageStreamStore,
         workspace_id: str,
@@ -130,7 +128,6 @@ class AgentExecutionService(JobStepExecutor):
         self._background_mailbox = background_mailbox
         self._bus = job_event_bus
         self._dependency_provider = dependency_provider
-        self._session_changes_service = session_changes_service
         self._tool_selection_store = tool_selection_store
         self._message_stream_store = message_stream_store
         self._workspace_id = validate_workspace_id(workspace_id)
@@ -162,7 +159,6 @@ class AgentExecutionService(JobStepExecutor):
                 gateway_channel_client=gateway_channel_client,
                 job_event_bus=job_event_bus,
                 tool_selection_store=tool_selection_store,
-                session_changes_service=session_changes_service,
                 message_stream_store=message_stream_store,
                 background_mailbox=background_mailbox,
                 committed_item_observer=self._acknowledge_tool_results,

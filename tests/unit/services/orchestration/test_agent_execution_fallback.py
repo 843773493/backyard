@@ -336,7 +336,6 @@ def agent_execution_dependencies(
     msg_bus = MagicMock()
     job_event_bus = MagicMock()
     job_event_bus.publish = AsyncMock()
-    session_changes_service = MagicMock()
     tool_selection_store = MagicMock()
     tool_selection_store.snapshot.side_effect = lambda agent_id: ToolSelectionSnapshot(
         agent_id, {}, {},
@@ -519,7 +518,6 @@ def agent_execution_dependencies(
         "registry": registry,
         "msg_bus": msg_bus,
         "job_event_bus": job_event_bus,
-        "session_changes_service": session_changes_service,
         "tool_selection_store": tool_selection_store,
         "dependency_provider": dependency_provider,
         "accepted_user_inputs": accepted_inputs,
@@ -636,7 +634,6 @@ def _build_agent_execution_service(dependencies):
         background_mailbox=dependencies["msg_bus"],
         job_event_bus=dependencies["job_event_bus"],
         dependency_provider=dependencies["dependency_provider"],
-        session_changes_service=dependencies["session_changes_service"],
         tool_selection_store=dependencies["tool_selection_store"],
         message_stream_store=dependencies["message_stream_store"],
         workspace_id=dependencies["workspace_id"],
@@ -687,10 +684,6 @@ async def test_run_step_pins_snapshot_through_async_tool_stage(
     async def fake_process_events(**kwargs):
         assert active_snapshot.get() is snapshot
         assert kwargs["agent"] is built_agent
-        assert (
-            kwargs["session_changes_service"]
-            is agent_execution_dependencies["session_changes_service"]
-        )
         assert kwargs["workspace_root"] == agent_execution_dependencies["workspace_root"]
         await asyncio.sleep(0)
         # 模拟模型返回后进入异步工具阶段，snapshot 仍必须固定。

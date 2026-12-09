@@ -7,13 +7,13 @@ import { IEditorService, ACTIVE_GROUP, SIDE_GROUP } from '../../upstream/src/vs/
 import { IEditorGroup, IEditorGroupsService } from '../../upstream/src/vs/workbench/services/editor/common/editorGroupsService.js';
 import { OpenWithEditorPicker } from '../../upstream/src/vs/workbench/services/editor/browser/openWithEditorPicker.js';
 import { resourceFileRootUri } from '../../../web/src/utils/workspaceFileReferences.js';
-import type { ThreadOwner } from '../workspace/agentApi.js';
+import type { WorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
 import { workspaceFileUri } from '../workspace/workspaceFiles.js';
 import { ICommandService } from '../../upstream/src/vs/platform/commands/common/commands.js';
 import { ATTACH_RESOURCE_URI, COPY_RESOURCE_URI } from './resourceActions.js';
 
 /** 原生菜单及打开方式共用同一后端文件 URI，所有动作冻结右键时的工作区归属。 */
-export function showFileOpenMenu(path: string, anchor: { x: number; y: number }, owner: ThreadOwner,
+export function showFileOpenMenu(path: string, anchor: { x: number; y: number }, owner: WorkspaceOwner,
   menus: IContextMenuService, editors: IEditorService, groups: IEditorGroupsService,
   instantiation: IInstantiationService, group: IEditorGroup): void {
   const root = resourceFileRootUri(path);

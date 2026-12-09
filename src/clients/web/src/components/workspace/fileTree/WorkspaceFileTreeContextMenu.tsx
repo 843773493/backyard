@@ -2,6 +2,7 @@ import { useState } from "react";
 import WarmActionDialog from "../../overlays/WarmActionDialog";
 import { resourceFileRootUri } from "../../../utils/workspaceFileReferences";
 import { t } from "../../../../../shared/core/i18n/index.js";
+import type { FileTreeShortcutControls } from "./WorkspaceFileTree";
 import type { FileTreeShortcut } from "../../../types/backend";
 import AnchoredOverlay from "../../overlays/AnchoredOverlay";
 import { parentFileTreePath } from "./workspaceFileTreePaths";
@@ -14,6 +15,7 @@ interface WorkspaceFileTreeContextMenuProps {
   menu: WorkspaceFileTreeContextMenuApi;
   shortcuts: readonly FileTreeShortcut[];
   defaultShortcutPaths: ReadonlySet<string>;
+  shortcutControls?: FileTreeShortcutControls;
   onFileOpenMenu?: FileOpenMenuHandler;
 }
 
@@ -29,6 +31,7 @@ export default function WorkspaceFileTreeContextMenu({
   menu,
   shortcuts,
   defaultShortcutPaths,
+  shortcutControls,
   onFileOpenMenu,
 }: WorkspaceFileTreeContextMenuProps) {
   const contextMenu = menu.contextMenu;
@@ -124,11 +127,11 @@ export default function WorkspaceFileTreeContextMenu({
           </button>)}
         </> : null}
         <div className="files-tree-context-separator" role="separator" />
-        {contextMenu.shortcutSource ? (
+        {!shortcutControls ? null : contextMenu.shortcutSource ? (
           <div className="files-tree-context-shortcut-action">
             <button type="button" role="menuitem" onClick={() => {
               const target = contextMenu;
-              menu.runContextAction(t("fileTree.menu.removeShortcutFailed"), () => menu.removeShortcut(target.uri));
+              menu.runContextAction(t("fileTree.menu.removeShortcutFailed"), () => shortcutControls.remove(target.uri, false));
             }}>
               <span className="codicon codicon-trash agent-sessions-menu-item-icon" aria-hidden="true" />
               <span className="agent-sessions-menu-item-label">{t("fileTree.menu.removeCurrentShortcut")}</span>
@@ -150,7 +153,8 @@ export default function WorkspaceFileTreeContextMenu({
                 }
                 menu.runStatusAction(
                   t("fileTree.shortcut.updateCurrentAndDefaultFailed"),
-                  () => menu.toggleDefaultShortcut(targetShortcut, isDefaultShortcut),
+                  () => isDefaultShortcut ? shortcutControls.remove(targetShortcut.path, true)
+                    : shortcutControls.add(targetShortcut.path, targetShortcut.label, true),
                 );
               }}
             >
@@ -166,7 +170,7 @@ export default function WorkspaceFileTreeContextMenu({
               const target = contextMenu;
               menu.runContextAction(
                 t("fileTree.menu.addShortcutFailed"),
-                () => menu.addShortcut(target.treePath, target.label),
+                () => shortcutControls.add(target.uri, target.label, false),
               );
             }}>
               <span className="codicon codicon-bookmark agent-sessions-menu-item-icon" aria-hidden="true" />
@@ -181,7 +185,7 @@ export default function WorkspaceFileTreeContextMenu({
                 const target = contextMenu;
                 menu.runContextAction(
                   t("fileTree.shortcut.addCurrentAndDefaultFailed"),
-                  () => menu.addShortcutAndDefault(target.treePath, target.label),
+                  () => shortcutControls.add(target.uri, target.label, true),
                 );
               }}
             >

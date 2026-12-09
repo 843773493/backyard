@@ -20,8 +20,6 @@ import type { SessionTurnTimeline } from "../../state/session/turnTimeline";
 import type {
   LLMRequestLogSummaryDTO,
   Session,
-  SessionChangeset,
-  SessionChangesSummary,
 } from "../../types/backend";
 import type {
   ConversationContentView,
@@ -52,7 +50,6 @@ interface ContentViewSlotsProps extends Pick<
   | "onLoadTurnDetails"
   | "onRetainTurnBodies"
   | "onLoadAgentStateMessageRawContent"
-  | "onOpenChanges"
   | "onReplayTurn"
   | "onOpenAttachment"
   | "onForkConversation"
@@ -95,9 +92,6 @@ interface ContentViewSlotsProps extends Pick<
   onRetryRequestLogs: () => void;
   conversations: ConversationView[];
   activeTurnTimeline: SessionTurnTimeline | null;
-  changesHint: { sessionId: string; summary: SessionChangesSummary } | null;
-  changesHintLoading: boolean;
-  activeChangeset: SessionChangeset | null;
   sessionViewStates: Map<string, SessionViewState>;
 }
 
@@ -175,9 +169,6 @@ export default function ContentViewSlots({
   onRetryRequestLogs,
   conversations,
   activeTurnTimeline,
-  changesHint,
-  changesHintLoading,
-  activeChangeset,
   sessionViewStates,
   onLoadOlderMessages,
   onLoadNewerMessages,
@@ -189,7 +180,6 @@ export default function ContentViewSlots({
   onLoadTurnDetails,
   onRetainTurnBodies,
   onLoadAgentStateMessageRawContent,
-  onOpenChanges,
   onReplayTurn,
   onOpenAttachment,
   onForkConversation,
@@ -223,13 +213,6 @@ export default function ContentViewSlots({
     "events",
     "requests",
   ].includes(contentView);
-  const activeSessionChangeHint =
-    changesHint && changesHint.sessionId === sessionId
-      ? changesHint.summary
-      : contentView === "changes" && activeChangeset
-        ? activeChangeset.summary
-        : null;
-
   return (
     <>
       <ContentViewSlot visible={contentView === "agent"} mountAfterFirstVisit>
@@ -306,9 +289,6 @@ export default function ContentViewSlots({
           onLoadTurnDetails={onLoadTurnDetails}
           onRetainTurnBodies={onRetainTurnBodies}
           onLoadAgentStateMessageRawContent={onLoadAgentStateMessageRawContent}
-          sessionChangeSummary={activeSessionChangeHint}
-          sessionChangesLoading={changesHintLoading}
-          onOpenChanges={onOpenChanges}
           onReplayTurn={onReplayTurn}
           onOpenAttachment={onOpenAttachment}
           onForkConversation={onForkConversation}

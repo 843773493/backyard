@@ -55,6 +55,9 @@ try {
       : declared && pathname === "/api/v1/workspace/files/roots" ? {
         workspace_uri: "boxteam://workspace/backend_surface/resources/files/root",
         filesystem_uri: "boxteam://gateway/gateway_surface/resources/files/root", filesystem_label: "装具文件系统",
+      } : declared && /^\/api\/v1\/sessions\/(first|second)\/file-tree-settings$/.test(pathname) ? {
+        session_id: pathname.split("/")[4], session_shortcuts: [], workspace_shortcuts: [],
+        default_shortcuts: [], effective_shortcuts: [],
       } : null;
     observations.apiRequests.push({ method: request.method(), pathname, declared: data !== null });
     await route.fulfill({ status: data ? 200 : 501, contentType: "application/json",
@@ -86,26 +89,26 @@ try {
   assert.notEqual(observations.styles.panel, "rgba(0, 0, 0, 0)", "正向面板样式未加载");
   assert.equal(observations.styles.panel, observations.styles.expectedPanel);
   observations.resourceTabs = [];
-  for (const tab of ["files", "changes", "goal", "resources", "threads", "debug"]) {
+  for (const tab of ["files", "goal", "resources", "threads", "debug"]) {
     await first.getByRole("combobox", { name: "first 资源标签", exact: true }).selectOption(tab);
     const bodies = first.locator(".auxiliary-panel > .auxiliary-view-body");
-    await expect(bodies).toHaveCount(6);
+    await expect(bodies).toHaveCount(5);
     await expect(first.locator(".auxiliary-panel > .auxiliary-view-body:not([hidden])")).toHaveCount(1);
     const colors = await bodies.evaluateAll(elements => elements.map(element => ({
       surface: element.getAttribute("data-bt-surface"), background: getComputedStyle(element).backgroundColor,
     })));
-    assert.deepEqual(colors, Array.from({ length: 6 }, () => ({ surface: "layout", background: "rgba(0, 0, 0, 0)" })));
+    assert.deepEqual(colors, Array.from({ length: 5 }, () => ({ surface: "layout", background: "rgba(0, 0, 0, 0)" })));
     observations.resourceTabs.push({ tab, colors });
   }
   const tabs = first.getByRole("tablist");
   const files = tabs.getByRole("tab", { name: "文件", exact: true });
-  const changes = tabs.getByRole("tab", { name: "更改", exact: true });
+  const debug = tabs.getByRole("tab", { name: "调试", exact: true });
   const viewport = page.viewportSize();
   await expect(files.locator(".button-label")).toBeHidden();
   await first.evaluate(node => { node.style.width = "540px"; });
   await expect(files.locator(".button-label")).toBeVisible();
-  await changes.dragTo(files);
-  await expect(tabs.getByRole("tab").first()).toHaveAccessibleName("更改");
+  await debug.dragTo(files);
+  await expect(tabs.getByRole("tab").first()).toHaveAccessibleName("调试");
   await files.click();
   await expect(files).toHaveAttribute("aria-selected", "true");
   assert.deepEqual(page.viewportSize(), viewport);

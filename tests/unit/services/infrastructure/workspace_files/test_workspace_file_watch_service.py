@@ -415,7 +415,7 @@ async def test_change_filter_drops_irrelevant_changes_before_queue_overflow(
     service = WorkspaceFileWatchService(workspace_root=root)
     await service._watch_root(
         root.resolve(), {queue}, asyncio.Event(),
-        recursive=False, change_filter=only_kept_changes,
+        recursive=False, change_filter=only_kept_changes, git_metadata=False,
     )
 
     assert queue.qsize() == 1

@@ -39,7 +39,6 @@ infrastructure/
     ├── 会话、队列与后台工作状态
     │   ├── message_stream_store.py
     │   ├── pending_queue_migration.py
-    │   ├── session_changes_store.py
     │   └── background_work_store.py
     ├── 工具结果与选择持久化
     │   ├── tool_output_store.py

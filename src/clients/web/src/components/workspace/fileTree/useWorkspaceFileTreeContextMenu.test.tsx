@@ -3,7 +3,6 @@ import React from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { useRef } from "react";
 
-import type { SessionFileTreeSettings } from "../../../types/backend";
 import {
   useWorkspaceFileTreeContextMenu,
   type WorkspaceFileTreeContextMenuApi,
@@ -58,11 +57,9 @@ function menuTarget(overrides: Partial<FileTreeContextMenuTarget> = {}): FileTre
 
 interface HarnessOptions {
   workspaceId?: string;
-  sessionId?: string;
   referenceForTreePath?: (treePath: string) => string;
   reconcileDirectories?: () => Promise<void>;
   loadDirectory?: (path: string, force?: boolean, append?: boolean) => Promise<boolean>;
-  acceptFileTreeSettings?: (result: SessionFileTreeSettings) => void;
 }
 
 function mountMenu(options: HarnessOptions = {}): {
@@ -81,7 +78,6 @@ function mountMenu(options: HarnessOptions = {}): {
     apiRef.current = useWorkspaceFileTreeContextMenu({
       port: 8060,
       workspaceId: options.workspaceId ?? "gw_test",
-      sessionId: options.sessionId ?? "ses_1",
       referenceForTreePath: options.referenceForTreePath
         ?? ((treePath: string) => treePath),
       reconcileDirectories: options.reconcileDirectories ?? (async () => {}),
@@ -89,7 +85,6 @@ function mountMenu(options: HarnessOptions = {}): {
       directoryVersion: () => null,
       onCommitted: () => {},
       loadDirectory: options.loadDirectory ?? (async () => true),
-      acceptFileTreeSettings: options.acceptFileTreeSettings ?? (() => {}),
       onStatusChange: (text: string) => statuses.push(text),
     });
     return null;
@@ -191,69 +186,6 @@ describe("文件树右键菜单", () => {
     });
     expect(harness.api().actionError).toBeNull();
     expect(harness.statuses).toEqual(["复制文件失败: 剪贴板不可用"]);
-  });
-
-  test("无当前会话时快捷路径动作直接失败而不是静默跳过", async () => {
-    installWindow();
-    const harness = mountMenu({
-      sessionId: "",
-      acceptFileTreeSettings: () => { throw new Error("不应触达接受设置"); },
-    });
-    await expect(harness.api().addShortcut("src", "src")).rejects
-      .toThrow("添加快捷路径需要当前会话");
-    await expect(harness.api().removeShortcut("src")).rejects
-      .toThrow("删除快捷路径需要当前会话");
-    await expect(harness.api().addShortcutAndDefault("src", "src")).rejects
-      .toThrow("添加当前会话和新会话默认快捷路径需要当前会话");
-  });
-
-  test("默认快捷路径开关按当前状态选择添加或删除", async () => {
-    installWindow();
-    const calls: string[] = [];
-    globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = new URL(input instanceof Request ? input.url : String(input), "http://127.0.0.1");
-      if (url.pathname === "/api/gateway/auth/local-credential") {
-        return Response.json({
-          code: 0, message: "ok", request_id: "req-menu-cred",
-          data: { token: "local-menu-test-token" },
-        });
-      }
-      expect(url.pathname.startsWith("/api/v1/sessions/ses_1/")).toBe(true);
-      assertOwner(init);
-      calls.push(url.pathname);
-      const settings: SessionFileTreeSettings = {
-        session_id: "ses_1",
-        session_shortcuts: [],
-        workspace_shortcuts: [],
-        default_shortcuts: [],
-        effective_shortcuts: [],
-      };
-      return Response.json({
-        code: 0, message: "ok", request_id: "req-menu-test", data: settings,
-      });
-    }, { preconnect: globalThis.fetch.preconnect });
-
-    const harness = mountMenu({ workspaceId: WORKSPACE_KEY, acceptFileTreeSettings: () => {} });
-    await act(async () => {
-      await harness.api().toggleDefaultShortcut(
-        { path: "/ws/src", label: "src", source: "session" },
-        false,
-      );
-    });
-    await act(async () => {
-      await harness.api().toggleDefaultShortcut(
-        { path: "/ws/src", label: "src", source: "session" },
-        true,
-      );
-    });
-    expect(calls.filter((path) => path === "/api/v1/sessions/ses_1/file-tree-shortcuts").length)
-      .toBe(2);
-    expect(calls.filter((path) => path === "/api/v1/sessions/ses_1/file-tree-shortcuts/apply-to-workspace").length)
-      .toBe(1);
-    expect(calls.filter((path) => path === "/api/v1/sessions/ses_1/workspace-file-tree-shortcuts").length)
-      .toBe(1);
-    expect(harness.statuses.some((text) => text.startsWith("已将 "))).toBe(true);
-    expect(harness.statuses.some((text) => text.startsWith("已从当前会话"))).toBe(true);
   });
 
   test("上传输入只在有目标且选中文件时派发", async () => {

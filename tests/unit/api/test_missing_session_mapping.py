@@ -31,7 +31,7 @@ def _raise(error: Exception):
 class _FakeJobService:
     """pending-request 入口在会话缺失时由存储层抛 KeyError。"""
 
-    async def list_pending(self, session_id: str):
+    async def list_pending(self, session_id: str, *, thread_id=None):
         raise CATALOG_KEY_ERROR
 
     async def clear_pending(self, session_id: str, *, thread_id=None):
@@ -66,11 +66,6 @@ class _FakeGoalService:
 
 class _FakeInformationService:
     async def get_information(self, session_id: str):
-        raise NotFoundError(f"Session {session_id} not found")
-
-
-class _FakeChangesService:
-    async def list_changesets(self, session_id: str):
         raise NotFoundError(f"Session {session_id} not found")
 
 
@@ -210,19 +205,6 @@ async def test_get_session_information_maps_missing_session_to_404() -> None:
             _="local",
             request_id="req",
             information_service=_FakeInformationService(),
-        )
-
-    assert captured.value.status_code == 404
-
-
-@pytest.mark.asyncio
-async def test_list_session_changesets_maps_missing_session_to_404() -> None:
-    with pytest.raises(HTTPException) as captured:
-        await sessions_api.list_session_changesets(
-            MISSING,
-            _="local",
-            request_id="req",
-            session_changes_service=_FakeChangesService(),
         )
 
     assert captured.value.status_code == 404

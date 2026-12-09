@@ -49,7 +49,7 @@ test('来源多选保留发起child，跨Gateway来源与Gateway配置仅解析�
   expect(result.pickerOptions.enabledProviderPrefixes).toEqual(['resource ']); expect(result.scopeButtons).toBe(1);
   expect(result.selectedItems.every(item => item.buttons === 0 && !item.disabled)).toBe(true);
   expect(result.rows.filter(item => item.label === 'logical.jsonc').every(item => item.disabled)).toBe(true);
-  expect(result.requests.some(item => /\/(tool-results|changesets|mcp\/servers)$/.test(item.path) || item.path === '/api/v1/resources')).toBe(false);
+  expect(result.requests.some(item => /\/(tool-results|mcp\/servers)$/.test(item.path) || item.path === '/api/v1/resources')).toBe(false);
 });
 test('只选择B时A业务metadata零读取，不把B资源改为B接收者', async () => {
   const result = await exercise('only-b');

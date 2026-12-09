@@ -8,6 +8,8 @@ import { ArchivedSessionsPane, SessionNavigation } from './sessions/navigation/s
 import { ViewPaneContainer } from '../upstream/src/vs/workbench/browser/parts/views/viewPaneContainer.js';
 import { Codicon } from '../upstream/src/vs/base/common/codicons.js';
 import { WorkspacePanel } from './panels/workspacePanel.js';
+import { WorkspaceFilesView, filesViewId } from './workspace/filesView.js';
+import './workspace/sourceControl.js';
 import { PortsView } from './ports/view.js';
 import './panels/workspaceOutput.js';
 import { registerAction2, Action2 } from '../upstream/src/vs/platform/actions/common/actions.js';
@@ -22,7 +24,7 @@ import './search/searchService.js';
 import './settings/sources/commands.js';
 
 const views = Registry.as<IViewsRegistry>(ViewExtensions.ViewsRegistry);
-// Agent 入口用会话树替换文件树；文件保留在对应会话编辑器的资源面板中。
+// 原生文件树替换为走工作区 owner、按层读取的共享文件树。
 const replaceFileViews = () => {
   const fileViews = views.getViews(VIEW_CONTAINER).filter(view => ['workbench.explorer.fileView', 'workbench.explorer.emptyView'].includes(view.id));
   if (fileViews.length) views.deregisterViews(fileViews, VIEW_CONTAINER);
@@ -33,9 +35,13 @@ views.registerViews([{
   id: 'boxteam.sessions', name: { value: t('workbench.view.sessions'), original: actionTitles['workbench.view.sessions'] }, ctorDescriptor: new SyncDescriptor(SessionNavigation),
   order: 0, canToggleVisibility: true, canMoveView: true, collapsed: false,
 }, {
+  id: filesViewId, name: { value: t('workspace.editor.files'), original: 'Files' },
+  ctorDescriptor: new SyncDescriptor(WorkspaceFilesView),
+  order: 1, canToggleVisibility: true, canMoveView: true, collapsed: true,
+}, {
   id: 'boxteam.archivedSessions', name: { value: t('thread.archive.sessions'), original: actionTitles['thread.archive.sessions'] },
   ctorDescriptor: new SyncDescriptor(ArchivedSessionsPane),
-  order: 1, canToggleVisibility: true, canMoveView: true, collapsed: true,
+  order: 1.5, canToggleVisibility: true, canMoveView: true, collapsed: true,
 }], VIEW_CONTAINER);
 
 const automation = Registry.as<IViewContainersRegistry>(ViewExtensions.ViewContainersRegistry).registerViewContainer({

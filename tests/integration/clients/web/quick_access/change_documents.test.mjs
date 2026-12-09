@@ -11,9 +11,9 @@ const root = resolve('src/clients/workbench'), bundle = join(run.artifactsDir, '
 const upstream = './src/clients/workbench/upstream/src/vs/';
 await build({ stdin: { contents: `
 import './tests/harness/js/workbench-locale.ts';
-export { ChangeDocuments } from './src/clients/workbench/src/resources/changeFiles.js';
+export { GitComparisonDocuments, gitComparisonUri, gitComparisonSource } from './src/clients/workbench/src/resources/gitComparisonDocuments.js';
 export { SourceDocuments, sourceDocumentUri } from './src/clients/workbench/src/resources/sourceDocuments.js';
-export { changeFileUri, changeFileSource, normalizeReadonlyInput, ReadonlyDocumentSerializer, UnavailableReadonlyDocumentInput } from './src/clients/workbench/src/resources/readonlyDocuments.js';
+export { normalizeReadonlyInput, ReadonlyDocumentSerializer, UnavailableReadonlyDocumentInput } from './src/clients/workbench/src/resources/readonlyDocuments.js';
 export { ThreadInput, ThreadSerializer, UnavailableThreadInput } from './src/clients/workbench/src/sessions/threadInput.js';
 export { setLocaleResources } from './src/clients/shared/core/i18n/index.js';
 export { default as english } from './src/clients/shared/core/i18n/messages/en.json';
@@ -46,22 +46,24 @@ m.setLocaleResources('zh-cn', m.chinese);
 const owner = { gatewayId: 'gateway_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', workspaceId: '019a0000-0000-7000-8000-000000000001', sessionId: 'session-change' };
 const otherGateway = 'gateway_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', otherWorkspace = '019a0000-0000-7000-8000-000000000002';
 const ownerKey = `${owner.gatewayId}/${owner.workspaceId}`;
-const file = { file_path: `boxteam://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/files/root/中文%20%25.txt`, latest_edit_id: 'edit-1' };
-const uri = (phase = 'before', target = owner, revision = 'edit-1', changeset = 'all') =>
-  m.changeFileUri(target, changeset, { ...file, file_path: file.file_path.replace(owner.gatewayId, target.gatewayId)
-    .replace(owner.workspaceId, target.workspaceId), latest_edit_id: revision }, phase);
+const filePath = 'nested/中文 %.txt';
+const rootUri = `boxteam://workspace/${owner.workspaceId}/resources/files/root/`;
+const fileUri = rootUri + filePath.split('/').map(encodeURIComponent).join('/');
+const gitSpec = { gatewayId: owner.gatewayId, workspaceId: owner.workspaceId, repositoryId: 'a'.repeat(64), path: fileUri, group: 'unstaged' };
+const uri = (spec = gitSpec, side = 'modified') => m.gitComparisonUri(spec, side);
 const receipt = { boundary: '真实内容Provider、TextModelResolverService及TextResourceEditorModel；仅HTTP、路由、底层文本存取为计数装具', checks: [] };
 
 async function fixture(callback) {
   const texts = new Map(), created = [], destroyed = [], calls = [], refs = [];
-  const state = { latest: 'edit-1', fail: false, kind: 'modify', missing: false, paused: undefined, routePaused: undefined, responseSession: owner.sessionId };
+  const state = { diff: 'current patch', fail: false, paused: undefined, routePaused: undefined, responseWorkspace: owner.workspaceId };
   const models = {
     onModelRemoved: m.Event.None,
     getModel(resource) { return texts.get(resource.toString()) ?? null; },
     createModel(content, _language, resource) {
       if (texts.has(resource.toString())) throw new Error('重复创建同一文本模型');
       const disposing = new m.Emitter();
-      const model = { uri: resource, getValue: () => content, onWillDispose: disposing.event,
+      const model = { uri: resource, getValue: () => content, setValue: value => { content = value; },
+        isDisposed: () => !texts.has(resource.toString()), onWillDispose: disposing.event,
         dispose() { disposing.fire(); disposing.dispose(); } };
       texts.set(resource.toString(), model); created.push(resource.toString());
       return model;
@@ -72,20 +74,20 @@ async function fixture(callback) {
     },
   };
   const files = { hasProvider: () => false, async activateProvider() { throw new Error('只读快照不应激活文件Provider'); } };
-  const languages = { createByFilepathOrFirstLine: () => ({}) };
+  const languages = { createByFilepathOrFirstLine: () => ({}), createById: () => ({}) };
   const services = new m.ServiceCollection([m.IModelService, models], [m.ILanguageService, languages], [m.IFileService, files],
     [m.ITextFileService, { files: { resolve() { throw new Error('只读快照不应走文件stat/raw链'); } } }],
     [m.ILanguageDetectionService, {}], [m.IAccessibilityService, {}]);
   const instantiation = new m.InstantiationService(services, true);
   const resolver = new m.TextModelResolverService(instantiation, files, { getElements: () => ({ past: [], future: [] }) },
     models, { asCanonicalUri: resource => resource });
-  const documents = new m.ChangeDocuments(resolver, models, languages);
+  const documents = new m.GitComparisonDocuments(resolver, models, languages);
   const sources = new m.SourceDocuments(resolver, models, languages);
   const routes = spyOn(m.gateway, 'resolveWorkspaceTarget').mockImplementation(async target => {
     if (state.routePaused) await state.routePaused.promise;
     return { gateway_id: target.gatewayId, workspace_id: target.workspaceId, connection_kind: 'local', status: 'ready' };
   });
-  m.installSessionApiFetchMock(async ({ path, init }) => {
+  m.installSessionApiFetchMock(async ({ path, url, init }) => {
     const headers = new Headers(init.headers), gatewayId = headers.get('X-BoxTeam-Target-Gateway-Id'), workspaceId = headers.get('X-BoxTeam-Workspace-Id');
     const target = `${gatewayId}/${workspaceId}`;
     calls.push({ path, gatewayId, workspaceId });
@@ -95,10 +97,9 @@ async function fixture(callback) {
       data: { node: { uri: JSON.parse(init.body).uri, resource_shape: 'file' }, content: target + ' source',
         media_type: 'text', content_encoding: 'utf-8', truncated: false } });
     return Response.json({ code: 0, message: 'ok', request_id: 'changes-' + calls.length,
-      data: { session_id: state.responseSession, changeset_id: decodeURIComponent(path.split('/').at(-1)), files: [{ ...file,
-        file_path: file.file_path.replace(owner.gatewayId, gatewayId).replace(owner.workspaceId, workspaceId),
-        latest_edit_id: state.latest, kind: state.kind, before_preview: state.missing ? null : target + ' before ' + state.latest,
-        after_preview: state.missing ? null : target + ' after ' + state.latest, diff_text: 'patch ' + state.latest }] },
+      data: { workspace_id: state.responseWorkspace, repository_id: gitSpec.repositoryId, comparison: gitSpec.group,
+        path: new URL(url, 'http://127.0.0.1').searchParams.get('path'), original: 'before',
+        modified: target + ' ' + state.diff },
     }, { headers: { 'X-Request-ID': 'changes-' + calls.length } });
   });
   const read = async resource => { const ref = await resolver.createModelReference(resource); refs.push(ref); return ref; };
@@ -113,44 +114,17 @@ async function fixture(callback) {
   }
 }
 
-test('同一快照不受选择键／标题／Thread改变影响，owner、范围、revision和阶段独立', () => {
-  const original = uri();
-  expect(uri('before', { ...owner, workspaceKey: 'old', threadId: 'child', title: '旧标题' }).toString()).toBe(original.toString());
-  expect(m.changeFileSource(m.URI.parse(original.toString()))).toEqual({ owner, changesetId: 'all',
-    filePath: file.file_path, editId: 'edit-1', phase: 'before' });
-  for (const other of [uri('after'), uri('patch'), uri('before', owner, 'edit-2'), uri('before', owner, 'edit-1', 'turn:one'),
-    uri('before', { ...owner, gatewayId: otherGateway }), uri('before', { ...owner, workspaceId: otherWorkspace }),
-    uri('before', { ...owner, sessionId: 'session-other' })]) expect(other.toString()).not.toBe(original.toString());
-  expect(() => m.changeFileSource(original.with({ query: 'route=old' }))).toThrow('过时路由');
-  receipt.checks.push('稳定身份往返；版本／阶段／Gateway／Workspace／Session隔离；旧不完整记录明确失败');
-});
-
-test('公开Diff层级地址经原URI对象往返保留源文件编码，不展开结构斜杠', () => {
-  const prefix = `boxteam://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/changes/ses_${'a'.repeat(32)}/all`;
-  for (const path of ['%E4%B8%AD%E6%96%87%20%25%3A%F0%9F%98%80.txt', '%252e%252e.txt', 'folder/file%3F%23.txt']) {
-    const reference = `${prefix}/${owner.gatewayId}/workspace/${owner.workspaceId}/resources/files/root/${path}`;
-    expect(m.URI.parse(reference).toString()).toBe(reference);
-    expect(m.URI.revive(m.URI.parse(reference).toJSON()).toString()).toBe(reference);
+test('原生双栏的引用保留精确工作区、文件、比较组和侧', () => {
+  for (const file of [fileUri, rootUri + '%252e%252e.txt', rootUri + 'folder/file%3F%23.txt']) {
+    const spec = { ...gitSpec, path: file };
+    for (const side of ['original', 'modified']) {
+      const persisted = m.URI.parse(uri(spec, side).toString()).toJSON();
+      expect(m.gitComparisonSource(m.URI.revive(persisted))).toEqual({ ...spec, side });
+    }
   }
-  receipt.checks.push('公开层级URI经过实际上游URI对象及JSON恢复保留中文／空格／字面百分号／保留字符');
-});
-
-test('旧展示引用一次迁为同一模型身份，保留原输入；缺失身份和未知恢复格式保留错误记录', () => {
-  const source = { owner: { ...owner, routeId: 'retired-route', title: '旧显示名', threadId: 'old-child' },
-    changesetId: 'all', filePath: file.file_path, editId: file.latest_edit_id, phase: 'after' };
-  const old = { resource: m.URI.from({ scheme: 'boxteam-change', authority: owner.workspaceId,
-    path: '/session-change/all/after/file.txt', query: JSON.stringify(source) }), forceFile: true, label: '旧标签' };
-  const migrated = m.normalizeReadonlyInput(old);
-  expect(migrated.resource.toString()).toBe(uri('after').toString());
-  expect(migrated.forceFile).toBeUndefined(); expect(migrated.label).toBe('旧标签'); expect(old.forceFile).toBe(true);
-  expect(JSON.parse(old.resource.query)).toEqual(source);
-  expect(m.normalizeReadonlyInput(migrated).resource.toString()).toBe(migrated.resource.toString());
-  const invalid = { ...old, resource: old.resource.with({ query: JSON.stringify({ ...source, owner: { workspaceId: owner.workspaceId } }) }) };
-  expect(() => m.normalizeReadonlyInput(invalid)).toThrow('缺少可核验的稳定身份');
-  const serializer = new m.ReadonlyDocumentSerializer();
-  expect(serializer.deserialize({}, JSON.stringify({ version: 2 })).reason).toContain('不支持的只读文档恢复版本');
-  expect(serializer.deserialize({}, JSON.stringify({ version: 1, resource: m.URI.parse('untitled:/example').toJSON() })).reason).toContain('不是项目资源');
-  receipt.checks.push('旧引用收敛同一身份且不改原件；只写新格式；未知版本／无稳定身份保留为错误记录');
+  expect(uri(gitSpec, 'original').toString()).not.toBe(uri().toString());
+  expect(uri({ ...gitSpec, group: 'staged' }).toString()).not.toBe(uri().toString());
+  expect(() => m.gitComparisonSource(uri().with({ query: 'route=old' }))).toThrow('Git 比较引用无效');
 });
 
 test('损坏引用保留原件且重复恢复不嵌套，不调用文件／路由服务', () => {
@@ -160,8 +134,8 @@ test('损坏引用保留原件且重复恢复不嵌套，不调用文件／路�
     [JSON.stringify({ version: 9, name: '未来版本' }), '不支持的只读文档恢复版本'],
     [JSON.stringify({ version: 1 }), '缺少资源身份'],
     [JSON.stringify({ version: 1, resource: { scheme: 'boxteam-source', path: '/missing-owner' } }), '缺少完整归属'],
-    [JSON.stringify({ version: 1, resource: uri().with({ path: '/bad-change' }).toJSON() }), '缺少稳定身份'],
-    [JSON.stringify({ version: 1, resource: uri().with({ path: '/%FF' }).toJSON() }), 'URI error'],
+    [JSON.stringify({ version: 1, resource: uri().with({ path: '/bad-change' }).toJSON() }), 'Git 比较引用无效'],
+    [JSON.stringify({ version: 1, resource: uri().with({ path: '/%FF' }).toJSON() }), 'Git 比较引用无效'],
   ];
   for (const [serialized, reason] of records) {
     let input = serializer.deserialize({}, serialized);
@@ -250,7 +224,7 @@ test('Thread 切换启动语言不改变精确身份、分屏展示态或有效�
   const serializer = new m.ThreadSerializer();
   const source = new m.ThreadInput({ ...owner, workspaceKey: 'native-route', threadId: 'child-exact', title: '标题 /tmp/{0}' });
   source.restoreViewState({ resourcesVisible: true, resourceTab: 'changes', resourceRatio: 0.35,
-    selectedChangesetId: 'turn:stable', filePreviewLayout: {}, fileTreeExpandedPaths: ['/tmp/{0}'] });
+    filePreviewLayout: {}, fileTreeExpandedPaths: ['/tmp/{0}'] });
   const serialized = serializer.serialize(source);
   const restored = [];
   try {
@@ -341,7 +315,7 @@ test('Thread 启动时首次Gateway发布及同身份登记更新仍沿原路由
 test('有效来源恢复只交原工厂，工厂本身失败保留原错误而不转为坏记录', () => {
   const serializer = new m.ReadonlyDocumentSerializer();
   const resource = m.URI.from({ scheme: 'boxteam-source', authority: owner.gatewayId,
-    path: `/${owner.workspaceId}/${encodeURIComponent(file.file_path)}/说明.md` });
+    path: `/${owner.workspaceId}/${encodeURIComponent(fileUri)}/说明.md` });
   const calls = [], restored = {};
   const instantiation = { invokeFunction: callback => callback({ get: service => {
     expect(service).toBe(m.ITextEditorService);
@@ -357,7 +331,7 @@ test('有效来源恢复只交原工厂，工厂本身失败保留原错误而�
 
 test('只读来源与更改向原历史交付稳定引用而无模型正文，其他文本输入保持原行为', () => {
   const resources = [uri(), m.URI.from({ scheme: 'boxteam-source', authority: owner.gatewayId,
-    path: `/${owner.workspaceId}/${encodeURIComponent(file.file_path)}/说明.md` }), m.URI.parse('unrelated:/original')];
+    path: `/${owner.workspaceId}/${encodeURIComponent(fileUri)}/说明.md` }), m.URI.parse('unrelated:/original')];
   for (const resource of resources) {
     const input = new m.TextResourceEditorInput(resource, '历史标签', '原来源', undefined, '不应进入历史的正文', {}, {}, {},
       { onDidChangeFileSystemProviderRegistrations: m.Event.None, onDidChangeFileSystemProviderCapabilities: m.Event.None },
@@ -374,27 +348,19 @@ test('只读来源与更改向原历史交付稳定引用而无模型正文，�
   receipt.checks.push('原输入公开toUntyped只交项目稳定引用；不序列化正文、不改变其它scheme');
 });
 
-test('并发两侧与多引用只读一次变更集，释放一份仍可用，最后释放后重开真实读取', async () => {
+test('分屏共享只读模型，显式重开读取当前内容，最后引用释放后可从 Git 重新加载', async () => {
   await fixture(async f => {
-    f.state.paused = Promise.withResolvers();
-    const pending = [f.read(uri()), f.read(uri()), f.read(uri('after'))];
-    await new Promise(resolve => setTimeout(resolve, 0));
+    const [first, split] = await Promise.all([f.read(uri()), f.read(uri())]);
+    expect(first.object).toBe(split.object);
+    expect(first.object.isReadonly()).toBe(true);
     expect(f.calls).toHaveLength(1);
+    f.state.diff = 'updated patch';
+    await f.documents.openInput(gitSpec, '变更', false);
+    expect(split.object.textEditorModel.getValue()).toBe(ownerKey + ' updated patch');
+    first.dispose(); split.dispose(); await Promise.resolve(); await Promise.resolve();
     expect(f.texts.size).toBe(0);
-    f.state.paused.resolve();
-    const [a, split, after] = await Promise.all(pending);
-    expect(a.object).toBe(split.object); expect(a.object).not.toBe(after.object);
-    expect(a.object.isReadonly()).toBe(true);
-    expect(a.object.textEditorModel.getValue()).toBe(`${ownerKey} before edit-1`);
-    expect(after.object.textEditorModel.getValue()).toBe(`${ownerKey} after edit-1`);
-    expect(f.created).toHaveLength(2);
-    expect(f.calls).toEqual([{ path: '/api/v1/sessions/session-change/changesets/all', gatewayId: owner.gatewayId, workspaceId: owner.workspaceId }]);
-    a.dispose(); await Promise.resolve();
-    expect(f.texts.size).toBe(2); expect(split.object.textEditorModel.getValue()).toContain('before');
-    split.dispose(); after.dispose(); await Promise.resolve(); await Promise.resolve();
-    expect(f.texts.size).toBe(0); expect(f.destroyed).toHaveLength(2);
-    await f.read(uri()); expect(f.calls).toHaveLength(2);
-    receipt.checks.push('真实resolver并发共享／只读／最后引用释放；前后侧共用1次HTTP；关闭后重读');
+    await f.read(uri());
+    expect(f.calls).toHaveLength(3);
   });
 });
 
@@ -448,137 +414,13 @@ for (const kind of ['change', 'source']) test(`只读恢复${kind}允许首次Ga
   }); } finally { m.workspaceContext.publish(previous); }
 });
 
-test('旧更改打开作用域失效后，重开读取当前版本且旧作用域结清不打断新并发读取', async () => {
-  await fixture(async f => {
-    const entered = Promise.withResolvers(), oldRelease = Promise.withResolvers(), newEntered = Promise.withResolvers(), newRelease = Promise.withResolvers();
-    const source = m.changeFileSource(uri());
-    const old = f.documents.withFile(source, async () => { entered.resolve(); await oldRelease.promise; })
-      .then(() => ({ resolved: true }), error => ({ error: String(error) }));
-    let current;
-    try {
-      await entered.promise;
-      m.invalidateGatewayToken(0); f.state.latest = 'edit-2';
-      current = f.documents.withFile(source, async file => { newEntered.resolve(); await newRelease.promise; return file.latest_edit_id; });
-      await newEntered.promise; expect(f.calls).toHaveLength(2);
-      oldRelease.resolve(); expect((await old).error).toContain('Gateway 或访问凭据已改变');
-      const after = await f.read(uri('after', owner, 'edit-2'));
-      expect(after.object.textEditorModel.getValue()).toContain('after edit-2'); expect(f.calls).toHaveLength(2);
-      newRelease.resolve(); expect(await current).toBe('edit-2');
-    } finally {
-      oldRelease.resolve(); newRelease.resolve();
-      await Promise.allSettled([old, current]);
-    }
-  });
-});
-
-test('旧模型保持原快照，新版本和另一owner分别读取；旧引用重开不退回最新', async () => {
-  await fixture(async f => {
-    const old = await f.read(uri('after'));
-    f.state.latest = 'edit-2';
-    const next = await f.read(uri('after', owner, 'edit-2'));
-    const foreign = await f.read(uri('after', { ...owner, workspaceId: otherWorkspace }, 'edit-2'));
-    const remote = await f.read(uri('after', { ...owner, gatewayId: otherGateway }, 'edit-2'));
-    expect(old.object.textEditorModel.getValue()).toBe(`${ownerKey} after edit-1`);
-    expect(next.object.textEditorModel.getValue()).toBe(`${ownerKey} after edit-2`);
-    expect(foreign.object.textEditorModel.getValue()).toBe(`${owner.gatewayId}/${otherWorkspace} after edit-2`);
-    expect(remote.object.textEditorModel.getValue()).toBe(`${otherGateway}/${owner.workspaceId} after edit-2`);
-    expect(remote.object).not.toBe(next.object);
-    expect(f.calls.map(({ gatewayId, workspaceId }) => ({ gatewayId, workspaceId }))).toEqual([
-      { gatewayId: owner.gatewayId, workspaceId: owner.workspaceId }, { gatewayId: owner.gatewayId, workspaceId: owner.workspaceId },
-      { gatewayId: owner.gatewayId, workspaceId: otherWorkspace }, { gatewayId: otherGateway, workspaceId: owner.workspaceId },
-    ]);
-    old.dispose(); await Promise.resolve(); await Promise.resolve();
-    await expect(f.read(uri('after'))).rejects.toThrow('此更改版本已变化');
-    expect(f.texts.size).toBe(3);
-    receipt.checks.push('保留旧模型；新revision／不同工作区／同UUID不同Gateway不混用；过时重开明确失败');
-  });
-});
-
-test('规范Diff打开作用域顺序解析前后侧仅读一次，结清后重读当前版本', async () => {
-  await fixture(async f => {
-    const source = m.changeFileSource(uri());
-    const open = () => f.documents.withFile(source, async current => {
-      const before = await f.read(uri('before', owner, current.latest_edit_id));
-      const after = await f.read(uri('after', owner, current.latest_edit_id));
-      return { before, after };
-    });
-    const first = await open();
-    expect(first.before.object.textEditorModel.getValue()).toContain('before edit-1');
-    expect(first.after.object.textEditorModel.getValue()).toContain('after edit-1');
-    expect(f.calls).toHaveLength(1);
-    f.state.latest = 'edit-2';
-    const next = await open();
-    expect(next.before.object.textEditorModel.getValue()).toContain('before edit-2');
-    expect(next.after.object.textEditorModel.getValue()).toContain('after edit-2');
-    expect(first.after.object.textEditorModel.getValue()).toContain('after edit-1');
-    expect(f.calls).toHaveLength(2);
-    await expect(f.documents.withFile(source, () => { throw new Error('打开消费者失败'); })).rejects.toThrow('打开消费者失败');
-    await open();
-    expect(f.calls).toHaveLength(4);
-    receipt.checks.push('公开Diff打开作用域顺序建两侧共用1次原响应；下次读当前版本；消费者失败后释放');
-  });
-});
-
-test('并发Diff作用域中首个读取者结束后，跟随者解析第二侧仍复用同一读取', async () => {
-  await fixture(async f => {
-    f.state.paused = Promise.withResolvers();
-    const source = m.changeFileSource(uri());
-    const ownerRelease = Promise.withResolvers();
-    const followerFirstRead = Promise.withResolvers();
-    const followerContinue = Promise.withResolvers();
-    const first = f.documents.withFile(source, async () => {
-      await ownerRelease.promise;
-      return 'first scope closed';
-    });
-    const follower = f.documents.withFile(source, async current => {
-      const before = await f.read(uri('before', owner, current.latest_edit_id));
-      followerFirstRead.resolve();
-      await followerContinue.promise;
-      const after = await f.read(uri('after', owner, current.latest_edit_id));
-      return { before, after };
-    });
-    await new Promise(resolve => setTimeout(resolve, 0));
-    expect(f.calls).toHaveLength(1);
-    f.state.paused.resolve();
-    await followerFirstRead.promise;
-    ownerRelease.resolve();
-    await expect(first).resolves.toBe('first scope closed');
-    expect(f.calls).toHaveLength(1);
-    followerContinue.resolve();
-    const { before, after } = await follower;
-    expect(before.object.textEditorModel.getValue()).toContain('before edit-1');
-    expect(after.object.textEditorModel.getValue()).toContain('after edit-1');
-    expect(f.calls).toHaveLength(1);
-    f.state.latest = 'edit-2';
-    await f.documents.withFile(source, current => current.latest_edit_id);
-    expect(f.calls).toHaveLength(2);
-    receipt.checks.push('固定首个作用域先结清、跟随者再解析第二侧；并发两侧只发1次HTTP，全部结清后重新读取当前revision');
-  });
-});
-
-test('读取失败不缓存，可重试；创建／删除的缺失侧为空，普通缺正文明确失败', async () => {
-  await fixture(async f => {
-    f.state.fail = true;
-    await expect(f.read(uri())).rejects.toThrow('原更改读取失败');
-    f.state.fail = false; await f.read(uri()); expect(f.calls).toHaveLength(2);
-    f.state.kind = 'create'; f.state.missing = true;
-    const empty = await f.read(uri('before', owner, 'edit-1', 'turn:create'));
-    expect(empty.object.textEditorModel.getValue()).toBe('');
-    await expect(f.read(uri('after', owner, 'edit-1', 'turn:create'))).rejects.toThrow('后端未提供更改预览');
-    f.state.kind = 'delete';
-    const deleted = await f.read(uri('after', owner, 'edit-1', 'turn:delete'));
-    expect(deleted.object.textEditorModel.getValue()).toBe('');
-    receipt.checks.push('失败后重试无负缓存；创建／删除空侧与正文缺失区分');
-  });
-});
-
-test('停止目标不读取，错误Session响应不创建模型，原原因继续传播', async () => {
+test('停止目标不读取，错误工作区响应不创建模型，原原因继续传播', async () => {
   await fixture(async f => {
     f.routes.mockResolvedValueOnce({ gateway_id: owner.gatewayId, workspace_id: owner.workspaceId, status: 'stopped' });
     await expect(f.read(uri())).rejects.toThrow('工作区当前不可用');
     expect(f.calls).toHaveLength(0);
-    f.state.responseSession = 'foreign-session';
-    await expect(f.read(uri())).rejects.toThrow('更改响应 owner 不匹配');
+    f.state.responseWorkspace = otherWorkspace;
+    await expect(f.read(uri())).rejects.toThrow('Git 响应与请求的工作区或比较项不匹配');
     expect(f.texts.size).toBe(0);
     receipt.checks.push('停止目标零读取；错误Session不产生模型／fallback');
   });
@@ -588,11 +430,11 @@ test('英文只读恢复与更改失败使用产品摘要，服务原错和记�
   m.setLocaleResources('en', m.english);
   try {
     await fixture(async f => {
-      f.state.latest = 'edit-2';
-      await expect(f.read(uri())).rejects.toThrow('This change version has changed; reopen it from the session changes list');
-      expect(f.texts.size).toBe(0);
       f.state.fail = true;
       await expect(f.read(uri())).rejects.toThrow('原更改读取失败');
+      expect(f.texts.size).toBe(0);
+      f.state.fail = false;
+      await f.read(uri());
       expect(f.calls).toHaveLength(2);
     });
     const stored = { version: 99, name: '用户来源 {0}', resource: uri().toJSON() };

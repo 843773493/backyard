@@ -3208,65 +3208,47 @@ class RuntimeStatusDTO(_message.Message):
     loaded_agents: _containers.RepeatedScalarFieldContainer[str]
     def __init__(self, pid: _Optional[int] = ..., uptime_seconds: _Optional[int] = ..., workspace_id: _Optional[str] = ..., active_jobs: _Optional[int] = ..., lifecycle_state: _Optional[str] = ..., accepting_jobs: _Optional[bool] = ..., blockers: _Optional[_Iterable[_Union[RuntimeDrainBlockerDTO, _Mapping]]] = ..., loaded_agents: _Optional[_Iterable[str]] = ...) -> None: ...
 
-class SessionChangesSummaryDTO(_message.Message):
-    __slots__ = ("files", "additions", "deletions")
-    FILES_FIELD_NUMBER: _ClassVar[int]
-    ADDITIONS_FIELD_NUMBER: _ClassVar[int]
-    DELETIONS_FIELD_NUMBER: _ClassVar[int]
-    files: int
-    additions: int
-    deletions: int
-    def __init__(self, files: _Optional[int] = ..., additions: _Optional[int] = ..., deletions: _Optional[int] = ...) -> None: ...
+class WorkspaceGitChangeDTO(_message.Message):
+    __slots__ = ("path", "staged", "unstaged", "untracked", "conflicted")
+    PATH_FIELD_NUMBER: _ClassVar[int]
+    STAGED_FIELD_NUMBER: _ClassVar[int]
+    UNSTAGED_FIELD_NUMBER: _ClassVar[int]
+    UNTRACKED_FIELD_NUMBER: _ClassVar[int]
+    CONFLICTED_FIELD_NUMBER: _ClassVar[int]
+    path: str
+    staged: str
+    unstaged: str
+    untracked: bool
+    conflicted: bool
+    def __init__(self, path: _Optional[str] = ..., staged: _Optional[str] = ..., unstaged: _Optional[str] = ..., untracked: _Optional[bool] = ..., conflicted: _Optional[bool] = ...) -> None: ...
 
-class SessionChangesetDTO(_message.Message):
-    __slots__ = ("session_id", "changeset_id", "label", "description", "change_kind", "turn_id", "status", "summary", "files", "generated_at")
-    SESSION_ID_FIELD_NUMBER: _ClassVar[int]
-    CHANGESET_ID_FIELD_NUMBER: _ClassVar[int]
-    LABEL_FIELD_NUMBER: _ClassVar[int]
-    DESCRIPTION_FIELD_NUMBER: _ClassVar[int]
-    CHANGE_KIND_FIELD_NUMBER: _ClassVar[int]
-    TURN_ID_FIELD_NUMBER: _ClassVar[int]
-    STATUS_FIELD_NUMBER: _ClassVar[int]
-    SUMMARY_FIELD_NUMBER: _ClassVar[int]
-    FILES_FIELD_NUMBER: _ClassVar[int]
-    GENERATED_AT_FIELD_NUMBER: _ClassVar[int]
-    session_id: str
-    changeset_id: str
-    label: str
-    description: str
-    change_kind: str
-    turn_id: str
-    status: str
-    summary: SessionChangesSummaryDTO
-    files: _containers.RepeatedCompositeFieldContainer[SessionFileChangeDTO]
-    generated_at: _timestamp_pb2.Timestamp
-    def __init__(self, session_id: _Optional[str] = ..., changeset_id: _Optional[str] = ..., label: _Optional[str] = ..., description: _Optional[str] = ..., change_kind: _Optional[str] = ..., turn_id: _Optional[str] = ..., status: _Optional[str] = ..., summary: _Optional[_Union[SessionChangesSummaryDTO, _Mapping]] = ..., files: _Optional[_Iterable[_Union[SessionFileChangeDTO, _Mapping]]] = ..., generated_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ...) -> None: ...
+class WorkspaceGitStatusDTO(_message.Message):
+    __slots__ = ("workspace_id", "repository_id", "changes", "root_uri")
+    WORKSPACE_ID_FIELD_NUMBER: _ClassVar[int]
+    REPOSITORY_ID_FIELD_NUMBER: _ClassVar[int]
+    CHANGES_FIELD_NUMBER: _ClassVar[int]
+    ROOT_URI_FIELD_NUMBER: _ClassVar[int]
+    workspace_id: str
+    repository_id: str
+    changes: _containers.RepeatedCompositeFieldContainer[WorkspaceGitChangeDTO]
+    root_uri: str
+    def __init__(self, workspace_id: _Optional[str] = ..., repository_id: _Optional[str] = ..., changes: _Optional[_Iterable[_Union[WorkspaceGitChangeDTO, _Mapping]]] = ..., root_uri: _Optional[str] = ...) -> None: ...
 
-class SessionChangesetListDTO(_message.Message):
-    __slots__ = ("session_id", "items")
-    SESSION_ID_FIELD_NUMBER: _ClassVar[int]
-    ITEMS_FIELD_NUMBER: _ClassVar[int]
-    session_id: str
-    items: _containers.RepeatedCompositeFieldContainer[SessionChangesetListItemDTO]
-    def __init__(self, session_id: _Optional[str] = ..., items: _Optional[_Iterable[_Union[SessionChangesetListItemDTO, _Mapping]]] = ...) -> None: ...
-
-class SessionChangesetListItemDTO(_message.Message):
-    __slots__ = ("changeset_id", "label", "description", "change_kind", "is_default", "turn_id", "summary")
-    CHANGESET_ID_FIELD_NUMBER: _ClassVar[int]
-    LABEL_FIELD_NUMBER: _ClassVar[int]
-    DESCRIPTION_FIELD_NUMBER: _ClassVar[int]
-    CHANGE_KIND_FIELD_NUMBER: _ClassVar[int]
-    IS_DEFAULT_FIELD_NUMBER: _ClassVar[int]
-    TURN_ID_FIELD_NUMBER: _ClassVar[int]
-    SUMMARY_FIELD_NUMBER: _ClassVar[int]
-    changeset_id: str
-    label: str
-    description: str
-    change_kind: str
-    is_default: bool
-    turn_id: str
-    summary: SessionChangesSummaryDTO
-    def __init__(self, changeset_id: _Optional[str] = ..., label: _Optional[str] = ..., description: _Optional[str] = ..., change_kind: _Optional[str] = ..., is_default: _Optional[bool] = ..., turn_id: _Optional[str] = ..., summary: _Optional[_Union[SessionChangesSummaryDTO, _Mapping]] = ...) -> None: ...
+class WorkspaceGitComparisonDTO(_message.Message):
+    __slots__ = ("workspace_id", "repository_id", "path", "comparison", "original", "modified")
+    WORKSPACE_ID_FIELD_NUMBER: _ClassVar[int]
+    REPOSITORY_ID_FIELD_NUMBER: _ClassVar[int]
+    PATH_FIELD_NUMBER: _ClassVar[int]
+    COMPARISON_FIELD_NUMBER: _ClassVar[int]
+    ORIGINAL_FIELD_NUMBER: _ClassVar[int]
+    MODIFIED_FIELD_NUMBER: _ClassVar[int]
+    workspace_id: str
+    repository_id: str
+    path: str
+    comparison: str
+    original: str
+    modified: str
+    def __init__(self, workspace_id: _Optional[str] = ..., repository_id: _Optional[str] = ..., path: _Optional[str] = ..., comparison: _Optional[str] = ..., original: _Optional[str] = ..., modified: _Optional[str] = ...) -> None: ...
 
 class SessionCompactResultDTO(_message.Message):
     __slots__ = ("session_id", "status", "message", "before_message_count", "effective_message_count_before", "effective_message_count_after", "summarized_message_count", "retained_message_count", "summary", "strategy", "compacted_at", "thread_id", "task_id")
@@ -3649,52 +3631,6 @@ class SessionExecutionSnapshotDTO(_message.Message):
     active_step_status: str
     last_event_id: str
     def __init__(self, created_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., updated_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., session: _Optional[_Union[SessionDTO, _Mapping]] = ..., message: _Optional[_Union[MessageDTO, _Mapping]] = ..., job: _Optional[_Union[JobDTO, _Mapping]] = ..., steps: _Optional[_Iterable[_Union[StepDTO, _Mapping]]] = ..., status: _Optional[str] = ..., active_step_status: _Optional[str] = ..., last_event_id: _Optional[str] = ...) -> None: ...
-
-class SessionFileChangeDTO(_message.Message):
-    __slots__ = ("file_path", "kind", "additions", "deletions", "reviewed", "latest_edit_id", "tool_call_ids", "execution_ids", "turn_ids", "diff_text", "before_preview", "after_preview")
-    FILE_PATH_FIELD_NUMBER: _ClassVar[int]
-    KIND_FIELD_NUMBER: _ClassVar[int]
-    ADDITIONS_FIELD_NUMBER: _ClassVar[int]
-    DELETIONS_FIELD_NUMBER: _ClassVar[int]
-    REVIEWED_FIELD_NUMBER: _ClassVar[int]
-    LATEST_EDIT_ID_FIELD_NUMBER: _ClassVar[int]
-    TOOL_CALL_IDS_FIELD_NUMBER: _ClassVar[int]
-    EXECUTION_IDS_FIELD_NUMBER: _ClassVar[int]
-    TURN_IDS_FIELD_NUMBER: _ClassVar[int]
-    DIFF_TEXT_FIELD_NUMBER: _ClassVar[int]
-    BEFORE_PREVIEW_FIELD_NUMBER: _ClassVar[int]
-    AFTER_PREVIEW_FIELD_NUMBER: _ClassVar[int]
-    file_path: str
-    kind: str
-    additions: int
-    deletions: int
-    reviewed: bool
-    latest_edit_id: str
-    tool_call_ids: _containers.RepeatedScalarFieldContainer[str]
-    execution_ids: _containers.RepeatedScalarFieldContainer[str]
-    turn_ids: _containers.RepeatedScalarFieldContainer[str]
-    diff_text: str
-    before_preview: str
-    after_preview: str
-    def __init__(self, file_path: _Optional[str] = ..., kind: _Optional[str] = ..., additions: _Optional[int] = ..., deletions: _Optional[int] = ..., reviewed: _Optional[bool] = ..., latest_edit_id: _Optional[str] = ..., tool_call_ids: _Optional[_Iterable[str]] = ..., execution_ids: _Optional[_Iterable[str]] = ..., turn_ids: _Optional[_Iterable[str]] = ..., diff_text: _Optional[str] = ..., before_preview: _Optional[str] = ..., after_preview: _Optional[str] = ...) -> None: ...
-
-class SessionFileReviewRequest(_message.Message):
-    __slots__ = ("file_path", "reviewed")
-    FILE_PATH_FIELD_NUMBER: _ClassVar[int]
-    REVIEWED_FIELD_NUMBER: _ClassVar[int]
-    file_path: str
-    reviewed: bool
-    def __init__(self, file_path: _Optional[str] = ..., reviewed: _Optional[bool] = ...) -> None: ...
-
-class SessionFileReviewResultDTO(_message.Message):
-    __slots__ = ("session_id", "file_path", "reviewed")
-    SESSION_ID_FIELD_NUMBER: _ClassVar[int]
-    FILE_PATH_FIELD_NUMBER: _ClassVar[int]
-    REVIEWED_FIELD_NUMBER: _ClassVar[int]
-    session_id: str
-    file_path: str
-    reviewed: bool
-    def __init__(self, session_id: _Optional[str] = ..., file_path: _Optional[str] = ..., reviewed: _Optional[bool] = ...) -> None: ...
 
 class SessionFileTreeSettingsDTO(_message.Message):
     __slots__ = ("session_id", "session_shortcuts", "workspace_shortcuts", "default_shortcuts", "effective_shortcuts")
@@ -6551,14 +6487,16 @@ class WorkspaceFileUpdateRequest(_message.Message):
     def __init__(self, content: _Optional[str] = ..., expected_revision: _Optional[str] = ...) -> None: ...
 
 class WorkspaceFileWatchRequest(_message.Message):
-    __slots__ = ("paths", "operation_ids", "expected_workspace_id")
+    __slots__ = ("paths", "operation_ids", "expected_workspace_id", "git_status")
     PATHS_FIELD_NUMBER: _ClassVar[int]
     OPERATION_IDS_FIELD_NUMBER: _ClassVar[int]
     EXPECTED_WORKSPACE_ID_FIELD_NUMBER: _ClassVar[int]
+    GIT_STATUS_FIELD_NUMBER: _ClassVar[int]
     paths: _containers.RepeatedScalarFieldContainer[str]
     operation_ids: _containers.RepeatedScalarFieldContainer[str]
     expected_workspace_id: str
-    def __init__(self, paths: _Optional[_Iterable[str]] = ..., operation_ids: _Optional[_Iterable[str]] = ..., expected_workspace_id: _Optional[str] = ...) -> None: ...
+    git_status: bool
+    def __init__(self, paths: _Optional[_Iterable[str]] = ..., operation_ids: _Optional[_Iterable[str]] = ..., expected_workspace_id: _Optional[str] = ..., git_status: _Optional[bool] = ...) -> None: ...
 
 class WorkspaceIndexRebuildDTO(_message.Message):
     __slots__ = ("status", "job_id")
@@ -6663,11 +6601,10 @@ class TextMutationFileDTO(_message.Message):
     def __init__(self, path: _Optional[str] = ..., operation: _Optional[str] = ..., state: _Optional[str] = ..., intended_version: _Optional[str] = ..., exists: _Optional[bool] = ..., content_hash: _Optional[str] = ..., content_observation_error: _Optional[str] = ...) -> None: ...
 
 class TextMutationReceiptDTO(_message.Message):
-    __slots__ = ("status", "effect", "target", "journal_id", "files", "retryable", "explanation", "fuzz", "owner", "code", "error_type", "error", "recovery", "lock_release_error", "journal_error")
+    __slots__ = ("status", "effect", "target", "files", "retryable", "explanation", "fuzz", "owner", "code", "error_type", "error", "recovery", "lock_release_error")
     STATUS_FIELD_NUMBER: _ClassVar[int]
     EFFECT_FIELD_NUMBER: _ClassVar[int]
     TARGET_FIELD_NUMBER: _ClassVar[int]
-    JOURNAL_ID_FIELD_NUMBER: _ClassVar[int]
     FILES_FIELD_NUMBER: _ClassVar[int]
     RETRYABLE_FIELD_NUMBER: _ClassVar[int]
     EXPLANATION_FIELD_NUMBER: _ClassVar[int]
@@ -6678,11 +6615,9 @@ class TextMutationReceiptDTO(_message.Message):
     ERROR_FIELD_NUMBER: _ClassVar[int]
     RECOVERY_FIELD_NUMBER: _ClassVar[int]
     LOCK_RELEASE_ERROR_FIELD_NUMBER: _ClassVar[int]
-    JOURNAL_ERROR_FIELD_NUMBER: _ClassVar[int]
     status: str
     effect: str
     target: str
-    journal_id: str
     files: _containers.RepeatedCompositeFieldContainer[TextMutationFileDTO]
     retryable: bool
     explanation: str
@@ -6693,32 +6628,13 @@ class TextMutationReceiptDTO(_message.Message):
     error: str
     recovery: str
     lock_release_error: str
-    journal_error: str
-    def __init__(self, status: _Optional[str] = ..., effect: _Optional[str] = ..., target: _Optional[str] = ..., journal_id: _Optional[str] = ..., files: _Optional[_Iterable[_Union[TextMutationFileDTO, _Mapping]]] = ..., retryable: _Optional[bool] = ..., explanation: _Optional[str] = ..., fuzz: _Optional[int] = ..., owner: _Optional[str] = ..., code: _Optional[str] = ..., error_type: _Optional[str] = ..., error: _Optional[str] = ..., recovery: _Optional[str] = ..., lock_release_error: _Optional[str] = ..., journal_error: _Optional[str] = ...) -> None: ...
-
-class TextMutationSnapshotDTO(_message.Message):
-    __slots__ = ("uri", "before_exists", "before_content", "after_exists", "after_content", "after_error")
-    URI_FIELD_NUMBER: _ClassVar[int]
-    BEFORE_EXISTS_FIELD_NUMBER: _ClassVar[int]
-    BEFORE_CONTENT_FIELD_NUMBER: _ClassVar[int]
-    AFTER_EXISTS_FIELD_NUMBER: _ClassVar[int]
-    AFTER_CONTENT_FIELD_NUMBER: _ClassVar[int]
-    AFTER_ERROR_FIELD_NUMBER: _ClassVar[int]
-    uri: str
-    before_exists: bool
-    before_content: str
-    after_exists: bool
-    after_content: str
-    after_error: str
-    def __init__(self, uri: _Optional[str] = ..., before_exists: _Optional[bool] = ..., before_content: _Optional[str] = ..., after_exists: _Optional[bool] = ..., after_content: _Optional[str] = ..., after_error: _Optional[str] = ...) -> None: ...
+    def __init__(self, status: _Optional[str] = ..., effect: _Optional[str] = ..., target: _Optional[str] = ..., files: _Optional[_Iterable[_Union[TextMutationFileDTO, _Mapping]]] = ..., retryable: _Optional[bool] = ..., explanation: _Optional[str] = ..., fuzz: _Optional[int] = ..., owner: _Optional[str] = ..., code: _Optional[str] = ..., error_type: _Optional[str] = ..., error: _Optional[str] = ..., recovery: _Optional[str] = ..., lock_release_error: _Optional[str] = ...) -> None: ...
 
 class TextMutationTransferDTO(_message.Message):
-    __slots__ = ("receipt", "snapshots")
+    __slots__ = ("receipt",)
     RECEIPT_FIELD_NUMBER: _ClassVar[int]
-    SNAPSHOTS_FIELD_NUMBER: _ClassVar[int]
     receipt: TextMutationReceiptDTO
-    snapshots: _containers.RepeatedCompositeFieldContainer[TextMutationSnapshotDTO]
-    def __init__(self, receipt: _Optional[_Union[TextMutationReceiptDTO, _Mapping]] = ..., snapshots: _Optional[_Iterable[_Union[TextMutationSnapshotDTO, _Mapping]]] = ...) -> None: ...
+    def __init__(self, receipt: _Optional[_Union[TextMutationReceiptDTO, _Mapping]] = ...) -> None: ...
 
 class TaskTriggerDTO(_message.Message):
     __slots__ = ("version", "type_id", "interval_seconds", "expression", "timezone", "source_uri")

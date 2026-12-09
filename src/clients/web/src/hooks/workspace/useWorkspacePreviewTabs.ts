@@ -6,8 +6,6 @@ import {
   updateWorkspaceFileContent,
 } from "../../api";
 import type {
-  SessionChangeset,
-  SessionFileChange,
   WebUiLayoutSettings,
   WorkspaceFileContent,
   WorkspaceFileNode,
@@ -446,32 +444,6 @@ export function useWorkspacePreviewTabs({
     onStatusChange(t("workspace.preview.status.browserSelected", browserId));
   };
 
-  const openSessionChangePreview = useCallback(
-    (changeset: SessionChangeset, file: SessionFileChange) => {
-      const tabPath = `session-diff://${changeset.changeset_id}/${encodeURIComponent(file.file_path)}`;
-      const filePathParts = file.file_path.split("/").filter(Boolean);
-      const name = filePathParts[filePathParts.length - 1] || file.file_path;
-      // 打开展示差异的新页签同样作废在途的文件读取，避免它到达后抢回页签。
-      beginFileOpenIntent();
-      setVisible(true);
-      setActivePath(tabPath);
-      setLoadingPath(null);
-      setError(null);
-      setTabs((prev) => [
-        ...prev.filter((tab) => tab.path !== tabPath),
-        {
-          previewType: "session-diff",
-          path: tabPath,
-          name,
-          change: file,
-          changesetLabel: changeset.label,
-        },
-      ]);
-      onStatusChange(t("workspace.preview.status.sessionChangeOpened", file.file_path));
-    },
-    [beginFileOpenIntent, onStatusChange],
-  );
-
   const beginWorkspaceFileEdit = async (path: string) => {
     const tab = tabs.find((item) => item.path === path);
     if (!tab || tab.previewType !== "file") {
@@ -606,7 +578,6 @@ export function useWorkspacePreviewTabs({
     openWorkspaceFileReference,
     openTerminalPreview,
     openBrowserPreview,
-    openSessionChangePreview,
     beginWorkspaceFileEdit,
     setDraftContent,
     cancelWorkspaceFileEdit,

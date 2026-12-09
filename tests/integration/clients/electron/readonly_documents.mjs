@@ -6,11 +6,11 @@ export function readonlyDocumentProbe(reads, checks) {
   let phase = 'startup', target;
   const command = (page, id, ...args) => page.evaluate(({ id, args }) => globalThis.workbench.commands.executeCommand(id, ...args), { id, args });
   const groups = page => page.locator('.editor-group-container');
-  const diff = (page, index) => groups(page).nth(index).locator('.monaco-diff-editor').filter({ visible: true });
+  const diff = (page, index) => groups(page).nth(index).locator('.editor-instance .monaco-editor').filter({ visible: true });
   const source = page => groups(page).nth(0).locator('.editor-instance .monaco-editor').filter({ visible: true });
   const showDiff = async (page, index) => {
-    await expect(diff(page, index).locator('.editor.modified .view-lines[role="presentation"]')).toContainText('NATIVE_HISTORY_LINE_01');
-    await expect(diff(page, index).locator('.editor.original .view-lines[role="presentation"]')).toHaveText('');
+    await expect(diff(page, index)).toHaveCount(2);
+    await expect(diff(page, index).last().locator('.view-lines')).toContainText('NATIVE_HISTORY_LINE_01');
   };
   const showSource = async page => {
     await expect(source(page)).toHaveCount(1);
@@ -20,36 +20,30 @@ export function readonlyDocumentProbe(reads, checks) {
     observe(page) {
       page.on('request', request => {
         const path = new URL(request.url()).pathname;
-        if (/\/changesets\/.+$/.test(path)) reads.push({ phase, kind: 'change', path, gatewayId: request.headers()['x-boxteam-target-gateway-id'], workspaceId: request.headers()['x-boxteam-workspace-id'] });
+        if (path.endsWith('/git/comparison')) reads.push({ phase, kind: 'change', path, gatewayId: request.headers()['x-boxteam-target-gateway-id'], workspaceId: request.headers()['x-boxteam-workspace-id'] });
         if (path === '/api/v1/resources/navigation' && request.postDataJSON()?.operation === 'read') {
           reads.push({ phase, kind: 'source', uri: request.postDataJSON().uri, gatewayId: request.headers()['x-boxteam-target-gateway-id'], workspaceId: request.headers()['x-boxteam-workspace-id'] });
         }
       });
     },
-    async prepare(page, { owner, gatewayId, turnId }) {
+    async prepare(page, { owner, gatewayId }) {
       target = { gatewayId, workspaceId: owner.workspace_id, sessionId: owner.session_id, threadId: owner.thread_id,
-        changesetPath: `/api/v1/sessions/${owner.session_id}/changesets/${encodeURIComponent('turn:' + turnId)}` };
-      const thread = await selectThread(page, target, 0);
-      const toggle = thread.getByRole('button', { name: '切换会话资源', exact: true });
-      if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click();
-      await thread.getByRole('tab', { name: '更改', exact: true }).click();
-      const changeset = thread.locator(`.session-changeset-row[title="显示任务 ${turnId} 中产生的文件变更"]`);
-      await changeset.click();
-      await expect(changeset).toHaveAttribute('aria-pressed', 'true');
-      await expect(thread.locator('.session-change-file-main')).toHaveCount(1);
+        diffPath: '/api/v1/workspace/git/comparison' };
+      await command(page, 'workbench.view.scm');
+      const change = page.locator('.scm-view').getByRole('treeitem').filter({ hasText: 'native-history.txt' }).last();
       phase = 'open-diff';
-      await thread.locator('.session-change-file-main').click();
+      await change.click();
       await showDiff(page, 0);
-      expect(reads.filter(read => read.phase === phase && read.path === target.changesetPath)).toHaveLength(1);
+      expect(reads.filter(read => read.phase === phase && read.path === target.diffPath)).toHaveLength(1);
       phase = 'split-diff';
       await command(page, 'workbench.action.splitEditorRight');
       await expect(groups(page)).toHaveCount(2);
       await showDiff(page, 0); await showDiff(page, 1);
       expect(reads.filter(read => read.phase === phase && read.kind === 'change')).toEqual([]);
-      const input = diff(page, 1).locator('.editor.modified').getByRole('textbox');
+      const input = diff(page, 1).last().getByRole('textbox');
       await input.focus(); await page.keyboard.insertText('NATIVE_UNEXPECTED_CHANGE');
       await showDiff(page, 1);
-      await expect(diff(page, 1)).not.toContainText('NATIVE_UNEXPECTED_CHANGE');
+      await expect(diff(page, 1).last()).not.toContainText('NATIVE_UNEXPECTED_CHANGE');
       checks.readonlyDiffShared = true;
       phase = 'open-source';
       await command(page, 'workbench.action.focusFirstEditorGroup');
@@ -69,7 +63,7 @@ export function readonlyDocumentProbe(reads, checks) {
     async restored(page) {
       await expect(groups(page)).toHaveCount(2);
       await showDiff(page, 1);
-      expect(reads.filter(read => read.phase === 'restart' && read.path === target.changesetPath)).toHaveLength(1);
+      expect(reads.filter(read => read.phase === 'restart' && read.path === target.diffPath)).toHaveLength(1);
       const tab = groups(page).nth(0).locator('.tabs-container .tab[data-resource-name="AGENTS.md"]');
       await expect(tab).toHaveCount(1);
       await tab.click(); await showSource(page);
@@ -80,7 +74,7 @@ export function readonlyDocumentProbe(reads, checks) {
       phase = 'independent-profile';
     },
     async isolated(page) {
-      await expect(page.locator('.monaco-diff-editor')).toHaveCount(0);
+      await expect(page.locator('.tabs-container .tab[data-resource-name="native-history.txt"]')).toHaveCount(0);
       await expect(page.locator('.tabs-container .tab[data-resource-name="AGENTS.md"]')).toHaveCount(0);
       expect(reads.filter(read => read.phase === 'independent-profile')).toEqual([]);
       checks.readonlyProfileIsolation = true;

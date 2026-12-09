@@ -65,14 +65,7 @@ function StructuredUserMessageAttachmentsHarness(): React.ReactNode {
         workspaceFileTreeReady={false}
         workspaceName="附件集成测试工作区"
         sessionId="session-test"
-        sessionTitle="结构化附件测试会话"
         activeFilePath={null}
-        sessionChangesets={[]}
-        selectedChangesetId={null}
-        activeChangeset={null}
-        sessionChangesLoading={false}
-        sessionChangesError={null}
-        sessionChangesLoadedAt={null}
         searchOpen={false}
         collapseVersion={0}
         expandedFileTreePaths={[]}
@@ -91,10 +84,6 @@ function StructuredUserMessageAttachmentsHarness(): React.ReactNode {
         taskPanel={null}
         onToggleSearch={() => undefined}
         onCollapseAll={() => undefined}
-        onSelectSessionChangeset={() => undefined}
-        onRefreshSessionChanges={() => undefined}
-        onOpenSessionChangeFile={() => undefined}
-        onReviewSessionChangeFile={async () => undefined}
         onOpenFile={() => undefined}
         onStatusChange={() => undefined}
       />

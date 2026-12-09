@@ -61,6 +61,33 @@ class WorkspaceFileRootsDTO(BaseModel):
     filesystem_label: str
 
 
+WorkspaceGitComparison = Literal["staged", "unstaged", "untracked", "conflict"]
+
+
+class WorkspaceGitChangeDTO(_WorkspaceMetadataDTO):
+    path: WorkspaceFileURI
+    staged: str
+    unstaged: str
+    untracked: bool
+    conflicted: bool
+
+
+class WorkspaceGitStatusDTO(_WorkspaceMetadataDTO):
+    workspace_id: str
+    root_uri: WorkspaceFileURI
+    repository_id: str | None = None
+    changes: list[WorkspaceGitChangeDTO]
+
+
+class WorkspaceGitComparisonDTO(_WorkspaceMetadataDTO):
+    workspace_id: str
+    repository_id: str
+    path: WorkspaceFileURI
+    comparison: WorkspaceGitComparison
+    original: str | None = None
+    modified: str | None = None
+
+
 class WorkspaceFileReferencesRequest(BaseModel):
     paths: list[str] = Field(min_length=1, max_length=100)
 
@@ -125,6 +152,7 @@ class WorkspaceFileWatchRequest(BaseModel):
     paths: list[str] = Field(default_factory=list, max_length=100)
     operation_ids: list[str] = Field(default_factory=list, max_length=100)
     expected_workspace_id: str = ""
+    git_status: bool = False
 
     @field_validator("operation_ids")
     @classmethod

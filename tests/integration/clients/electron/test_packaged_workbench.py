@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import shutil
+import subprocess
 from contextlib import ExitStack
 from pathlib import Path
 from typing import cast
@@ -58,6 +59,7 @@ async def test_packaged_electron_chat_files_and_restart_cache(
     artifacts = context.artifacts_dir
     workspace = Path(integration_workspace_root_path)
     expected_workspace_id = resolve_backend_workspace_id(context.project_root, workspace)
+    await asyncio.to_thread(subprocess.run, ("git", "init"), cwd=workspace, check=True, capture_output=True, timeout=10)
     (workspace / "AGENTS.md").write_text("NATIVE_READONLY_AGENT_SPEC\n", encoding="utf-8")
     (workspace / "native-cache.png").write_bytes(base64.b64decode(
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC",

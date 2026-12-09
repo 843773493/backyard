@@ -28,6 +28,16 @@ def _validate_output_uri(value: str) -> str:
 TextMutationOutputURI = Annotated[str, AfterValidator(_validate_output_uri), PlainSerializer(_validate_output_uri)]
 
 
+def _validate_file_uri(value: str) -> str:
+    parsed = parse_resource_uri(value)
+    if parsed.kind not in {"files", "attachments"} or len(parsed.tail_segments) < 2:
+        raise ValueError("逐文件回执必须指向普通文件树或附件目录中的具体文件")
+    return value
+
+
+TextMutationFileURI = Annotated[str, AfterValidator(_validate_file_uri), PlainSerializer(_validate_file_uri)]
+
+
 class _Model(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -86,7 +96,7 @@ class TextMutationRequest(_Model):
 
 
 class TextMutationFileDTO(_Model):
-    path: TextMutationOutputURI
+    path: TextMutationFileURI
     operation: Literal["add", "update", "delete", "move"] | None = None
     state: Literal["published", "not_published", "not_attempted", "unknown"]
     intended_version: Version | None = None
@@ -99,7 +109,6 @@ class TextMutationReceiptDTO(_Model):
     status: Literal["success", "error"]
     effect: Literal["completed", "partial", "not_executed", "unknown"]
     target: TextMutationOutputURI | None = None
-    journal_id: str | None = None
     files: tuple[TextMutationFileDTO, ...] = ()
     retryable: Literal[False] = False
     explanation: str = ""
@@ -110,24 +119,7 @@ class TextMutationReceiptDTO(_Model):
     error: str | None = None
     recovery: str | None = None
     lock_release_error: str | None = None
-    journal_error: str | None = None
-
-
-class TextMutationSnapshotDTO(_Model):
-    uri: TextMutationOutputURI
-    before_exists: bool
-    before_content: str
-    after_exists: bool | None = None
-    after_content: str | None = None
-    after_error: str | None = None
-
-    @model_validator(mode="after")
-    def require_observation(self) -> TextMutationSnapshotDTO:
-        if self.after_error is None and (self.after_exists is None or self.after_content is None):
-            raise ValueError("文本修改快照缺少可核后件或明确观察错误")
-        return self
 
 
 class TextMutationTransferDTO(_Model):
     receipt: TextMutationReceiptDTO
-    snapshots: tuple[TextMutationSnapshotDTO, ...] = ()

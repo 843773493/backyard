@@ -25,7 +25,7 @@ tests/unit/services/business/
     ├── Session owner 与导航
     │   ├── test_session_service*.py
     │   ├── test_session_information_service.py
-    │   ├── test_session_changes_service.py、test_session_interrupt_service.py
+    │   ├── test_session_interrupt_service.py
     │   └── test_session_goal_service*.py
     ├── 上下文与分页
     │   └── test_session_context_*.py、test_internal_history_paging.py

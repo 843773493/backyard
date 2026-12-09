@@ -11,8 +11,8 @@ from pydantic_core import PydanticSerializationError
 
 from app.core.resource_uri import session_artifact_uri, thread_resource_uri
 from app.schemas.event import (
-    FileEditPayload,
     ToolCallEndPayload,
+    ToolFileEffect,
     ToolOutputReferencePayload,
 )
 from app.schemas.gateway.directory import (
@@ -36,14 +36,9 @@ from app.schemas.internal_v2.persistent_task import (
     TaskThreadTargetDTO,
     TaskTriggerDTO,
 )
-from app.schemas.internal_v2.session_changes import (
-    SessionFileChangeDTO,
-    SessionFileReviewResultDTO,
-)
 from app.schemas.internal_v2.text_mutation import (
     TextMutationFileDTO,
     TextMutationReceiptDTO,
-    TextMutationSnapshotDTO,
 )
 
 WORKSPACE = "22222222-2222-4222-8222-222222222222"
@@ -56,25 +51,21 @@ SKILL = f"boxteam://gateway/{GATEWAY}/resources/skills/fixture/SKILL.md"
 TARGET = thread_resource_uri(WORKSPACE, SESSION, THREAD)
 TOOL_RESULT = session_artifact_uri(WORKSPACE, SESSION, "tool-results", "tool_" + "a" * 24 + ".txt")
 NATIVE = ("/private/uri-publication", r"C:\private\uri-publication", r"\\target\private\uri-publication", "file:///private/uri-publication")
-NAMES = ("artifact", "change", "review", "text-file", "text-receipt", "text-snapshot", "task-trigger", "task-check", "task-action", "task-evaluation", "task-target", "directory-entry", "directory", "directory-parent", "directory-home", "skill", "file-edit", "tool-result", "tool-read", "ui-active", "ui-previews", "ui-expanded")
+NAMES = ("artifact", "text-file", "text-receipt", "task-trigger", "task-check", "task-action", "task-evaluation", "task-target", "directory-entry", "directory", "directory-parent", "directory-home", "skill", "file-edit", "tool-result", "tool-read", "ui-active", "ui-previews", "ui-expanded")
 Mode = Literal["python", "json", "json-text"]
 
 
 @pytest.fixture
 def references() -> dict[str, tuple[BaseModel, str, str]]:
     artifact = ArtifactDTO(artifact_id="a", job_id="j", type="text", name="产物", path=FILE, metadata={"body": NATIVE[0]})
-    change = SessionFileChangeDTO(file_path=FILE, kind="edit", latest_edit_id="e", diff_text=NATIVE[0])
     tool = ToolOutputReferencePayload(path=TOOL_RESULT, read_path=TOOL_RESULT, tool_name="fixture", tool_call_id="call", byte_count=1, line_count=1, content_sha256="a" * 64)
     directory = GatewayDirectoryListDTO(name="目录", path=DIRECTORY, parent_path=DIRECTORY, home_path=DIRECTORY, limit=1)
     skill = GatewaySkillSourceEntryDTO(name="fixture", entry_identity="entry", source_id="source", display_uri=SKILL, revision=None, byte_length=1, content=NATIVE[0], available=True)
     layout = WebUILayoutSettingsDTO(workspace_preview_file_paths=[FILE], workspace_preview_active_file_path=FILE)
     return {
         "artifact": (artifact, "path", FILE),
-        "change": (change, "file_path", FILE),
-        "review": (SessionFileReviewResultDTO(session_id=SESSION, file_path=FILE, reviewed=True), "file_path", FILE),
         "text-file": (TextMutationFileDTO(path=FILE, state="published"), "path", FILE),
         "text-receipt": (TextMutationReceiptDTO(status="success", effect="completed", target=FILE), "target", FILE),
-        "text-snapshot": (TextMutationSnapshotDTO(uri=FILE, before_exists=False, before_content=NATIVE[0], after_exists=True, after_content=NATIVE[1]), "uri", FILE),
         "task-trigger": (TaskTriggerDTO(version="1", type_id="builtin.execution_end", source_uri=TARGET), "source_uri", TARGET),
         "task-check": (TaskModelCheckDTO(thread_uri=TARGET, instruction=NATIVE[0]), "thread_uri", TARGET),
         "task-action": (RuntimeSourceActionDTO(version="1", type_id="builtin.runtime_source", target_uri=TARGET, delivery_mode="context_only"), "target_uri", TARGET),
@@ -85,7 +76,7 @@ def references() -> dict[str, tuple[BaseModel, str, str]]:
         "directory-parent": (directory, "parent_path", DIRECTORY),
         "directory-home": (directory, "home_path", DIRECTORY),
         "skill": (skill, "display_uri", SKILL),
-        "file-edit": (FileEditPayload(edit_id="edit", file_path=FILE, kind="edit"), "file_path", FILE),
+        "file-edit": (ToolFileEffect(file_path=FILE), "file_path", FILE),
         "tool-result": (tool, "path", TOOL_RESULT),
         "tool-read": (tool, "read_path", TOOL_RESULT),
         "ui-active": (layout, "workspace_preview_active_file_path", FILE),
@@ -133,7 +124,7 @@ def test_valid_copied_reference_keeps_existing_wire_and_body(
 @pytest.mark.parametrize(("name", "uri"), [
     ("task-target", f"boxteam://workspace/{WORKSPACE}/resources/session/{SESSION}"),
     ("directory", FILE), ("skill", FILE), ("skill", SKILL.replace("SKILL.md", "README.md")),
-    ("change", TARGET), ("ui-active", TARGET),
+    ("file-edit", TARGET), ("ui-active", TARGET),
     ("tool-result", session_artifact_uri(WORKSPACE, SESSION, "attachments", "att_" + "a" * 32)),
 ])
 def test_copied_uri_retains_domain_restrictions(
@@ -157,7 +148,7 @@ def test_nested_reference_mutations_cannot_bypass_publication(
         result = GatewaySkillSourcesDTO(gateway_id=GATEWAY, workspace_id=WORKSPACE, revision="revision", entries=(model,), available=True)
         result = result.model_copy(update={"entries": (replace_reference(model, field, NATIVE[0]),)})
     elif container == "file-edits":
-        assert isinstance(model, FileEditPayload)
+        assert isinstance(model, ToolFileEffect)
         result = ToolCallEndPayload(execution_id="exe", tool_call_id="call", tool_name="fixture", file_edits=[model])
         result.file_edits[0] = model.model_copy(update={field: NATIVE[0]})
     else:

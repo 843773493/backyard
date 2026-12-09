@@ -240,9 +240,9 @@ describe("workspace 文件树目录缓存", () => {
     expect(result).toBe(false);
     expect(handle.directoriesRef.current[treePath("src")]).toMatchObject({
       loading: false,
-      error: "请求失败 500 Internal Server Error: 目录读取失败",
+      error: "目录读取失败",
     });
-    expect(statuses.some((text) => text.startsWith("文件树加载失败: "))).toBe(true);
+    expect(statuses).toContain("文件树加载失败: 目录读取失败");
   });
 
   test("全树重同步丢弃缓存并只重取已有缓存的展开路径", async () => {
@@ -323,7 +323,7 @@ describe("workspace 文件树目录缓存", () => {
     });
   });
 
-  test("403 权限失败时目录错误与状态栏都带可执行提示且保留原始文本", async () => {
+  test("403 权限失败时目录错误与状态栏都保留后端拒绝原因", async () => {
     const port = 49_612;
     installWindow(port);
     globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -343,11 +343,8 @@ describe("workspace 文件树目录缓存", () => {
       await handle.loadDirectory(workspaceRootUri);
     });
     const entry = handle.directoriesRef.current[workspaceRootUri] as { error?: string };
-    expect(entry.error).toContain("没有访问权限");
-    expect(entry.error).toContain("请求失败 403 Forbidden");
-    expect(entry.error).toContain("文件树路径无访问权限: root");
-    expect(statuses.some((text) =>
-      text.startsWith("文件树加载失败: ") && text.includes("没有访问权限"))).toBe(true);
+    expect(entry.error).toBe("文件树路径无访问权限: root");
+    expect(statuses).toContain("文件树加载失败: 文件树路径无访问权限: root");
   });
 
   test("子树失效后加载中被删除的目录不再回填迟到响应", async () => {

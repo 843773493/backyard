@@ -15,7 +15,6 @@ import { createSessionConnection } from '../../../web/src/api/gateway/sessionCon
 import { buildGatewayAttachUrl } from '../../../web/src/utils/attachUrls.js';
 import { resourceFileRootUri } from '../../../web/src/utils/workspaceFileReferences.js';
 import { workspaceFileUri } from '../workspace/workspaceFiles.js';
-import { changeFileUri } from '../resources/readonlyDocuments.js';
 import { ThreadInput } from './threadInput.js';
 import type { AttachmentRef, InternalDisplayProvenance } from '../../../web/src/types/backend.js';
 import type { ChildThreadForkPoint } from '../../../web/src/components/panels/sessionPanels/ChildThreadConversation.js';
@@ -37,7 +36,7 @@ import type { FileOpenMenuHandler } from '../../../web/src/components/workspace/
 import type { ResourceAction, ResourceThreadRef } from '../../../web/src/api/workspaceResources.js';
 
 type Runtime = ReturnType<typeof useThreadSessionRuntime>;
-const resourceTab: Record<ThreadInput['resourceTab'], WorkspaceAuxiliaryTab> = { files: 'files', changes: 'changes', tasks: 'goal', connections: 'resources', threads: 'threads', debug: 'debug' };
+const resourceTab: Record<ThreadInput['resourceTab'], WorkspaceAuxiliaryTab> = { files: 'files', tasks: 'goal', connections: 'resources', threads: 'threads', debug: 'debug' };
 export function reportResourceStatus(message: string): void { console.info('会话资源：', message); }
 
 function registerFileDropTarget(element: HTMLElement): () => void {
@@ -45,7 +44,7 @@ function registerFileDropTarget(element: HTMLElement): () => void {
   return () => registration.dispose();
 }
 
-/** 文件树、变更审阅和资源操作均使用旧前端完整组件。 */
+/** 复用会话文件树与资源界面，原生编辑器按需读取 Git 差异。 */
 export function ResourceView({ input, runtime, editors, groupId, commands, active, attachment, filePreview, ratio, onUpdate, onFileOpenMenu, reportRequest, taskIntent, onForkThread, onError,
   childrenSnapshot: children, archiveScope, onToggleArchiveScope, teamFilter, onTeamFilterChange, onBrowserViewChange }: {
   input: ThreadInput; runtime: Runtime; editors: IEditorService; groupId: number; commands: ICommandService; active: boolean; attachment: AttachmentRef | null; ratio: number; onUpdate: () => void;
@@ -65,7 +64,7 @@ export function ResourceView({ input, runtime, editors, groupId, commands, activ
   const owner = input.owner;
   const { state, content } = runtime;
   const tab = resourceTab[input.resourceTab];
-  const [order, setOrder] = useState<WorkspaceAuxiliaryTab[]>(['files', 'changes', 'goal', 'debug', 'resources', 'threads']);
+  const [order, setOrder] = useState<WorkspaceAuxiliaryTab[]>(['files', 'goal', 'debug', 'resources', 'threads']);
   const resourceTabs = useMemo(() => orderedWorkspaceTabs(order), [order]);
   const [search, setSearch] = useState(false);
   const [collapse, setCollapse] = useState(0);
@@ -116,10 +115,6 @@ export function ResourceView({ input, runtime, editors, groupId, commands, activ
     if (reportRequest.source_session_id !== owner.sessionId || !reportRequest.source_thread_id || !reportRequest.source_turn_id) throw new Error(t('thread.resources.reportOwnerMismatch'));
     selectThreadForOwner({ workspaceId: owner.workspaceKey, sessionId: owner.sessionId }, reportRequest.source_thread_id, 'report', reportRequest.source_turn_id);
   }, [reportRequest, owner.workspaceKey, owner.sessionId, selectThreadForOwner]);
-  useEffect(() => {
-    if (!visible) return;
-    if (tab === 'changes') void content.refreshSessionChanges(owner.sessionId, input.selectedChangesetId);
-  }, [tab, visible, owner.sessionId, input.selectedChangesetId, content.refreshSessionChanges]);
   useSessionResourceObservation({ apiPort: 0, active: visible && tab === 'resources', workspaceId: owner.workspaceKey,
     sessionId: owner.sessionId, refresh: content.refreshSessionResources, onStatusChange: reportResourceStatus });
   const openRuntime = (kind: 'terminal' | 'browser', id: string, created = false) => {
@@ -171,7 +166,7 @@ export function ResourceView({ input, runtime, editors, groupId, commands, activ
       <span className="codicon codicon-arrow-left" aria-hidden="true" />{t('workspace.preview.backToTree')}
     </button> : null}
     <div className={`workspace-editor-body${filePreviewVisible ? ' has-shared-preview' : ''}`}>
-    {filePreviewVisible ? <WorkspaceFilePreviewArea context="files" visible flexRatio={1} apiPort={0}
+    {filePreviewVisible ? <WorkspaceFilePreviewArea visible flexRatio={1} apiPort={0}
       workspaceId={owner.workspaceKey} workspaceName={state.gatewayWorkspaces.find(item => gatewayWorkspaceKey(item) === owner.workspaceKey)?.name ?? ''}
       sessionTitle={state.currentSession?.title ?? owner.title} tabs={filePreview.tabs} activePath={filePreview.activePath}
       loadingPath={filePreview.loadingPath} error={filePreview.error} editingPath={filePreview.editingPath}
@@ -193,25 +188,12 @@ export function ResourceView({ input, runtime, editors, groupId, commands, activ
         } }, SIDE_GROUP).catch((cause: unknown) => onError(String(cause)));
       }}
       onClose={() => { if (filePreview.activePath) void filePreview.closeWorkspaceFilePreview(filePreview.activePath); }} /> : null}
-    <WorkspaceAuxiliaryPanel visible={input.resourcesVisible} flexRatio={1} tab={tab} apiPort={0} workspaceId={owner.workspaceKey}
+    <WorkspaceAuxiliaryPanel visible={visible} flexRatio={1} tab={tab} apiPort={0} workspaceId={owner.workspaceKey}
       workspaceFileTreeReady={visible} registerFileDropTarget={registerFileDropTarget} workspaceName={state.gatewayWorkspaces.find(item => gatewayWorkspaceKey(item) === owner.workspaceKey)?.name ?? ''}
-      sessionId={owner.sessionId} sessionTitle={state.currentSession?.title ?? owner.title} activeFilePath={filePreview.activePath}
-      sessionChangesets={state.sessionChangesets} selectedChangesetId={state.selectedChangesetId} activeChangeset={state.activeChangeset}
-      sessionChangesLoading={state.sessionChangesLoading} sessionChangesError={state.sessionChangesError} sessionChangesLoadedAt={state.sessionChangesLoadedAt}
+      sessionId={owner.sessionId} activeFilePath={filePreview.activePath}
       searchOpen={search} collapseVersion={collapse} settingsVersion={fileTreeSettingsVersion}
       expandedFileTreePaths={expanded} onExpandedFileTreePathsChange={persistExpanded}
       onToggleSearch={() => setSearch(value => !value)} onCollapseAll={() => setCollapse(value => value + 1)}
-      onSelectSessionChangeset={id => {
-        if (input.selectedChangesetId === id) void content.refreshSessionChanges(owner.sessionId, id);
-        else { input.selectedChangesetId = id; onUpdate(); }
-      }}
-      onRefreshSessionChanges={() => void content.refreshSessionChanges(owner.sessionId, state.selectedChangesetId, { refreshList: true })}
-      onReviewSessionChangeFile={content.reviewSessionChangeFile}
-      onOpenSessionChangeFile={file => {
-        const id = state.selectedChangesetId;
-        if (!id) { onError(t('thread.resources.changesNotLoaded')); return; }
-        void editors.openEditor({ original: { resource: changeFileUri(owner, id, file, 'before') }, modified: { resource: changeFileUri(owner, id, file, 'after') }, label: file.file_path, options: { pinned: true, sourceGroup: groupId } }).catch((cause: unknown) => onError(t('thread.resources.openChangesFailed', String(cause))));
-      }}
       onOpenFile={filePreview.openWorkspaceFilePreview} onFileOpenMenu={onFileOpenMenu} onStatusChange={reportResourceStatus}
       attachmentPreview={attachment ? <WorkspaceAttachmentPreview attachment={attachment} apiPort={0} workspaceId={owner.workspaceKey} sessionId={owner.sessionId} threadId={owner.threadId}
         onDirectoryShortcutUpdated={() => setFileTreeSettingsVersion(value => value + 1)} /> : null}

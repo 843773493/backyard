@@ -1,0 +1,142 @@
+import { t } from '../../../shared/core/i18n/index.js';
+import { createElement, useMemo } from 'react';
+import { MutableDisposable } from '../../upstream/src/vs/base/common/lifecycle.js';
+import { registerInputDropTarget } from '../../upstream/src/vs/workbench/browser/dnd.js';
+import { ViewPane, type IViewPaneOptions } from '../../upstream/src/vs/workbench/browser/parts/views/viewPane.js';
+import { IKeybindingService } from '../../upstream/src/vs/platform/keybinding/common/keybinding.js';
+import { IContextMenuService } from '../../upstream/src/vs/platform/contextview/browser/contextView.js';
+import { IConfigurationService } from '../../upstream/src/vs/platform/configuration/common/configuration.js';
+import { IContextKeyService } from '../../upstream/src/vs/platform/contextkey/common/contextkey.js';
+import { IViewDescriptorService } from '../../upstream/src/vs/workbench/common/views.js';
+import { IInstantiationService } from '../../upstream/src/vs/platform/instantiation/common/instantiation.js';
+import { IOpenerService } from '../../upstream/src/vs/platform/opener/common/opener.js';
+import { IThemeService } from '../../upstream/src/vs/platform/theme/common/themeService.js';
+import { IHoverService } from '../../upstream/src/vs/platform/hover/browser/hover.js';
+import { INotificationService } from '../../upstream/src/vs/platform/notification/common/notification.js';
+import { ICommandService } from '../../upstream/src/vs/platform/commands/common/commands.js';
+import { IEditorService } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
+import { IEditorGroupsService } from '../../upstream/src/vs/workbench/services/editor/common/editorGroupsService.js';
+import { IEditorResolverService } from '../../upstream/src/vs/workbench/services/editor/common/editorResolverService.js';
+import TooltipButton from '../../../web/src/components/overlays/TooltipButton.js';
+import WorkspaceFileTree from '../../../web/src/components/workspace/fileTree/WorkspaceFileTree.js';
+import { resourceFileRootUri } from '../../../web/src/utils/workspaceFileReferences.js';
+import { gatewayWorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
+import { ReactSurface } from '../react/surface.js';
+import { showFileOpenMenu } from '../resources/fileOpenMenu.js';
+import { IWorkspaceBrowser, selectBrowseWorkspace } from './browseWorkspace.js';
+import { gitFileTreeDecorations } from './gitDecorations.js';
+import { workspaceFileUri, workspaceFileEditorInput, workspaceFileSource } from './workspaceFiles.js';
+import workspaceStyles from '../../../web/src/styles/workspace/workspace.css?text';
+import layoutStyles from '../../../web/src/styles/foundation/workbenchLayout.css?text';
+import surfaceStyles from '../../../web/src/styles/foundation/panelShared.css?text';
+import menuStyles from '../../../web/src/styles/session/agentSessionsPanel.css?text';
+import filesStyles from './filesView.css?text';
+import actionButtonStyles from '@boxteam/ui/action-button.css?text';
+
+export const filesViewId = 'boxteam.workspace.files';
+
+const registerDrop = (element: HTMLElement) => {
+  const drop = registerInputDropTarget(element);
+  return () => drop.dispose();
+};
+const reportStatus = (message: string) => console.info('工作区文件：', message);
+const keepSearchOpen = () => {};
+
+function BrowseFiles({ browser, visible, activeFile, pick, open, menu }: {
+  browser: IWorkspaceBrowser; visible: boolean; activeFile?: string;
+  pick: () => void; open: (path: string, pinned: boolean) => void;
+  menu: (path: string, anchor: { x: number; y: number }) => void;
+}) {
+  const { target, selectedKey, selectionError, status, gitError } = browser.state;
+  const decorations = useMemo(() => status && gitFileTreeDecorations(status.changes), [status]);
+  const control = <>
+    <TooltipButton type="button" className="button-with-icon files-workspace-select" aria-haspopup="listbox"
+      tooltip={target ? `${target.name} · ${target.gateway_id}` : t('workbench.files.selectWorkspace')}
+      onClick={pick}>
+      <span className="codicon codicon-folder-opened" aria-hidden="true" />
+      <span>{target?.name ?? t('workbench.files.selectWorkspace')}</span>
+      <span className="codicon codicon-chevron-down" aria-hidden="true" />
+    </TooltipButton>
+    {gitError ? <div className="files-workspace-status" role="status">{gitError}
+      <button type="button" className="button-with-icon" onClick={() => browser.refresh()}>{t('fileTree.retry')}</button>
+    </div> : null}
+  </>;
+  if (!target || !selectedKey || selectionError) return <div className="browse-workspace-files">{control}
+    <div className="files-workspace-status" role={selectionError ? 'alert' : 'status'}>
+      {selectionError ?? t('workbench.files.loading')}
+    </div>
+  </div>;
+  return <div className="browse-workspace-files"><WorkspaceFileTree key={JSON.stringify([selectedKey, target.backend_generation])} active={visible} apiPort={0}
+    workspaceId={selectedKey} workspaceName={target.name} activeFilePath={activeFile ?? null} searchOpen
+    collapseVersion={0} expandedPaths={browser.expanded(selectedKey)}
+    onExpandedPathsChange={paths => browser.storeExpanded(selectedKey, paths)}
+    workspaceControls={control} searchWorkspace decorations={decorations} onCloseSearch={keepSearchOpen}
+    registerFileDropTarget={registerDrop}
+    onOpenFile={(node, pinned) => open(node.path, Boolean(pinned))} onFileOpenMenu={menu} onStatusChange={reportStatus}
+  /></div>;
+}
+
+export class WorkspaceFilesView extends ViewPane {
+  private surface?: ReactSurface;
+  private readonly observation = this._register(new MutableDisposable());
+
+  constructor(options: IViewPaneOptions,
+    @IKeybindingService keybindings: IKeybindingService,
+    @IContextMenuService private readonly menus: IContextMenuService,
+    @IConfigurationService configuration: IConfigurationService,
+    @IContextKeyService contexts: IContextKeyService,
+    @IViewDescriptorService views: IViewDescriptorService,
+    @IInstantiationService private readonly services: IInstantiationService,
+    @IOpenerService opener: IOpenerService,
+    @IThemeService theme: IThemeService,
+    @IHoverService hover: IHoverService,
+    @IWorkspaceBrowser private readonly browser: IWorkspaceBrowser,
+    @IEditorService private readonly editors: IEditorService,
+    @IEditorGroupsService private readonly groups: IEditorGroupsService,
+    @IEditorResolverService private readonly resolver: IEditorResolverService,
+    @INotificationService private readonly notifications: INotificationService,
+    @ICommandService private readonly commands: ICommandService,
+  ) {
+    super({ ...options, minimumBodySize: 220 }, keybindings, menus, configuration, contexts, views, services, opener, theme, hover);
+    this._register(this.onDidChangeBodyVisibility(visible => this.observe(visible)));
+    this._register(browser.onDidChange(() => this.renderTree()));
+    this._register(editors.onDidActiveEditorChange(() => { if (this.isBodyVisible()) this.renderTree(); }));
+  }
+
+  protected override renderBody(container: HTMLElement): void {
+    super.renderBody(container);
+    this.surface = this._register(new ReactSurface(container, [actionButtonStyles, workspaceStyles, layoutStyles, surfaceStyles, menuStyles, filesStyles]));
+    this.observe(this.isBodyVisible());
+  }
+
+  private observe(visible: boolean): void {
+    if (visible && !this.observation.value) this.observation.value = this.browser.observe();
+    if (!visible) this.observation.clear();
+    this.renderTree();
+  }
+
+  private renderTree(): void {
+    const target = this.browser.state.target;
+    const owner = target && gatewayWorkspaceOwner(target);
+    const editor = this.editors.activeEditor?.resource;
+    const current = editor?.scheme === 'boxteam-file' && workspaceFileSource(editor);
+    this.surface?.render(createElement(BrowseFiles, {
+      browser: this.browser, visible: this.isBodyVisible(),
+      activeFile: current && current.gatewayId === owner?.gatewayId && current.workspaceId === owner?.workspaceId ? current.path : undefined,
+      pick: () => void this.commands.executeCommand(selectBrowseWorkspace).catch(error => this.notifications.error(error)),
+      open: (path, pinned) => {
+        const root = resourceFileRootUri(path);
+        if (!owner || !root) return this.notifications.error(t('workbench.fileMenu.rootMissing'));
+        const group = this.groups.activeGroup.id;
+        void workspaceFileEditorInput({ resource: workspaceFileUri(owner, path, root), options: { pinned, sourceGroup: group } }, this.resolver)
+          .then(input => { if (this.groups.getGroup(group)) return this.editors.openEditor(input, group); })
+          .catch(error => this.notifications.error(error));
+      },
+      menu: (path, anchor) => {
+        if (owner) showFileOpenMenu(path, anchor, owner, this.menus, this.editors, this.groups, this.services, this.groups.activeGroup);
+      },
+    }));
+  }
+
+  override focus(): void { super.focus(); this.surface?.focus('.files-tree-search input'); }
+}

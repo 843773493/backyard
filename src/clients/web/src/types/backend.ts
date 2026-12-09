@@ -209,12 +209,6 @@ export type {
 import type { TraceEventDTO } from "../protocol/jsonTypes";
 import type {
   LLMRequestLogRecordDTO,
-  SessionChangesSummaryDTO,
-  SessionChangesetDTO,
-  SessionChangesetListDTO,
-  SessionChangesetListItemDTO,
-  SessionFileChangeDTO,
-  SessionFileReviewResultDTO,
 } from "./protocol_generated/boxteam/workspace/v2/public";
 import type {
   AddLocalWorkspaceRequest as GeneratedAddLocalWorkspaceRequest,
@@ -301,47 +295,6 @@ export interface TraceEvent
   payload?: Record<string, unknown>;
   raw?: TraceRaw;
 }
-
-export type SessionChangesSummary = Required<SessionChangesSummaryDTO>;
-
-export type SessionChangesetKind = "all" | "turn";
-export type SessionFileChangeKind = "create" | "edit" | "delete";
-
-export type SessionChangesetListItem = Omit<
-  SessionChangesetListItemDTO,
-  "is_default" | "summary"
-> & {
-  is_default: boolean;
-  summary: SessionChangesSummary;
-};
-
-export type SessionChangesetList = Omit<SessionChangesetListDTO, "items"> & {
-  items: SessionChangesetListItem[];
-};
-
-export type SessionFileChange = Omit<
-  SessionFileChangeDTO,
-  "additions" | "deletions" | "reviewed" | "tool_call_ids" | "turn_ids"
-> & {
-  kind: SessionFileChangeKind;
-  additions: number;
-  deletions: number;
-  reviewed: boolean;
-  tool_call_ids: string[];
-  turn_ids: string[];
-};
-
-export type SessionChangeset = Omit<
-  SessionChangesetDTO,
-  "status" | "summary" | "files"
-> & {
-  change_kind: SessionChangesetKind;
-  status: "ready";
-  summary: SessionChangesSummary;
-  files: SessionFileChange[];
-};
-
-export type SessionFileReviewResult = SessionFileReviewResultDTO;
 
 export interface APIResponse<T> {
   code: number;

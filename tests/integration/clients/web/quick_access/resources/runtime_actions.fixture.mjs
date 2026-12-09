@@ -56,7 +56,6 @@ export async function runtimeActionContract(mode) {
     if (path === `/api/v1/sessions/${thread.session_id}/threads/${thread.thread_id}/tool-results`) {
       return ok({ ...thread, items: [], source_view_id: null, source_view_revision: 0, next_after: null });
     }
-    if (path === `/api/v1/sessions/${thread.session_id}/changesets`) return ok({ session_id: thread.session_id, items: [] });
     if (path === '/api/gateway/workspaces') {
       if (mode === 'freeze' && releaseRoutes === undefined && requests.some(item => item.phase === 'command')) return new Promise(resolve => { releaseRoutes = () => resolve(ok({ items: targets })); });
       return ok({ items: targets });

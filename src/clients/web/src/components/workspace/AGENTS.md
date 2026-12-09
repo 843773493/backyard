@@ -1,6 +1,6 @@
 # 目录用途
 
-`components/workspace/` 存放 Web 工作区工作台的组件：工作区辅助标签、文件与会话更改树、内容与运行时预览、Gateway 控制面板。该目录既包含组合外壳，也包含按功能拆分的子目录。
+`components/workspace/` 存放 Web 工作区工作台的组件：工作区辅助标签、共享文件树、内容与运行时预览、Gateway 控制面板。该目录既包含组合外壳，也包含按功能拆分的子目录。
 
 ## 代码树
 
@@ -8,10 +8,9 @@
 WorkspaceEditorHeader
 └── WorkspaceAuxiliaryPanel                 辅助标签导航与视图组合
     ├── fileTree/                            工作区文件树、目录缓存、操作入口
-    ├── sessionChanges/                      会话变更集与文件变更树
     └── 外部注入的资源、Thread 索引、任务、调试、附件视图
 
-WorkspaceFilePreviewArea                    工作区文件和会话 diff 预览、编辑
+WorkspaceFilePreviewArea                    会话文件预览、编辑
 ├── preview/                                 Markdown、图片、附件、Mermaid 渲染器
 └── NodeDebugBreakpointGutter                预览中的 Node 调试断点操作
 WorkspaceRuntimePreviewArea                 终端与浏览器运行时预览
@@ -32,7 +31,6 @@ WorkspaceRenameDialog                       工作区重命名对话框
 
 - 顶层辅助标签、编辑器标题和工作区组合视图。
 - 顶层文件资源引用和预览接线，以及工作区管理对话框。
-- `fileTree/`、`sessionChanges/`、`preview/`、`gateway/` 下的细节按各自 `AGENTS.md` 修改。
 
 # 不可修改内容
 

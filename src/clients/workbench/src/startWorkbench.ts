@@ -4,7 +4,7 @@ import { workspaceFolder } from './workspace/filesystem.js';
 import './sessions/thread.contribution.js';
 import './resources/resourceOpener.js';
 import './sessions/composerActions.js';
-import './resources/changeFiles.js';
+import './resources/gitComparisonDocuments.js';
 import { installReadonlyDocumentSerialization } from './resources/readonlyDocuments.js';
 import './resources/readonlyDocuments.contribution.js';
 import './search/quickAccess/nameModes.js';

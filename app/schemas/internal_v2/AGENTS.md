@@ -22,7 +22,7 @@ internal_v2/
 │   │                                 消息提交、实时流和 Turn 展示
 │   ├── trace.py / llm_request_log.py
 │   │                                 Trace 事件与模型请求日志
-│   ├── session_changes.py / session_context.py
+│   ├── session_context.py
 │   │                                 会话文件变更与上下文查询
 │   ├── session_fork_transfer.py / session_interaction.py
 │   │                                 Fork 传输与会话交互请求

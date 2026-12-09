@@ -23,7 +23,6 @@ from app.api.deps import (
     get_llm_request_log_reader,
     get_persistent_task_runtime,
     get_rollout_checkpoint_saver,
-    get_session_changes_service,
     get_session_context_fork_service,
     get_session_information_service,
     get_session_resource_service,
@@ -97,12 +96,6 @@ from app.schemas.internal_v2.session import (
     ThreadSelectionDTO,
     ThreadSelectionUpdateRequest,
 )
-from app.schemas.internal_v2.session_changes import (
-    SessionChangesetDTO,
-    SessionChangesetListDTO,
-    SessionFileReviewRequest,
-    SessionFileReviewResultDTO,
-)
 from app.schemas.internal_v2.session_fork_transfer import (
     SessionForkTransferRequest,
     SessionForkTransferResultDTO,
@@ -138,7 +131,6 @@ from app.services.business.derived_execution_service import (
     DerivedExecutionBusyError,
     DerivedExecutionConflictError,
 )
-from app.services.business.session_changes.service import SessionChangesService
 from app.services.business.session_context_fork_service import SessionContextForkService
 from app.services.business.session_goal_service import SessionGoalService
 from app.services.business.session_information_service import SessionInformationService
@@ -1070,84 +1062,6 @@ async def get_session_resource(
         raise state_conflict_http_error(error) from error
     except (KeyError, NotFoundError) as error:
         raise not_found_http_error(error) from error
-    return APIResponse(data=result, request_id=request_id)
-
-
-@router.get(
-    "/{session_id}/changesets",
-    response_model=APIResponse[SessionChangesetListDTO],
-    summary="获取会话文件变更视图列表",
-)
-async def list_session_changesets(
-    session_id: CanonicalSessionId,
-    _: str = Depends(verify_local_token),
-    request_id: str = Depends(get_request_id),
-    session_changes_service: SessionChangesService = Depends(
-        get_session_changes_service
-    ),
-):
-    try:
-        result = await session_changes_service.list_changesets(session_id)
-    except SessionDeletionPendingError as error:
-        raise state_conflict_http_error(error) from error
-    except (KeyError, NotFoundError) as error:
-        raise not_found_http_error(error) from error
-    return APIResponse(data=result, request_id=request_id)
-
-
-@router.get(
-    "/{session_id}/changesets/{changeset_id}",
-    response_model=APIResponse[SessionChangesetDTO],
-    summary="获取会话文件变更详情",
-)
-async def get_session_changeset(
-    session_id: CanonicalSessionId,
-    changeset_id: str,
-    _: str = Depends(verify_local_token),
-    request_id: str = Depends(get_request_id),
-    session_changes_service: SessionChangesService = Depends(
-        get_session_changes_service
-    ),
-):
-    try:
-        result = await session_changes_service.get_changeset(
-            session_id=session_id,
-            changeset_id=changeset_id,
-        )
-    except SessionDeletionPendingError as error:
-        raise state_conflict_http_error(error) from error
-    except (KeyError, NotFoundError, ValueError) as error:
-        raise _not_found_or_invalid_input_http_error(error) from error
-    return APIResponse(data=result, request_id=request_id)
-
-
-@router.post(
-    "/{session_id}/changesets/{changeset_id}/review",
-    response_model=APIResponse[SessionFileReviewResultDTO],
-    summary="标记或取消标记会话文件变更已审查",
-)
-async def review_session_changeset_file(
-    session_id: CanonicalSessionId,
-    changeset_id: str,
-    payload: SessionFileReviewRequest,
-    _: str = Depends(verify_local_token),
-    request_id: str = Depends(get_request_id),
-    session_changes_service: SessionChangesService = Depends(
-        get_session_changes_service
-    ),
-):
-    del changeset_id
-    try:
-        result = await session_changes_service.set_file_reviewed(
-            session_id=session_id,
-            file_path=payload.file_path,
-            reviewed=payload.reviewed,
-        )
-    except SessionDeletionPendingError as error:
-        raise state_conflict_http_error(error) from error
-    except (KeyError, NotFoundError, ValueError) as error:
-        # 服务入口先用 SessionService.get 校验会话，缺失时抛 NotFoundError。
-        raise _not_found_or_invalid_input_http_error(error) from error
     return APIResponse(data=result, request_id=request_id)
 
 

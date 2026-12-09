@@ -189,9 +189,9 @@ export function useThreadSessionRuntime({ owner, seed, active, onSessionCreated,
     wasActive.current = active;
   }, [active, history.refreshTurnHistory]);
   const content = useContentViewLoader({ apiPort: 0, currentSession: state.currentSession,
-    currentSessionGatewayWorkspaceId: owner.workspaceKey, setState, displayChangesInChat: false });
+    currentSessionGatewayWorkspaceId: owner.workspaceKey, setState });
   useContentViewEffects({ contentView: state.contentView, sessionId: owner.sessionId,
-    refreshLLMRequestLogs: content.refreshLLMRequestLogs, refreshSessionChanges: content.refreshSessionChanges });
+    refreshLLMRequestLogs: content.refreshLLMRequestLogs });
   const traceHistory = state.sessionTraceHistoryBySession.get(scopeKey) ?? null;
   const traces = useSessionTraceHistory({ apiPort: 0, currentSession: state.currentSession,
     workspaceId: owner.workspaceKey, threadId: owner.threadId, scopeKey,

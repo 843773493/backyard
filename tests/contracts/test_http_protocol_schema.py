@@ -49,7 +49,6 @@ from app.schemas.internal_v2.text_mutation import (
     CreateText,
     TextMutationReceiptDTO,
     TextMutationRequest,
-    TextMutationSnapshotDTO,
 )
 from app.schemas.internal_v2.tool import ToolSelectionPatchRequest
 from app.schemas.internal_v2.tool_test import ToolTestStartRequest
@@ -610,12 +609,11 @@ def test_text_mutation_http_route_checks_actual_command_and_transfer_roots(http_
     ("CreateText", "content", {"type": "integer"}),
     ("EditText", "replace_all", {"type": "string"}),
     ("PatchText", "input", {"type": "integer"}),
-    ("TextMutationTransferDTO", "snapshots", {"type": "object"}),
+    ("TextMutationTransferDTO", "receipt", {"type": "string"}),
     ("TextMutationReceiptDTO", "retryable", {"type": "integer"}),
     ("TextMutationFileDTO", "exists", {"type": "string"}),
-    ("TextMutationSnapshotDTO", "after_exists", {"type": "string"}),
 ])
-def test_text_mutation_http_schema_rejects_command_map_receipt_and_snapshot_drift(
+def test_text_mutation_http_schema_rejects_command_map_and_receipt_drift(
     http_openapi: JsonSchemaValue, model: str, field: str, shape: JsonSchemaValue,
 ) -> None:
     http_openapi["components"]["schemas"][model]["properties"][field] = shape
@@ -649,11 +647,7 @@ def test_text_mutation_structure_checks_preserve_command_uri_and_postcondition_r
         TextMutationReceiptDTO(status="success", effect="completed", target="/etc/hosts")
     with pytest.raises(ValidationError, match="retryable"):
         TextMutationReceiptDTO.model_validate({"status": "error", "effect": "unknown", "retryable": True})
-    with pytest.raises(ValidationError, match="缺少可核后件"):
-        TextMutationSnapshotDTO(uri=uri, before_exists=True, before_content="正文")
-    snapshot = TextMutationSnapshotDTO(uri=uri, before_exists=True, before_content="/etc/hosts",
-                                       after_exists=False, after_content="")
-    assert snapshot.before_content == "/etc/hosts" and snapshot.after_exists is False
+
 
 
 @pytest.mark.parametrize(("model", "field", "shape"), [
@@ -755,7 +749,7 @@ def test_context_http_structure_checks_preserve_identity_uri_budget_and_skill_ru
     "McpToolDTO", "ToolTestAttemptDTO",
     "PersistentTaskCreateRequest", "TaskInputConsumptionDTO", "TaskActionDTO", "SessionGeneratorImportRequest",
     "TextMutationRequest", "CreateText", "EditText", "PatchText",
-    "TextMutationTransferDTO", "TextMutationReceiptDTO", "TextMutationFileDTO", "TextMutationSnapshotDTO",
+    "TextMutationTransferDTO", "TextMutationReceiptDTO", "TextMutationFileDTO",
     "SessionContextReadRequest", "SessionContextResourceDTO", "SessionContextProvenanceRefDTO",
     "SessionContextSearchMatchDTO", "SessionSkillUntrackResultDTO",
     "AgentDTO", "ConfiguredModelDTO", "WorkspaceDefaultAgentUpdateRequest", "WorkspaceDefaultModelPlanUpdateRequest",

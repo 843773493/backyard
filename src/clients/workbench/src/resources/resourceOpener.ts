@@ -5,8 +5,7 @@ import { URI } from '../../upstream/src/vs/base/common/uri.js';
 import { ITextModelService, type IResolvedTextEditorModel } from '../../upstream/src/vs/editor/common/services/resolverService.js';
 import { ICommandService } from '../../upstream/src/vs/platform/commands/common/commands.js';
 import { IOpenerService, type IOpener, type OpenOptions } from '../../upstream/src/vs/platform/opener/common/opener.js';
-import { getWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../upstream/src/vs/workbench/common/contributions.js';
-import type { IResourceDiffEditorInput } from '../../upstream/src/vs/workbench/common/editor.js';
+import { registerWorkbenchContribution2, WorkbenchPhase } from '../../upstream/src/vs/workbench/common/contributions.js';
 import type { IResourceEditorInput, ITextEditorOptions } from '../../upstream/src/vs/platform/editor/common/editor.js';
 import { IEditorService, ACTIVE_GROUP, SIDE_GROUP } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 import { IEditorGroupsService } from '../../upstream/src/vs/workbench/services/editor/common/editorGroupsService.js';
@@ -18,8 +17,6 @@ import { ThreadInput } from '../sessions/threadInput.js';
 import { workspaceFileEditorInput, workspaceFileUri } from '../workspace/workspaceFiles.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
 import { sourceDocumentUri } from './sourceDocuments.js';
-import { ChangeDocuments } from './changeFiles.js';
-import { changeFileUri } from './readonlyDocuments.js';
 import { captureSearchOwner } from '../search/target.js';
 import { ConfigurationSourceOwner } from '../settings/sources/sourceOwner.js';
 import { openConfigurationSourceCommand, type ConfigurationSourceOpenRequest } from '../settings/sources/commands.js';
@@ -120,22 +117,8 @@ export class ResourceOpener extends Disposable implements IOpener {
       if (resourceOwner && (address.gateway_id !== resourceOwner.gatewayId || owner.workspaceId !== resourceOwner.workspaceId)) {
         throw new Error(t('quickAccess.resource.ownerMismatch'));
       }
-      let input: ThreadOwner | IResourceEditorInput | IResourceDiffEditorInput;
-      if (address.kind === 'changes') {
-        if (!address.session_id || !address.changeset_id || !address.change_file_uri) throw new Error(t('quickAccess.resource.changeReferenceMissing'));
-        const changeOwner = { ...owner, sessionId: address.session_id };
-        const changesetId = address.changeset_id;
-        input = await getWorkbenchContribution<ChangeDocuments>(ChangeDocuments.ID).withFile({ owner: changeOwner,
-          changesetId, filePath: address.change_file_uri }, async file => {
-          assertAccess();
-          const original = { resource: changeFileUri(changeOwner, changesetId, file, 'before') };
-          const modified = { resource: changeFileUri(changeOwner, changesetId, file, 'after') };
-          references.push(await this.models.createModelReference(original.resource));
-          assertAccess();
-          references.push(await this.models.createModelReference(modified.resource));
-          return { original, modified, label: file.file_path };
-        });
-      } else if (address.session_id || address.file_root_uri) {
+      let input: ThreadOwner | IResourceEditorInput;
+      if (address.session_id || address.file_root_uri) {
         const trace = editorOptions?.boxteamTrace?.reference, requestLog = editorOptions?.boxteamRequestLog?.reference;
         if (trace && (trace.session_id !== address.session_id || address.thread_id && trace.thread_id !== address.thread_id)
           || requestLog && requestLog.session_id !== address.session_id) {

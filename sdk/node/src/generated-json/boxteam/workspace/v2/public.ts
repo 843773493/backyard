@@ -1867,38 +1867,28 @@ export interface RuntimeStatusDTO {
   loaded_agents: string[];
 }
 
-export interface SessionChangesSummaryDTO {
-  files?: number | undefined;
-  additions?: number | undefined;
-  deletions?: number | undefined;
+export interface WorkspaceGitChangeDTO {
+  path: string;
+  staged: string;
+  unstaged: string;
+  untracked: boolean;
+  conflicted: boolean;
 }
 
-export interface SessionChangesetDTO {
-  session_id: string;
-  changeset_id: string;
-  label: string;
-  description?: string | undefined;
-  change_kind: string;
-  turn_id?: string | undefined;
-  status?: string | undefined;
-  summary?: SessionChangesSummaryDTO | undefined;
-  files: SessionFileChangeDTO[];
-  generated_at: string | undefined;
+export interface WorkspaceGitStatusDTO {
+  workspace_id: string;
+  repository_id?: string | undefined;
+  changes: WorkspaceGitChangeDTO[];
+  root_uri: string;
 }
 
-export interface SessionChangesetListDTO {
-  session_id: string;
-  items: SessionChangesetListItemDTO[];
-}
-
-export interface SessionChangesetListItemDTO {
-  changeset_id: string;
-  label: string;
-  description?: string | undefined;
-  change_kind: string;
-  is_default?: boolean | undefined;
-  turn_id?: string | undefined;
-  summary?: SessionChangesSummaryDTO | undefined;
+export interface WorkspaceGitComparisonDTO {
+  workspace_id: string;
+  repository_id: string;
+  path: string;
+  comparison: string;
+  original?: string | undefined;
+  modified?: string | undefined;
 }
 
 export interface SessionCompactResultDTO {
@@ -2131,32 +2121,6 @@ export interface SessionExecutionSnapshotDTO {
   status?: string | undefined;
   active_step_status?: string | undefined;
   last_event_id?: string | undefined;
-}
-
-export interface SessionFileChangeDTO {
-  file_path: string;
-  kind: string;
-  additions?: number | undefined;
-  deletions?: number | undefined;
-  reviewed?: boolean | undefined;
-  latest_edit_id: string;
-  tool_call_ids: string[];
-  execution_ids: string[];
-  turn_ids: string[];
-  diff_text: string;
-  before_preview?: string | undefined;
-  after_preview?: string | undefined;
-}
-
-export interface SessionFileReviewRequest {
-  file_path: string;
-  reviewed: boolean;
-}
-
-export interface SessionFileReviewResultDTO {
-  session_id: string;
-  file_path: string;
-  reviewed: boolean;
 }
 
 export interface SessionFileTreeSettingsDTO {
@@ -3998,6 +3962,7 @@ export interface WorkspaceFileWatchRequest {
   paths: string[];
   operation_ids: string[];
   expected_workspace_id: string;
+  git_status: boolean;
 }
 
 export interface WorkspaceIndexRebuildDTO {
@@ -4066,7 +4031,6 @@ export interface TextMutationReceiptDTO {
   status: string;
   effect: string;
   target?: string | undefined;
-  journal_id?: string | undefined;
   files: TextMutationFileDTO[];
   retryable: boolean;
   explanation: string;
@@ -4077,22 +4041,10 @@ export interface TextMutationReceiptDTO {
   error?: string | undefined;
   recovery?: string | undefined;
   lock_release_error?: string | undefined;
-  journal_error?: string | undefined;
-}
-
-/** 后件由目标 owner 在写入锁内观察；source 不读本机同名文件。 */
-export interface TextMutationSnapshotDTO {
-  uri: string;
-  before_exists: boolean;
-  before_content: string;
-  after_exists?: boolean | undefined;
-  after_content?: string | undefined;
-  after_error?: string | undefined;
 }
 
 export interface TextMutationTransferDTO {
   receipt: TextMutationReceiptDTO | undefined;
-  snapshots: TextMutationSnapshotDTO[];
 }
 
 export interface TaskTriggerDTO {
@@ -17052,235 +17004,151 @@ export const RuntimeStatusDTO: MessageFns<RuntimeStatusDTO> = {
   },
 };
 
-function createBaseSessionChangesSummaryDTO(): SessionChangesSummaryDTO {
-  return { files: undefined, additions: undefined, deletions: undefined };
+function createBaseWorkspaceGitChangeDTO(): WorkspaceGitChangeDTO {
+  return { path: "", staged: "", unstaged: "", untracked: false, conflicted: false };
 }
 
-export const SessionChangesSummaryDTO: MessageFns<SessionChangesSummaryDTO> = {
-  fromJSON(object: any): SessionChangesSummaryDTO {
+export const WorkspaceGitChangeDTO: MessageFns<WorkspaceGitChangeDTO> = {
+  fromJSON(object: any): WorkspaceGitChangeDTO {
     return {
-      files: isSet(object.files) ? globalThis.Number(object.files) : undefined,
-      additions: isSet(object.additions) ? globalThis.Number(object.additions) : undefined,
-      deletions: isSet(object.deletions) ? globalThis.Number(object.deletions) : undefined,
+      path: isSet(object.path) ? globalThis.String(object.path) : "",
+      staged: isSet(object.staged) ? globalThis.String(object.staged) : "",
+      unstaged: isSet(object.unstaged) ? globalThis.String(object.unstaged) : "",
+      untracked: isSet(object.untracked) ? globalThis.Boolean(object.untracked) : false,
+      conflicted: isSet(object.conflicted) ? globalThis.Boolean(object.conflicted) : false,
     };
   },
 
-  toJSON(message: SessionChangesSummaryDTO): unknown {
+  toJSON(message: WorkspaceGitChangeDTO): unknown {
     const obj: any = {};
-    if (message.files !== undefined) {
-      obj.files = Math.round(message.files);
+    if (message.path !== "") {
+      obj.path = message.path;
     }
-    if (message.additions !== undefined) {
-      obj.additions = Math.round(message.additions);
+    if (message.staged !== "") {
+      obj.staged = message.staged;
     }
-    if (message.deletions !== undefined) {
-      obj.deletions = Math.round(message.deletions);
+    if (message.unstaged !== "") {
+      obj.unstaged = message.unstaged;
+    }
+    if (message.untracked !== false) {
+      obj.untracked = message.untracked;
+    }
+    if (message.conflicted !== false) {
+      obj.conflicted = message.conflicted;
     }
     return obj;
   },
 
-  create<I extends Exact<DeepPartial<SessionChangesSummaryDTO>, I>>(base?: I): SessionChangesSummaryDTO {
-    return SessionChangesSummaryDTO.fromPartial(base ?? ({} as any));
+  create<I extends Exact<DeepPartial<WorkspaceGitChangeDTO>, I>>(base?: I): WorkspaceGitChangeDTO {
+    return WorkspaceGitChangeDTO.fromPartial(base ?? ({} as any));
   },
-  fromPartial<I extends Exact<DeepPartial<SessionChangesSummaryDTO>, I>>(object: I): SessionChangesSummaryDTO {
-    const message = createBaseSessionChangesSummaryDTO();
-    message.files = object.files ?? undefined;
-    message.additions = object.additions ?? undefined;
-    message.deletions = object.deletions ?? undefined;
+  fromPartial<I extends Exact<DeepPartial<WorkspaceGitChangeDTO>, I>>(object: I): WorkspaceGitChangeDTO {
+    const message = createBaseWorkspaceGitChangeDTO();
+    message.path = object.path ?? "";
+    message.staged = object.staged ?? "";
+    message.unstaged = object.unstaged ?? "";
+    message.untracked = object.untracked ?? false;
+    message.conflicted = object.conflicted ?? false;
     return message;
   },
 };
 
-function createBaseSessionChangesetDTO(): SessionChangesetDTO {
-  return {
-    session_id: "",
-    changeset_id: "",
-    label: "",
-    description: undefined,
-    change_kind: "",
-    turn_id: undefined,
-    status: undefined,
-    summary: undefined,
-    files: [],
-    generated_at: undefined,
-  };
+function createBaseWorkspaceGitStatusDTO(): WorkspaceGitStatusDTO {
+  return { workspace_id: "", repository_id: undefined, changes: [], root_uri: "" };
 }
 
-export const SessionChangesetDTO: MessageFns<SessionChangesetDTO> = {
-  fromJSON(object: any): SessionChangesetDTO {
+export const WorkspaceGitStatusDTO: MessageFns<WorkspaceGitStatusDTO> = {
+  fromJSON(object: any): WorkspaceGitStatusDTO {
     return {
-      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
-      changeset_id: isSet(object.changeset_id) ? globalThis.String(object.changeset_id) : "",
-      label: isSet(object.label) ? globalThis.String(object.label) : "",
-      description: isSet(object.description) ? globalThis.String(object.description) : undefined,
-      change_kind: isSet(object.change_kind) ? globalThis.String(object.change_kind) : "",
-      turn_id: isSet(object.turn_id) ? globalThis.String(object.turn_id) : undefined,
-      status: isSet(object.status) ? globalThis.String(object.status) : undefined,
-      summary: isSet(object.summary) ? SessionChangesSummaryDTO.fromJSON(object.summary) : undefined,
-      files: globalThis.Array.isArray(object?.files)
-        ? object.files.map((e: any) => SessionFileChangeDTO.fromJSON(e))
+      workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : "",
+      repository_id: isSet(object.repository_id) ? globalThis.String(object.repository_id) : undefined,
+      changes: globalThis.Array.isArray(object?.changes)
+        ? object.changes.map((e: any) => WorkspaceGitChangeDTO.fromJSON(e))
         : [],
-      generated_at: isSet(object.generated_at) ? globalThis.String(object.generated_at) : undefined,
+      root_uri: isSet(object.root_uri) ? globalThis.String(object.root_uri) : "",
     };
   },
 
-  toJSON(message: SessionChangesetDTO): unknown {
+  toJSON(message: WorkspaceGitStatusDTO): unknown {
     const obj: any = {};
-    if (message.session_id !== "") {
-      obj.session_id = message.session_id;
+    if (message.workspace_id !== "") {
+      obj.workspace_id = message.workspace_id;
     }
-    if (message.changeset_id !== "") {
-      obj.changeset_id = message.changeset_id;
+    if (message.repository_id !== undefined) {
+      obj.repository_id = message.repository_id;
     }
-    if (message.label !== "") {
-      obj.label = message.label;
+    if (message.changes?.length) {
+      obj.changes = message.changes.map((e) => WorkspaceGitChangeDTO.toJSON(e));
     }
-    if (message.description !== undefined) {
-      obj.description = message.description;
-    }
-    if (message.change_kind !== "") {
-      obj.change_kind = message.change_kind;
-    }
-    if (message.turn_id !== undefined) {
-      obj.turn_id = message.turn_id;
-    }
-    if (message.status !== undefined) {
-      obj.status = message.status;
-    }
-    if (message.summary !== undefined) {
-      obj.summary = SessionChangesSummaryDTO.toJSON(message.summary);
-    }
-    if (message.files?.length) {
-      obj.files = message.files.map((e) => SessionFileChangeDTO.toJSON(e));
-    }
-    if (message.generated_at !== undefined) {
-      obj.generated_at = message.generated_at;
+    if (message.root_uri !== "") {
+      obj.root_uri = message.root_uri;
     }
     return obj;
   },
 
-  create<I extends Exact<DeepPartial<SessionChangesetDTO>, I>>(base?: I): SessionChangesetDTO {
-    return SessionChangesetDTO.fromPartial(base ?? ({} as any));
+  create<I extends Exact<DeepPartial<WorkspaceGitStatusDTO>, I>>(base?: I): WorkspaceGitStatusDTO {
+    return WorkspaceGitStatusDTO.fromPartial(base ?? ({} as any));
   },
-  fromPartial<I extends Exact<DeepPartial<SessionChangesetDTO>, I>>(object: I): SessionChangesetDTO {
-    const message = createBaseSessionChangesetDTO();
-    message.session_id = object.session_id ?? "";
-    message.changeset_id = object.changeset_id ?? "";
-    message.label = object.label ?? "";
-    message.description = object.description ?? undefined;
-    message.change_kind = object.change_kind ?? "";
-    message.turn_id = object.turn_id ?? undefined;
-    message.status = object.status ?? undefined;
-    message.summary = (object.summary !== undefined && object.summary !== null)
-      ? SessionChangesSummaryDTO.fromPartial(object.summary)
-      : undefined;
-    message.files = object.files?.map((e) => SessionFileChangeDTO.fromPartial(e)) || [];
-    message.generated_at = object.generated_at ?? undefined;
+  fromPartial<I extends Exact<DeepPartial<WorkspaceGitStatusDTO>, I>>(object: I): WorkspaceGitStatusDTO {
+    const message = createBaseWorkspaceGitStatusDTO();
+    message.workspace_id = object.workspace_id ?? "";
+    message.repository_id = object.repository_id ?? undefined;
+    message.changes = object.changes?.map((e) => WorkspaceGitChangeDTO.fromPartial(e)) || [];
+    message.root_uri = object.root_uri ?? "";
     return message;
   },
 };
 
-function createBaseSessionChangesetListDTO(): SessionChangesetListDTO {
-  return { session_id: "", items: [] };
+function createBaseWorkspaceGitComparisonDTO(): WorkspaceGitComparisonDTO {
+  return { workspace_id: "", repository_id: "", path: "", comparison: "", original: undefined, modified: undefined };
 }
 
-export const SessionChangesetListDTO: MessageFns<SessionChangesetListDTO> = {
-  fromJSON(object: any): SessionChangesetListDTO {
+export const WorkspaceGitComparisonDTO: MessageFns<WorkspaceGitComparisonDTO> = {
+  fromJSON(object: any): WorkspaceGitComparisonDTO {
     return {
-      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
-      items: globalThis.Array.isArray(object?.items)
-        ? object.items.map((e: any) => SessionChangesetListItemDTO.fromJSON(e))
-        : [],
+      workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : "",
+      repository_id: isSet(object.repository_id) ? globalThis.String(object.repository_id) : "",
+      path: isSet(object.path) ? globalThis.String(object.path) : "",
+      comparison: isSet(object.comparison) ? globalThis.String(object.comparison) : "",
+      original: isSet(object.original) ? globalThis.String(object.original) : undefined,
+      modified: isSet(object.modified) ? globalThis.String(object.modified) : undefined,
     };
   },
 
-  toJSON(message: SessionChangesetListDTO): unknown {
+  toJSON(message: WorkspaceGitComparisonDTO): unknown {
     const obj: any = {};
-    if (message.session_id !== "") {
-      obj.session_id = message.session_id;
+    if (message.workspace_id !== "") {
+      obj.workspace_id = message.workspace_id;
     }
-    if (message.items?.length) {
-      obj.items = message.items.map((e) => SessionChangesetListItemDTO.toJSON(e));
+    if (message.repository_id !== "") {
+      obj.repository_id = message.repository_id;
+    }
+    if (message.path !== "") {
+      obj.path = message.path;
+    }
+    if (message.comparison !== "") {
+      obj.comparison = message.comparison;
+    }
+    if (message.original !== undefined) {
+      obj.original = message.original;
+    }
+    if (message.modified !== undefined) {
+      obj.modified = message.modified;
     }
     return obj;
   },
 
-  create<I extends Exact<DeepPartial<SessionChangesetListDTO>, I>>(base?: I): SessionChangesetListDTO {
-    return SessionChangesetListDTO.fromPartial(base ?? ({} as any));
+  create<I extends Exact<DeepPartial<WorkspaceGitComparisonDTO>, I>>(base?: I): WorkspaceGitComparisonDTO {
+    return WorkspaceGitComparisonDTO.fromPartial(base ?? ({} as any));
   },
-  fromPartial<I extends Exact<DeepPartial<SessionChangesetListDTO>, I>>(object: I): SessionChangesetListDTO {
-    const message = createBaseSessionChangesetListDTO();
-    message.session_id = object.session_id ?? "";
-    message.items = object.items?.map((e) => SessionChangesetListItemDTO.fromPartial(e)) || [];
-    return message;
-  },
-};
-
-function createBaseSessionChangesetListItemDTO(): SessionChangesetListItemDTO {
-  return {
-    changeset_id: "",
-    label: "",
-    description: undefined,
-    change_kind: "",
-    is_default: undefined,
-    turn_id: undefined,
-    summary: undefined,
-  };
-}
-
-export const SessionChangesetListItemDTO: MessageFns<SessionChangesetListItemDTO> = {
-  fromJSON(object: any): SessionChangesetListItemDTO {
-    return {
-      changeset_id: isSet(object.changeset_id) ? globalThis.String(object.changeset_id) : "",
-      label: isSet(object.label) ? globalThis.String(object.label) : "",
-      description: isSet(object.description) ? globalThis.String(object.description) : undefined,
-      change_kind: isSet(object.change_kind) ? globalThis.String(object.change_kind) : "",
-      is_default: isSet(object.is_default) ? globalThis.Boolean(object.is_default) : undefined,
-      turn_id: isSet(object.turn_id) ? globalThis.String(object.turn_id) : undefined,
-      summary: isSet(object.summary) ? SessionChangesSummaryDTO.fromJSON(object.summary) : undefined,
-    };
-  },
-
-  toJSON(message: SessionChangesetListItemDTO): unknown {
-    const obj: any = {};
-    if (message.changeset_id !== "") {
-      obj.changeset_id = message.changeset_id;
-    }
-    if (message.label !== "") {
-      obj.label = message.label;
-    }
-    if (message.description !== undefined) {
-      obj.description = message.description;
-    }
-    if (message.change_kind !== "") {
-      obj.change_kind = message.change_kind;
-    }
-    if (message.is_default !== undefined) {
-      obj.is_default = message.is_default;
-    }
-    if (message.turn_id !== undefined) {
-      obj.turn_id = message.turn_id;
-    }
-    if (message.summary !== undefined) {
-      obj.summary = SessionChangesSummaryDTO.toJSON(message.summary);
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<SessionChangesetListItemDTO>, I>>(base?: I): SessionChangesetListItemDTO {
-    return SessionChangesetListItemDTO.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<SessionChangesetListItemDTO>, I>>(object: I): SessionChangesetListItemDTO {
-    const message = createBaseSessionChangesetListItemDTO();
-    message.changeset_id = object.changeset_id ?? "";
-    message.label = object.label ?? "";
-    message.description = object.description ?? undefined;
-    message.change_kind = object.change_kind ?? "";
-    message.is_default = object.is_default ?? undefined;
-    message.turn_id = object.turn_id ?? undefined;
-    message.summary = (object.summary !== undefined && object.summary !== null)
-      ? SessionChangesSummaryDTO.fromPartial(object.summary)
-      : undefined;
+  fromPartial<I extends Exact<DeepPartial<WorkspaceGitComparisonDTO>, I>>(object: I): WorkspaceGitComparisonDTO {
+    const message = createBaseWorkspaceGitComparisonDTO();
+    message.workspace_id = object.workspace_id ?? "";
+    message.repository_id = object.repository_id ?? "";
+    message.path = object.path ?? "";
+    message.comparison = object.comparison ?? "";
+    message.original = object.original ?? undefined;
+    message.modified = object.modified ?? undefined;
     return message;
   },
 };
@@ -18679,180 +18547,6 @@ export const SessionExecutionSnapshotDTO: MessageFns<SessionExecutionSnapshotDTO
     message.status = object.status ?? undefined;
     message.active_step_status = object.active_step_status ?? undefined;
     message.last_event_id = object.last_event_id ?? undefined;
-    return message;
-  },
-};
-
-function createBaseSessionFileChangeDTO(): SessionFileChangeDTO {
-  return {
-    file_path: "",
-    kind: "",
-    additions: undefined,
-    deletions: undefined,
-    reviewed: undefined,
-    latest_edit_id: "",
-    tool_call_ids: [],
-    execution_ids: [],
-    turn_ids: [],
-    diff_text: "",
-    before_preview: undefined,
-    after_preview: undefined,
-  };
-}
-
-export const SessionFileChangeDTO: MessageFns<SessionFileChangeDTO> = {
-  fromJSON(object: any): SessionFileChangeDTO {
-    return {
-      file_path: isSet(object.file_path) ? globalThis.String(object.file_path) : "",
-      kind: isSet(object.kind) ? globalThis.String(object.kind) : "",
-      additions: isSet(object.additions) ? globalThis.Number(object.additions) : undefined,
-      deletions: isSet(object.deletions) ? globalThis.Number(object.deletions) : undefined,
-      reviewed: isSet(object.reviewed) ? globalThis.Boolean(object.reviewed) : undefined,
-      latest_edit_id: isSet(object.latest_edit_id) ? globalThis.String(object.latest_edit_id) : "",
-      tool_call_ids: globalThis.Array.isArray(object?.tool_call_ids)
-        ? object.tool_call_ids.map((e: any) => globalThis.String(e))
-        : [],
-      execution_ids: globalThis.Array.isArray(object?.execution_ids)
-        ? object.execution_ids.map((e: any) => globalThis.String(e))
-        : [],
-      turn_ids: globalThis.Array.isArray(object?.turn_ids) ? object.turn_ids.map((e: any) => globalThis.String(e)) : [],
-      diff_text: isSet(object.diff_text) ? globalThis.String(object.diff_text) : "",
-      before_preview: isSet(object.before_preview) ? globalThis.String(object.before_preview) : undefined,
-      after_preview: isSet(object.after_preview) ? globalThis.String(object.after_preview) : undefined,
-    };
-  },
-
-  toJSON(message: SessionFileChangeDTO): unknown {
-    const obj: any = {};
-    if (message.file_path !== "") {
-      obj.file_path = message.file_path;
-    }
-    if (message.kind !== "") {
-      obj.kind = message.kind;
-    }
-    if (message.additions !== undefined) {
-      obj.additions = Math.round(message.additions);
-    }
-    if (message.deletions !== undefined) {
-      obj.deletions = Math.round(message.deletions);
-    }
-    if (message.reviewed !== undefined) {
-      obj.reviewed = message.reviewed;
-    }
-    if (message.latest_edit_id !== "") {
-      obj.latest_edit_id = message.latest_edit_id;
-    }
-    if (message.tool_call_ids?.length) {
-      obj.tool_call_ids = message.tool_call_ids;
-    }
-    if (message.execution_ids?.length) {
-      obj.execution_ids = message.execution_ids;
-    }
-    if (message.turn_ids?.length) {
-      obj.turn_ids = message.turn_ids;
-    }
-    if (message.diff_text !== "") {
-      obj.diff_text = message.diff_text;
-    }
-    if (message.before_preview !== undefined) {
-      obj.before_preview = message.before_preview;
-    }
-    if (message.after_preview !== undefined) {
-      obj.after_preview = message.after_preview;
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<SessionFileChangeDTO>, I>>(base?: I): SessionFileChangeDTO {
-    return SessionFileChangeDTO.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<SessionFileChangeDTO>, I>>(object: I): SessionFileChangeDTO {
-    const message = createBaseSessionFileChangeDTO();
-    message.file_path = object.file_path ?? "";
-    message.kind = object.kind ?? "";
-    message.additions = object.additions ?? undefined;
-    message.deletions = object.deletions ?? undefined;
-    message.reviewed = object.reviewed ?? undefined;
-    message.latest_edit_id = object.latest_edit_id ?? "";
-    message.tool_call_ids = object.tool_call_ids?.map((e) => e) || [];
-    message.execution_ids = object.execution_ids?.map((e) => e) || [];
-    message.turn_ids = object.turn_ids?.map((e) => e) || [];
-    message.diff_text = object.diff_text ?? "";
-    message.before_preview = object.before_preview ?? undefined;
-    message.after_preview = object.after_preview ?? undefined;
-    return message;
-  },
-};
-
-function createBaseSessionFileReviewRequest(): SessionFileReviewRequest {
-  return { file_path: "", reviewed: false };
-}
-
-export const SessionFileReviewRequest: MessageFns<SessionFileReviewRequest> = {
-  fromJSON(object: any): SessionFileReviewRequest {
-    return {
-      file_path: isSet(object.file_path) ? globalThis.String(object.file_path) : "",
-      reviewed: isSet(object.reviewed) ? globalThis.Boolean(object.reviewed) : false,
-    };
-  },
-
-  toJSON(message: SessionFileReviewRequest): unknown {
-    const obj: any = {};
-    if (message.file_path !== "") {
-      obj.file_path = message.file_path;
-    }
-    if (message.reviewed !== false) {
-      obj.reviewed = message.reviewed;
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<SessionFileReviewRequest>, I>>(base?: I): SessionFileReviewRequest {
-    return SessionFileReviewRequest.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<SessionFileReviewRequest>, I>>(object: I): SessionFileReviewRequest {
-    const message = createBaseSessionFileReviewRequest();
-    message.file_path = object.file_path ?? "";
-    message.reviewed = object.reviewed ?? false;
-    return message;
-  },
-};
-
-function createBaseSessionFileReviewResultDTO(): SessionFileReviewResultDTO {
-  return { session_id: "", file_path: "", reviewed: false };
-}
-
-export const SessionFileReviewResultDTO: MessageFns<SessionFileReviewResultDTO> = {
-  fromJSON(object: any): SessionFileReviewResultDTO {
-    return {
-      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
-      file_path: isSet(object.file_path) ? globalThis.String(object.file_path) : "",
-      reviewed: isSet(object.reviewed) ? globalThis.Boolean(object.reviewed) : false,
-    };
-  },
-
-  toJSON(message: SessionFileReviewResultDTO): unknown {
-    const obj: any = {};
-    if (message.session_id !== "") {
-      obj.session_id = message.session_id;
-    }
-    if (message.file_path !== "") {
-      obj.file_path = message.file_path;
-    }
-    if (message.reviewed !== false) {
-      obj.reviewed = message.reviewed;
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<SessionFileReviewResultDTO>, I>>(base?: I): SessionFileReviewResultDTO {
-    return SessionFileReviewResultDTO.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<SessionFileReviewResultDTO>, I>>(object: I): SessionFileReviewResultDTO {
-    const message = createBaseSessionFileReviewResultDTO();
-    message.session_id = object.session_id ?? "";
-    message.file_path = object.file_path ?? "";
-    message.reviewed = object.reviewed ?? false;
     return message;
   },
 };
@@ -29866,7 +29560,7 @@ export const WorkspaceFileUpdateRequest: MessageFns<WorkspaceFileUpdateRequest> 
 };
 
 function createBaseWorkspaceFileWatchRequest(): WorkspaceFileWatchRequest {
-  return { paths: [], operation_ids: [], expected_workspace_id: "" };
+  return { paths: [], operation_ids: [], expected_workspace_id: "", git_status: false };
 }
 
 export const WorkspaceFileWatchRequest: MessageFns<WorkspaceFileWatchRequest> = {
@@ -29879,6 +29573,7 @@ export const WorkspaceFileWatchRequest: MessageFns<WorkspaceFileWatchRequest> = 
         ? object.operation_ids.map((e: any) => globalThis.String(e))
         : [],
       expected_workspace_id: isSet(object.expected_workspace_id) ? globalThis.String(object.expected_workspace_id) : "",
+      git_status: isSet(object.git_status) ? globalThis.Boolean(object.git_status) : false,
     };
   },
 
@@ -29893,6 +29588,9 @@ export const WorkspaceFileWatchRequest: MessageFns<WorkspaceFileWatchRequest> = 
     if (message.expected_workspace_id !== "") {
       obj.expected_workspace_id = message.expected_workspace_id;
     }
+    if (message.git_status !== false) {
+      obj.git_status = message.git_status;
+    }
     return obj;
   },
 
@@ -29904,6 +29602,7 @@ export const WorkspaceFileWatchRequest: MessageFns<WorkspaceFileWatchRequest> = 
     message.paths = object.paths?.map((e) => e) || [];
     message.operation_ids = object.operation_ids?.map((e) => e) || [];
     message.expected_workspace_id = object.expected_workspace_id ?? "";
+    message.git_status = object.git_status ?? false;
     return message;
   },
 };
@@ -30329,7 +30028,6 @@ function createBaseTextMutationReceiptDTO(): TextMutationReceiptDTO {
     status: "",
     effect: "",
     target: undefined,
-    journal_id: undefined,
     files: [],
     retryable: false,
     explanation: "",
@@ -30340,7 +30038,6 @@ function createBaseTextMutationReceiptDTO(): TextMutationReceiptDTO {
     error: undefined,
     recovery: undefined,
     lock_release_error: undefined,
-    journal_error: undefined,
   };
 }
 
@@ -30350,7 +30047,6 @@ export const TextMutationReceiptDTO: MessageFns<TextMutationReceiptDTO> = {
       status: isSet(object.status) ? globalThis.String(object.status) : "",
       effect: isSet(object.effect) ? globalThis.String(object.effect) : "",
       target: isSet(object.target) ? globalThis.String(object.target) : undefined,
-      journal_id: isSet(object.journal_id) ? globalThis.String(object.journal_id) : undefined,
       files: globalThis.Array.isArray(object?.files)
         ? object.files.map((e: any) => TextMutationFileDTO.fromJSON(e))
         : [],
@@ -30363,7 +30059,6 @@ export const TextMutationReceiptDTO: MessageFns<TextMutationReceiptDTO> = {
       error: isSet(object.error) ? globalThis.String(object.error) : undefined,
       recovery: isSet(object.recovery) ? globalThis.String(object.recovery) : undefined,
       lock_release_error: isSet(object.lock_release_error) ? globalThis.String(object.lock_release_error) : undefined,
-      journal_error: isSet(object.journal_error) ? globalThis.String(object.journal_error) : undefined,
     };
   },
 
@@ -30377,9 +30072,6 @@ export const TextMutationReceiptDTO: MessageFns<TextMutationReceiptDTO> = {
     }
     if (message.target !== undefined) {
       obj.target = message.target;
-    }
-    if (message.journal_id !== undefined) {
-      obj.journal_id = message.journal_id;
     }
     if (message.files?.length) {
       obj.files = message.files.map((e) => TextMutationFileDTO.toJSON(e));
@@ -30411,9 +30103,6 @@ export const TextMutationReceiptDTO: MessageFns<TextMutationReceiptDTO> = {
     if (message.lock_release_error !== undefined) {
       obj.lock_release_error = message.lock_release_error;
     }
-    if (message.journal_error !== undefined) {
-      obj.journal_error = message.journal_error;
-    }
     return obj;
   },
 
@@ -30425,7 +30114,6 @@ export const TextMutationReceiptDTO: MessageFns<TextMutationReceiptDTO> = {
     message.status = object.status ?? "";
     message.effect = object.effect ?? "";
     message.target = object.target ?? undefined;
-    message.journal_id = object.journal_id ?? undefined;
     message.files = object.files?.map((e) => TextMutationFileDTO.fromPartial(e)) || [];
     message.retryable = object.retryable ?? false;
     message.explanation = object.explanation ?? "";
@@ -30436,93 +30124,23 @@ export const TextMutationReceiptDTO: MessageFns<TextMutationReceiptDTO> = {
     message.error = object.error ?? undefined;
     message.recovery = object.recovery ?? undefined;
     message.lock_release_error = object.lock_release_error ?? undefined;
-    message.journal_error = object.journal_error ?? undefined;
-    return message;
-  },
-};
-
-function createBaseTextMutationSnapshotDTO(): TextMutationSnapshotDTO {
-  return {
-    uri: "",
-    before_exists: false,
-    before_content: "",
-    after_exists: undefined,
-    after_content: undefined,
-    after_error: undefined,
-  };
-}
-
-export const TextMutationSnapshotDTO: MessageFns<TextMutationSnapshotDTO> = {
-  fromJSON(object: any): TextMutationSnapshotDTO {
-    return {
-      uri: isSet(object.uri) ? globalThis.String(object.uri) : "",
-      before_exists: isSet(object.before_exists) ? globalThis.Boolean(object.before_exists) : false,
-      before_content: isSet(object.before_content) ? globalThis.String(object.before_content) : "",
-      after_exists: isSet(object.after_exists) ? globalThis.Boolean(object.after_exists) : undefined,
-      after_content: isSet(object.after_content) ? globalThis.String(object.after_content) : undefined,
-      after_error: isSet(object.after_error) ? globalThis.String(object.after_error) : undefined,
-    };
-  },
-
-  toJSON(message: TextMutationSnapshotDTO): unknown {
-    const obj: any = {};
-    if (message.uri !== "") {
-      obj.uri = message.uri;
-    }
-    if (message.before_exists !== false) {
-      obj.before_exists = message.before_exists;
-    }
-    if (message.before_content !== "") {
-      obj.before_content = message.before_content;
-    }
-    if (message.after_exists !== undefined) {
-      obj.after_exists = message.after_exists;
-    }
-    if (message.after_content !== undefined) {
-      obj.after_content = message.after_content;
-    }
-    if (message.after_error !== undefined) {
-      obj.after_error = message.after_error;
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<TextMutationSnapshotDTO>, I>>(base?: I): TextMutationSnapshotDTO {
-    return TextMutationSnapshotDTO.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<TextMutationSnapshotDTO>, I>>(object: I): TextMutationSnapshotDTO {
-    const message = createBaseTextMutationSnapshotDTO();
-    message.uri = object.uri ?? "";
-    message.before_exists = object.before_exists ?? false;
-    message.before_content = object.before_content ?? "";
-    message.after_exists = object.after_exists ?? undefined;
-    message.after_content = object.after_content ?? undefined;
-    message.after_error = object.after_error ?? undefined;
     return message;
   },
 };
 
 function createBaseTextMutationTransferDTO(): TextMutationTransferDTO {
-  return { receipt: undefined, snapshots: [] };
+  return { receipt: undefined };
 }
 
 export const TextMutationTransferDTO: MessageFns<TextMutationTransferDTO> = {
   fromJSON(object: any): TextMutationTransferDTO {
-    return {
-      receipt: isSet(object.receipt) ? TextMutationReceiptDTO.fromJSON(object.receipt) : undefined,
-      snapshots: globalThis.Array.isArray(object?.snapshots)
-        ? object.snapshots.map((e: any) => TextMutationSnapshotDTO.fromJSON(e))
-        : [],
-    };
+    return { receipt: isSet(object.receipt) ? TextMutationReceiptDTO.fromJSON(object.receipt) : undefined };
   },
 
   toJSON(message: TextMutationTransferDTO): unknown {
     const obj: any = {};
     if (message.receipt !== undefined) {
       obj.receipt = TextMutationReceiptDTO.toJSON(message.receipt);
-    }
-    if (message.snapshots?.length) {
-      obj.snapshots = message.snapshots.map((e) => TextMutationSnapshotDTO.toJSON(e));
     }
     return obj;
   },
@@ -30535,7 +30153,6 @@ export const TextMutationTransferDTO: MessageFns<TextMutationTransferDTO> = {
     message.receipt = (object.receipt !== undefined && object.receipt !== null)
       ? TextMutationReceiptDTO.fromPartial(object.receipt)
       : undefined;
-    message.snapshots = object.snapshots?.map((e) => TextMutationSnapshotDTO.fromPartial(e)) || [];
     return message;
   },
 };

@@ -734,7 +734,6 @@ class StepRunner:
                 next_input_messages=next_input_messages,
                 extension_skill_names_resolver=extension_skill_names_for_tool_call,
                 publish=event_publisher.publish,
-                session_changes_service=self.ports.session_changes_service,
                 workspace_root=self.ports.workspace_root,
                 model_timeout_seconds=self.ports.model_timeout_seconds,
                 message_stream_runtime=message_stream_runtime,

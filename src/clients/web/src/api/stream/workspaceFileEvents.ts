@@ -16,13 +16,15 @@ export async function streamWorkspaceFileEvents(
     onReady?: (roots: readonly string[]) => void;
     onDisconnected?: () => void;
     operations?: { ids: readonly string[]; workspaceId: string };
+    gitStatusWorkspaceId?: string;
     signal?: AbortSignal;
   },
 ): Promise<void> {
   const operations = options?.operations;
   await consumeRealtimeSubscription(port, () => ({
     path: '/api/v1/workspace/files/events', method: 'POST', headers: workspaceHeader(options?.workspaceId),
-    body: JSON.stringify(operations ? { operation_ids: operations.ids, expected_workspace_id: operations.workspaceId } : { paths }),
+    body: JSON.stringify(operations ? { operation_ids: operations.ids, expected_workspace_id: operations.workspaceId }
+      : options?.gitStatusWorkspaceId ? { git_status: true, expected_workspace_id: options.gitStatusWorkspaceId } : { paths }),
   }), {
     signal: options?.signal,
     onDisconnected: options?.onDisconnected,

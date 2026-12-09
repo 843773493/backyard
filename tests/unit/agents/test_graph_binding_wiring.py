@@ -68,7 +68,7 @@ def test_execution_service_passes_frozen_binding_to_runtime() -> None:
         background_mailbox=MagicMock(),
         job_event_bus=MagicMock(),
         dependency_provider=MagicMock(),
-        session_changes_service=MagicMock(),
+
         tool_selection_store=MagicMock(),
         message_stream_store=MagicMock(),
         workspace_id="00000000-0000-4000-8000-000000000001",

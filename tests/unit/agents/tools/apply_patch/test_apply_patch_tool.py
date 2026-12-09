@@ -474,10 +474,7 @@ def test_apply_patch_tool_returns_json_result(text_mutations_factory,
 
     result = json.loads(result_text)
     assert result["status"] == "success"
-    journal_id = result["journal_id"]
-    assert isinstance(journal_id, str)
-    assert journal_id.startswith("text_")
-    assert (workspace_root / ".boxteam" / "cache" / "text_mutations" / f"{journal_id}.json").is_file()
+    assert not (workspace_root / ".boxteam/cache/text_mutations").exists()
     published, = result["files"]
     assert published == {
         "path": result["target"] + "/tool.txt", "operation": "add", "state": "published",
@@ -486,8 +483,6 @@ def test_apply_patch_tool_returns_json_result(text_mutations_factory,
     }
     assert (workspace_root / "tool.txt").read_text(encoding="utf-8") == "created by tool"
     assert result["effect"] == "completed"
-    journal = json.loads((workspace_root / ".boxteam/cache/text_mutations" / f"{journal_id}.json").read_text())
-    assert journal["files"] == result["files"]
 
 
 def test_apply_patch_tool_rejects_success_when_write_does_not_change_bytes(text_mutations_factory,
@@ -544,10 +539,6 @@ def test_patch_reads_current_source_at_execution_and_does_not_read_after_write(
     assert result["effect"] == "completed"
     assert reads == [target, target]
     assert target.read_bytes() == b"after\nexternal change\n"
-    journal = json.loads((root / ".boxteam/cache/text_mutations" / f"{result['journal_id']}.json").read_text())
-    snapshot = next(item for item in journal["snapshots"] if item["uri"].endswith("/target.txt"))
-    assert snapshot["before_content"] == "before\nexternal change\n"
-    assert snapshot["after_content"] == "after\nexternal change\n"
 
 
 @pytest.mark.parametrize("edit", [False, True])
@@ -574,7 +565,7 @@ def test_exact_text_tools_do_not_reread_target_after_publication(text_mutations_
     assert result["effect"] == "completed" and target.read_bytes() == b"after\n"
 
 
-def test_apply_patch_uses_explicit_workspace_for_write_and_journal(text_mutations_factory,
+def test_apply_patch_uses_explicit_workspace_for_write(text_mutations_factory,
     empty_workspace_scope: tuple[str, Path],
 ) -> None:
     context_root = empty_workspace_scope[1]
@@ -600,22 +591,6 @@ def test_apply_patch_uses_explicit_workspace_for_write_and_journal(text_mutation
         "written to explicit workspace"
     )
     assert not (context_root / "explicit-root-target.txt").exists()
-    explicit_journal = (
-        explicit_root
-        / ".boxteam"
-        / "cache"
-        / "text_mutations"
-        / f"{result['journal_id']}.json"
-    )
-    context_journal = (
-        context_root
-        / ".boxteam"
-        / "cache"
-        / "text_mutations"
-        / f"{result['journal_id']}.json"
-    )
-    assert explicit_journal.is_file()
-    assert not context_journal.exists()
 
 
 def test_apply_patch_tool_rejects_automatic_retry_for_invalid_patch(text_mutations_factory,

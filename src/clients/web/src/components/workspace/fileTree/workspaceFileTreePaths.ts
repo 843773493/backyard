@@ -9,6 +9,17 @@ export function parentFileTreePath(uri: string): string {
   return uri.slice(0, uri.lastIndexOf("/"));
 }
 
+/** 记住子目录的展开状态，但祖先折叠时不读取该分支。 */
+export function isExpandedBranch(path: string, expanded: ReadonlySet<string>): boolean {
+  for (let child = path; child;) {
+    if (!expanded.has(child)) return false;
+    const parent = parentFileTreePath(child);
+    if (parent === child) break;
+    child = parent;
+  }
+  return true;
+}
+
 export function changedPathToTreePath(uri: string): string {
   if (!uri.startsWith("boxteam://")) throw new Error(t("fileTree.errors.changeMissingUri"));
   return uri;

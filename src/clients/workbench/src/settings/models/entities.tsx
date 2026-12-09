@@ -1,6 +1,6 @@
 import { t } from '../../../../shared/core/i18n/index.js';
 import { ConfigurationEntities, definitionObject, definitionValue, localProfilePath, type ConfigurationSelector } from '../../../../web/src/components/settings/ConfigurationEntities.js';
-import type { ConfigModelInspectionDTO, ConfigProviderInspectionDTO } from '../../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
+import type { ConfigModelInspectionDTO, ConfigProviderInspectionDTO, ConfigSourceDocumentDTO } from '../../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
 import { ModelConnectionProbe } from '../../../../web/src/components/settings/ModelConnectionProbe.js';
 import type { CatalogChoice } from '../../../../web/src/components/settings/ModelCatalogSelect.js';
 import styles from '../../../../web/src/components/settings/configurationEntities.css?text';

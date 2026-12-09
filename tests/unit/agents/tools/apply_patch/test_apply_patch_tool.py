@@ -11,6 +11,7 @@ from pydantic import ValidationError
 from app.agents.tools.apply_patch import (
     create_apply_patch_tool,
 )
+from app.core.atomic_fs import native_io_path
 from app.core.model_delta_context import (
     AgentRunLifecycleCallbackHandler,
     model_tool_invocation_scope,
@@ -520,13 +521,14 @@ def test_patch_reads_current_source_at_execution_and_does_not_read_after_write(
     root = empty_workspace_scope[1]
     target = root / "target.txt"
     target.write_bytes(b"before\n")
+    native_target = native_io_path(target)
     open_file = Path.open
     publish = text_mutation.write_file_content
     reads = []
 
     def observe(path, mode="r", *args, **kwargs):
-        if path == target and "r" in mode:
-            reads.append(path)
+        if path == native_target and "r" in mode:
+            reads.append(target)
         return open_file(path, mode, *args, **kwargs)
 
     def change_before_next_operation(path, *args, **kwargs):
@@ -552,6 +554,7 @@ def test_patch_reads_current_source_at_execution_and_does_not_read_after_write(
 def test_exact_text_tools_do_not_reread_target_after_publication(text_mutations_factory, empty_workspace_scope, monkeypatch, edit):
     root = empty_workspace_scope[1]
     target = root / "target.txt"
+    native_target = native_io_path(target)
     if edit:
         target.write_bytes(b"before\n")
     owner = text_mutations_factory(root)
@@ -560,8 +563,8 @@ def test_exact_text_tools_do_not_reread_target_after_publication(text_mutations_
     reads = []
 
     def observe(path, mode="r", *args, **kwargs):
-        if path == target and "r" in mode:
-            reads.append(path)
+        if path == native_target and "r" in mode:
+            reads.append(target)
         return open_file(path, mode, *args, **kwargs)
 
     with monkeypatch.context() as patch:

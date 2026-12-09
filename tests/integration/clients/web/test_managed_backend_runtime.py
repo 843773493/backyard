@@ -90,7 +90,7 @@ async def test_complete_backend_group_confirmation_and_runtime_actions(
     result = json.loads(result_path.read_text())
     assert result["cancel"]["lifecycle_posts"] == 0
     assert result["stale_visible_with_panel_closed"] is True
-    assert result["runtimeCompletedBeforeNavigationSessions"] is True
+    assert result["runtimeSubmittedBeforeNavigationSessions"] is True
     assert result["blocked"]["status"] == "blocked"
     assert result["forced"]["forced"] is True
     assert result["old_stream"]["closed"] is True

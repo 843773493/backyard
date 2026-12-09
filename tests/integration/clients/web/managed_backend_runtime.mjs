@@ -196,6 +196,7 @@ try {
     });
   }, { gatewayId: fixture.gatewayId, workspaceId: fixture.secondaryId });
   // 暂扣导航真实请求，不伪造响应。目录已经采用，但会话分页不应挡住其它面板或运行时 POST。
+  // 只扣到实际发出 POST，不把后端判定阻塞的时间计入导航请求。
   await openRuntime(fixture.primaryId);
   if (!await sidebar.isVisible()) await command("workbench.action.toggleSidebarVisibility");
   const navigationSessions = Promise.withResolvers(), releaseSessions = Promise.withResolvers();
@@ -216,14 +217,19 @@ try {
   check(authoritative.active_workspace.workspace_id === fixture.secondaryId, "导航未送达真实 Gateway");
   phase = "blocked";
   const blockedGeneration = result.joined.backend_generation;
+  const submittedWhileNavigationPending = page.waitForRequest(request => request.method() === "POST"
+    && new URL(request.url()).pathname.endsWith("/runtime/restart-safe"), { timeout: 10_000 });
+  const blocked = lifecycleResponse("restart-safe", async () => {
+    await primaryArticle().getByRole("button", { name: "安全重启", exact: true }).click();
+    await confirm("safe");
+  });
+  void blocked.catch(() => {});
   try {
-    result.blocked = await lifecycleResponse("restart-safe", async () => {
-      await primaryArticle().getByRole("button", { name: "安全重启", exact: true }).click();
-      await confirm("safe");
-    });
-    result.runtimeCompletedBeforeNavigationSessions = true;
+    await submittedWhileNavigationPending;
+    result.runtimeSubmittedBeforeNavigationSessions = true;
   } finally { releaseSessions.resolve(); }
   await activating;
+  result.blocked = await blocked;
   await activate(fixture.primaryId);
   check(result.blocked.status === "blocked", "活动订阅 未阻止安全重启");
   check(result.blocked.backend_generation === blockedGeneration, "blocked 改变了 generation");

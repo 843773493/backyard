@@ -7,7 +7,7 @@ import { HttpRequestError } from "../../api/http";
 import { settleWorkspaceResourceOperation, type DispatchWorkspaceResourceAction } from "./resourceActions";
 
 export function useWorkspaceResources(apiPort: number, workspaceId: string | null, kind: WorkspaceConnectionKind, enabled: boolean,
-  dispatchControl: DispatchWorkspaceResourceAction) {
+  dispatchControl: DispatchWorkspaceResourceAction, retentionScope?: WorkspaceResourceDTO["retention_scope"]) {
   const [items, setItems] = useState<WorkspaceResourceDTO[]>([]);
   const [loading, setLoading] = useState(false);
   const [mutating, setMutating] = useState(false);
@@ -15,14 +15,14 @@ export function useWorkspaceResources(apiPort: number, workspaceId: string | nul
   const [operationError, setOperationError] = useState<string | null>(null);
   const scope = useMemo(() => ({ apiPort, workspaceId, kind, generation: 0, mutating: false, invalidated: false, observing: false,
     retry: undefined as ReturnType<typeof setTimeout> | undefined,
-    pending: null as ReturnType<typeof listWorkspaceResources> | null }), [apiPort, workspaceId, kind]);
+    pending: null as ReturnType<typeof listWorkspaceResources> | null }), [apiPort, workspaceId, kind, retentionScope]);
   const scopeRef = useRef(scope);
   scopeRef.current = scope;
   const replace = useCallback((resource: WorkspaceResourceDTO) => {
-    setItems((current) => resource.status === "deleted"
+    setItems((current) => resource.status === "deleted" || retentionScope && resource.retention_scope !== retentionScope
       ? current.filter((item) => item.resource_id !== resource.resource_id)
       : [resource, ...current.filter((item) => item.resource_id !== resource.resource_id)]);
-  }, []);
+  }, [retentionScope]);
   const refresh = useCallback(async (explicit = true, attempt = 0): Promise<void> => {
     if (!workspaceId) return;
     clearTimeout(scope.retry);
@@ -30,7 +30,7 @@ export function useWorkspaceResources(apiPort: number, workspaceId: string | nul
     scope.invalidated = false;
     const request = ++scope.generation;
     setLoading(true);
-    const pending = scope.pending ??= listWorkspaceResources(apiPort, workspaceId, kind);
+    const pending = scope.pending ??= listWorkspaceResources(apiPort, workspaceId, kind, undefined, retentionScope);
     try {
       const result = await pending;
       if (scopeRef.current === scope && request === scope.generation) {
@@ -56,7 +56,7 @@ export function useWorkspaceResources(apiPort: number, workspaceId: string | nul
         }
       }
     }
-  }, [apiPort, scope, workspaceId, kind]);
+  }, [apiPort, scope, workspaceId, kind, retentionScope]);
   useEffect(() => {
     setItems([]);
     setReadError(null);
@@ -90,7 +90,8 @@ export function useWorkspaceResources(apiPort: number, workspaceId: string | nul
     setMutating(true);
     setLoading(false);
     try {
-      const settled = await settleWorkspaceResourceOperation(apiPort, workspaceId, kind, operation, () => scopeRef.current === scope);
+      const settled = await settleWorkspaceResourceOperation(apiPort, workspaceId, kind, operation,
+        () => scopeRef.current === scope, retentionScope);
       if (!settled.succeeded) {
         if (scopeRef.current === scope) {
           if (settled.snapshot) { setItems(settled.snapshot.items); setReadError(null); }
@@ -108,7 +109,7 @@ export function useWorkspaceResources(apiPort: number, workspaceId: string | nul
       if (scopeRef.current === scope) setMutating(false);
       if (scopeRef.current === scope && scope.invalidated) void refresh(false);
     }
-  }, [apiPort, replace, refresh, scope, workspaceId, kind]);
+  }, [apiPort, replace, refresh, scope, workspaceId, kind, retentionScope]);
   const control = useCallback(async (resource: WorkspaceResourceDTO, action: ResourceAction, thread?: ResourceThreadRef) => {
     const run = (selected: ResourceAction, ref?: ResourceThreadRef) => mutate(() => controlWorkspaceResource(apiPort, workspaceId!, resource, selected, ref));
     const result = await dispatchControl(action, { workspaceKey: workspaceId!, resource, run }, thread);

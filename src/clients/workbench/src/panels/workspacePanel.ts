@@ -42,9 +42,9 @@ export class WorkspacePanel extends ViewPane {
     this.surface = new WorkspacePanelSurface(container, this.editors, this.id, this.isBodyVisible(), this.notifications, this.commands, this.menus, this.hoverService, this.themes.getColorTheme(), message => this.log.error(message));
   }
   override focus(): void { super.focus(); this.surface?.focus(); }
-  revealResource(owner: WorkspaceOwner, resourceId: string): void {
+  revealResource(owner: WorkspaceOwner, resourceId: string, temporary: boolean): void {
     if (!this.surface) throw new Error('工作区资源面板尚未挂载');
-    this.surface.revealResource(owner, resourceId);
+    this.surface.revealResource(owner, resourceId, temporary);
   }
   override dispose(): void { this.surface?.dispose(); super.dispose(); }
 }

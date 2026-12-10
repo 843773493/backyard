@@ -1,5 +1,9 @@
 .boxteam-thread{display:flex;flex-direction:column;box-sizing:border-box;color:var(--bt-text-body);background:var(--bt-page-background);overflow:hidden}
 
+.monaco-hover.boxteam-chat-request-hover {
+	--vscode-editorHoverWidget-statusBarBackground: var(--vscode-editorHoverWidget-background);
+}
+
 .monaco-workbench .monaco-icon-label.boxteam-thread-unread {
 	position: relative;
 }

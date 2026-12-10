@@ -4,6 +4,7 @@
 
 import type { GenEnum, GenFile, GenMessage } from "@bufbuild/protobuf/codegenv2";
 import type { JsonObject, Message } from "@bufbuild/protobuf";
+import type { TurnModelTokenUsageDTO } from "../../v2/public_pb.js";
 import type { ActivityTiming, ToolUi } from "../../../common/v1/tool_ui_pb.js";
 import type { Timestamp } from "@bufbuild/protobuf/wkt";
 
@@ -94,6 +95,27 @@ export declare type ModelCompleted = Message<"boxteam.workspace.message.v1.Model
  * Use `create(ModelCompletedSchema)` to create a new message.
  */
 export declare const ModelCompletedSchema: GenMessage<ModelCompleted>;
+
+/**
+ * @generated from message boxteam.workspace.message.v1.ModelUsage
+ */
+export declare type ModelUsage = Message<"boxteam.workspace.message.v1.ModelUsage"> & {
+  /**
+   * @generated from field: string model_call_id = 1;
+   */
+  modelCallId: string;
+
+  /**
+   * @generated from field: boxteam.workspace.v2.TurnModelTokenUsageDTO usage = 2;
+   */
+  usage?: TurnModelTokenUsageDTO | undefined;
+};
+
+/**
+ * Describes the message boxteam.workspace.message.v1.ModelUsage.
+ * Use `create(ModelUsageSchema)` to create a new message.
+ */
+export declare const ModelUsageSchema: GenMessage<ModelUsage>;
 
 /**
  * @generated from message boxteam.workspace.message.v1.ModelRetrying
@@ -1046,6 +1068,11 @@ export declare type ModelCallSnapshot = Message<"boxteam.workspace.message.v1.Mo
    * @generated from field: google.protobuf.Timestamp completed_at = 13;
    */
   completedAt?: Timestamp | undefined;
+
+  /**
+   * @generated from field: boxteam.workspace.v2.TurnModelTokenUsageDTO usage = 14;
+   */
+  usage?: TurnModelTokenUsageDTO | undefined;
 };
 
 /**
@@ -1692,6 +1719,12 @@ export declare type MessageStreamEvent = Message<"boxteam.workspace.message.v1.M
      */
     value: Activity;
     case: "activity";
+  } | {
+    /**
+     * @generated from field: boxteam.workspace.message.v1.ModelUsage model_usage = 40;
+     */
+    value: ModelUsage;
+    case: "modelUsage";
   } | { case: undefined; value?: undefined };
 };
 

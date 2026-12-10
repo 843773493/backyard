@@ -61,6 +61,7 @@ class ManagedBackendGroupActions(ManagedWorkspaceMemberActions):
     async def _managed_group_action(
         self, workspace_id: WorkspaceSelector, action: Literal["start", "stop", "restart-safe", "restart-force"],
         *, request_id: str, group_request: GatewayRuntimeGroupRequest | None,
+        gateway_connection_id: str | None = None,
         remove_target: bool = False,
         authorize_configuration_write: Callable[[], None] | None = None,
     ) -> GatewayRuntimeStateResultDTO | GatewayRuntimeRestartResultDTO:
@@ -68,9 +69,17 @@ class ManagedBackendGroupActions(ManagedWorkspaceMemberActions):
         if remove_target and target.connection_kind != "local":
             raise ValueError("成员受控删除只能操作当前 Gateway 的本地托管目标")
         if target.connection_kind == "remote_gateway":
+            connection_id = self._registry.remote_connection_for_target(target, connection_id=gateway_connection_id).connection_id
             if action in {"start", "stop"}:
-                return await self._delegated_runtime_state(target, action, request_id=request_id, group_request=group_request)
-            return await self._delegated_restart(target, request_id=request_id, forced=action == "restart-force", group_request=group_request)
+                return await self._delegated_runtime_state(
+                    target, action, connection_id=connection_id, request_id=request_id, group_request=group_request,
+                )
+            return await self._delegated_restart(
+                target, connection_id=connection_id, request_id=request_id,
+                forced=action == "restart-force", group_request=group_request,
+            )
+        if gateway_connection_id is not None:
+            raise ValueError("本机工作区运行时操作不能指定远端 Gateway 连接")
         if target.gateway_id != self._registry.gateway_id or target.connection_kind != "local" or not target.managed:
             raise ValueError("只有 Gateway 托管本地工作区可以操作 Backend")
         if group_request is not None and group_request.desired_workspace_ids is not None:

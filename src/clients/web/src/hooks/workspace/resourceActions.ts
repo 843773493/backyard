@@ -44,13 +44,13 @@ export type DispatchWorkspaceResourceAction = (action: ResourceAction, source: W
 
 /** 成功只用完整回执；失败向原 owner 回读，不重放结果未知的写入。 */
 export async function settleWorkspaceResourceOperation(apiPort: number, workspaceKey: string, kind: WorkspaceConnectionKind,
-  operation: () => Promise<WorkspaceResourceDTO>, canRead: () => boolean) {
+  operation: () => Promise<WorkspaceResourceDTO>, canRead: () => boolean, retentionScope?: WorkspaceResourceDTO["retention_scope"]) {
   try { return { succeeded: true as const, resource: await operation() }; }
   catch (cause) {
     let error = resourceOperationError(cause);
     if (!canRead()) return { succeeded: false as const, cause, error, snapshot: null };
     try {
-      const snapshot = await listWorkspaceResources(apiPort, workspaceKey, kind);
+      const snapshot = await listWorkspaceResources(apiPort, workspaceKey, kind, undefined, retentionScope);
       return { succeeded: false as const, cause, error, snapshot };
     } catch (refreshCause) {
       error = t("resources.errors.operationAndRefreshFailed", error, errorMessage(refreshCause));

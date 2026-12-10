@@ -458,7 +458,12 @@ async def process_agent_event_stream(
                     if not model_run_id:
                         raise RuntimeError("带 usage_metadata 的模型流事件缺少 run_id")
                     track_model_run(model_run_id)
+                    previous_usage = model_usage_by_run_id.get(model_run_id)
                     model_usage_by_run_id[model_run_id] = chunk_token_usage
+                    if message_stream_runtime is not None and previous_usage != chunk_token_usage:
+                        await message_stream_runtime.update_model_usage(
+                            model_run_id, chunk_token_usage.model_dump(exclude_none=True),
+                        )
                 chunk_message = _field_value(chunk, "message")
                 if chunk_message is not None:
                     content = _field_value(chunk_message, "content") or ""
@@ -478,6 +483,13 @@ async def process_agent_event_stream(
                 else:
                     boundary = None
                 output_message = _model_output_message(data.get("output"))
+                output_usage = stream_chunk_token_usage(output_message)
+                if output_usage is not None and model_usage_by_run_id.get(model_run_id) != output_usage:
+                    model_usage_by_run_id[model_run_id] = output_usage
+                    if message_stream_runtime is not None:
+                        await message_stream_runtime.update_model_usage(
+                            model_run_id, output_usage.model_dump(exclude_none=True),
+                        )
                 original_id = _field_value(output_message, "id")
                 final_message_id = original_id if isinstance(original_id, str) and original_id else None
                 end_blocks = normalize_end_output_content(

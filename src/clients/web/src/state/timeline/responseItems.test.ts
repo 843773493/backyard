@@ -164,7 +164,7 @@ describe("responseItemsToTimelineItems", () => {
     });
     if (item?.kind !== "aggregated_tool") throw new Error("应生成工具时间线项");
     const display = deriveToolRowDisplay(item, true);
-    expect(display.previewText).toBe("命令已完成，终端仍可打开");
+    expect(display.previewText).toBe("命令已结束");
     expect(display.detailsContent?.result).toContain("/workspace");
   });
 
@@ -196,7 +196,7 @@ describe("responseItemsToTimelineItems", () => {
     const display = deriveToolRowDisplay(item, true);
     expect(display.detailsContent?.input).toContain("ls");
     expect(display.detailsContent?.result).toContain("README.md");
-    expect(display.previewText).toBe("命令已完成，终端仍可打开");
+    expect(display.previewText).toBe("命令已结束");
   });
 
   it("历史 summary 没有正文时保留 tool_call_id，供 ToolRow 加载 detail", () => {

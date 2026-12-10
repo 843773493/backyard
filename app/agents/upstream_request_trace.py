@@ -101,6 +101,7 @@ def record_upstream_request(
     api_base: str | None,
     call_type: str,
     dispatch_ref: SealedContextDispatchRef | None,
+    model_call_id: str | None = None,
     resource_refs: tuple[SessionContextResourceDTO, ...] = (),
 ) -> None:
     """在本地 preflight 完成、Provider 发起 SDK 调用前登记本次 attempt。
@@ -115,6 +116,9 @@ def record_upstream_request(
         _safe_value({
             "call_type": call_type,
             "provider": provider,
+            "model_call_id": model_call_id if model_call_id is not None else (
+                dispatch_ref.callback_model_call_id if dispatch_ref is not None else None
+            ),
             "model": model,
             "api_base": api_base,
             # 直接保留 Saver 签发的引用；日志不从 Provider payload 重建封存事实。

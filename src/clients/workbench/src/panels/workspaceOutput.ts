@@ -196,11 +196,14 @@ class WorkspaceOutput extends Disposable {
       if (this.navigation && !this.navigation.opening) this.navigation.abort.abort();
       this.showStatus(); return;
     }
-    if (snapshot.loading) return;
-    if (snapshot.error) { this.clearScope(); if (!this.navigation) this.notifications.error(snapshot.error); return; }
+    const openingLog = this.navigation?.target;
+    const gatewayLog = openingLog ? !openingLog.workspace_id
+      : this.sources.get(this.output.getActiveChannel()?.id ?? '')?.descriptor.source === 'gateway';
+    if (!snapshot.gatewayId || (snapshot.loading && !gatewayLog)) return;
+    if (snapshot.error && !gatewayLog) { this.clearScope(); if (!this.navigation) this.notifications.error(snapshot.error); return; }
     try {
       const target = managementGateway('panel');
-      const workspace = snapshot.workspaces.some(item => item.gateway_id === target.gateway_id)
+      const workspace = !snapshot.loading && !snapshot.error && snapshot.workspaces.some(item => item.gateway_id === target.gateway_id)
         ? managementWorkspace('panel', target) : undefined;
       const diagnosticTarget = { gateway_id: target.gateway_id, gateway_connection_id: target.gateway_connection_id, workspace_id: workspace?.workspace_id };
       const key = JSON.stringify([snapshot.gatewayId, target.gateway_id, target.gateway_connection_id, workspace?.workspace_id]);
@@ -572,7 +575,8 @@ class WorkspaceOutput extends Disposable {
   }
 
   async openLog(request: GatewayLogTarget, refresh = false): Promise<void> {
-    await workspaceContext.ensureReady();
+    if (request.workspace_id) await workspaceContext.ensureReady();
+    else await workspaceContext.ensureGatewayReady();
     this.navigation?.abort.abort();
     const navigation = { abort: new AbortController(), channelId: undefined as string | undefined, target: { ...request }, opening: true }; this.navigation = navigation;
     const lifetime = createManagementTargetLifecycle(t('workbench.settings.reopenSource'));

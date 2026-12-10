@@ -5,6 +5,8 @@ from typing import Literal
 from boxteam_plugin_sdk.tool_ui import ActivityTiming, ToolUi
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
+from app.schemas.event import ModelTokenUsagePayload
+
 MessageStreamJsonObject = dict[str, JsonValue]
 
 StreamStatus = Literal[
@@ -143,6 +145,7 @@ class MessageStreamModelCallSnapshotDTO(_MessageStreamDTO):
     completion_reason: str | None = None
     retryable: bool | None = None
     model: str | None = None
+    usage: ModelTokenUsagePayload | None = None
     started_seq: int | None = Field(default=None, ge=0)
     last_event_seq: int | None = Field(default=None, ge=0)
     completed_seq: int | None = Field(default=None, ge=0)

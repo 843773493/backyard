@@ -198,12 +198,31 @@ test("Worker 错误不进入持久状态，仍保留 unknown 与原始诊断", a
   const session = completedSession(t);
   const original = new Error(`EIO: ${session.cwd}/private-worker`);
   const diagnostic = t.mock.method(process.stderr, "write", () => {});
-  await session.lifecycle.handlePtyExit({ exitCode: -1, signal: 0, workerExit: true, error: original });
+  await session.lifecycle.handlePtyExit({ exitCode: null, signal: 0, workerExit: true, error: original });
   assert.equal(session.snapshot().release_reason, "pty_worker_error");
   assert.equal(session.snapshot().status, "exited");
   assert.equal(session.snapshot().reconciliation_status, "unknown");
   assert.equal(JSON.stringify(session.toRecord()).includes(session.cwd), false);
   assert(diagnostic.mock.calls[0].arguments[0].includes(inspect(original)));
+});
+
+test("原生 32 位退出码按无符号原值记录并广播", async (t) => {
+  const session = completedSession(t);
+  const events = [];
+  t.mock.method(session, "broadcast", (event) => events.push(event));
+
+  await session.lifecycle.handlePtyExit({
+    exitCode: -1073741510, signal: 0, workerExit: false, cleanupResult: "missing",
+  });
+
+  assert.equal(session.snapshot().exit_code, 0xC000013A);
+  assert.equal(events.at(-1).exitCode, 0xC000013A);
+});
+
+test("恢复记录时旧 -1 退出码归一为 null，int32 负数还原为无符号原值", (t) => {
+  assert.equal(completedSession(t, { exit_code: -1 }).snapshot().exit_code, null);
+  assert.equal(completedSession(t, { exit_code: -1073741510 }).snapshot().exit_code, 0xC000013A);
+  assert.equal(completedSession(t, { exit_code: 0xC000013A }).snapshot().exit_code, 0xC000013A);
 });
 
 for (const cleanupResult of ["missing", "terminated", "force_killed", "still_running", "cleanup_failed", null]) {
@@ -483,7 +502,7 @@ test("退出清理失败只广播阶段，原始异常只留在诊断", async (t
   t.mock.method(session.lifecycle, "handlePtyExit", async () => { throw original; });
   try {
     await session.lifecycle.start();
-    session.lifecycle.ptyProcess._emitExit({ exitCode: -1, signal: 0, workerExit: true });
+    session.lifecycle.ptyProcess._emitExit({ exitCode: null, signal: 0, workerExit: true });
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(session.toRecord().release_reason, "pty_exit_cleanup_failed");
     assert.equal(session.snapshot().status, "exited");
@@ -503,7 +522,7 @@ test("Worker诊断次错保留原原因与未知身份，交由原退出回调�
   const worker = {};
   session.lifecycle.ptyProcess = worker;
   t.mock.method(process.stderr, "write", () => { throw diagnosticError; });
-  await assert.rejects(session.lifecycle.handlePtyExit({ exitCode: -1, signal: 0, workerExit: true, error: original }), (error) => {
+  await assert.rejects(session.lifecycle.handlePtyExit({ exitCode: null, signal: 0, workerExit: true, error: original }), (error) => {
     assert(error instanceof AggregateError);
     assert.deepEqual(error.errors, [original, diagnosticError]);
     assert.equal(error.cause, original);
@@ -523,7 +542,7 @@ test("Worker诊断和原停止信号同时失败时保留全部原因", { skip: 
   t.mock.method(process.stderr, "write", () => { throw diagnosticError; });
   // 当前进程只提供真实可读身份；所有信号均在系统调用前拒绝，不向OS发送任何信号。
   const signals = t.mock.method(process, "kill", () => { throw cleanupError; });
-  await assert.rejects(session.lifecycle.handlePtyExit({ exitCode: -1, signal: 0, workerExit: true, error: original }), (error) => {
+  await assert.rejects(session.lifecycle.handlePtyExit({ exitCode: null, signal: 0, workerExit: true, error: original }), (error) => {
     assert.equal(error.message, `终端退出清理及诊断失败: terminal_id=${session.id}`);
     const [diagnosticFailure, secondary] = error.errors;
     assert.equal(error.cause, diagnosticFailure);
@@ -668,7 +687,7 @@ for (const [failPrimaryLog, failPersist, failPersistLog] of [
       if (failPersist) throw persistError;
     };
     let finished = false;
-    const pending = Promise.allSettled([onExit({ exitCode: -1, signal: 0, workerExit: true })])
+    const pending = Promise.allSettled([onExit({ exitCode: null, signal: 0, workerExit: true })])
       .then((results) => { finished = true; return results[0]; });
     try {
       await entered.promise;
@@ -679,7 +698,7 @@ for (const [failPrimaryLog, failPersist, failPersistLog] of [
       assert.equal(session.reconciliationStatus, "unknown");
       assert.equal(events.length, 1);
       assert.equal(events[0].error, "pty_exit_cleanup_failed");
-      assert.equal(events[0].exitCode, -1);
+      assert.equal(events[0].exitCode, null);
       assert.equal(JSON.stringify(events).includes(session.cwd), false);
     } finally {
       release.resolve();
@@ -720,7 +739,7 @@ test("退出广播再次失败仍保留原退出及日志异常", async (t) => {
   t.mock.method(session.lifecycle, "handlePtyExit", async () => { throw original; });
   t.mock.method(process.stderr, "write", () => { throw diagnosticError; });
   t.mock.method(session, "broadcast", () => { throw broadcastError; });
-  await assert.rejects(onExit({ exitCode: -1, signal: 0, workerExit: true }), (error) => {
+  await assert.rejects(onExit({ exitCode: null, signal: 0, workerExit: true }), (error) => {
     assert(error instanceof AggregateError);
     assert.equal(error.cause, original);
     const [primary, secondary] = error.errors;

@@ -159,6 +159,7 @@ function validateMessageStreamEvent(value: unknown): MessageStreamEvent {
 const MESSAGE_STREAM_EVENT_TYPES = [
     "stream.opened",
     "model.started",
+    "model.usage",
     "model.completed",
     "model.retrying",
     "model.failed",

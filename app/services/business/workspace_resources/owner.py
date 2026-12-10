@@ -217,7 +217,11 @@ class WorkspaceResourceOwner:
                 await self.recover(record.resource_id for record in records)
                 # 一次清单请求不占任何资源锁；合并观察时只持有当前小批次的锁。
                 records = tuple(self._require_owned_resource_record(record.resource_id) for record in records)
-                observed = index_resources(await self._list_runtime_resources(resource_ids), self.workspace_id, self._store.ids(), self.kind)
+                observed = None
+                if retention_scope is None:
+                    observed = index_resources(
+                        await self._list_runtime_resources(resource_ids), self.workspace_id, self._store.ids(), self.kind,
+                    )
                 result: list[ResourceSnapshot] = []
                 async def publish(batch: list[OwnedResourceRecord]) -> None:
                     # 两个 owner 按原顺序持久化；取消等待本批结算，不在解锁后补账。
@@ -226,6 +230,12 @@ class WorkspaceResourceOwner:
 
                 for offset in range(0, len(records), 32):
                     batch = records[offset:offset + 32]
+                    batch_observed = observed
+                    if batch_observed is None:
+                        batch_ids = frozenset(record.resource_id for record in batch)
+                        batch_observed = index_resources(
+                            await self._list_runtime_resources(batch_ids), self.workspace_id, batch_ids, self.kind,
+                        )
                     async with AsyncExitStack() as locks:
                         # 与整组释放保持同一取锁顺序，结果仍沿原记录顺序生成。
                         for resource_id in sorted(record.resource_id for record in batch):
@@ -238,7 +248,7 @@ class WorkspaceResourceOwner:
                             # 整批先核冲突，不能在本批其它资源冲突前发布部分观察。
                             if record != before:
                                 raise ResourceConflict(f"外部资源列表读取期间状态已改变；请刷新: {record.resource_id}")
-                            observe_resource(record, observed.get(record.resource_id), self.kind)
+                            observe_resource(record, batch_observed.get(record.resource_id), self.kind)
                             current.append(record)
                         if not current:
                             continue
@@ -252,7 +262,7 @@ class WorkspaceResourceOwner:
                             except BaseException as failure:
                                 raise original from failure
                             raise
-                        result.extend(resource_projection(record, observed.get(record.resource_id), self.kind) for record in current)
+                        result.extend(resource_projection(record, batch_observed.get(record.resource_id), self.kind) for record in current)
                 return sorted(result, key=lambda item: str(item["updated_at"]), reverse=True)
         except TimeoutError as error:
             if not deadline.expired():

@@ -22,6 +22,7 @@ from app.agents.upstream_request_trace import (
     record_upstream_request,
     record_upstream_response,
 )
+from app.core.exceptions import NotFoundError
 from app.core.execution_admission_context import execution_admission_scope
 from app.core.path_utils import get_session_path_resolver
 from app.core.session_thread_context import session_thread_owner_scope
@@ -32,6 +33,7 @@ from app.domain.itemized.execution_admission import ExecutionAdmission
 from app.domain.itemized.hashing import canonical_json_bytes, sha256_jcs
 from app.domain.itemized.identity.refs import ToolSetRef
 from app.domain.itemized.mutation_intents import MutationIntentOwner
+from app.services.infrastructure.llm_request_log_reader import LLMRequestLogReader
 from tests.support.diagnostic_failures import (
     sqlite_failure as sqlite_failure,  # noqa: PLC0414
 )
@@ -372,6 +374,7 @@ def test_llm_log_persists_failed_upstream_attempt(
     middleware = LLMLoggingMiddleware(sessions_dir=tmp_path)
     assert runtime.execution_info is not None
     reference = log_dispatch_reference(session_id, runtime.execution_info.thread_id)
+    model_call_id = "019c47af-8f1a-75e0-8243-db221ad02821"
 
     def invoke(_: ModelRequest) -> ModelResponse:
         record_upstream_request(
@@ -384,6 +387,7 @@ def test_llm_log_persists_failed_upstream_attempt(
             api_base=None,
             call_type="acompletion",
             dispatch_ref=reference,
+            model_call_id=model_call_id,
         )
         if handler_error is not None:
             record_upstream_error(RuntimeError("upstream unavailable"))
@@ -398,6 +402,16 @@ def test_llm_log_persists_failed_upstream_attempt(
     assert payload["upstream"]["attempts"][0]["error"] == "upstream unavailable"
     assert payload["upstream"]["attempts"][0]["sealed_dispatch"]["assembly_id"] == reference.assembly_id
     assert payload["upstream"]["attempts"][0]["sealed_dispatch"]["callback_model_call_id"] == reference.callback_model_call_id
+    reader = LLMRequestLogReader(tmp_path)
+    match = reader.find_item_request(
+        session_id, thread_id=reference.thread_id, model_call_id=model_call_id, message_id=None, job_id=None,
+    )
+    assert match.reference.file_name == log_file.name
+    for thread_id, call_id in ((reference.thread_id, reference.callback_model_call_id), ("other-thread", model_call_id)):
+        with pytest.raises(NotFoundError):
+            reader.find_item_request(
+                session_id, thread_id=thread_id, model_call_id=call_id, message_id=None, job_id=None,
+            )
 
 
 @pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])

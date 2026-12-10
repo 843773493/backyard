@@ -362,7 +362,8 @@ class BoxteamLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
         kwargs["max_retries"] = kwargs["num_retries"] = 0
         return binding
 
-    def _record_completion(self, kwargs: dict[str, Any], *, asynchronous: bool, binding: SealedAssemblyDispatch | None) -> None:
+    def _record_completion(self, kwargs: dict[str, Any], *, asynchronous: bool,
+                           binding: SealedAssemblyDispatch | None, model_call_id: str | None) -> None:
         record_upstream_request(
             request=kwargs.get("_anthropic_request", {
                 key: value for key, value in kwargs.items()
@@ -373,6 +374,7 @@ class BoxteamLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
             api_base=self.api_base,
             call_type="acompletion" if asynchronous else "completion",
             dispatch_ref=binding.reference if binding is not None else None,
+            model_call_id=model_call_id,
             resource_refs=binding.resource_refs if binding is not None else (),
         )
 
@@ -389,7 +391,8 @@ class BoxteamLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
         binding = self._prepare_completion(kwargs, asynchronous=False)
 
         def send() -> Any:
-            self._record_completion(kwargs, asynchronous=False, binding=binding)
+            self._record_completion(kwargs, asynchronous=False, binding=binding,
+                                    model_call_id=str(run_manager.run_id) if run_manager is not None else None)
             try:
                 if self.custom_llm_provider == "anthropic":
                     from app.runtime.anthropic_messages import (
@@ -418,7 +421,8 @@ class BoxteamLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
         binding = self._prepare_completion(kwargs, asynchronous=True)
 
         async def send() -> Any:
-            self._record_completion(kwargs, asynchronous=True, binding=binding)
+            self._record_completion(kwargs, asynchronous=True, binding=binding,
+                                    model_call_id=str(run_manager.run_id) if run_manager is not None else None)
             try:
                 if self.custom_llm_provider == "anthropic":
                     from app.runtime.anthropic_messages import (

@@ -169,7 +169,7 @@ export class IsolatedPtyProcess {
           if (!readyReceived) {
             failStart(error);
           } else {
-            this._emitExit({ exitCode: -1, signal: 0, workerExit: true, error });
+            this._emitExit({ exitCode: null, signal: 0, workerExit: true, error });
             this.workerState = "stopping";
             workerProcess.kill("SIGKILL");
           }
@@ -180,7 +180,7 @@ export class IsolatedPtyProcess {
         if (!readyReceived) {
           failStart(error);
         } else {
-          this._emitExit({ exitCode: -1, signal: 0, workerExit: true, error });
+          this._emitExit({ exitCode: null, signal: 0, workerExit: true, error });
           this.workerState = "stopping";
           workerProcess.kill("SIGKILL");
         }
@@ -196,7 +196,7 @@ export class IsolatedPtyProcess {
           return;
         }
         this._emitExit({
-          exitCode: code ?? -1,
+          exitCode: code ?? null,
           signal: signal ?? 0,
           workerExit: !this.workerShutdownExpected,
         });
@@ -279,7 +279,7 @@ export class IsolatedPtyProcess {
 
   /**
    * 首次退出观察可来自PTY消息或worker事件；异常worker退出时，退出码与信号属于worker。
-   * @param {{exitCode: number, signal: number|string, workerExit: boolean, cleanupResult?: string, error?: Error}} event
+   * @param {{exitCode: number|null, signal: number|string, workerExit: boolean, cleanupResult?: string, error?: Error}} event
    */
   _emitExit(event) {
     if (this.exitObservationEmitted) {

@@ -187,6 +187,7 @@ export function areChatTurnPropsEqual(
     && left.turnRevision === right.turnRevision
     && left.turnStatus === right.turnStatus
     && left.turnFailure === right.turnFailure
+    && left.firstModelRequest === right.firstModelRequest
     && left.lastModelRequest === right.lastModelRequest
     && left.sessionId === right.sessionId
     && left.threadId === right.threadId

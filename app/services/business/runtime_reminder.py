@@ -180,7 +180,7 @@ def submit_execution_interruption_reminder(
         )
     elif checkpoint_source == "job_timeout":
         reminder = (
-            f"AgentLoop 在 {interrupted_at} 达到任务总超时上限并停止。"
+            f"AgentLoop 在 {interrupted_at} 因长时间没有真实进展而停止。"
             "请保留此前已完成的工具结果，根据最新用户请求继续或明确报告失败。"
         )
     else:

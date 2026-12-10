@@ -238,7 +238,7 @@ class PanelToolbar extends Disposable {
       } else {
         productMenu.add(CommandsRegistry.registerCommand(id, () => { const latest = activeControl(); if (latest?.kind === 'action' && !latest.disabled) return latest.run(); }));
         productMenu.add(MenuRegistry.appendMenuItem(MenuId.ViewTitle, {
-          command: { id, title: control.label, icon: ThemeIcon.fromId(control.icon ?? 'gear'), precondition: control.disabled ? ContextKeyExpr.false() : undefined },
+          command: { id, title: control.label, tooltip: control.tooltip, icon: ThemeIcon.fromId(control.icon ?? 'gear'), precondition: control.disabled ? ContextKeyExpr.false() : undefined },
           when, group, order: index,
         }));
       }

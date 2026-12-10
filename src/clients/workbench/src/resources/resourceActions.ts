@@ -30,7 +30,7 @@ export function supportsResourceReference(resource: URI): boolean {
 /** 只反转内部编辑器投影；公开引用由统一寻址 owner 生成，不读取正文或打开资源。 */
 export async function resourceReference(resource: URI, resourceOwner?: ResourceReferenceOwner, itemId?: string): Promise<string> {
   const configuration = resource.scheme === configSourceScheme ? sourceLocation(resource) : undefined;
-  const thread = resource.scheme === 'boxteam-thread' ? ThreadInput.fromResource(resource).owner : undefined;
+  const thread = resource.scheme === 'boxteam-thread' ? ThreadInput.ownerFromResource(resource) : undefined;
   const source = resource.scheme === 'boxteam' && resourceOwner ? { ...resourceOwner, uri: resource.toString() }
     : resource.scheme === 'boxteam-file' ? workspaceFileSource(resource)
     : resource.scheme === 'boxteam-source' ? sourceDocumentSource(resource) : undefined;

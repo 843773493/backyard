@@ -1116,7 +1116,7 @@
   font-size: inherit;
 }
 
-.gateway-runtime-summary > header > .workspace-add-icon-button {
+.gateway-runtime-backend-actions {
   margin-inline-start: auto;
 }
 
@@ -1131,10 +1131,14 @@
   color: var(--bt-status-success);
 }
 
-.gateway-runtime-members {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 12px;
+.gateway-runtime-workspace-count {
+  margin: 8px 0 0;
+  color: var(--bt-text-muted);
+}
+
+.gateway-runtime-workspaces {
+  display: grid;
+  gap: 4px;
   margin: 6px 0;
   padding: 0;
   list-style: none;
@@ -1142,7 +1146,22 @@
   overflow-wrap: anywhere;
 }
 
-.gateway-runtime-summary .gateway-control-actions {
+.gateway-runtime-workspaces > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  min-width: 0;
+}
+
+.gateway-runtime-workspaces .gateway-control-actions {
   justify-content: flex-start;
-  margin-block-start: 6px;
+}
+
+.gateway-runtime-disabled-action {
+  cursor: not-allowed;
+}
+
+.gateway-runtime-disabled-action > button:disabled {
+  pointer-events: none;
 }

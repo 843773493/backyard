@@ -78,16 +78,10 @@ function toolFieldLines(rows: Array<[label: string, value: string]>): string {
     .join("\n");
 }
 
-function commandStatusLabel(status: string): string {
-  const labels: Record<string, string> = {
-    completed: t("chat.tool.commandCompleted"),
-    background: t("chat.tool.commandBackground"),
-    running: t("chat.tool.commandRunning"),
-    terminated: t("chat.tool.commandTerminated"),
-    deleted: t("chat.tool.commandDeleted"),
-    failed: t("chat.tool.commandFailed"),
-  };
-  return labels[status] ?? status;
+function terminalReceiptStatus(result: Record<string, unknown>): string {
+  if (Object.prototype.hasOwnProperty.call(result, "exit_code")) return t("chat.tool.commandCompleted");
+  if (result.status === "interactive") return t("chat.tool.interactiveTerminal");
+  return fieldText(result, "session_id") ? t("chat.tool.commandRunning") : "";
 }
 
 function compactInline(value: string, maxLength = 120): string {
@@ -102,26 +96,40 @@ function isTerminalToolItem(item: AggregatedToolItem): boolean {
   return item.toolName === "exec_command" || item.toolName === "write_stdin";
 }
 
+export function terminalResultResourceId(receipt: unknown): string | undefined {
+  const id = parseJsonRecord(receipt)?.terminal_id;
+  return typeof id === "string" && /^term_[a-zA-Z0-9_-]+$/.test(id) ? id : undefined;
+}
+
+export function terminalToolTarget(item: TimelineItem): { itemId: string; resourceId?: string; singleCommand: boolean } | undefined {
+  if (item.kind !== "aggregated_tool" || !isTerminalToolItem(item)) return undefined;
+  const result = item.responseSources?.find(part => part.kind === "tool_result");
+  const itemId = result?.source.item_id;
+  if (!itemId) return undefined;
+  const receipt = toolResultRecord(item);
+  const resourceId = terminalResultResourceId(receipt) ?? terminalResultResourceId(item.rawEnd.result);
+  if (!resourceId && result?.projection !== "summary") return undefined;
+  const singleCommand = item.toolName === "exec_command" || receipt.status === "running" || typeof receipt.exit_code === "number";
+  return { itemId, resourceId, singleCommand };
+}
+
 function formatTerminalToolContent(
   inputRecord: Record<string, unknown>,
   resultRecord: Record<string, unknown>,
-  failed: boolean,
+  status: string,
   failure: string,
 ): ToolDetails {
-  const terminalId = fieldText(resultRecord, "chunk_id") ||
-    fieldText(resultRecord, "session_id") ||
-    fieldText(inputRecord, "session_id");
   const runningSessionId = fieldText(resultRecord, "session_id");
+  const terminalId = terminalResultResourceId(resultRecord) || runningSessionId;
+  const inputTerminalId = fieldText(inputRecord, "session_id");
   const exitCode = fieldText(resultRecord, "exit_code");
-  const hasExitCode = Object.prototype.hasOwnProperty.call(resultRecord, "exit_code");
-  const status = failed ? "failed" : runningSessionId ? "running" : hasExitCode ? "completed" : "";
   const output = fieldText(resultRecord, "output");
 
   const input = [
     t("chat.tool.inputHeading"),
     toolFieldLines([
       [t("chat.tool.command"), fieldText(inputRecord, "cmd")],
-      ["Session ID", fieldText(inputRecord, "session_id")],
+      [t("chat.tool.terminalId"), inputTerminalId && inputTerminalId !== terminalId ? markdownCode(inputTerminalId) : ""],
       [t("chat.tool.characters"), fieldText(inputRecord, "chars")],
       [t("chat.tool.wait"), fieldText(inputRecord, "yield_time_ms")],
       [t("chat.tool.outputLimit"), fieldText(inputRecord, "max_output_tokens")],
@@ -134,37 +142,18 @@ function formatTerminalToolContent(
   const result = [
     t("chat.tool.resultHeading"),
     toolFieldLines([
-      [t("chat.tool.commandStatus"), status ? commandStatusLabel(status) : ""],
-      ["Session ID", runningSessionId ? markdownCode(runningSessionId) : ""],
+      [t("chat.tool.commandStatus"), status],
       [t("chat.tool.terminalId"), terminalId ? markdownCode(terminalId) : ""],
       [t("chat.tool.exitCode"), exitCode],
-      ["Chunk ID", fieldText(resultRecord, "chunk_id")],
+      [t("chat.tool.outputChunkId"), fieldText(resultRecord, "chunk_id")],
       [t("chat.tool.originalTokens"), fieldText(resultRecord, "original_token_count")],
       [t("chat.tool.duration"), fieldText(resultRecord, "wall_time_seconds")],
     ]),
-    terminalId
-      ? t("chat.tool.terminalHint")
-      : "",
     failure ? t("chat.tool.outputBody", failure) : "",
     output ? t("chat.tool.outputContent", output) : "",
   ].filter((part) => part.trim().length > 0).join("\n\n");
 
   return { input, result };
-}
-
-function terminalToolCollapsedText(
-  item: AggregatedToolItem,
-  resultRecord: Record<string, unknown>,
-): string {
-  if (fieldText(resultRecord, "session_id")) {
-    return item.toolName === "write_stdin"
-      ? t("chat.tool.writtenRunning")
-      : t("chat.tool.runningAttach");
-  }
-  if (Object.prototype.hasOwnProperty.call(resultRecord, "exit_code")) {
-    return t("chat.tool.completedOpen");
-  }
-  return t("chat.tool.returnedOpen");
 }
 
 function skillNames(item: AggregatedToolItem): string[] {
@@ -271,14 +260,15 @@ export function deriveToolRowDisplay(
     : "";
   if (isTerminalToolItem(item)) {
     const exitCode = fieldText(resultRecord, "exit_code");
+    const status = item.failed ? t("chat.tool.commandFailed") : terminalReceiptStatus(resultRecord);
     const previewText = item.failed ? compactInline(failure, 80) ||
-      (exitCode ? `${t("chat.tool.exitCode")} ${exitCode}` : t("chat.tool.commandFailed"))
+      (exitCode ? `${t("chat.tool.exitCode")} ${exitCode}` : status)
       : item.declared ? t("chat.tool.executionUnavailable")
-        : item.active ? t("chat.tool.running", item.toolName) : terminalToolCollapsedText(item, resultRecord);
+        : item.active ? t("chat.tool.running", item.toolName) : status || t("chat.tool.commandReturned");
     return {
       previewText,
       detailsContent: includeExpandedContent
-        ? formatTerminalToolContent(toolInputRecord(item), resultRecord, item.failed === true, failure)
+        ? formatTerminalToolContent(toolInputRecord(item), resultRecord, status, failure)
         : null,
     };
   }

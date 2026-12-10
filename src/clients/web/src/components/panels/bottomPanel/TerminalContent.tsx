@@ -16,7 +16,10 @@ import { useResourceAppearance } from "../../../hooks/workspace/useResourceAppea
 export const TERMINAL_FRAME_READY_TIMEOUT_MS = 15_000;
 
 type TerminalFrameStatus = "loading" | "ready" | "stalled";
-const isStoppedTerminal = (status: string) => ["exited", "terminated", "deleted"].includes(status);
+const isStoppedTerminal = (status: string) => ["completed", "exited", "terminated", "deleted"].includes(status);
+const terminalStatus = (status: string) => status === "completed" ? t("chat.tool.commandCompleted") : statusLabel(status);
+const retentionLabel = (scope: WorkspaceResourceDTO["retention_scope"]) =>
+  t(scope === "workspace" ? "resources.retainedInWorkspace" : "resources.releaseWithThread");
 
 interface TerminalContentProps {
   apiPort: number;
@@ -27,6 +30,8 @@ interface TerminalContentProps {
   workspaceName: string;
   selectedTerminalId: string | null;
   onSelectTerminal: (terminalId: string | null) => void;
+  showAll: boolean;
+  onShowAll: (show: boolean) => void;
   renderToolbar: RenderPanelToolbar;
   showTerminalMenu: (anchor: { x: number; y: number }, actions: readonly Extract<PanelToolbarControl, { kind: "action" }>[]) => void;
 }
@@ -34,15 +39,17 @@ interface TerminalContentProps {
 /** 终端产品内容；标签、停靠和关闭由所在工作台提供。 */
 export function TerminalContent({
   apiPort, controller, currentThread, threadTargetUnavailable, workspaceId, workspaceName,
-  selectedTerminalId, onSelectTerminal, renderToolbar, showTerminalMenu,
+  selectedTerminalId, onSelectTerminal, showAll, onShowAll, renderToolbar, showTerminalMenu,
 }: TerminalContentProps) {
-  const { items: entries, loading } = controller;
+  const { loading } = controller;
+  const entries = useMemo(() => showAll ? controller.items : controller.items.filter(item => item.retention_scope === "workspace"),
+    [controller.items, showAll]);
+  const emptyLabel = t(showAll ? "bottom.terminal.empty" : "bottom.terminal.emptyRetained");
   const [outputReloadToken, setOutputReloadToken] = useState(0);
   const onRefresh = () => {
     setOutputReloadToken((token) => token + 1);
     void controller.refresh();
   };
-  const [retentionScope, setRetentionScope] = useState<"thread" | "workspace">("thread");
   const isMutating = controller.mutating;
   const [terminalListWidth, setTerminalListWidth] = useState<number | null>(null);
   const [frameStatus, setFrameStatus] = useState<TerminalFrameStatus>("loading");
@@ -118,6 +125,15 @@ export function TerminalContent({
     try { return await controller.control(resource, action, thread); }
     catch { /* controller 已显示 owner 原始错误并重取完整资源。 */ }
   };
+  const keepTerminal = (entry: WorkspaceResourceDTO): Extract<PanelToolbarControl, { kind: "action" }> => {
+    const singleCommand = typeof entry.metadata?.last_command === "string";
+    return {
+      id: "keep", kind: "action", icon: "pinned",
+      label: t(singleCommand ? "resources.keepTerminalExecution" : "resources.keep"),
+      tooltip: t(singleCommand ? "resources.keepTerminalExecutionHint" : "resources.keepInteractiveTerminalHint"),
+      disabled: !canControlTerminal(entry, "promote"), run: () => controlTerminal(entry, "promote"),
+    };
+  };
   const removeTerminal = async (resource: WorkspaceResourceDTO, action: "stop" | "delete") => {
     const result = await controlTerminal(resource, action);
     // 只在明确删除当前项后选择相邻项；等待期间用户换到其它终端时保留其选择。
@@ -126,9 +142,13 @@ export function TerminalContent({
       onSelectTerminal(entries[index + 1]?.resource_id ?? entries[index - 1]?.resource_id ?? null);
     }
   };
-  const createTerminal = async (scope = retentionScope) => {
+  const createTerminal = async (scope: "thread" | "workspace") => {
     if (!currentThread || threadTargetUnavailable) return;
-    try { onSelectTerminal((await controller.create(currentThread, scope)).resource_id); }
+    try {
+      const result = await controller.create(currentThread, scope);
+      if (result.retention_scope === "thread") onShowAll(true);
+      onSelectTerminal(result.resource_id);
+    }
     catch { /* controller 已显示创建错误并重新读取工作区清单。 */ }
   };
 
@@ -147,8 +167,7 @@ export function TerminalContent({
           } });
       }
     } else actions.push({ id: "refresh", kind: "action", label: t("bottom.terminal.refresh"), run: onRefresh });
-    if (entry.retention_scope === "thread") actions.push({ id: "keep", kind: "action", label: t("bottom.terminal.keep"),
-      disabled: !canControlTerminal(entry, "promote"), run: () => controlTerminal(entry, "promote") });
+    if (entry.retention_scope === "thread") actions.push(keepTerminal(entry));
     actions.push({ id: "attach", kind: "action", label: t("resources.attachThread"),
       disabled: !canControlTerminal(entry, "attach"), run: () => controlTerminal(entry, "attach") });
     actions.push({ id: "detach", kind: "action", label: t("bottom.terminal.detach"),
@@ -187,19 +206,16 @@ export function TerminalContent({
     <>
       {renderToolbar([
         { id: 'terminal', kind: 'select', primary: true, label: t("bottom.terminal.list"), value: selectedEntry?.resource_id ?? '',
-          options: entries.map(entry => ({ value: entry.resource_id, label: `${stripTerminalNamePrefix(String(entry.metadata?.title ?? entry.resource_id))} · ${statusLabel(entry.status)}` })),
+          options: entries.map(entry => ({ value: entry.resource_id, label: `${stripTerminalNamePrefix(String(entry.metadata?.title ?? entry.resource_id))} · ${terminalStatus(entry.status)}` })),
           disabled: entries.length === 0, onChange: onSelectTerminal },
         { id: 'create', kind: 'action', primary: true, label: t("bottom.terminal.create"), icon: 'add',
-          disabled: isMutating || !currentThread || threadTargetUnavailable, run: () => createTerminal(),
-          alternatives: [{ label: t("bottom.terminal.temporary"), run: () => createTerminal('thread') },
-            { label: t("resources.keep"), run: () => createTerminal('workspace') }] },
+          disabled: isMutating || !currentThread || threadTargetUnavailable, run: () => createTerminal('workspace'),
+          alternatives: [{ label: t("bottom.terminal.createThread"), run: () => createTerminal('thread') }] },
         { id: 'refresh', kind: 'action', label: t("bottom.terminal.refresh"), icon: 'refresh', disabled: loading, run: onRefresh },
-        { id: 'retention', kind: 'select', label: t("bottom.terminal.retentionScope"), icon: 'pin', value: retentionScope,
-          options: [{ value: 'thread', label: t("bottom.terminal.temporary") }, { value: 'workspace', label: t("resources.keep") }],
-          onChange: value => setRetentionScope(value as 'thread' | 'workspace') },
+        { id: 'terminalScope', kind: 'action', label: t(showAll ? "bottom.terminal.showRetained" : "bottom.terminal.showAll"),
+          disabled: isMutating, run: () => onShowAll(!showAll) },
         ...(selectedEntry ? [
-          ...(selectedEntry.retention_scope === 'thread' ? [{ id: 'keep', kind: 'action' as const, label: t("bottom.terminal.keep"), icon: 'pinned',
-            disabled: !canControlTerminal(selectedEntry, 'promote'), run: () => controlTerminal(selectedEntry, 'promote') }] : []),
+          ...(selectedEntry.retention_scope === 'thread' ? [keepTerminal(selectedEntry)] : []),
           { id: 'attach', kind: 'action' as const, label: isCurrentThreadAssociated ? t("bottom.terminal.alreadyAssociated") : t("bottom.terminal.associate"), icon: 'link',
             disabled: !canControlTerminal(selectedEntry, 'attach') || !canAttachToCurrentThread,
             run: () => currentThread ? controlTerminal(selectedEntry, 'attach', currentThread) : undefined },
@@ -241,7 +257,7 @@ export function TerminalContent({
                   key={`${attach.url}#${frameReloadToken}`}
                   src={attach.url}
                   className="terminal-panel-frame"
-                  title={`${String(selectedEntry.metadata?.title ?? selectedEntry.resource_id)} · ${selectedEntry.retention_scope === "workspace" ? t("resources.keep") : t("bottom.terminal.temporary")}`}
+                  title={`${String(selectedEntry.metadata?.title ?? selectedEntry.resource_id)} · ${retentionLabel(selectedEntry.retention_scope)}`}
                   onError={() => setFrameStatus("stalled")}
                 />
               ) : null}
@@ -276,7 +292,7 @@ export function TerminalContent({
           ) : (
             <div className="terminal-panel-viewer-empty">
               {selectedTerminalId && !loading ? <strong className="bt-error-notice" role="alert">{t("bottom.terminal.selectedMissing", selectedTerminalId)}</strong>
-                : <strong>{loading ? t("bottom.terminal.loading") : t("bottom.terminal.empty")}</strong>}
+                : <strong>{loading ? t("bottom.terminal.loading") : emptyLabel}</strong>}
             </div>
           )}
         </article>
@@ -327,8 +343,8 @@ export function TerminalContent({
                   event.preventDefault();
                   void removeTerminal(entry, action);
                 }}
-                title={[String(entry.metadata?.title ?? entry.resource_id), statusLabel(entry.status),
-                  entry.retention_scope === "workspace" ? t("resources.keep") : t("bottom.terminal.temporary"),
+                title={[String(entry.metadata?.title ?? entry.resource_id), terminalStatus(entry.status),
+                  retentionLabel(entry.retention_scope),
                   ...(typeof entry.metadata?.exit_code === "number" ? [`${t("resources.metadata.exitCode")} ${entry.metadata.exit_code}`] : []),
                   ...entry.thread_associations.map(ref => `${ref.session_id} / ${ref.thread_id}`),
                   ...(entry.reclaim_at ? [t("bottom.terminal.reclaimAt", formatLocalTime(entry.reclaim_at))] : []),
@@ -339,7 +355,7 @@ export function TerminalContent({
                   <span className="terminal-panel-list-name">
                     {stripTerminalNamePrefix(String(entry.metadata?.title ?? entry.resource_id))}
                   </span>
-                  <span className="terminal-panel-list-status">{statusLabel(entry.status)}</span>
+                  <span className="terminal-panel-list-status">{terminalStatus(entry.status)}</span>
                 </span>
               </button>
               <button type="button" className="terminal-panel-list-action terminal-panel-list-more"
@@ -359,7 +375,7 @@ export function TerminalContent({
             })}
             {entries.length === 0 ? (
               <div className="terminal-panel-empty-list">
-              {t("bottom.terminal.empty")}
+              {emptyLabel}
               </div>
             ) : null}
           </div>

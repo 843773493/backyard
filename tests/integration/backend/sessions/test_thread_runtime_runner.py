@@ -201,7 +201,7 @@ def runner_case(
     )
     container.job_service._execution_cancel_timeout_seconds = 0.02
     container.job_service._job_startup_timeout_seconds = 10
-    container.job_service._job_timeout_seconds = 10
+    container.job_service._job_idle_timeout_seconds = 10
     return RunnerCase(container, workspace)
 
 

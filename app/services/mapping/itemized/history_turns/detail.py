@@ -225,7 +225,6 @@ def build_detail(
             item.supplement_item_id, item.logical_item_ordinal, receipt, item.supplement_model_call_id = position
             if receipt is not None:
                 item.steer = ExecutionSteerReceiptDTO.model_validate(receipt)
-    last_model_request = projection.get("last_model_request") if projection is not None else None
     detail = TurnDetailDTO(
         failure=projection.get("failure") if projection is not None else None,
         turn_id=turn_id,
@@ -262,7 +261,11 @@ def build_detail(
         tool_summary_truncated=tool_summary_truncated,
         final_response=final_text,
         response_items=response_items or [],
-        last_model_request=TurnModelRequestDTO.model_validate(last_model_request) if last_model_request is not None else None,
+        **{
+            field: TurnModelRequestDTO.model_validate(value)
+            for field in ("first_model_request", "last_model_request")
+            if projection is not None and (value := projection.get(field)) is not None
+        },
         items=selected_tool_items,
         detail_truncated=tool_summary_truncated or final_text_truncated,
         activity_stats=activity_stats,

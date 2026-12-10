@@ -5,6 +5,7 @@ import type { MessageStreamSnapshot } from "../../api/stream/messageStreamSnapsh
 export type MessageStreamEventType =
   | "stream.opened"
   | "model.started"
+  | "model.usage"
   | "model.completed"
   | "model.retrying"
   | "model.failed"

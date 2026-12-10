@@ -3288,6 +3288,7 @@ message TurnDetailDTO {
   reserved 35;
   reserved "task_notice";
   TurnModelRequestDTO last_model_request = 36;
+  TurnModelRequestDTO first_model_request = 37;
 }
 
 // 原历史视图的工具结果元数据；发现不读 canonical 正文。
@@ -3637,12 +3638,17 @@ message TurnSummaryDTO {
   reserved 36;
   reserved "task_notice";
   TurnModelRequestDTO last_model_request = 37;
+  TurnModelRequestDTO first_model_request = 38;
 }
 
 // 从同一次请求的已提交消息组投影，缺少上游事实时保持未知。
 message TurnModelRequestDTO {
   optional string model = 1;
   TurnModelTokenUsageDTO usage = 2;
+  optional string model_call_id = 3;
+  optional string outcome = 4;
+  optional string session_id = 5;
+  optional string thread_id = 6;
 }
 
 message TurnModelTokenUsageDTO {

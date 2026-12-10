@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import time
@@ -23,6 +24,7 @@ from app.agents.upstream_request_trace import (
     end_upstream_capture,
     record_upstream_error,
 )
+from app.core.atomic_fs import atomic_write_bytes
 from app.core.bounded_json import bound_json_value
 from app.core.execution_admission_context import require_current_execution_admission
 from app.core.failures import (
@@ -38,6 +40,11 @@ from app.domain.itemized.execution_admission import (
     DerivedExecutionReference,
     ExecutionAdmission,
 )
+from app.schemas.internal_v2.llm_request_log import (
+    LLMRequestLogMatchDTO,
+    LLMRequestLogReferenceDTO,
+)
+from app.services.infrastructure.llm_request_log_reader import update_request_log_index
 
 _JSON_VALUE_ADAPTER = TypeAdapter(JsonValue)
 LLM_LOG_MAX_PAYLOAD_BYTES = 256 * 1024
@@ -224,14 +231,29 @@ class LLMLoggingMiddleware(AgentMiddleware[StateT, Any, Any]):
                 {"attempts": _json_value(upstream_attempts)}, max_bytes=LLM_LOG_MAX_PAYLOAD_BYTES
             ),
         }
-        serialized_log = json.dumps(bounded_payload, ensure_ascii=False, separators=(",", ":"))
+        serialized_log = json.dumps(bounded_payload, ensure_ascii=False, separators=(",", ":")).encode()
+        model_call_ids = {value for attempt in upstream_attempts
+                          if isinstance((value := attempt.get("model_call_id")), str) and value}
+        model_call_ids.update(value for message in response_messages
+                              if isinstance((value := message.response_metadata.get("model_call_id")), str) and value)
         # 序列化可并发，写入和轮转共用锁，避免另一 writer 删掉正在统计的文件。
         with _LOG_WRITE_LOCK:
-            log_file.write_text(serialized_log, encoding="utf-8")
-            self._prune_session_logs(log_file.parent)
+            atomic_write_bytes(log_file, serialized_log)
+            removed = self._prune_session_logs(log_file.parent)
+            if model_call_ids or removed:
+                match = LLMRequestLogMatchDTO(
+                    reference=LLMRequestLogReferenceDTO(
+                        session_id=session_id, file_name=log_file.name, content_version=hashlib.sha256(serialized_log).hexdigest(),
+                        start_codepoint=0, end_codepoint=1,
+                    ),
+                    timestamp=logged_at_ms, preview="", preview_start_codepoint=0,
+                )
+                update_request_log_index(log_file.parent, model_call_ids=model_call_ids, thread_id=admission.thread_id,
+                                         reference=match, removed=removed)
 
     @staticmethod
-    def _prune_session_logs(log_dir: Path) -> None:
+    def _prune_session_logs(log_dir: Path) -> set[str]:
+        removed: set[str] = set()
         log_files = sorted(
             ((path, path.stat().st_size) for path in log_dir.glob("*.json")),
             key=lambda entry: entry[0].name,
@@ -257,6 +279,8 @@ class LLMLoggingMiddleware(AgentMiddleware[StateT, Any, Any]):
             else:
                 remaining_file_count -= 1
                 total_bytes -= stale_size
+                removed.add(stale_file.name)
+        return removed
 
     def wrap_model_call(
         self,

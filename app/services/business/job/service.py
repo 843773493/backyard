@@ -105,12 +105,30 @@ class JobAdmissionClosedError(RuntimeError):
     """Workspace API 正在排空时拒绝创建新的 Job。"""
 
 
-class JobExecutionTimeoutError(TimeoutError):
-    """Job 在配置的总执行时间内没有收敛。"""
+class JobIdleTimeoutError(TimeoutError):
+    """Job 在允许的空闲时间内没有真实进展。"""
 
 
 class JobStartupTimeoutError(TimeoutError):
     """Job 已进入 running 但在启动预算内没有进入 AgentLoop。"""
+
+
+def _is_progress_step(step: str) -> bool:
+    """只有可观察的模型或工具事件才算真实进展；生命周期通知不算。"""
+    return step == "model" or step == "model_failed" or step.startswith("tool:")
+
+
+async def _wait_for_idle_timeout(
+    pause: ExecutionPause,
+    get_last_progress_clock: Callable[[], float],
+    timeout_seconds: float,
+) -> None:
+    """等到允许的空闲耗尽才返回；真实进展会推进起点，暂停期间不计时。"""
+    while True:
+        remaining = timeout_seconds - (pause.clock() - get_last_progress_clock())
+        if remaining <= 0:
+            return
+        await pause.sleep_active(remaining)
 
 
 @dataclass(frozen=True, slots=True)
@@ -174,8 +192,8 @@ class JobService:
         session_lifecycle_guard: Callable[[str], None],
         new_execution_guard: Callable[[str, str | None], None] | None = None,
         queue_write_admission: Callable[[str], AbstractAsyncContextManager[None]] | None = None,
-        job_timeout_seconds: float = 600.0,
-        job_timeout_seconds_provider: Callable[[], float] | None = None,
+        job_idle_timeout_seconds: float = 600.0,
+        job_idle_timeout_seconds_provider: Callable[[], float] | None = None,
         job_startup_timeout_seconds: float = 30.0,
         job_finalization_grace_seconds: float | None = None,
         execution_cancel_timeout_seconds: float = 5.0,
@@ -185,8 +203,11 @@ class JobService:
         dispatch_guard: Callable[[PendingJob], str | None] | None = None,
         model_retry_delay: Callable[[ExecutionQueueInput | ComposerQueueInput], Awaitable[float | None]] | None = None,
     ):
-        if isinstance(job_timeout_seconds, bool) or job_timeout_seconds <= 0:
-            raise ValueError("job_timeout_seconds 必须大于 0")
+        if (
+            isinstance(job_idle_timeout_seconds, bool)
+            or job_idle_timeout_seconds <= 0
+        ):
+            raise ValueError("job_idle_timeout_seconds 必须大于 0")
         if (
             isinstance(job_startup_timeout_seconds, bool)
             or job_startup_timeout_seconds <= 0
@@ -225,18 +246,18 @@ class JobService:
         self._session_lifecycle_guard = session_lifecycle_guard
         self._new_execution_guard = new_execution_guard
         self._queue_write_admission = queue_write_admission or (lambda _session_id: nullcontext())
-        self._job_timeout_seconds = job_timeout_seconds
-        self._job_timeout_seconds_provider = job_timeout_seconds_provider
+        self._job_idle_timeout_seconds = job_idle_timeout_seconds
+        self._job_idle_timeout_seconds_provider = job_idle_timeout_seconds_provider
         self._job_startup_timeout_seconds = job_startup_timeout_seconds
         self._execution_cancel_timeout_seconds = execution_cancel_timeout_seconds
-        # 总预算到点时，最后一个模型响应可能已经完成工具阶段、只差落盘/收尾。
+        # 空闲上限到点时，最后一个模型响应可能已经完成工具阶段、只差落盘/收尾。
         # 默认给一个有界的收尾窗口；生产最多额外 60 秒，避免浏览器工具
-        # 刚返回就被总预算硬切，同时不会把真正卡住的任务变成无限运行。
+        # 刚返回就被空闲上限硬切，同时不会把真正卡住的任务变成无限运行。
         self._configured_job_finalization_grace_seconds = job_finalization_grace_seconds
         self._job_finalization_grace_seconds = (
             job_finalization_grace_seconds
             if job_finalization_grace_seconds is not None
-            else min(60.0, max(0.1, job_timeout_seconds * 0.1))
+            else min(60.0, max(0.1, job_idle_timeout_seconds * 0.1))
         )
         self._terminal_status_writer = terminal_status_writer
         self._publish_interrupt_terminal = publish_interrupt_terminal
@@ -266,26 +287,25 @@ class JobService:
             persist_terminal_status=self._persist_terminal_execution_status,
         )
 
-    def _resolve_job_timeout_seconds(self) -> float:
-        job_timeout_seconds = (
-            self._job_timeout_seconds_provider()
-            if self._job_timeout_seconds_provider is not None
-            else self._job_timeout_seconds
+    def _resolve_job_idle_timeout_seconds(self) -> float:
+        """返回单个 Job 允许无真实进展的最长间隔。"""
+        idle_timeout_seconds = (
+            self._job_idle_timeout_seconds_provider()
+            if self._job_idle_timeout_seconds_provider is not None
+            else self._job_idle_timeout_seconds
         )
         if (
-            isinstance(job_timeout_seconds, bool)
-            or not isinstance(job_timeout_seconds, (int, float))
-            or job_timeout_seconds <= 0
+            isinstance(idle_timeout_seconds, bool)
+            or not isinstance(idle_timeout_seconds, (int, float))
+            or idle_timeout_seconds <= 0
         ):
-            raise ValueError(
-                "Job timeout provider 必须返回大于 0 的数字"
-            )
-        return float(job_timeout_seconds)
+            raise ValueError("Job idle timeout provider 必须返回大于 0 的数字")
+        return float(idle_timeout_seconds)
 
-    def _resolve_finalization_grace_seconds(self, job_timeout_seconds: float) -> float:
+    def _resolve_finalization_grace_seconds(self, idle_timeout_seconds: float) -> float:
         if self._configured_job_finalization_grace_seconds is not None:
             return self._configured_job_finalization_grace_seconds
-        return min(60.0, max(0.1, job_timeout_seconds * 0.1))
+        return min(60.0, max(0.1, idle_timeout_seconds * 0.1))
 
     def assert_accepting_jobs(self) -> None:
         if not self.accepting_jobs:
@@ -1533,7 +1553,7 @@ class JobService:
 
     async def _run_job_background(self, job_id: str, session_id: str, message: str):
         job = self._jobs[job_id]
-        job_timeout_seconds = self._job_timeout_seconds
+        idle_timeout_seconds = self._job_idle_timeout_seconds
         finalization_grace_seconds = self._job_finalization_grace_seconds
         logger.info(
             "[job_service] _run_job_background begin: "
@@ -1555,9 +1575,9 @@ class JobService:
                     # 复用取消终态与队列交还；不调用模型，也不另造“跳过”状态机。
                     job.cancellation_reason = reason
                     raise asyncio.CancelledError
-            job_timeout_seconds = self._resolve_job_timeout_seconds()
+            idle_timeout_seconds = self._resolve_job_idle_timeout_seconds()
             finalization_grace_seconds = self._resolve_finalization_grace_seconds(
-                job_timeout_seconds
+                idle_timeout_seconds
             )
             transition_job_status(job, JobStatus.running)
             job.progress = max(job.progress, 1)
@@ -1600,7 +1620,11 @@ class JobService:
                 task=job.task,
             )
 
+            # 空闲预算的起点；只有可观察的模型或工具事件会推进它。
+            last_progress_clock = job.execution_pause.clock()
+
             def report_progress(step: str) -> None:
+                nonlocal last_progress_clock
                 if job.status in TERMINAL_JOB_STATUSES:
                     return
                 normalized_step = step.strip()
@@ -1618,13 +1642,12 @@ class JobService:
                 # agent_start 只是 AgentExecutionService 已进入执行函数的通知，
                 # 此时 runtime/checkpoint/provider 仍可能尚未真正推进。只有首个
                 # 可观察的模型或工具事件到达后，才算通过 Job 启动 watchdog。
-                if (
-                    normalized_step == "agent_loop_ready"
-                    or normalized_step == "model"
-                    or normalized_step == "model_failed"
-                    or normalized_step.startswith("tool:")
-                ):
+                real_progress = _is_progress_step(normalized_step)
+                if normalized_step == "agent_loop_ready" or real_progress:
                     startup_ready.set()
+                if real_progress:
+                    # 生命周期通知与心跳不延长空闲预算。
+                    last_progress_clock = job.execution_pause.clock()
 
             runtime_state.progress_reporter = report_progress
             heartbeat_task = asyncio.create_task(
@@ -1645,8 +1668,12 @@ class JobService:
                     job.execution_task = None
 
             execution_task.add_done_callback(release_execution)
-            timeout_task = asyncio.create_task(
-                job.execution_pause.sleep_active(job_timeout_seconds),
+            idle_timeout_task = asyncio.create_task(
+                _wait_for_idle_timeout(
+                    job.execution_pause,
+                    lambda: last_progress_clock,
+                    idle_timeout_seconds,
+                ),
                 context=contextvars.Context(),
             )
             startup_timeout_task = asyncio.create_task(
@@ -1656,7 +1683,7 @@ class JobService:
             startup_ready_task = asyncio.create_task(startup_ready.wait())
             try:
                 done, _ = await asyncio.wait(
-                    {execution_task, timeout_task, startup_timeout_task, startup_ready_task},
+                    {execution_task, idle_timeout_task, startup_timeout_task, startup_ready_task},
                     return_when=asyncio.FIRST_COMPLETED,
                 )
                 if execution_task in done:
@@ -1677,7 +1704,7 @@ class JobService:
                     startup_timeout_task.cancel()
                     await asyncio.gather(startup_timeout_task, return_exceptions=True)
                     done, _ = await asyncio.wait(
-                        {execution_task, timeout_task},
+                        {execution_task, idle_timeout_task},
                         return_when=asyncio.FIRST_COMPLETED,
                     )
                     if execution_task in done:
@@ -1686,7 +1713,7 @@ class JobService:
                         await self._await_finalizing_execution(
                             execution_task,
                             job,
-                            job_timeout_seconds=job_timeout_seconds,
+                            idle_timeout_seconds=idle_timeout_seconds,
                             finalization_grace_seconds=finalization_grace_seconds,
                             protected_operations_settled=runtime_state.protected_operations_settled,
                         )
@@ -1697,10 +1724,9 @@ class JobService:
                         job_id=job.job_id,
                         protected_operations_settled=runtime_state.protected_operations_settled,
                     )
-                    raise JobExecutionTimeoutError(
-                        "Job 执行超过总超时上限: "
-                        f"job_id={job.job_id}, session_id={job.session_id}, "
-                        f"timeout_seconds={self._job_timeout_seconds:g}"
+                    raise JobIdleTimeoutError(
+                        f"Job 连续 {idle_timeout_seconds:g} 秒没有真实进展，已停止: "
+                        f"job_id={job.job_id}, session_id={job.session_id}"
                     )
             except asyncio.CancelledError:
                 if not execution_task.done():
@@ -1713,11 +1739,11 @@ class JobService:
                     )
                 raise
             finally:
-                timeout_task.cancel()
+                idle_timeout_task.cancel()
                 startup_timeout_task.cancel()
                 startup_ready_task.cancel()
                 await asyncio.gather(
-                    timeout_task,
+                    idle_timeout_task,
                     startup_timeout_task,
                     startup_ready_task,
                     return_exceptions=True,
@@ -1728,7 +1754,7 @@ class JobService:
         except asyncio.CancelledError:
             transition_job_status(job, JobStatus.cancelling)
             cancelled = True
-        except (JobExecutionTimeoutError, JobStartupTimeoutError) as error:
+        except (JobIdleTimeoutError, JobStartupTimeoutError) as error:
             await self._persist_terminal_execution_status(job, "timed_out")
             transition_job_status(
                 job,
@@ -1751,7 +1777,7 @@ class JobService:
                         "timeout_seconds": (
                             self._job_startup_timeout_seconds
                             if isinstance(error, JobStartupTimeoutError)
-                            else job_timeout_seconds
+                            else idle_timeout_seconds
                         ),
                     },
                     agent_id="job_service",
@@ -1776,14 +1802,14 @@ class JobService:
         execution_task: asyncio.Task,
         job: JobState,
         *,
-        job_timeout_seconds: float,
+        idle_timeout_seconds: float,
         finalization_grace_seconds: float,
         protected_operations_settled: asyncio.Event,
     ) -> object:
         """给已启动 AgentLoop 的任务一个有限收尾窗口。
 
         工具或模型阶段的最后一个事件可能正处于结果提交边界，而进度字段
-        可能还没有来得及从上一个阶段刷新。总预算到点直接 cancel 会把已
+        可能还没有来得及从上一个阶段刷新。空闲上限到点直接 cancel 会把已
         开始的浏览器/终端操作误报成 job_timeout，导致用户已看到的工具结果
         和最终回复一起丢失。调用方只在 AgentLoop 已报告启动进展后进入这里，
         因此这里不再依赖容易滞后的 current_step；收尾窗口仍然有硬上限，
@@ -1799,7 +1825,7 @@ class JobService:
         job.current_step = finalizing_step
         job.updated_at = datetime.now()  # noqa: DTZ005
         logger.warning(
-            "[job_service] total timeout reached; waiting for execution finalization: "
+            "[job_service] idle timeout reached; waiting for execution finalization: "
             "job_id=%s current_step=%s grace_seconds=%s",
             job.job_id,
             current_step,
@@ -1822,11 +1848,10 @@ class JobService:
             job_id=job.job_id,
             protected_operations_settled=protected_operations_settled,
         )
-        raise JobExecutionTimeoutError(
-            "Job 执行超过总超时上限（含最终响应收尾窗口）: "
-            f"job_id={job.job_id}, session_id={job.session_id}, "
-            f"timeout_seconds={job_timeout_seconds:g}, "
-            f"finalization_grace_seconds={finalization_grace_seconds:g}"
+        raise JobIdleTimeoutError(
+            f"Job 连续 {idle_timeout_seconds:g} 秒没有真实进展，"
+            f"收尾窗口 {finalization_grace_seconds:g} 秒后仍无结果: "
+            f"job_id={job.job_id}, session_id={job.session_id}"
         )
 
     async def _cancel_execution_task(

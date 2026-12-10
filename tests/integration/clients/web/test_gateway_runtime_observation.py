@@ -45,6 +45,12 @@ async def test_gateway_runtime_settings_and_diagnostic_summary(
     assets = Path(os.environ["BOXTEAM_WEB_ASSETS"])
     product = json.loads((assets / "version.json").read_text())["product"]
     home = context.boxteam_home_for_node(request.node.nodeid)
+    log_contract = load_runtime_log_contract()
+    log_root = log_contract.root_for(home)
+    # 此装具直启 Gateway，没有 Launcher；在原受管日志位置提供可读样本。
+    launcher_log = log_contract.path_for(log_root, "launcher")
+    launcher_log.parent.mkdir(parents=True, exist_ok=True)
+    launcher_log.write_text("scope-probe: gateway launcher log\n", encoding="utf-8")
     (context.artifacts_dir / "assets.json").write_text(json.dumps({
         "path": str(assets), "main_sha256": hashlib.sha256((assets / "out/main.js").read_bytes()).hexdigest(),
     }) + "\n")
@@ -58,7 +64,7 @@ async def test_gateway_runtime_settings_and_diagnostic_summary(
                 "BOXTEAM_BROWSER_ARTIFACTS": str(context.artifacts_dir), "BOXTEAM_GATEWAY_OBSERVATION_FIXTURE": json.dumps({
                     "baseUrl": str(client.base_url).rstrip("/"), "gatewayId": gateway_id, "workspaceId": workspace_id,
                     "workspaceData": str(workspace / ".boxteam"), "gatewayControl": str(home / "state/gateway"),
-                    "gatewayLogs": str(load_runtime_log_contract().root_for(home)),
+                    "gatewayLogs": str(log_root),
                     "product": product})})
     (context.artifacts_dir / "browser-process.json").write_text(json.dumps({"command": command, "exit_code": completed.returncode}) + "\n")
     (context.artifacts_dir / "browser.stdout.raw").write_text(completed.stdout, encoding="utf-8")
@@ -68,4 +74,6 @@ async def test_gateway_runtime_settings_and_diagnostic_summary(
     assert result["phase"] == "completed" and result["pageErrors"] == []
     assert result["unexpectedCalls"] == []
     assert result["summarySafe"] and result["appliedSettings"]
+    assert result["navigationFailureKeptManagement"] is True
+    assert result["gatewayDiagnosticsWithoutWorkspaceDirectory"] is True
     assert result["storageLocations"] and result["retentionOwner"] == gateway_id

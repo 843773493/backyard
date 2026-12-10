@@ -31,6 +31,7 @@ from app.gateway.managed_workspaces import (
     remove_direct_managed_workspace,
 )
 from app.gateway.registry import GatewayWorkspaceRegistry
+from app.gateway.registry.remote import RemoteGatewayConfigOwnedError
 from app.gateway.remote_gateway import (
     disconnect_remote_gateway_connection,
     reconnect_remote_gateway,
@@ -372,6 +373,9 @@ async def remove_gateway_connection(
             await disconnect_remote_gateway_connection(registry=registry, connection_id=connection_id,
                 expected_revision=registry.remote_connection_revision(connection_id), config=request.app.state.gateway_config,
                 port_forwards=port_forward_manager)
+        except RemoteGatewayConfigOwnedError:
+            # 配置来源的操作限制必须由连接路由返回，而不是归为端口转发失败。
+            raise
         except (OSError, RuntimeError) as error:
             raise port_forward_http_error(error, stage="gateway_connection_remove") from error
         registry.remove_remote_gateway(connection_id)

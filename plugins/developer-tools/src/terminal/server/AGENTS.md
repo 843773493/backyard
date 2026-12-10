@@ -9,6 +9,7 @@ server/
 ├── terminalManager.js            工作区终端集合、容量与持久化协调
 ├── workspaceIdentity.js          UUID格式与权威工作区身份文件核对
 ├── terminalSession.js            单个终端的交互及状态转换
+├── terminalExitCode.js           退出码单一归一入口（无符号 32 位；未知为 null）
 ├── processes/                    PTY启停协调、操作系统进程与隔离PTY宿主
 │   ├── terminalPtyLifecycle.js    PTY启停、身份核实与失败收尾
 │   ├── terminalEnvironment.js     cwd解析、shell选择与启停诊断

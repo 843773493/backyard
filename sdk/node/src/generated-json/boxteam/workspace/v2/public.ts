@@ -3349,6 +3349,7 @@ export interface TurnDetailDTO {
   started_at?: string | undefined;
   task_trigger?: string | undefined;
   last_model_request: TurnModelRequestDTO | undefined;
+  first_model_request: TurnModelRequestDTO | undefined;
 }
 
 /** 原历史视图的工具结果元数据；发现不读 canonical 正文。 */
@@ -3716,12 +3717,17 @@ export interface TurnSummaryDTO {
   started_at?: string | undefined;
   task_trigger?: string | undefined;
   last_model_request: TurnModelRequestDTO | undefined;
+  first_model_request: TurnModelRequestDTO | undefined;
 }
 
 /** 从同一次请求的已提交消息组投影，缺少上游事实时保持未知。 */
 export interface TurnModelRequestDTO {
   model?: string | undefined;
   usage: TurnModelTokenUsageDTO | undefined;
+  model_call_id?: string | undefined;
+  outcome?: string | undefined;
+  session_id?: string | undefined;
+  thread_id?: string | undefined;
 }
 
 export interface TurnModelTokenUsageDTO {
@@ -25712,6 +25718,7 @@ function createBaseTurnDetailDTO(): TurnDetailDTO {
     started_at: undefined,
     task_trigger: undefined,
     last_model_request: undefined,
+    first_model_request: undefined,
   };
 }
 
@@ -25773,6 +25780,9 @@ export const TurnDetailDTO: MessageFns<TurnDetailDTO> = {
       task_trigger: isSet(object.task_trigger) ? globalThis.String(object.task_trigger) : undefined,
       last_model_request: isSet(object.last_model_request)
         ? TurnModelRequestDTO.fromJSON(object.last_model_request)
+        : undefined,
+      first_model_request: isSet(object.first_model_request)
+        ? TurnModelRequestDTO.fromJSON(object.first_model_request)
         : undefined,
     };
   },
@@ -25881,6 +25891,9 @@ export const TurnDetailDTO: MessageFns<TurnDetailDTO> = {
     if (message.last_model_request !== undefined) {
       obj.last_model_request = TurnModelRequestDTO.toJSON(message.last_model_request);
     }
+    if (message.first_model_request !== undefined) {
+      obj.first_model_request = TurnModelRequestDTO.toJSON(message.first_model_request);
+    }
     return obj;
   },
 
@@ -25928,6 +25941,9 @@ export const TurnDetailDTO: MessageFns<TurnDetailDTO> = {
     message.task_trigger = object.task_trigger ?? undefined;
     message.last_model_request = (object.last_model_request !== undefined && object.last_model_request !== null)
       ? TurnModelRequestDTO.fromPartial(object.last_model_request)
+      : undefined;
+    message.first_model_request = (object.first_model_request !== undefined && object.first_model_request !== null)
+      ? TurnModelRequestDTO.fromPartial(object.first_model_request)
       : undefined;
     return message;
   },
@@ -27787,6 +27803,7 @@ function createBaseTurnSummaryDTO(): TurnSummaryDTO {
     started_at: undefined,
     task_trigger: undefined,
     last_model_request: undefined,
+    first_model_request: undefined,
   };
 }
 
@@ -27849,6 +27866,9 @@ export const TurnSummaryDTO: MessageFns<TurnSummaryDTO> = {
       task_trigger: isSet(object.task_trigger) ? globalThis.String(object.task_trigger) : undefined,
       last_model_request: isSet(object.last_model_request)
         ? TurnModelRequestDTO.fromJSON(object.last_model_request)
+        : undefined,
+      first_model_request: isSet(object.first_model_request)
+        ? TurnModelRequestDTO.fromJSON(object.first_model_request)
         : undefined,
     };
   },
@@ -27960,6 +27980,9 @@ export const TurnSummaryDTO: MessageFns<TurnSummaryDTO> = {
     if (message.last_model_request !== undefined) {
       obj.last_model_request = TurnModelRequestDTO.toJSON(message.last_model_request);
     }
+    if (message.first_model_request !== undefined) {
+      obj.first_model_request = TurnModelRequestDTO.toJSON(message.first_model_request);
+    }
     return obj;
   },
 
@@ -28009,12 +28032,22 @@ export const TurnSummaryDTO: MessageFns<TurnSummaryDTO> = {
     message.last_model_request = (object.last_model_request !== undefined && object.last_model_request !== null)
       ? TurnModelRequestDTO.fromPartial(object.last_model_request)
       : undefined;
+    message.first_model_request = (object.first_model_request !== undefined && object.first_model_request !== null)
+      ? TurnModelRequestDTO.fromPartial(object.first_model_request)
+      : undefined;
     return message;
   },
 };
 
 function createBaseTurnModelRequestDTO(): TurnModelRequestDTO {
-  return { model: undefined, usage: undefined };
+  return {
+    model: undefined,
+    usage: undefined,
+    model_call_id: undefined,
+    outcome: undefined,
+    session_id: undefined,
+    thread_id: undefined,
+  };
 }
 
 export const TurnModelRequestDTO: MessageFns<TurnModelRequestDTO> = {
@@ -28022,6 +28055,10 @@ export const TurnModelRequestDTO: MessageFns<TurnModelRequestDTO> = {
     return {
       model: isSet(object.model) ? globalThis.String(object.model) : undefined,
       usage: isSet(object.usage) ? TurnModelTokenUsageDTO.fromJSON(object.usage) : undefined,
+      model_call_id: isSet(object.model_call_id) ? globalThis.String(object.model_call_id) : undefined,
+      outcome: isSet(object.outcome) ? globalThis.String(object.outcome) : undefined,
+      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : undefined,
+      thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : undefined,
     };
   },
 
@@ -28032,6 +28069,18 @@ export const TurnModelRequestDTO: MessageFns<TurnModelRequestDTO> = {
     }
     if (message.usage !== undefined) {
       obj.usage = TurnModelTokenUsageDTO.toJSON(message.usage);
+    }
+    if (message.model_call_id !== undefined) {
+      obj.model_call_id = message.model_call_id;
+    }
+    if (message.outcome !== undefined) {
+      obj.outcome = message.outcome;
+    }
+    if (message.session_id !== undefined) {
+      obj.session_id = message.session_id;
+    }
+    if (message.thread_id !== undefined) {
+      obj.thread_id = message.thread_id;
     }
     return obj;
   },
@@ -28045,6 +28094,10 @@ export const TurnModelRequestDTO: MessageFns<TurnModelRequestDTO> = {
     message.usage = (object.usage !== undefined && object.usage !== null)
       ? TurnModelTokenUsageDTO.fromPartial(object.usage)
       : undefined;
+    message.model_call_id = object.model_call_id ?? undefined;
+    message.outcome = object.outcome ?? undefined;
+    message.session_id = object.session_id ?? undefined;
+    message.thread_id = object.thread_id ?? undefined;
     return message;
   },
 };

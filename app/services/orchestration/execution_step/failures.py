@@ -112,7 +112,7 @@ async def handle_step_cancelled(
     failure_message = (
         "Job 启动超过等待首个模型/工具事件的上限"
         if failure_code == "job_startup_timeout"
-        else "Job 执行超过总超时上限"
+        else "Job 因长时间没有真实进展而停止"
         if failure_code == "job_timeout"
         else (
             "模型工具调用参数已完整，但工具执行分派在取消前没有启动: "

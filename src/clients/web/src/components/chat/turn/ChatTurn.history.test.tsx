@@ -110,7 +110,7 @@ describe("ChatTurn 历史的三层过程", () => {
       usage={{modelUsage:{finalModelId:"provider/model"}, tokenUsage:{inputTokens:1_032_000,outputTokens:843,totalTokens:1_032_843,
         cacheReadInputTokens:387_000,modelCalls:1,reportedModelCalls:1}}} /></TranscriptTestView>);
     const description = processButton(renderer).props["aria-description"] as string;
-    for (const detail of ["耗时 16s","Item 1 项","输入：1,032,000","输出：843","缓存命中：387,000","最后一次请求模型：provider/model"]) {
+    for (const detail of ["耗时 16.0s","Item 1 项","输入：1,032,000","输出：843","缓存命中 37.5%（387,000 / 1,032,000 输入 Token）","最后一次请求模型：provider/model"]) {
       expect(description).toContain(detail);
     }
     expect(renderer.root.findByProps({className:"chat-usage-total"}).children).toEqual(["Token 1.03M"]);

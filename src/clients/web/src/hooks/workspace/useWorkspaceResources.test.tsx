@@ -35,7 +35,8 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-async function mount(kind: WorkspaceConnectionKind = "terminal", dispatch: DispatchWorkspaceResourceAction = runResourceAction) {
+async function mount(kind: WorkspaceConnectionKind = "terminal", dispatch: DispatchWorkspaceResourceAction = runResourceAction,
+  initialRetention?: "workspace") {
   let current!: ReturnType<typeof useWorkspaceResources>;
   let onChange = () => {};
   let intervals = 0;
@@ -48,12 +49,12 @@ async function mount(kind: WorkspaceConnectionKind = "terminal", dispatch: Dispa
     return new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
   });
   restores.push(() => observe.mockRestore());
-  function Probe({ workspaceId }: { workspaceId: string }) {
-    current = useWorkspaceResources(49_945, workspaceId, kind, true, dispatch);
+  function Probe({ workspaceId, retentionScope }: { workspaceId: string; retentionScope?: "workspace" }) {
+    current = useWorkspaceResources(49_945, workspaceId, kind, true, dispatch, retentionScope);
     return null;
   }
   let renderer!: ReactTestRenderer;
-  await act(async () => { renderer = create(<Probe workspaceId="gateway-a" />); });
+  await act(async () => { renderer = create(<Probe workspaceId="gateway-a" retentionScope={initialRetention} />); });
   renderers.push(renderer);
   return {
     current: () => current,
@@ -61,6 +62,7 @@ async function mount(kind: WorkspaceConnectionKind = "terminal", dispatch: Dispa
     intervals: () => intervals,
     unmount: () => { act(() => renderer.unmount()); renderers.splice(renderers.indexOf(renderer), 1); },
     switchTo: async (workspaceId: string) => { await act(async () => renderer.update(<Probe workspaceId={workspaceId} />)); },
+    showAll: async () => { await act(async () => renderer.update(<Probe workspaceId="gateway-a" />)); },
   };
 }
 
@@ -71,6 +73,18 @@ function stubList() {
 }
 
 describe("工作区连接 owner 镜像", () => {
+  test("默认只请求工作区保留终端，显式切换后才请求全量", async () => {
+    const temporary = resource();
+    const kept = { ...resource(2, "term_kept"), retention_scope: "workspace" as const };
+    const list = stubList().mockResolvedValueOnce({ workspace_id: "backend-uuid", items: [kept] })
+      .mockResolvedValueOnce({ workspace_id: "backend-uuid", items: [kept, temporary] });
+    const mounted = await mount("terminal", runResourceAction, "workspace");
+    expect(list.mock.calls).toEqual([[49_945, "gateway-a", "terminal", undefined, "workspace"]]);
+    expect(mounted.current().items).toEqual([kept]);
+    await mounted.showAll();
+    expect(list.mock.calls[1]).toEqual([49_945, "gateway-a", "terminal", undefined, undefined]);
+    expect(mounted.current().items).toEqual([kept, temporary]);
+  });
   test("快照失败保留错误并有界补读，不依赖下一次变化", async () => {
     jest.useFakeTimers();
     const list = stubList().mockRejectedValueOnce(new Error("短暂断连"));
@@ -194,7 +208,7 @@ describe("工作区连接 owner 镜像", () => {
     const createBrowser = spyOn(api, "createWorkspaceBrowser").mockResolvedValue(created);
     restores.push(() => createBrowser.mockRestore());
     const mounted = await mount("browser");
-    expect(list).toHaveBeenCalledWith(49_945, "gateway-a", "browser");
+    expect(list).toHaveBeenCalledWith(49_945, "gateway-a", "browser", undefined, undefined);
     const thread = { session_id: "ses_owner", thread_id: "thr_actual" };
     await act(async () => { await mounted.current().create(thread, "workspace"); });
     expect(createBrowser).toHaveBeenCalledWith(49_945, "gateway-a", thread, "workspace");

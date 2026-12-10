@@ -153,6 +153,12 @@ export function applyMessageStreamEvent(
         status: "running",
       };
       break;
+    case "model.usage": {
+      const id = stringValue(payload.model_call_id);
+      const call = id ? state.modelCalls[id] : undefined;
+      if (call) upsertModelCall(state, payload, stringValue(call.status) ?? "running", event);
+      break;
+    }
     case "model.completed":
       state.agentLoopStatus = "validating";
       upsertModelCall(

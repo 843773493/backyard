@@ -66,6 +66,7 @@ from app.schemas.internal_v2.goal import (
 )
 from app.schemas.internal_v2.llm_request_log import (
     LLMRequestLogLocationDTO,
+    LLMRequestLogMatchDTO,
     LLMRequestLogRecordDTO,
     LLMRequestLogReferenceDTO,
     LLMRequestLogSummaryDTO,
@@ -970,6 +971,33 @@ async def read_session_llm_request_log(
     try:
         async with sessions.session_read_admission(session_id):
             result = await run_sync_shielded(logs.read_session_log, session_id, file_name)
+    except (KeyError, NotFoundError) as error:
+        raise not_found_http_error(error) from error
+    except SessionDeletionPendingError as error:
+        raise state_conflict_http_error(error) from error
+    return APIResponse(data=result, request_id=request_id)
+
+
+@router.get(
+    "/{session_id}/threads/{thread_id}/llm-request-logs/by-model-call/{model_call_id}",
+    response_model=APIResponse[LLMRequestLogMatchDTO],
+)
+async def find_thread_model_request_log(
+    session_id: CanonicalSessionId,
+    thread_id: CanonicalThreadId,
+    model_call_id: Annotated[str, Path(min_length=1, max_length=128)],
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    logs: Annotated[LLMRequestLogReader, Depends(get_llm_request_log_reader)],
+    sessions: Annotated[SessionService, Depends(get_session_service)],
+):
+    try:
+        async with sessions.session_read_admission(session_id):
+            thread_id = await sessions.resolve_thread(session_id, thread_id)
+            result = await run_sync_shielded(
+                logs.find_item_request, session_id, model_call_id=model_call_id, message_id=None, job_id=None,
+                thread_id=thread_id,
+            )
     except (KeyError, NotFoundError) as error:
         raise not_found_http_error(error) from error
     except SessionDeletionPendingError as error:

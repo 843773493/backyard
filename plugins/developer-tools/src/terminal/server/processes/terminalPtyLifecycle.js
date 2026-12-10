@@ -2,6 +2,7 @@ import { createRuntimeLogger } from "@boxteam/plugin-sdk/logging";
 import { readProcessStat, terminateProcessTree } from "@boxteam/plugin-sdk/process-lifecycle";
 import { IsolatedPtyProcess } from "./isolatedPtyProcess.js";
 import { resolveTerminalCwd, recordTerminalFailure } from "./terminalEnvironment.js";
+import { normalizeExitCode } from "../terminalExitCode.js";
 
 const logger = createRuntimeLogger("terminal", "terminal.terminalSession");
 const CONFIRMED_STOP_RESULTS = new Set(["terminated", "force_killed", "missing"]);
@@ -111,8 +112,9 @@ export class TerminalPtyLifecycle {
     cleanupResult = null,
     error,
   }) {
+    const code = normalizeExitCode(exitCode);
     if (this.releasePromise) {
-      this.session.exitCode = exitCode;
+      this.session.exitCode = code;
       this.session.signal = signal;
       return;
     }
@@ -120,7 +122,7 @@ export class TerminalPtyLifecycle {
     if (this.session.status !== "terminated" && this.session.status !== "deleted") {
       this.session.status = "exited";
     }
-    this.session.exitCode = exitCode;
+    this.session.exitCode = code;
     this.session.signal = signal;
     this.session.endedAt = nowIso();
     if (workerExit || cleanupResult === "still_running" || cleanupResult === "cleanup_failed") {
@@ -174,7 +176,7 @@ export class TerminalPtyLifecycle {
     this.session.broadcast({
       type: "exit",
       terminalId: this.session.id,
-      exitCode,
+      exitCode: code,
       signal,
       timestamp: this.session.endedAt,
     });

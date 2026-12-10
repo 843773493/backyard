@@ -53,7 +53,7 @@ def test_connections_keep_original_source_and_remote_data(
     source_path = "/api/gateway/config/sources/gateway_mutable_override"
     document = local.get(source_path).raise_for_status().json()["data"]
     configuration = commentjson.loads(document["jsonc"])
-    configuration["workspaces"] = [{
+    configuration.setdefault("settings", {}).setdefault("gateway", {})["workspaces"] = [{
         "kind": "remote_gateway", "connection_id": connection_id, "name": "配置连接 B",
         "host": "127.0.0.1", "port": 22, "username": "connection-config",
         "private_key_path": topology["private_key"], "remote_gateway_port": topology["ports"][3],
@@ -65,8 +65,10 @@ def test_connections_keep_original_source_and_remote_data(
         "base_layer_digest": document["layer_digest"], "expected_active_revision": document["active_revision"],
         "expected_active_digest": document["active_digest"], "idempotency_key": "connection-config-management",
     }
-    preview = local.post(source_path + "/preflight", json=request).raise_for_status()
-    saved = local.put(source_path, json=request).raise_for_status()
+    preview = local.post(source_path + "/preflight", json=request)
+    assert preview.status_code == 200, preview.text
+    saved = local.put(source_path, json=request)
+    assert saved.status_code == 200, saved.text
     pending = saved.json()["data"]
     assert pending["edit"]["source_saved"] and pending["edit"]["state"] == "pending_restart", pending
     # 准备配置连接只走原来源 writer；原 handoff 消费权威 restart intent，不补写运行事实。
@@ -120,7 +122,8 @@ def test_connections_keep_original_source_and_remote_data(
     observed = json.loads((context.artifacts_dir / "result.json").read_text())
     assert observed["phase"] == "completed"
     assert observed["pageErrors"] == observed["unexpectedCalls"] == []
-    assert observed["route_stubs"] == []
+    assert observed["route_stubs"] == observed["settingsSessionReads"] == []
+    assert observed["sidebarOpened"] is False
     assert marker.read_text() == "移除连接必须保留远端文件\n"
     assert remote.get(f"/api/v1/sessions/{created['session_id']}").raise_for_status().json()["data"]["session_id"] == created["session_id"]
     remaining = local.get("/api/gateway/management/gateways").raise_for_status().json()["data"]["items"]

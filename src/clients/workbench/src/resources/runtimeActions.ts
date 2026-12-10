@@ -157,7 +157,7 @@ registerAction2(class extends Action2 {
       const view = await views.openView<WorkspacePanel>(resource.kind === 'terminal' ? 'boxteam.workspace.terminal' : 'boxteam.browser.view', true);
       assertAccess();
       if (!view) throw new Error(t('workbench.resource.panelUnavailable'));
-      view.revealResource(owner, resource.resource_id);
+      view.revealResource(owner, resource.resource_id, resource.kind === 'terminal' && resource.retention_scope === 'thread');
     } finally { release(); releaseGateway(); }
   }
 });

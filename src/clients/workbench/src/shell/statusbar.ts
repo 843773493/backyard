@@ -121,7 +121,7 @@ registerAction2(class extends Action2 {
   constructor() { super({ id: gatewayMenuCommand, title: { value: t('gateway.control.connections'), original: 'Remote Connections' }, f1: false }); }
   async run(accessor: ServicesAccessor, connectionIds?: readonly string[]): Promise<void> {
     const quick = accessor.get(IQuickInputService), commands = accessor.get(ICommandService);
-    await workspaceContext.ensureReady();
+    await workspaceContext.ensureGatewayReady();
     const lifetime = createManagementTargetLifecycle(t('workbench.managementTarget.accessChanged'));
     try {
       const targets = await listManagementTargets(lifetime.signal); lifetime.check();

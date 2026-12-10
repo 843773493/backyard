@@ -84,6 +84,7 @@ INTERRUPTING_ALLOWED_EVENT_TYPES = frozenset(
     {
         "block.completed",
         "model.completed",
+        "model.usage",
         "model.failed",
         "tool_call.completed",
         "tool.completed",

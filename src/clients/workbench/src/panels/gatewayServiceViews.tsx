@@ -80,23 +80,33 @@ class GatewayServiceView extends ViewPane {
     this.diagnosticsWorkspaceKey?.set(workspaceDiagnostics);
     const snapshot = workspaceContext.getSnapshot();
     let body;
-    if (snapshot.error) body = <p role="alert" className="bt-error-notice">{snapshot.error}</p>;
-    else if (!snapshot.gatewayId || snapshot.loading) body = <p role="status">{t('gateway.control.loadingPage')}</p>;
+    if (!snapshot.gatewayId) body = snapshot.error
+      ? <p role="alert" className="bt-error-notice">{snapshot.error}</p>
+      : <p role="status">{t('gateway.control.loadingPage')}</p>;
     else {
       const target = managementGateway('panel');
       let workspace;
       let selectionError: string | undefined;
-      try { workspace = managementWorkspace('panel', target); }
-      catch (error) { selectionError = errorSummary(error); }
+      if (this.id === runtimeViewId || workspaceDiagnostics) {
+        if (snapshot.error) selectionError = snapshot.error;
+        else if (!snapshot.loading) {
+          try { workspace = managementWorkspace('panel', target); }
+          catch (error) { selectionError = errorSummary(error); }
+        }
+      }
+      const workspaceUnavailable = selectionError ? <p role="alert" className="bt-error-notice">{selectionError}</p>
+        : <p role="status">{t('gateway.control.loadingPage')}</p>;
       const scopeKey = JSON.stringify([target.gateway_id, target.gateway_connection_id]);
       if (this.id === runtimeViewId) {
-        const action = async (kind: keyof typeof managedBackendCommands, id: string) => {
-          const command = managedBackendCommands[kind], owner = workspaceOwnerFromKey(id);
-          const initiatingWorkspace = snapshot.workspaces.find(item => gatewayWorkspaceKey(item) === id);
+        const runBackendCommand = async (kind: keyof typeof managedBackendCommands, workspaceKey: string) => {
+          const command = managedBackendCommands[kind], owner = workspaceOwnerFromKey(workspaceKey);
+          const initiatingWorkspace = snapshot.workspaces.find(item => gatewayWorkspaceKey(item) === workspaceKey);
           const workspaceLabel = initiatingWorkspace ? `${initiatingWorkspace.name} (${owner.workspaceId})` : owner.workspaceId;
           const gatewayName = managementTargetDisplayName(target);
           const gatewayLabel = gatewayName === owner.gatewayId ? gatewayName : `${gatewayName} (${owner.gatewayId})`;
-          try { await this.commands.executeCommand<void>(command.id, owner); }
+          try { await this.commands.executeCommand<void>(command.id, {
+            gateway_id: owner.gatewayId, workspace_id: owner.workspaceId, gateway_connection_id: target.gateway_connection_id,
+          }); }
           catch (error) {
             this.notifications.notify({
               severity: Severity.Error,
@@ -106,23 +116,26 @@ class GatewayServiceView extends ViewPane {
           }
         };
         body = workspace ? <GatewayBackendRuntimePanel key={JSON.stringify([scopeKey, workspace.workspace_id])}
-          workspaces={snapshot.workspaces} workspaceKey={gatewayWorkspaceKey(workspace)}
-          onStart={id => action('start', id)} onStop={id => action('stop', id)}
-          onSafeRestart={id => action('safeRestart', id)} onForceRestart={id => action('forceRestart', id)}
+          workspaces={snapshot.workspaces} workspaceKey={gatewayWorkspaceKey(workspace)} gatewayConnectionId={target.gateway_connection_id}
+          onLoadWorkspace={key => runBackendCommand('loadWorkspace', key)} onUnloadWorkspace={key => runBackendCommand('unloadWorkspace', key)}
+          onSafeRestartBackend={key => runBackendCommand('safeRestart', key)} onForceRestartBackend={key => runBackendCommand('forceRestart', key)}
           onShowForceRestart={(anchor, run) => this.menus.showContextMenu({
             getAnchor: () => anchor,
-            getActions: () => [toAction({ id: managedBackendCommands.forceRestart.id, label: t('gateway.runtime.forceRestart'),
+            getActions: () => [toAction({ id: managedBackendCommands.forceRestart.id, label: t('gateway.workspace.forceRestartAction'),
               run: () => anchor.isConnected ? run() : undefined })],
-          })} /> : <p role="alert" className="bt-error-notice">{selectionError}</p>;
+          })} /> : workspaceUnavailable;
       } else {
         body = <>
           <label className="gateway-service-diagnostics-scope">
             <input type="checkbox" checked={workspaceDiagnostics} onChange={event => {
               workspaceDiagnostics = event.currentTarget.checked; this.renderContent();
+              if (workspaceDiagnostics && (snapshot.loading || snapshot.error)) {
+                void workspaceContext.refresh().catch(error => this.notifications.error(error));
+              }
             }} />
             {t('gateway.diagnostics.workspaceOnly')}
           </label>
-          {workspaceDiagnostics && !workspace ? <p role="alert" className="bt-error-notice">{selectionError}</p>
+          {workspaceDiagnostics && !workspace ? workspaceUnavailable
             : <GatewayDiagnosticsPanel key={JSON.stringify([scopeKey, workspaceDiagnostics ? workspace?.workspace_id : undefined])}
               apiPort={0} target={{ ...target, workspace_id: workspaceDiagnostics ? workspace?.workspace_id : undefined }}
               onOpenRetention={owner => void this.commands.executeCommand('boxteam.settings.openTarget', { ...target, ...owner },
@@ -155,7 +168,8 @@ for (const [kind, key, icon, order] of [
     async run(accessor: ServicesAccessor, explicit?: ManagementTarget | string, workspaceId?: string): Promise<void> {
       const views = accessor.get(IViewsService), quick = accessor.get(IQuickInputService);
       const requested = typeof explicit === 'object' ? { ...explicit } : explicit;
-      await workspaceContext.ensureReady();
+      if (kind === 'runtime' || workspaceId !== undefined) await workspaceContext.ensureReady();
+      else await workspaceContext.ensureGatewayReady();
       const lifetime = createManagementTargetLifecycle(t('workbench.managementTarget.accessChanged'));
       try {
         let target = typeof requested === 'object' ? requested : managementGateway('panel', requested);
@@ -172,8 +186,11 @@ for (const [kind, key, icon, order] of [
         }
         if (workspaceId !== undefined) requireGatewayWorkspaceRequestTarget(workspaceContext.getSnapshot().workspaces,
           { gatewayId: target.gateway_id, workspaceId });
-        if (kind === 'diagnostics') workspaceDiagnostics = workspaceId !== undefined;
-        selectManagementTarget('panel', target, workspaceId);
+        const explicitScope = requested !== undefined || workspaceId !== undefined;
+        if (kind === 'diagnostics' && explicitScope) workspaceDiagnostics = workspaceId !== undefined;
+        if (explicitScope || target.gateway_connection_id !== managementGateway('panel').gateway_connection_id) {
+          selectManagementTarget('panel', target, workspaceId);
+        }
         if (!await views.openView(viewId, true)) throw new Error(t('workbench.resource.panelUnavailable'));
       } finally { lifetime.dispose(); }
     }

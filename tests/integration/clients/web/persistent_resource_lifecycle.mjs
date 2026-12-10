@@ -5,7 +5,7 @@ import { expect } from "playwright/test";
 import { planChatCalls } from "../../../support/e2e_control/browser_client.mjs";
 
 const phase = process.argv[2];
-assert.ok(["before-unload", "after-unload", "workspace-browser", "management-open"].includes(phase));
+assert.ok(["before-unload", "after-unload", "workspace-browser", "management-open", "shell-retention"].includes(phase));
 const required = (name) => {
   const value = process.env[name];
   assert.ok(value, `缺少环境变量 ${name}`);
@@ -392,7 +392,87 @@ try {
   assert.deepEqual((await api("/api/gateway/workspaces")).active_workspace,
     { gateway_id: gatewayId, workspace_id: workspaceId });
   assert.equal((await api("/api/v1/workspace")).workspace_id, workspaceId);
-  if (phase === "before-unload") {
+  if (phase === "shell-retention") {
+    step = "keep-shell-terminal-from-transcript";
+    const source = await createSession("Shell 终端保留");
+    await planChatCalls(source.session_id, source.thread_id, [
+      { label: "shell-start", calls: [{ id: "call_keep_shell", name: "exec_command",
+        arguments: { cmd: `node -e "console.log('BOXTEAM_RETAINED_'+'SHELL');process.stdin.once('data',()=>process.exit(0))"`, yield_time_ms: 250 } }] },
+      { label: "shell-ready", text: "终端已就绪。" },
+    ]);
+    await selectSession(source.session_id);
+    const sent = page.waitForResponse(reply => reply.request().method() === "POST"
+      && new URL(reply.url()).pathname === `/api/v1/sessions/${source.session_id}/threads/${source.thread_id}/messages`);
+    await activeThread.locator("#input").fill("启动一个测试终端。");
+    await activeThread.locator("#sendButton").click();
+    const accepted = await sent;
+    assert.equal(accepted.status(), 200, await accepted.text());
+    const { job_id: jobId } = (await accepted.json()).data;
+    await expect(activeThread.getByText("终端已就绪。", { exact: true })).toBeVisible({ timeout: 45000 });
+    await waitUntil("测试命令所在回合已结束", async () => {
+      const job = await api(`/api/v1/jobs/${jobId}`);
+      assert.ok(!["failed", "cancelled", "timed_out"].includes(job.status), JSON.stringify(job));
+      return ["completed", "succeeded"].includes(job.status);
+    });
+    // 从已保存的回合打开工具卡，不依赖直播转历史时短暂的 DOM。
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await selectSession(source.session_id);
+    await expect(activeThread.getByText("终端已就绪。", { exact: true })).toBeVisible();
+    const terminals = await api(`/api/v1/resources?kind=terminal&source_thread_id=${source.thread_id}`);
+    const [temporary] = terminals.items;
+    assert.equal(temporary.retention_scope, "thread");
+    assert.equal(temporary.status, "running");
+    const filtered = page.waitForResponse(reply => reply.request().method() === "GET"
+      && new URL(reply.url()).pathname === "/api/v1/resources"
+      && new URL(reply.url()).search === "?kind=terminal&retention_scope=workspace");
+    const panel = await terminalPanel();
+    assert.deepEqual((await ownedResourceReply(await filtered)).items, []);
+    await expect(terminalRow(panel, temporary.resource_id)).toHaveCount(0);
+    const more = panelToolbar.locator(".title-actions .codicon-toolbar-more");
+    const all = page.waitForResponse(reply => reply.request().method() === "GET"
+      && new URL(reply.url()).pathname === "/api/v1/resources" && new URL(reply.url()).search === "?kind=terminal");
+    await more.click();
+    await chooseNativeMenuItem(page, "显示全部终端");
+    assert.ok((await ownedResourceReply(await all)).items.some(item => item.resource_id === temporary.resource_id));
+    await expect(terminalRow(panel, temporary.resource_id)).toBeVisible();
+    await more.press("Enter");
+    await chooseNativeMenuItem(page, "仅显示已保留的终端");
+    await expect(terminalRow(panel, temporary.resource_id)).toHaveCount(0);
+    const process = activeThread.locator(".chat-turn-activity > .chat-process-header > .chat-thinking-toggle").last();
+    if (await process.getAttribute("aria-expanded") === "false") await process.click();
+    await expect(activeThread.locator(".chat-activity-group").first()).toBeVisible();
+    for (const group of await activeThread.locator(".chat-activity-group > button").all()) {
+      if (await group.getAttribute("aria-expanded") === "false") await group.click();
+    }
+    const card = activeThread.locator(".chat-tool-row");
+    await expect(card).toHaveCount(1);
+    await card.click({ button: "right" });
+    const promoted = page.waitForResponse(reply => reply.request().method() === "POST"
+      && new URL(reply.url()).pathname === `/api/v1/resources/${temporary.resource_id}/promote`);
+    const keepTerminal = page.getByRole("menuitem", { name: "保留执行和输出", exact: true });
+    await keepTerminal.hover();
+    await expect(page.locator(".monaco-hover").getByText("离开当前线程后，正在运行的命令会继续。命令结束后保留结果和输出，不保留交互 Shell。", { exact: true })).toBeVisible();
+    await expect(keepTerminal).toBeFocused();
+    await page.keyboard.press("Enter");
+    const retained = await ownedResourceReply(await promoted);
+    assert.equal(retained.resource_id, temporary.resource_id);
+    assert.equal(retained.retention_scope, "workspace");
+    await expect(terminalRow(panel, temporary.resource_id)).toBeVisible();
+    await expect(terminalRow(panel, temporary.resource_id).locator("button.active")).toBeFocused();
+    result.shell_terminal_retained = retained.resource_id;
+    step = "show-completed-command-output-without-shell";
+    const frame = panel.frameLocator(".terminal-panel-frame");
+    await expect(frame.locator("#attach-toggle.is-attached")).toBeAttached();
+    await expect(frame.locator(".xterm-rows")).toContainText("BOXTEAM_RETAINED_SHELL");
+    await frame.locator(".xterm-helper-textarea").press("Enter");
+    // 底部面板等待 owner 核实 PTY 退出，不以子命令的退出码提前切走。
+    await expect(terminalRow(panel, retained.resource_id)).toContainText("命令已结束", { timeout: 20000 });
+    await expect(panel.locator(".terminal-panel-frame")).toHaveCount(0);
+    const output = panel.getByRole("region", { name: "终端输出", exact: true });
+    await expect(output).toHaveAttribute("aria-busy", "false");
+    await expect(output.locator(".xterm-rows")).toContainText("BOXTEAM_RETAINED_SHELL");
+    result.completed_command_output = true;
+  } else if (phase === "before-unload") {
     const source = await createSession("持久资源真实卸载验收");
     await planChatCalls(source.session_id, source.thread_id, [{ label: "resource-ready", text: "就绪" }]);
     await selectSession(source.session_id);
@@ -415,7 +495,11 @@ try {
     const [terminalReply] = await Promise.all([
       page.waitForResponse((reply) => reply.request().method() === "POST"
         && new URL(reply.url()).pathname === "/api/v1/resources/terminals"),
-      toolbarAction("新建终端").click(),
+      (async () => {
+        await panelToolbar.getByRole("button", { name: "新建交互终端", exact: true })
+          .and(panelToolbar.locator("[aria-haspopup]")).click();
+        await chooseNativeMenuItem(page, "新建交互终端（随当前线程释放）");
+      })(),
     ]);
     const terminal = await ownedResourceReply(terminalReply);
     assert.deepEqual(terminal.source_thread, source);
@@ -605,12 +689,12 @@ try {
       const [createdReply] = await Promise.all([
         page.waitForResponse(reply => reply.request().method() === "POST"
           && new URL(reply.url()).pathname === "/api/v1/resources/terminals"),
-        toolbarAction("新建终端").click(),
+        toolbarAction("新建交互终端").click(),
       ]);
       const terminal = await ownedResourceReply(createdReply);
       assert.deepEqual(terminal.source_thread, other);
       assert.deepEqual(terminal.thread_associations, [other]);
-      assert.equal(terminal.retention_scope, "thread");
+      assert.equal(terminal.retention_scope, "workspace");
       await terminals.locator(".terminal-panel-list button.active").waitFor({ state: "visible" });
       const terminalList = await api("/api/v1/resources?kind=terminal");
       assert.deepEqual(terminalList.items.map(item => item.resource_id), [terminal.resource_id]);
@@ -620,8 +704,8 @@ try {
       assert.equal(terminalUrl.searchParams.get("workspaceId"), workspaceId);
       assert.equal(terminalUrl.searchParams.get("target_gateway_id"), gatewayId);
       assert.equal(terminalUrl.searchParams.get("terminalId"), terminal.resource_id);
-      assert.equal(terminalUrl.searchParams.get("sessionId"), other.session_id);
-      assert.equal(terminalUrl.searchParams.get("threadId"), other.thread_id);
+      assert.equal(terminalUrl.searchParams.get("sessionId"), null);
+      assert.equal(terminalUrl.searchParams.get("threadId"), null);
       step = "terminal-appearance-in-attach";
       result.terminalAppearance = await checkAttachAppearance(terminals.frameLocator(".terminal-panel-frame"),
         terminalUrl, "#attach-toggle.is-attached");

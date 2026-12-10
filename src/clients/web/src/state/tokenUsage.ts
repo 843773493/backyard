@@ -3,7 +3,7 @@ import type {
   ConversationTokenUsage,
   ConversationView,
 } from "../types/frontend";
-import { rawTracePayload } from "./traceEvents";
+import { stringValue } from "./messageStream/state";
 
 function nonNegativeInteger(
   value: unknown,
@@ -49,48 +49,53 @@ function parseTokenUsage(value: unknown): ConversationTokenUsage | null {
   };
 }
 
-export function conversationTokenUsage(
-  conversation: ConversationView,
-): ConversationTokenUsage | null {
-  if (conversation.displayMode === "history") {
-    return parseTokenUsage(conversation.lastModelRequest?.usage);
-  }
-  for (let index = conversation.events.length - 1; index >= 0; index -= 1) {
-    const event = conversation.events[index];
-    if (event.type !== "agent_end") {
-      continue;
-    }
-    const usage = parseTokenUsage(rawTracePayload(event).token_usage);
-    if (usage) {
-      return usage;
-    }
-  }
+export type ModelRequestTarget = { sessionId: string; threadId: string; modelCallId: string };
 
-  return null;
+type RequestUsage = {
+  tokenUsage: ConversationTokenUsage | null;
+  modelUsage: ConversationModelUsage | null;
+  outcome?: string;
+  target?: ModelRequestTarget;
+};
+
+export type ConversationRequestUsage = RequestUsage & { first?: RequestUsage; settled: boolean };
+
+function requestUsage(
+  usage: unknown, model: unknown, outcome: unknown,
+  sessionId?: string | null, threadId?: string | null, modelCallId?: unknown,
+): RequestUsage {
+  const id = stringValue(modelCallId);
+  const modelName = stringValue(model);
+  return {
+    tokenUsage: parseTokenUsage(usage),
+    modelUsage: modelName ? { finalModelId: modelName } : null,
+    outcome: stringValue(outcome) ?? undefined,
+    target: id && sessionId && threadId ? { sessionId, threadId, modelCallId: id } : undefined,
+  };
 }
 
-export function conversationModelUsage(
-  conversation: ConversationView,
-): ConversationModelUsage | null {
-  if (conversation.displayMode === "history") {
-    const finalModelId = conversation.lastModelRequest?.model;
-    return finalModelId ? { finalModelId } : null;
+export function conversationRequestUsage(conversation: ConversationView): ConversationRequestUsage | undefined {
+  const settled = !conversation.pending && (conversation.status === "done" || conversation.status === "error");
+  const { firstModelRequest, lastModelRequest, messageStream } = conversation;
+  const fromHistory = (record: NonNullable<typeof lastModelRequest>) => requestUsage(
+    record.usage, record.model, record.outcome, record.session_id, record.thread_id, record.model_call_id,
+  );
+  const fromStream = (record: Record<string, unknown>) => requestUsage(
+    record.usage, record.model, record.outcome ?? record.status,
+    conversation.sessionId, conversation.threadId, record.model_call_id,
+  );
+  if (settled && lastModelRequest && conversation.displayMode === "history") {
+    return { ...fromHistory(lastModelRequest), first: firstModelRequest ? fromHistory(firstModelRequest) : undefined, settled };
   }
-  let finalModelId: string | null = null;
-  for (const event of conversation.events) {
-    if (event.type !== "llm_request") {
-      continue;
-    }
-    const modelId = rawTracePayload(event).model;
-    if (typeof modelId !== "string" || modelId.trim().length === 0) {
-      throw new TypeError("llm_request.model 必须是非空字符串");
-    }
-    finalModelId = modelId.trim();
+  const current = messageStream?.currentModelCallId && messageStream.modelCalls?.[messageStream.currentModelCallId];
+  if (current) {
+    const first = settled ? Object.values(messageStream.modelCalls ?? {}).find(call => call.attempt === 1) : undefined;
+    const earliest = firstModelRequest && firstModelRequest.model_call_id !== first?.model_call_id
+      ? fromHistory(firstModelRequest) : first ? fromStream(first) : undefined;
+    return { ...fromStream(current), first: earliest, settled };
   }
-  if (!finalModelId) {
-    return null;
+  if (lastModelRequest) {
+    return { ...fromHistory(lastModelRequest), first: firstModelRequest ? fromHistory(firstModelRequest) : undefined, settled };
   }
-  return {
-    finalModelId,
-  };
+  return undefined;
 }

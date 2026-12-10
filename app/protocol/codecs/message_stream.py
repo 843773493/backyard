@@ -122,6 +122,11 @@ def message_stream_to_json(
     payload_message = cast(Message, getattr(value, payload_field))
     payload = map_enum_values(message_to_json(payload_message), cast(Descriptor, payload_message.DESCRIPTOR), to_proto=False)
     restore_message_integers(payload, payload_message)
+    if value.type == "model.usage":
+        _restore_model_usage_counts(payload)
+    elif value.type == "stream.snapshot":
+        for call in payload.get("model_calls", []):
+            _restore_model_usage_counts(call)
     if value.type == "stream.snapshot":
         payload = _denormalize_snapshot(payload)
     else:
@@ -137,6 +142,13 @@ def message_stream_to_json(
         if value.HasField(field_name):
             result[field_name] = getattr(value, field_name)
     return result
+
+
+def _restore_model_usage_counts(call: dict[str, Any]) -> None:
+    if usage := call.get("usage"):
+        # Proto3 省略明确报告的零；缓存字段有 presence，保留未知与零的区别。
+        for field in ("input_tokens", "output_tokens", "total_tokens"):
+            usage.setdefault(field, 0)
 
 
 def _required_string(value: Mapping[str, Any], key: str) -> str:
@@ -236,6 +248,7 @@ def _normalize_payload(event_type: str, payload: Mapping[str, Any]) -> dict[str,
         "model.started",
         "model.completed",
         "model.retrying",
+        "model.usage",
         "model.failed",
     }:
         # model_call_id 是 block/tool/activity 事件的内部归属身份，公共协议

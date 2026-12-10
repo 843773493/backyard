@@ -17,12 +17,12 @@ export function TerminalOutput({ apiPort, workspaceId, resourceId }: {
   const terminalTheme = useContext(TerminalThemeContext);
   const themeRef = useRef(terminalTheme);
   themeRef.current = terminalTheme;
-  const viewport = useRef<HTMLElement>(null);
   const [state, setState] = useState<"loading" | "ready" | { error: string }>("loading");
   useEffect(() => {
     const abort = new AbortController();
     const container = host.current!;
     let terminal: Terminal | undefined;
+    let resizeObserver: ResizeObserver | undefined;
     setState("loading");
     void getWorkspaceResource(apiPort, workspaceId, resourceId, abort.signal).then(async resource => {
       const text = resource.metadata?.display_buffer;
@@ -42,23 +42,27 @@ export function TerminalOutput({ apiPort, workspaceId, resourceId }: {
         theme: themeRef.current,
       });
       terminalRef.current = terminal;
+      const fitAddon = new runtime.FitAddon();
+      terminal.loadAddon(fitAddon);
       terminal.loadAddon(new runtime.Unicode11Addon());
       terminal.unicode.activeVersion = "11";
       terminal.open(container);
+      fitAddon.fit();
+      resizeObserver = new ResizeObserver(() => fitAddon.fit());
+      resizeObserver.observe(container);
       terminal.write(text, () => {
         if (abort.signal.aborted) return;
         terminal!.scrollToBottom();
         setState("ready");
-        if (viewport.current) viewport.current.scrollTop = viewport.current.scrollHeight;
       });
     }).catch((error: unknown) => { if (!abort.signal.aborted) setState({ error: errorMessage(error) }); });
-    return () => { abort.abort(); terminalRef.current = undefined; terminal?.dispose(); container.replaceChildren(); };
+    return () => { abort.abort(); resizeObserver?.disconnect(); terminalRef.current = undefined; terminal?.dispose(); container.replaceChildren(); };
   }, [apiPort, workspaceId, resourceId]);
   useEffect(() => {
     // 沿原 xterm 的更新入口重绘已有缓冲，不因主题变化重新读取或回放输出。
     if (terminalRef.current) terminalRef.current.options.theme = terminalTheme;
   }, [terminalTheme]);
-  return <section className="terminal-panel-final-output panel-feedback-host" ref={viewport} aria-label={t("bottom.terminal.content")} aria-busy={state === "loading"}>
+  return <section className="terminal-panel-final-output panel-feedback-host" aria-label={t("bottom.terminal.output")} aria-busy={state === "loading"}>
     {typeof state === "object" ? <span className="panel-feedback failure-summary" role="alert">{failureSummary(state.error)}</span> : null}
     <div className="terminal-panel-output-screen" ref={host} />
   </section>;

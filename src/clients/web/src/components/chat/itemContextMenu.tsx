@@ -5,6 +5,7 @@ import type { QuickForkDestination } from "../../types/frontend";
 import { copyTextToClipboard } from "../../utils/clipboard";
 import type { ContextContentReferenceDTO } from "../../types/protocol_generated/boxteam/workspace/v2/public";
 import type { AttachmentRef } from "../../types/backend";
+import { terminalToolTarget } from "../../state/display/toolDisplay";
 
 export interface ChatItemMenuAction {
   id: string;
@@ -19,6 +20,7 @@ export interface ChatItemMenuAction {
 
 export interface ChatItemTarget {
   itemIds?: Array<{ id: string; kind: string }>;
+  terminal?: ReturnType<typeof terminalToolTarget>;
   contextSources?: Array<{ reference: ContextContentReferenceDTO; name: string; detail?: string }>;
   messageId?: string;
 }
@@ -31,7 +33,8 @@ export const ContextNoticeContinuationContext = React.createContext<((cursor: st
 export function responseItemTarget(item: TimelineItem): ChatItemTarget | undefined {
   if (!item.responseSources?.at(-1)?.source.item_id) return undefined;
   const seen = new Set<string>();
-  return { itemIds: item.responseSources.flatMap(part => {
+  const terminal = terminalToolTarget(item);
+  return { ...(terminal ? { terminal } : {}), itemIds: item.responseSources.flatMap(part => {
     const id = part.source.item_id;
     if (!id || seen.has(id)) return [];
     seen.add(id);
@@ -56,14 +59,17 @@ export const TranscriptEditorContext = React.createContext<{
   openCode: (source: string, language?: string) => Promise<void>;
 } | null>(null);
 export type ChatHoverRow = { label: string; value: string };
-export const ChatHoverContext = React.createContext<((element: HTMLElement, rows: () => readonly ChatHoverRow[], position?: "side") => () => void) | null>(null);
+export type ChatHoverAction = { label: string; run: () => Promise<void> };
+export const OpenModelRequestContext = React.createContext<((target: import("../../state/tokenUsage").ModelRequestTarget) => Promise<void>) | null>(null);
+export const ChatHoverContext = React.createContext<((element: HTMLElement, rows: () => readonly ChatHoverRow[], position?: "side", action?: () => ChatHoverAction | undefined) => () => void) | null>(null);
 
 /** 使用宿主原生 Hover；数据在打开时读取，不为计时每一跳重建浮层。 */
-export function useChatHover(rows: readonly ChatHoverRow[], position?: "side") {
+export function useChatHover(rows: readonly ChatHoverRow[], position?: "side", action?: ChatHoverAction) {
   const bind = React.useContext(ChatHoverContext);
   const latest = React.useRef(rows); latest.current = rows;
+  const latestAction = React.useRef(action); latestAction.current = action;
   const [element, setElement] = React.useState<HTMLElement | null>(null);
-  React.useEffect(() => element && bind ? bind(element, () => latest.current, position) : undefined, [bind, element, position]);
+  React.useEffect(() => element && bind ? bind(element, () => latest.current, position, () => latestAction.current) : undefined, [bind, element, position]);
   return setElement;
 }
 export type ChatItemMenuHandlers = Pick<React.HTMLAttributes<HTMLElement>,

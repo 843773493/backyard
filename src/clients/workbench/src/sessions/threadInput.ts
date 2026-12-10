@@ -64,8 +64,7 @@ export class ThreadInput extends EditorInput {
   private presentationGateway?: string;
   constructor(readonly owner: ThreadOwner) {
     super();
-    this.resource = URI.from({ scheme: 'boxteam-thread', authority: owner.gatewayId,
-      path: `/${owner.workspaceId}/${owner.sessionId}/${owner.threadId}` });
+    this.resource = ThreadInput.resourceForOwner(owner);
     this._register(threadAttention.onDidChange(key => {
       if (key === this.resource.toString()) this._onDidChangeLabel.fire();
     }));
@@ -74,6 +73,10 @@ export class ThreadInput extends EditorInput {
       if (this.presentationGateway !== workspaceContext.getSnapshot().gatewayId) this.presentationGateway = undefined;
       this._onDidChangeLabel.fire();
     }) });
+  }
+  static resourceForOwner(owner: ThreadTarget): URI {
+    return URI.from({ scheme: 'boxteam-thread', authority: owner.gatewayId,
+      path: `/${owner.workspaceId}/${owner.sessionId}/${owner.threadId}` });
   }
   static ownerFromResource(resource: URI): Omit<ThreadOwner, 'workspaceKey' | 'title'> {
     const [workspaceId, sessionId, threadId, extra] = resource.path.slice(1).split('/');

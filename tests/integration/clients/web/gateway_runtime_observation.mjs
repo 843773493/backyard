@@ -50,7 +50,8 @@ try {
   result.phase = 'open-log-from-diagnostics-on-startup';
   // 不先打开 Output 或 Settings：诊断可以在 Output 的常规延迟初始化之前使用。
   await command('boxteam.gateway.diagnostics', undefined, fixture.workspaceId);
-  const openLog = panel.getByRole('button', { name: '在输出中查看日志', exact: true }).and(panel.locator('button:enabled')).first();
+  const openLog = panel.getByRole('region', { name: '日志入口', exact: true })
+    .getByText(/ · Workspace API$/).locator('..').getByRole('button', { name: '在输出中查看日志', exact: true });
   const discovery = '**/api/gateway/diagnostics/logs?**';
   const failDiscovery = route => new URL(route.request().url()).searchParams.has('log_id') ? route.fulfill({
     status: 503, json: { code: 'unavailable', message: '目标日志目录暂时不可用' },
@@ -77,8 +78,9 @@ try {
   result.phase = 'navigation-failure-keeps-output-and-diagnostics';
   const channels = page.locator('.part.panel select[aria-label="切换输出"]').first();
   const selectedLog = channels.locator('option:checked');
-  await expect(selectedLog).toHaveText(/\S/);
-  const originalChannel = await selectedLog.textContent();
+  const originalChannel = '工作区后端';
+  await channels.selectOption({ label: originalChannel });
+  await expect(selectedLog).toHaveText(originalChannel);
   const waiting = Promise.withResolvers(), release = Promise.withResolvers();
   const sessionPage = /\/api\/v1\/sessions\?limit=100(?:&|$)/;
   await page.route(sessionPage, async route => {
@@ -111,7 +113,7 @@ try {
   result.phase = 'shell-gateway-commands';
   const quick = page.locator('.quick-input-widget:visible');
   await page.getByRole('button', { name: '连接：本地', exact: true }).click();
-  await quick.getByRole('option', { name: /服务运行时/ }).click();
+  await quick.getByRole('option', { name: /工作区后端/ }).click();
   await expect(page.locator('.part.panel').getByTestId('boxteam.gatewayServices.runtime')).toBeVisible();
   await expect(control).toHaveCount(0);
   await close();
@@ -136,7 +138,7 @@ try {
   const categories = page.locator('.editor-group-container.active .settings-toc-container');
   await categories.getByText('日志与遥测', { exact: true }).click();
   const editor = page.locator('.editor-group-container.active .settings-editor');
-  for (const name of ['服务运行时', '日志与诊断', '重启本地开发环境', '在输出中查看日志']) {
+  for (const name of ['工作区后端', '日志与诊断', '重启本地开发环境', '在输出中查看日志']) {
     await expect(editor.getByRole('button', { name, exact: true })).toHaveCount(0);
   }
   for (const title of ['产品日志与保留', 'Gateway 遥测', 'Gateway 运行统计']) await expect(editor.getByText(title, { exact: true })).toBeVisible();
@@ -161,7 +163,8 @@ try {
 
   result.phase = 'actual-runtime-and-safe-copy';
   const opened = performance.now();
-  await openDiagnostics();
+  await command('boxteam.gateway.diagnostics', target);
+  await expect(panel.getByRole('button', { name: '复制诊断摘要', exact: true })).toBeEnabled();
   await expect(workspaceOnly).not.toBeChecked();
   await expect(workspaceScope).toHaveCount(0);
   const observation = panel.locator('details').filter({ has: page.locator('summary', { hasText: '遥测与运行统计' }) });
@@ -264,6 +267,32 @@ try {
   ].join('\n');
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(aboutText);
   result.product = fixture.product;
+  result.phase = 'gateway-diagnostics-without-workspace-directory';
+  await close();
+  await page.route(url => url.pathname === '/api/gateway/workspaces', route => route.fulfill({
+    status: 503, json: { code: 'unavailable', message: '工作区目录暂时不可用' },
+  }));
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForFunction(() => !!globalThis.workbench?.commands?.executeCommand);
+  await openDiagnostics();
+  await expect(workspaceOnly).not.toBeChecked();
+  await workspaceOnly.check();
+  const diagnosticsView = page.getByTestId('boxteam.gatewayServices.diagnostics');
+  await expect(diagnosticsView.getByRole('alert')).toContainText('工作区目录暂时不可用');
+  await close();
+  await command('boxteam.gateway.diagnostics');
+  await expect(workspaceOnly).toBeChecked();
+  await workspaceOnly.uncheck();
+  await expect(panel.getByRole('button', { name: '复制诊断摘要', exact: true })).toBeEnabled();
+  const globalLog = (await api('/api/gateway/diagnostics?include_tail=false')).data.logs
+    .find(log => log.log_id === 'gateway:launcher' && log.source === 'gateway' && log.status === 'available');
+  assert(globalLog, 'Gateway 必须有一条可打开的原始日志');
+  const openGlobalLog = panel.getByText(globalLog.label, { exact: true }).locator('..')
+    .getByRole('button', { name: '在输出中查看日志', exact: true });
+  await openGlobalLog.click();
+  await expect(output).toBeVisible();
+  await expect(output.locator('.view-lines')).toContainText('scope-probe: gateway launcher log');
+  result.gatewayDiagnosticsWithoutWorkspaceDirectory = true;
   assert.deepEqual(result.pageErrors, []); assert.deepEqual(result.unexpectedCalls, []);
   result.phase = 'completed';
 } catch (error) {

@@ -21,7 +21,7 @@ import type { LoadTurnDetails } from "./types";
 import type { MessageStreamActivity } from "../../../state/messageStream/index";
 import { ActivityHistory, ResponsePart } from "./responseStatusParts";
 import { MessageSearchLocation, MessageSearchLocationContext } from "../messageSearchLocation";
-import { copyItemAction, forkItemActions, responseItemMenuActions, responseItemTarget, useChatItemMenu, useChatHover, type ForkItem } from "../itemContextMenu";
+import { copyItemAction, forkItemActions, responseItemMenuActions, responseItemTarget, useChatItemMenu, useChatHover, OpenModelRequestContext, type ForkItem } from "../itemContextMenu";
 import ResponseUsage, { responseUsageDetails, type ResponseUsageProps } from "./ResponseUsage";
 import ProgressiveUserMessage from "./ProgressiveUserMessage";
 import MessageAttachments from "./MessageAttachments";
@@ -69,10 +69,36 @@ function SupplementalUserMessage({ input, parent, sessionId, media, onForkItem }
   </div></div>;
 }
 
+/** 各档取值固定 3 位有效数字对应的小数位。 */
+function durationDigits(value: number): number {
+  return value >= 100 ? 0 : value >= 10 ? 1 : 2;
+}
+
+/** 取整到 3 位有效数字；进位改变档位时按新档位再取一次。 */
+function durationValue(value: number): number {
+  return Number(value.toFixed(durationDigits(Number(value.toFixed(durationDigits(value))))));
+}
+
+/** 秒起逐档进位；天为最后一档，不设上限。 */
+const DURATION_UNITS = [
+  { key: "chat.activity.seconds", scale: 1_000, cap: 60 },
+  { key: "chat.activity.minutes", scale: 60_000, cap: 60 },
+  { key: "chat.activity.hours", scale: 3_600_000, cap: 24 },
+  { key: "chat.activity.days", scale: 86_400_000, cap: Number.POSITIVE_INFINITY },
+] as const;
+
 export function formatActivityDuration(durationMs: number | null | undefined): string {
   if (durationMs === null || durationMs === undefined) return t("chat.activity.durationUnknown");
-  if (durationMs < 1000) return t("chat.activity.ms", formatNumber(durationMs));
-  return t("chat.activity.seconds", formatNumber(durationMs / 1000, { maximumFractionDigits: durationMs >= 10_000 ? 0 : 1 }));
+  const ms = Math.round(durationMs);
+  if (ms < 1000) return t("chat.activity.ms", formatNumber(ms));
+  // 天档上限为 Infinity，查找必然命中；取整后越界即进位，避免 60.0s、24.0h。
+  const unit = DURATION_UNITS.find((candidate) => durationValue(ms / candidate.scale) < candidate.cap)!;
+  const value = durationValue(ms / unit.scale);
+  const digits = durationDigits(value);
+  return t(unit.key, formatNumber(value, {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  }));
 }
 
 /** 活动标题只在本地推进时钟，使用后端持久的首次执行开始。 */
@@ -261,12 +287,22 @@ export function ProcessActivity({ process, groups, settled, stats, startedAt, so
   const detail = showFailure ? undefined : status?.detail;
   const statusMenu = useChatItemMenu(() => detail ? [copyItemAction(errorMessage(detail))] : [], status?.role === "alert" && Boolean(detail));
   const details = [status?.title, duration, itemCount === undefined ? undefined : t("chat.activity.items", formatNumber(itemCount)), usage ? responseUsageDetails(usage) : undefined].filter(Boolean).join("\n");
+  const openRequest = React.useContext(OpenModelRequestContext);
+  const requestTarget = usage?.settled ? usage.target : undefined;
+  const requestAction = openRequest && requestTarget
+    ? { label: t("chat.request.openLog"), run: () => openRequest(requestTarget) } : undefined;
+  const requestMenu = useChatItemMenu(
+    () => requestAction
+      ? [{ id: "openModelRequest", tooltip: t("chat.request.openLogHint"), ...requestAction }]
+      : [],
+    Boolean(requestAction),
+  );
   const hover = useChatHover([
     ...(status ? [{label:t("chat.process.status"),value:status.title}] : []),
     ...(duration ? [{label:t("chat.process.duration"),value:duration}] : []),
     ...(itemCount === undefined ? [] : [{label:t("chat.process.items"),value:formatNumber(itemCount)}]),
     ...(usage ? [{label:t("chat.process.usage"),value:responseUsageDetails(usage)}] : []),
-  ]);
+  ], undefined, requestAction);
   const bindHeader = React.useCallback((element: HTMLButtonElement | null) => { focus.header.current = element; hover(element); }, [hover]);
   return <>
     {loadDetails && binding && process.kind !== "stream" && (outline?.beforeCursor || settled && truncated && !outline)
@@ -279,10 +315,14 @@ export function ProcessActivity({ process, groups, settled, stats, startedAt, so
           <span className={`codicon ${status?.icon ?? "codicon-error"}`} aria-hidden="true" />
         </button> : null}
         <button ref={bindHeader} className={`chat-thinking-toggle${!open && activeItem ? " has-live-activity" : ""}`} type="button" {...nodeAttributes(header)} data-transcript-members={JSON.stringify(memberNodes)} aria-expanded={hasContents ? open : undefined}
-          aria-description={details} aria-busy={loading} onClick={hasContents ? toggle : undefined} disabled={!hasContents}>
+          {...requestMenu} aria-description={details} aria-busy={loading} onClick={hasContents ? toggle : undefined} aria-disabled={!hasContents && !requestAction} disabled={!hasContents && !usage}>
           {showFailure || detail ? null : <span className={`codicon ${loading || !settled && !open ? "codicon-loading codicon-modifier-spin" : !settled ? "codicon-circle-filled" : status?.icon ?? "codicon-check"}`} aria-hidden="true" />}
           <span className="chat-activity-summary">
-            {duration ? <span className="chat-activity-duration">{duration}</span> : null}
+            {duration ? <span className="chat-activity-duration"
+              data-measure-ms={formatActivityDuration(999)}
+              data-measure-minutes={formatActivityDuration(599_400)}>
+              <span className="chat-activity-duration-text">{duration}</span>
+            </span> : null}
             {itemCount === undefined ? null : <span className="chat-activity-items">{t("chat.activity.items", formatNumber(itemCount))}</span>}
             {status ? <span className="chat-activity-status">{status.title}</span> : null}
             {sourceLabel ? <span className="chat-activity-status">{sourceLabel}</span> : null}

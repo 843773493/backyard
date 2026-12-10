@@ -26,14 +26,14 @@ function spy(name) {
   disposals.push(() => handle.mockRestore());
   return handle;
 }
-function startCommand(confirm) {
+function startCommand(confirm, target = { gateway_id, workspace_id: members[0] }) {
   workspaceContext.publish({ ...original, gatewayId: gateway_id, workspaces, activeId: keys[0], loading: false });
   const accessor = { get(service) {
     if (service === IDialogService) return { confirm };
     if (service === ILogService) return { error(details) { throw new Error(details); } };
     throw new Error('运行时命令不应取得视图服务');
   } };
-  return CommandsRegistry.getCommand('boxteam.workspace.safeRestart').handler(accessor, { gatewayId: gateway_id, workspaceId: members[0] });
+  return CommandsRegistry.getCommand('boxteam.workspace.safeRestart').handler(accessor, target);
 }
 function observeGroup() {
   return keys.map(key => {
@@ -51,7 +51,7 @@ test('独立运行时命令暂停完整组、发布完整回执，不覆盖执�
   const list = spy('listGatewayWorkspaces').mockResolvedValue(directory);
   const observations = observeGroup();
   const receipt = { ...directory, items: workspaces.map(workspace => ({ ...workspace, backend_generation: 'next-generation' })) };
-  const restart = spy('safeRestartManagedGatewayWorkspaceBackend').mockImplementation(async () => {
+  const restart = spy('safeRestartManagedBackend').mockImplementation(async () => {
     expect(observations.map(signal => signal.aborted)).toEqual([true, true]);
     workspaceContext.publish({ ...workspaceContext.getSnapshot(), activeId: keys[1] });
     return { status: 'restarted', workspaces: receipt };
@@ -62,19 +62,20 @@ test('独立运行时命令暂停完整组、发布完整回执，不覆盖执�
   const pendingDirectoryWrite = Promise.withResolvers();
   const confirmed = Promise.withResolvers();
   const earlier = workspaceContext.runDirectoryTask(() => pendingDirectoryWrite.promise);
+  const target = { gateway_id, workspace_id: members[1], gateway_connection_id: 'chosen-route' };
   const operation = startCommand(async confirmation => {
     expect(confirmation.detail).toContain(members[0]);
     expect(confirmation.detail).toContain(members[1]);
     confirmed.resolve();
     return { confirmed: true };
-  });
+  }, target);
   try {
     await Promise.race([confirmed.promise, operation]);
     expect(restart).not.toHaveBeenCalled();
   } finally { pendingDirectoryWrite.resolve(); }
   await earlier;
   await operation;
-  expect(restart.mock.calls).toEqual([[0, keys[0], { expected_backend_generation: 'original-generation', expected_workspace_ids: members }]]);
+  expect(restart.mock.calls).toEqual([[0, target, { expected_backend_generation: 'original-generation', expected_workspace_ids: members }]]);
   expect(published).toEqual([{ directory: receipt, applySelection: false }]);
   expect(workspaceContext.getSnapshot().workspaces).toBe(receipt.items);
   expect(workspaceContext.getSnapshot().activeId).toBe(keys[1]);
@@ -82,12 +83,24 @@ test('独立运行时命令暂停完整组、发布完整回执，不覆盖执�
   expect(list.mock.calls).toHaveLength(1);
 });
 
+test('左栏切换时发布运行结果，但不把其它面板改成加载中或丢掉原活动选择', async () => {
+  spy('listGatewayWorkspaces').mockResolvedValue(directory);
+  const receipt = { items: workspaces.map(workspace => ({ ...workspace, backend_generation: 'next-generation' })),
+    active_workspace: workspaces[1] };
+  spy('safeRestartManagedBackend').mockResolvedValue({ status: 'restarted', workspaces: receipt });
+  workspaceContext.setNavigationSwitching(true);
+  disposals.push(() => workspaceContext.setNavigationSwitching(false));
+  await startCommand(async () => ({ confirmed: true }));
+  expect(workspaceContext.getSnapshot()).toMatchObject({ loading: false, activeId: keys[0] });
+  expect(workspaceContext.getSnapshot().workspaces).toBe(receipt.items);
+});
+
 test('操作拒绝保留原错误，权威补读后释放观察', async () => {
   const readback = { ...directory, items: workspaces.map(workspace => ({ ...workspace, status: 'offline' })) };
   const list = spy('listGatewayWorkspaces').mockResolvedValueOnce(directory).mockResolvedValueOnce(readback);
   const failure = new Error('原 Gateway 拒绝原因');
   const observations = observeGroup();
-  spy('safeRestartManagedGatewayWorkspaceBackend').mockRejectedValue(failure);
+  spy('safeRestartManagedBackend').mockRejectedValue(failure);
   await expect(startCommand(async () => ({ confirmed: true }))).rejects.toBe(failure);
   expect(list.mock.calls).toHaveLength(2);
   expect(observations.map(signal => signal.aborted)).toEqual([true, true]);
@@ -97,7 +110,7 @@ test('操作拒绝保留原错误，权威补读后释放观察', async () => {
 
 test('确认期间凭据失效不提交，也不使用新身份补读', async () => {
   const list = spy('listGatewayWorkspaces').mockResolvedValue(directory);
-  const restart = spy('safeRestartManagedGatewayWorkspaceBackend');
+  const restart = spy('safeRestartManagedBackend');
   await expect(startCommand(async () => {
     invalidateGatewayToken(0);
     return { confirmed: true };

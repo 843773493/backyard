@@ -61,7 +61,7 @@ function NativeProductToolbar({ controls }: { controls: readonly PanelToolbarCon
   return null;
 }
 const toolbar = (controls: readonly PanelToolbarControl[]) => <NativeProductToolbar controls={controls} />;
-interface ResourceReveal { owner: WorkspaceOwner; resourceId: string }
+interface ResourceReveal { owner: WorkspaceOwner; resourceId: string; temporary: boolean }
 
 function WorkspaceConnections({ workspace, input, active, kind, commands, notifications, reveal }: {
   workspace: GatewayWorkspace; input: ThreadInput | null; active: boolean; kind: 'terminal' | 'browser';
@@ -109,7 +109,10 @@ function WorkspaceConnections({ workspace, input, active, kind, commands, notifi
   const dispatch = useCallback<DispatchWorkspaceResourceAction>((action, source, thread) => commands.executeCommand<WorkspaceResourceDTO | undefined>(
     resourceActionCommand(action), { owner: { gatewayId: workspace.gateway_id, workspaceId: workspace.workspace_id }, resource: source.resource, source, thread },
   ).catch((cause: unknown) => { notifications.error(cause instanceof Error ? cause : String(cause)); throw cause; }), [commands, notifications, workspace.gateway_id, workspace.workspace_id]);
-  const controller = useWorkspaceResources(0, gatewayWorkspaceKey(workspace), kind, active && ready, dispatch);
+  const [terminalList, setTerminalList] = useState({ reveal, all: reveal?.temporary ?? false });
+  const showAll = terminalList.reveal === reveal ? terminalList.all : (reveal?.temporary ?? false);
+  const controller = useWorkspaceResources(0, gatewayWorkspaceKey(workspace), kind, active && ready, dispatch,
+    kind === 'terminal' && !showAll ? 'workspace' : undefined);
   const [selection, setSelection] = useState<{ reveal?: ResourceReveal; id: string | null }>({ reveal, id: reveal?.resourceId ?? null });
   // 新的显式定位在本次 render 即生效，不能先短暂连接上次选中或清单首项。
   const selected = reveal && selection.reveal !== reveal ? reveal.resourceId : selection.id;
@@ -150,8 +153,12 @@ function WorkspaceConnections({ workspace, input, active, kind, commands, notifi
     <TerminalContent apiPort={0} controller={controller} currentThread={currentThread}
       threadTargetUnavailable={false} workspaceId={gatewayWorkspaceKey(workspace)} workspaceName={workspace.name}
       selectedTerminalId={selected} onSelectTerminal={setSelected} renderToolbar={toolbar}
+      showAll={showAll} onShowAll={all => {
+        if (!all && !controller.items.some(item => item.resource_id === selected && item.retention_scope === 'workspace')) setSelected(null);
+        setTerminalList({ reveal, all });
+      }}
       showTerminalMenu={(anchor, controls) => {
-        const actions = controls.map(control => toAction({ id: `boxteam.terminal.${control.id}`, label: control.label,
+        const actions = controls.map(control => toAction({ id: `boxteam.terminal.${control.id}`, label: control.label, tooltip: control.tooltip,
           enabled: !control.disabled, run: async () => { await control.run(); } }));
         menus.showContextMenu({ getAnchor: () => anchor, getActions: () => actions });
       }} />
@@ -241,9 +248,9 @@ export class WorkspacePanelSurface {
   }
   setVisible(visible: boolean): void { this.visible = visible; this.render(); }
   setTheme(theme: IColorTheme): void { this.theme = theme; this.render(); }
-  revealResource(owner: WorkspaceOwner, resourceId: string): void {
+  revealResource(owner: WorkspaceOwner, resourceId: string, temporary: boolean): void {
     selectPanelWorkspace(owner);
-    this.reveal = { owner: { ...owner }, resourceId };
+    this.reveal = { owner: { ...owner }, resourceId, temporary };
     this.render();
   }
   focus(): void {

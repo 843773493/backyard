@@ -637,7 +637,7 @@ export type TurnDetailBatchRequest = Omit<WorkspaceProtocol.TurnDetailBatchReque
   tool_call_ids?: string[] | null;
   include?: string[];
 };
-export type TurnDetail = Omit<WorkspaceProtocol.TurnDetailDTO, "created_at" | "updated_at" | "completed_at" | "started_at" | "source_message_ids" | "merged_job_ids" | "user_messages" | "assistant_text" | "thinking_blocks" | "tool_summary" | "response_items" | "items" | "activity_stats" | "last_model_request"> & {
+export type TurnDetail = Omit<WorkspaceProtocol.TurnDetailDTO, "created_at" | "updated_at" | "completed_at" | "started_at" | "source_message_ids" | "merged_job_ids" | "user_messages" | "assistant_text" | "thinking_blocks" | "tool_summary" | "response_items" | "items" | "activity_stats" | "last_model_request" | "first_model_request"> & {
   created_at: string;
   updated_at: string;
   completed_at?: string | null;
@@ -651,6 +651,7 @@ export type TurnDetail = Omit<WorkspaceProtocol.TurnDetailDTO, "created_at" | "u
   response_items?: TurnResponseItem[];
   items?: TraceEventDTO[];
   activity_stats?: TurnActivityStats;
+  first_model_request?: WorkspaceProtocol.TurnModelRequestDTO | null;
   last_model_request?: WorkspaceProtocol.TurnModelRequestDTO | null;
 };
 export type TurnHistoryLoadRequest = Omit<WorkspaceProtocol.TurnHistoryLoadRequest, "turn_ids" | "item_ids" | "tool_call_ids" | "include"> & {
@@ -711,7 +712,7 @@ export type TurnPage = Omit<WorkspaceProtocol.TurnPageDTO, "items" | "next_curso
 };
 export type TurnSummary = Omit<
   WorkspaceProtocol.TurnSummaryDTO,
-  "created_at" | "updated_at" | "completed_at" | "started_at" | "source_message_ids" | "merged_job_ids" | "user_messages" | "thinking_blocks" | "tool_summary" | "response_items" | "activity_stats" | "last_model_request"
+  "created_at" | "updated_at" | "completed_at" | "started_at" | "source_message_ids" | "merged_job_ids" | "user_messages" | "thinking_blocks" | "tool_summary" | "response_items" | "activity_stats" | "last_model_request" | "first_model_request"
 > & {
   created_at: string;
   updated_at: string;
@@ -724,6 +725,7 @@ export type TurnSummary = Omit<
   tool_summary?: TurnToolSummary[];
   response_items?: TurnResponseItem[];
   activity_stats?: TurnActivityStats;
+  first_model_request?: WorkspaceProtocol.TurnModelRequestDTO | null;
   last_model_request?: WorkspaceProtocol.TurnModelRequestDTO | null;
 };
 export type TurnResponseSource = WorkspaceProtocol.TurnResponseSourceDTO;

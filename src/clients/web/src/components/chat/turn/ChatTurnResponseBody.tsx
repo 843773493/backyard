@@ -1,7 +1,6 @@
 import { t } from "../../../../../shared/core/i18n/index.js";
 import React from "react";
-import { conversationModelUsage, conversationTokenUsage } from "../../../state/tokenUsage";
-import { isLiveConversationView } from "../../../state/trace/traceAggregation";
+import { conversationRequestUsage } from "../../../state/tokenUsage";
 import { buildRenderGroups, responseItemsForConversation } from "../../../state/timeline/chatResponseGroups";
 import type { ConversationView, QuickForkDestination } from "../../../types/frontend";
 import type { AttachmentRef } from "../../../types/backend";
@@ -26,8 +25,6 @@ export default function ChatTurnResponseBody({
   onOpenAttachment?: (sessionId: string, attachment: AttachmentRef) => void;
   onForkConversation?: ChatTurnHandlers["onForkConversation"];
 }): React.ReactNode {
-  const running = isLiveConversationView(conversation)
-    && (conversation.status === "running" || conversation.status === "queued");
   const summaryOnly = conversation.turnItemsView === "summary";
   // 权威历史可以先于首个流式正文返回派发标记；不等流开启，也不从 Trace 凑消息。
   const renderGroups = buildRenderGroups(responseItemsForConversation(conversation), conversation);
@@ -43,18 +40,13 @@ export default function ChatTurnResponseBody({
         ...(quickDestination ? { quickDestination } : {}),
       });
     } : undefined;
-  const showUsage = !running && !conversation.pending;
-  const tokenUsage = showUsage ? conversationTokenUsage(conversation) : null;
-  const modelUsage = showUsage ? conversationModelUsage(conversation) : null;
-  const usage = tokenUsage || modelUsage
-    ? { tokenUsage, modelUsage } : undefined;
   return (
     <>
       <TurnActivitySummary
           supplementalMedia={{ apiPort, workspaceId, onOpenAttachment }}
           conversation={conversation}
           groups={renderGroups}
-          usage={usage}
+          usage={conversationRequestUsage(conversation)}
           showRawDetails={showRawDetails}
           onLoadTurnDetails={onLoadTurnDetails}
           onForkItem={onForkItem}

@@ -38,6 +38,13 @@ class MessageStreamBlockAssemblyMixin:
                 )
             await self._finish_model()
 
+    async def update_model_usage(self, model_call_id: str, usage: dict[str, int]) -> None:
+        async with self._stream_state_lock:
+            if self.writer is not None and not self._model_completed and model_call_id == self.current_model_call_id:
+                await self.writer.commit(
+                    "model.usage", {"model_call_id": model_call_id, "usage": usage}, model_call_id=model_call_id,
+                )
+
     async def start_model(self, model_call_id: str, model: str) -> None:
         async with self._stream_state_lock:
             try:

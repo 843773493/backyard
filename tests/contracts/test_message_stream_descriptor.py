@@ -49,8 +49,9 @@ def extended_message_stream(monkeypatch: pytest.MonkeyPatch) -> None:
     """同一 codec 消费新编译的真实消息类，不替换编解码或身份检查。"""
     file = FileDescriptorProto()
     message_stream_pb2.DESCRIPTOR.CopyToProto(file)
-    for name, number in (("MessageStreamEvent", 40), ("ModelStarted", 4)):
+    for name in ("MessageStreamEvent", "ModelStarted"):
         message = next(message for message in file.message_type if message.name == name)
+        number = max(field.number for field in message.field) + 1
         message.oneof_decl.add(name="_continuation_id")
         message.field.add(
             name="continuation_id", number=number, label=FieldDescriptorProto.LABEL_OPTIONAL,
@@ -71,7 +72,7 @@ def required_envelope_field(request: pytest.FixtureRequest, monkeypatch: pytest.
     file = FileDescriptorProto()
     message_stream_pb2.DESCRIPTOR.CopyToProto(file)
     envelope = next(message for message in file.message_type if message.name == "MessageStreamEvent")
-    envelope.field.add(name=name, number=40, label=FieldDescriptorProto.LABEL_OPTIONAL, type=field_type)
+    envelope.field.add(name=name, number=max(field.number for field in envelope.field) + 1, label=FieldDescriptorProto.LABEL_OPTIONAL, type=field_type)
     descriptor = _event_descriptor_variant(file)
     monkeypatch.setattr(message_stream_pb2, "MessageStreamEvent", message_factory.GetMessageClass(descriptor))
     return name, value
@@ -230,7 +231,7 @@ def test_fresh_descriptor_adds_payload_without_another_dispatch_entry() -> None:
     message_stream_pb2.DESCRIPTOR.CopyToProto(file)
     envelope = next(message for message in file.message_type if message.name == "MessageStreamEvent")
     envelope.field.add(
-        name="model_paused", number=40, label=FieldDescriptorProto.LABEL_OPTIONAL,
+        name="model_paused", number=max(field.number for field in envelope.field) + 1, label=FieldDescriptorProto.LABEL_OPTIONAL,
         type=FieldDescriptorProto.TYPE_MESSAGE, type_name=".boxteam.workspace.message.v1.ModelStarted",
         oneof_index=next(index for index, oneof in enumerate(envelope.oneof_decl) if oneof.name == "payload"),
     )

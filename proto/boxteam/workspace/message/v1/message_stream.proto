@@ -3,6 +3,7 @@ syntax = "proto3";
 package boxteam.workspace.message.v1;
 
 import "boxteam/common/v1/tool_ui.proto";
+import "boxteam/workspace/v2/public.proto";
 import "google/protobuf/struct.proto";
 import "google/protobuf/timestamp.proto";
 
@@ -85,6 +86,11 @@ message ModelCompleted {
   int32 attempt = 2;
   ModelCallOutcome outcome = 3;
   optional string reason = 4;
+}
+
+message ModelUsage {
+  string model_call_id = 1;
+  boxteam.workspace.v2.TurnModelTokenUsageDTO usage = 2;
 }
 
 message ModelRetrying {
@@ -293,6 +299,7 @@ message ModelCallSnapshot {
   google.protobuf.Timestamp started_at = 11;
   google.protobuf.Timestamp updated_at = 12;
   google.protobuf.Timestamp completed_at = 13;
+  boxteam.workspace.v2.TurnModelTokenUsageDTO usage = 14;
 }
 
 message Activity {
@@ -424,5 +431,6 @@ message MessageStreamEvent {
     StreamFailure stream_failed = 35;
     StreamSnapshot stream_snapshot = 36;
     Activity activity = 39;
+    ModelUsage model_usage = 40;
   }
 }

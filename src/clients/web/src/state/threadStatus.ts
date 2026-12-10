@@ -7,6 +7,7 @@ export interface ThreadSystemNotice {
   kind: "submission" | "execution" | "execution-control" | "navigation" | "feedback" | "compaction" | "activity" | "history-sync" | "execution-sync";
   message: string;
   diagnostic?: string;
+  jobId?: string;
   onDismiss?: () => void;
   onRetry?: () => void;
   hint?: string;
@@ -33,7 +34,7 @@ export function threadExecutionNotice(conversation: ConversationView): ThreadSys
   return {
     id: conversation.turnId ?? conversation.conversationId,
     kind: "execution", message: failure?.message || (typeof payload?.message === "string" ? payload.message : ""),
-    details: failure?.details, recovery: recovery ? true : undefined,
+    details: failure?.details, jobId: conversation.jobId ?? undefined, recovery: recovery ? true : undefined,
     location: conversation.turnId ? { source_ref: { kind: "turn", id: conversation.turnId }, slot: "header" } : undefined,
   };
 }

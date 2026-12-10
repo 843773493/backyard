@@ -553,12 +553,14 @@ class BoxteamOpenAIResponsesModel(BoxteamLiteLLMChatModel):
         record_upstream_response(body)
         return self._canonicalize_chat_result(result)
 
-    def _record_responses_request(self, payload: dict[str, Any], *, asynchronous: bool) -> None:
+    def _record_responses_request(self, payload: dict[str, Any], *, asynchronous: bool,
+                                  model_call_id: str | None) -> None:
         binding = read_sealed_assembly_dispatch(invocation_purpose=self.invocation_purpose)
         record_upstream_request(
             request=payload, model=self.model, provider=self.custom_llm_provider,
             api_base=self.api_base, call_type="aresponses" if asynchronous else "responses",
             dispatch_ref=binding.reference if binding is not None else None,
+            model_call_id=model_call_id,
             resource_refs=binding.resource_refs if binding is not None else (),
         )
 
@@ -572,12 +574,12 @@ class BoxteamOpenAIResponsesModel(BoxteamLiteLLMChatModel):
         classify_provider_failure(error)
         record_upstream_error(error)
 
-    def _send_responses(self, payload: dict[str, Any]) -> Any:
+    def _send_responses(self, payload: dict[str, Any], *, model_call_id: str | None = None) -> Any:
         self._prepare_responses_request(payload, asynchronous=False)
         self._prepare_oauth_request(payload)
 
         def send() -> Any:
-            self._record_responses_request(payload, asynchronous=False)
+            self._record_responses_request(payload, asynchronous=False, model_call_id=model_call_id)
             try:
                 return litellm.responses(**payload)
             except ScopeCancelledError:
@@ -588,13 +590,14 @@ class BoxteamOpenAIResponsesModel(BoxteamLiteLLMChatModel):
 
         return send_model_request(send, limit=1 + int(self.max_retries or 0), delay=0.5)
 
-    async def _asend_responses(self, payload: dict[str, Any], *, stream: bool) -> Any:
+    async def _asend_responses(self, payload: dict[str, Any], *, stream: bool,
+                                model_call_id: str | None = None) -> Any:
         self._prepare_responses_request(payload, asynchronous=True)
         if self.chatgpt_auth_directory is not None:
             await asyncio.to_thread(self._prepare_oauth_request, payload)
 
         async def send() -> Any:
-            self._record_responses_request(payload, asynchronous=True)
+            self._record_responses_request(payload, asynchronous=True, model_call_id=model_call_id)
             try:
                 request = litellm.aresponses(**payload)
                 return await request if stream else await self._await_nonstream_response(request)
@@ -652,7 +655,7 @@ class BoxteamOpenAIResponsesModel(BoxteamLiteLLMChatModel):
         if self.streaming:
             return super()._generate(messages, stop=stop, run_manager=run_manager, stream=stream, **kwargs)
         payload = self._responses_payload(messages, stop, kwargs)
-        response = self._send_responses(payload)
+        response = self._send_responses(payload, model_call_id=str(run_manager.run_id) if run_manager else None)
         try:
             return self._complete_response(response, kwargs.get("response_format"))
         except Exception as error:
@@ -669,7 +672,7 @@ class BoxteamOpenAIResponsesModel(BoxteamLiteLLMChatModel):
         if self.streaming:
             return await super()._agenerate(messages, stop=stop, run_manager=run_manager, stream=stream, **kwargs)
         payload = self._responses_payload(messages, stop, kwargs)
-        response = await self._asend_responses(payload, stream=False)
+        response = await self._asend_responses(payload, stream=False, model_call_id=str(run_manager.run_id) if run_manager else None)
         try:
             result = self._complete_response(response, kwargs.get("response_format"))
         except Exception as error:
@@ -686,7 +689,7 @@ class BoxteamOpenAIResponsesModel(BoxteamLiteLLMChatModel):
         **kwargs: Any,
     ) -> Iterator[ChatGenerationChunk]:
         payload = self._responses_payload(messages, stop, kwargs)
-        stream = self._send_responses(payload)
+        stream = self._send_responses(payload, model_call_id=str(run_manager.run_id) if run_manager else None)
         apply_upstream_call_details(stream)
         current_index = current_output_index = current_sub_index = -1
         part_state = _StreamPartState()
@@ -801,7 +804,7 @@ class BoxteamOpenAIResponsesModel(BoxteamLiteLLMChatModel):
             provider_id,
             self.model,
         )
-        stream = await self._asend_responses(raw_payload, stream=True)
+        stream = await self._asend_responses(raw_payload, stream=True, model_call_id=model_call_id)
         apply_upstream_call_details(stream)
         logger.info(
             "Responses provider stream open complete: provider=%s model=%s",

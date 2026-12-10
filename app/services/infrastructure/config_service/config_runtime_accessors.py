@@ -98,7 +98,7 @@ class ConfigRuntimeAccessorsMixin:
         )
 
     def get_agent_run_timeout_seconds(self) -> float:
-        """返回单个 Agent Job 的总执行上限。"""
+        """返回单个 Agent Job 允许无真实进展的最长间隔。"""
         value = self._read_runtime_value(("agent", "run", "timeout_seconds"))
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise ValueError(

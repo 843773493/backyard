@@ -285,6 +285,10 @@ class TurnActivityStatsDTO(BaseModel):
 class TurnModelRequestDTO(BaseModel):
     model: str | None = Field(default=None, min_length=1)
     usage: ModelTokenUsagePayload | None = None
+    model_call_id: str | None = None
+    outcome: str | None = None
+    session_id: str | None = None
+    thread_id: str | None = None
 
 
 class TurnBaseDTO(BaseModel):
@@ -305,6 +309,7 @@ class TurnBaseDTO(BaseModel):
     started_at: datetime | None = None
     task_trigger: str | None = None
     last_model_request: TurnModelRequestDTO | None = None
+    first_model_request: TurnModelRequestDTO | None = None
     # revision 精确绑定 Session/thread rollout 的 database_meta.history_view_revision；不是单 view、Turn 或 projection_epoch。
     # 同一 owner 的 COW 换 view 仍可比较，跨 owner 不可比；逐行冻结绑定，接受新页不会改写旧行。
     source_view_id: str = Field(min_length=1, description="实际历史读取快照的 view；消息操作原样携带。")

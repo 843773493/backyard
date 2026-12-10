@@ -12,10 +12,12 @@ from typing import ClassVar, Self, cast
 
 import httpx
 import pytest
+from fastapi import FastAPI
 from starlette.requests import Request
 
 import app.gateway.remote_gateway as remote_gateway_module
 from app.core.gateway_credentials import get_gateway_local_token
+from app.core.trace_middleware import TraceMiddleware
 from app.gateway.config import ConfiguredRemoteGateway
 from app.gateway.control.gateway_state import GatewayStateStore
 from app.gateway.credentials import FederationCredentialStore, load_or_create_gateway_id
@@ -30,13 +32,17 @@ from app.gateway.federation import (
 from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceTarget
 from app.gateway.registry.core import _REGISTRY_SCHEMA_VERSION
 from app.gateway.remote_gateway import reconcile_configured_remote_gateways
+from app.gateway.routes.workspaces_lifecycle import router as lifecycle_router
 from app.gateway.routes.workspaces_managed import _inbound_gateway_access_list
 from app.gateway.runtime.consumer_protocol import GatewayRuntimeConsumerApplyError
 from app.gateway.runtime.controller import GatewayWorkspaceRuntimeController
 from app.gateway.runtime.workspace import WorkspaceRuntime
 from app.gateway.server.workspace_proxy import _proxy_headers
 from app.protocol.federation import FederationError
-from app.schemas.gateway.lifecycle import GatewayRuntimeGroupRequest
+from app.schemas.gateway.lifecycle import (
+    GatewayRuntimeGroupRequest,
+    GatewayRuntimeRestartResultDTO,
+)
 from app.services.infrastructure.config.state import ConfigConflictError
 
 _WORKSPACE_ID = "00000000-0000-4000-8000-000000000002"
@@ -1543,9 +1549,11 @@ async def test_remote_restart_is_delegated_with_request_id(
 ) -> None:
     gateway_root = tmp_path / "gateway"
     monkeypatch.setenv("BOXTEAM_GATEWAY_ROOT", str(gateway_root))
-    credential = FederationCredentialStore(
+    credentials = FederationCredentialStore(
         storage_path=gateway_root / "credentials" / "federation.json"
-    ).issue(connection_id="rgw_test", peer_gateway_id="gateway_local")
+    )
+    credentials.issue(connection_id="rgw_test", peer_gateway_id="gateway_local")
+    credential = credentials.issue(connection_id="rgw_selected", peer_gateway_id="gateway_local")
     registry = GatewayWorkspaceRegistry(storage_path=gateway_root / "workspaces.json")
     registry.upsert_remote_gateway(
         RemoteGatewayConnection(
@@ -1585,6 +1593,14 @@ async def test_remote_restart_is_delegated_with_request_id(
     registry.apply_remote_projection_snapshot(
         connection=registry.remote_gateway_connection("rgw_test"),
         projections=tuple(projections), activate=True,
+    )
+    selected_url = "http://127.0.0.1:41001"
+    registry.apply_remote_projection_snapshot(
+        connection=replace(registry.remote_gateway_connection("rgw_test"), connection_id="rgw_selected"),
+        projections=tuple(replace(
+            target, remote_gateway_connection_ids=("rgw_selected",), backend_url=selected_url,
+        ) for target in projections),
+        runtime=WorkspaceRuntime(service_urls={"workspace_api": selected_url}),
     )
     captured: dict[str, object] = {}
     client_options: list[tuple[int, bool]] = []
@@ -1635,6 +1651,7 @@ async def test_remote_restart_is_delegated_with_request_id(
     async def unchecked_dtos(registry: GatewayWorkspaceRegistry):
         return await original_list(registry, check_health=False)
 
+    real_client = httpx.AsyncClient
     monkeypatch.setattr("app.gateway.runtime.controller.httpx.AsyncClient", RemoteRestartClient)
     monkeypatch.setattr(remote_gateway_module, "discover_remote_gateway", discover_after_action)
     monkeypatch.setattr(GatewayWorkspaceRegistry, "list_dtos", unchecked_dtos)
@@ -1642,12 +1659,32 @@ async def test_remote_restart_is_delegated_with_request_id(
         registry=registry, project_root=tmp_path, log_dir=tmp_path / "logs",
     )
     try:
-        result = await controller.safe_restart_managed_backend(
-            (_REMOTE_GATEWAY_ID, workspace_ids[0]), request_id="req_federation",
-            group_request=GatewayRuntimeGroupRequest(
-                expected_backend_generation="remote-generation-1",
-                expected_workspace_ids=workspace_ids, desired_workspace_ids=workspace_ids,
-            ),
+        app = FastAPI()
+        app.add_middleware(TraceMiddleware)
+        app.include_router(lifecycle_router)
+        app.state.registry = registry
+        app.state.workspace_runtime_controller = controller
+        headers = {
+            "X-Local-Token": get_gateway_local_token(),
+            "X-BoxTeam-Target-Gateway-Id": _REMOTE_GATEWAY_ID,
+            "X-Request-ID": "req_federation",
+        }
+        group_request = GatewayRuntimeGroupRequest(
+            expected_backend_generation="remote-generation-1",
+            expected_workspace_ids=workspace_ids, desired_workspace_ids=workspace_ids,
+        ).model_dump()
+        endpoint = f"/api/gateway/workspaces/{_WORKSPACE_ID}/runtime/restart-safe"
+        async with real_client(transport=httpx.ASGITransport(app=app), base_url="http://gateway") as client:
+            ambiguous = await client.post(endpoint, headers=headers, json=group_request)
+            wrong = await client.post(endpoint, headers={**headers, "X-BoxTeam-Gateway-Connection-Id": "another"}, json=group_request)
+            assert ambiguous.status_code == wrong.status_code == 404
+            assert not captured
+            response = await client.post(
+                endpoint, headers={**headers, "X-BoxTeam-Gateway-Connection-Id": "rgw_selected"}, json=group_request,
+            )
+        assert response.status_code == 200, response.text
+        result = GatewayRuntimeRestartResultDTO.model_validate(
+            response.json()["data"],
         )
         assert client_options == [(40, False)]
         assert (result.gateway_id, result.workspace_id) == (_REMOTE_GATEWAY_ID, _WORKSPACE_ID)
@@ -1655,7 +1692,7 @@ async def test_remote_restart_is_delegated_with_request_id(
         assert result.backend_generation == generation
         assert result.affected_workspace_ids == workspace_ids
         assert captured["url"] == (
-            f"http://127.0.0.1:41000/api/gateway/workspaces/{_WORKSPACE_ID}/runtime/restart-safe"
+            f"{selected_url}/api/gateway/workspaces/{_WORKSPACE_ID}/runtime/restart-safe"
         )
         assert captured["headers"] == {
             "X-BoxTeam-Federation-Token": credential.token,
@@ -1669,6 +1706,7 @@ async def test_remote_restart_is_delegated_with_request_id(
             "expected_workspace_ids": workspace_ids, "desired_workspace_ids": workspace_ids,
         }
         assert captured["refresh"]["expected_remote_gateway_id"] == _REMOTE_GATEWAY_ID
+        assert captured["refresh"]["gateway_url"] == selected_url
         assert all(item.remote_backend_generation == generation for item in registry.targets())
         assert all(item.remote_affected_workspace_ids == tuple(workspace_ids) for item in registry.targets())
         assert all(item.backend_generation == generation for item in result.workspaces.items)

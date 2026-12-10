@@ -8,7 +8,7 @@ export type PanelToolbarControl = {
   disabled?: boolean;
   primary?: boolean;
 } & (
-  | { kind: 'action'; run: () => void | Promise<unknown>; alternatives?: readonly { label: string; run: () => void | Promise<unknown> }[] }
+  | { kind: 'action'; tooltip?: string; run: () => void | Promise<unknown>; alternatives?: readonly { label: string; run: () => void | Promise<unknown> }[] }
   | { kind: 'select'; value: string; options: readonly { value: string; label: string }[]; onChange: (value: string) => void }
 );
 export type RenderPanelToolbar = (controls: readonly PanelToolbarControl[]) => ReactNode;

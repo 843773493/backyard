@@ -26,7 +26,10 @@
 .thread-system-notice dt { color: var(--bt-text-muted); }
 .thread-system-notice dd { margin: 0; font-variant-numeric: tabular-nums; }
 .thread-system-notice-actions { display: flex; flex-wrap: wrap; gap: 2px 8px; }
-.thread-notice-budget > summary { color: var(--bt-text-muted); cursor: pointer; }
+:is(.thread-notice-budget, .thread-notice-error-details) > summary { color: var(--bt-text-muted); cursor: pointer; }
+.thread-notice-error-details > summary:focus-visible { outline: 1px solid var(--bt-focus-border); outline-offset: -1px; }
+.thread-notice-error-details > pre { margin: 4px 0; color: var(--bt-text-primary); white-space: pre-wrap; overflow-wrap: anywhere; }
+.thread-notice-error-details [role="status"] { align-self: center; color: var(--bt-text-primary); }
 .thread-status-team { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, auto) 16px; align-items: center; gap: 6px; width: 100%; min-height: 26px; padding: 2px 4px; border: 0; border-radius: var(--bt-radius-small); color: inherit; background: transparent; font: inherit; text-align: start; cursor: pointer; }
 .thread-status-team > :is(span, small) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .thread-status-team > small { color: var(--bt-text-muted); font-size: var(--bt-font-size-small); }

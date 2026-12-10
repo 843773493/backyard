@@ -102,6 +102,7 @@ export interface ConversationView {
   turnStatus?: JobStatus;
   /** 原终态提交的失败事实；不从 Item 或工具 attempt 推断。 */
   turnFailure?: TurnSummary["failure"];
+  firstModelRequest?: TurnSummary["first_model_request"];
   lastModelRequest?: TurnSummary["last_model_request"];
   activityStats?: {
     duration_ms: number | null;
@@ -138,6 +139,7 @@ export interface ConversationView {
     failure: MessageStreamState["failure"];
     protocolError?: MessageStreamState["protocolError"];
     activeState?: MessageStreamState["activeState"];
+    currentModelCallId?: MessageStreamState["currentModelCallId"];
     modelCalls?: MessageStreamState["modelCalls"];
     recovery?: MessageStreamState["recovery"];
     activities?: MessageStreamState["activities"];

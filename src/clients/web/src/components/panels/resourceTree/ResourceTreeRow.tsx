@@ -197,8 +197,8 @@ export default function ResourceTreeRow({
             ) : null}
           </div>
           {["terminal", "browser"].includes(resource.kind) ? <div className="resource-tree-lifecycle">
-            <span>{resource.metadata.retention_scope === "workspace" ? t("resources.keep") : t("resources.releaseWithThread")}</span>
-            {resource.metadata.retention_scope === "thread" && onOwnerControl ? <button type="button" disabled={busy || resource.metadata.reconciliation_status !== "verified"} onClick={() => onOwnerControl(resource.resource_id, "promote")}>{t("resources.keep")}</button> : null}
+            <span>{t(resource.metadata.retention_scope === "workspace" ? "resources.retainedInWorkspace" : "resources.releaseWithThread")}</span>
+            {resource.metadata.retention_scope === "thread" && onOwnerControl ? <button type="button" disabled={busy || resource.metadata.reconciliation_status !== "verified"} onClick={() => onOwnerControl(resource.resource_id, "promote")}>{t(resource.kind === "terminal" && typeof resource.metadata.command === "string" ? "resources.keepTerminalExecution" : "resources.keep")}</button> : null}
             {resourceThreadAssociations(resource).filter((ref) => extensionWindow || previewContext === "workspace" || ref.session_id === resource.session_id).map((ref) => <span key={`${ref.session_id}/${ref.thread_id}`} title={`${ref.session_id} / ${ref.thread_id}`}>
               {t("resources.thread", ref.thread_id.slice(-8))}
               {onOwnerControl ? <button type="button" disabled={busy || resource.metadata.reconciliation_status !== "verified"} onClick={() => onOwnerControl(resource.resource_id, "detach", ref)}>{t("resources.detach")}</button> : null}

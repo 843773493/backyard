@@ -1068,8 +1068,33 @@ button.chat-context-heading:is(:hover, :focus-visible) {
 }
 
 .chat-activity-duration {
+  display: inline-grid;
+  justify-items: center;
   max-width: 100%;
   min-width: 0;
+  overflow: hidden;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 两个宽度样本叠成同一格只负责撑宽，计时文字在盒内居中且改变数值或单位不影响盒子尺寸。 */
+.chat-activity-duration::before,
+.chat-activity-duration::after {
+  grid-area: 1 / 1;
+  visibility: hidden;
+  white-space: nowrap;
+}
+
+.chat-activity-duration::before {
+  content: attr(data-measure-ms);
+}
+
+.chat-activity-duration::after {
+  content: attr(data-measure-minutes);
+}
+
+.chat-activity-duration-text {
+  grid-area: 1 / 1;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
 }

@@ -3,116 +3,141 @@ import { t } from "../../../../../shared/core/i18n/index.js";
 import { useMemo, useState } from "react";
 import type { GatewayWorkspace } from "../../../types/backend";
 import { failureSummary } from "../../../../../shared/core/failurePresentation";
-import TooltipButton from "../../overlays/TooltipButton";
+import TooltipButton, { TooltipText } from "../../overlays/TooltipButton";
 import { copyTextToClipboard } from "../../../utils/clipboard";
 
 interface GatewayBackendRuntimeActions {
-  onStart: (id: string) => Promise<void>;
-  onStop: (id: string) => Promise<void>;
-  onSafeRestart: (id: string) => Promise<void>;
-  onForceRestart: (id: string) => Promise<void>;
+  onLoadWorkspace: (workspaceKey: string) => Promise<void>;
+  onUnloadWorkspace: (workspaceKey: string) => Promise<void>;
+  onSafeRestartBackend: (workspaceKey: string) => Promise<void>;
+  onForceRestartBackend: (workspaceKey: string) => Promise<void>;
   onShowForceRestart: (anchor: HTMLElement, run: () => Promise<void>) => void;
 }
 
 export default function GatewayBackendRuntimePanel({
-  workspaces, workspaceKey, onStart, onStop, onSafeRestart, onForceRestart, onShowForceRestart,
-}: GatewayBackendRuntimeActions & { workspaces: GatewayWorkspace[]; workspaceKey: string }) {
+  workspaces, workspaceKey, gatewayConnectionId, onLoadWorkspace, onUnloadWorkspace,
+  onSafeRestartBackend, onForceRestartBackend, onShowForceRestart,
+}: GatewayBackendRuntimeActions & { workspaces: GatewayWorkspace[]; workspaceKey: string; gatewayConnectionId?: string }) {
   const [actionBusy, setActionBusy] = useState(false);
   const [copyError, setCopyError] = useState<string | null>(null);
-  const [copiedGroup, setCopiedGroup] = useState<string>();
-  const workspaceById = useMemo(() => {
+  const [copiedBackendKey, setCopiedBackendKey] = useState<string>();
+  const workspaceByKey = useMemo(() => {
     const index = new Map<string, GatewayWorkspace>();
     for (const workspace of workspaces) {
       index.set(gatewayWorkspaceKey(workspace), workspace);
     }
     return index;
   }, [workspaces]);
-  const managedWorkspaces = useMemo(
-    () => workspaces.filter((workspace) => workspace.managed),
-    [workspaces],
-  );
-  const runtimeGroups = useMemo(() => {
-    const groups = new Map<string, GatewayWorkspace[]>();
-    for (const workspace of managedWorkspaces) {
-      const groupKey = JSON.stringify([workspace.gateway_id, workspace.backend_generation ?? workspace.workspace_id]);
-      const groupMembers = groups.get(groupKey) ?? [];
-      groupMembers.push(workspace);
-      groups.set(groupKey, groupMembers);
+  const backendRuntimes = useMemo(() => {
+    const workspacesByBackend = new Map<string, GatewayWorkspace[]>();
+    for (const workspace of workspaces) {
+      if (!workspace.managed) continue;
+      const backendKey = JSON.stringify([workspace.gateway_id, workspace.backend_generation ?? workspace.workspace_id]);
+      const backendWorkspaces = workspacesByBackend.get(backendKey) ?? [];
+      backendWorkspaces.push(workspace);
+      workspacesByBackend.set(backendKey, backendWorkspaces);
     }
-    return [...groups.entries()].map(([groupKey, groupMembers]) => {
-      const groupTarget = groupMembers.find((workspace) => workspace.system_default) ?? groupMembers[0];
-      const memberWorkspaceIds = groupTarget.backend_generation
-        ? groupTarget.affected_workspace_ids
-        : [groupTarget.workspace_id];
-      const memberWorkspaces = memberWorkspaceIds.map((workspaceId) => workspaceById.get(gatewayWorkspaceKey({ gateway_id: groupTarget.gateway_id, workspace_id: workspaceId })));
+    return [...workspacesByBackend.entries()].map(([backendKey, backendWorkspaces]) => {
+      const representativeWorkspace = backendWorkspaces.find((workspace) => workspace.system_default) ?? backendWorkspaces[0];
+      const backendWorkspaceIds = representativeWorkspace.backend_generation
+        ? representativeWorkspace.affected_workspace_ids
+        : [representativeWorkspace.workspace_id];
+      const associatedWorkspaces = backendWorkspaceIds.map(workspace_id => ({
+        id: workspace_id,
+        workspace: workspaceByKey.get(gatewayWorkspaceKey({ gateway_id: representativeWorkspace.gateway_id, workspace_id })),
+      }));
       return {
-        groupKey,
-        groupTarget,
-        memberWorkspaceIds,
-        memberWorkspaces,
-        allMembersReady: groupMembers.every((workspace) => workspace.status === "ready"),
+        backendKey,
+        representativeWorkspace,
+        associatedWorkspaces,
+        allWorkspacesReady: backendWorkspaces.every((workspace) => workspace.status === "ready"),
       };
     });
-  }, [managedWorkspaces, workspaceById]);
-  const visibleGroups = runtimeGroups.filter(group => group.memberWorkspaceIds.some(id =>
-    gatewayWorkspaceKey({ gateway_id: group.groupTarget.gateway_id, workspace_id: id }) === workspaceKey));
+  }, [workspaces, workspaceByKey]);
+  const visibleBackends = backendRuntimes.filter(backend => backend.associatedWorkspaces.some(({ id }) =>
+    gatewayWorkspaceKey({ gateway_id: backend.representativeWorkspace.gateway_id, workspace_id: id }) === workspaceKey));
   const runRuntimeAction = async (runtimeAction: () => Promise<void>) => {
     setActionBusy(true);
     try { await runtimeAction(); }
     finally { setActionBusy(false); }
   };
-  return <section aria-label={t("gateway.runtime.section")}>
+  return <section aria-label={t("gateway.control.runtime")}>
     {copyError ? <div className="gateway-console-alert failure-summary bt-error-notice" role="alert">{copyError}</div> : null}
-    {visibleGroups.map((runtimeGroup) => {
-      const {
-        groupKey,
-        groupTarget,
-        memberWorkspaceIds,
-        memberWorkspaces,
-        allMembersReady,
-      } = runtimeGroup;
-      const selected = workspaceById.get(workspaceKey) ?? groupTarget;
-      const copied = copiedGroup === groupKey;
+    {visibleBackends.map(({ backendKey, representativeWorkspace, associatedWorkspaces, allWorkspacesReady }) => {
+      const selectedWorkspace = workspaceByKey.get(workspaceKey) ?? representativeWorkspace;
+      const selectedWorkspaceKey = gatewayWorkspaceKey(selectedWorkspace);
+      const backendGeneration = representativeWorkspace.backend_generation;
+      // 多路由目录未探测所选连接，不能把它的 offline 当作进程已停。
+      const routeUnconfirmed = Boolean(gatewayConnectionId && selectedWorkspace.remote_gateways.length > 1);
+      const backendReady = !routeUnconfirmed && allWorkspacesReady;
+      const workspacesLoaded = backendReady && associatedWorkspaces.every(({ workspace }) => workspace?.status === "ready");
+      const loadsTogether = Boolean(backendGeneration && associatedWorkspaces.length > 1);
+      const unloadRestricted = selectedWorkspace.system_default || !selectedWorkspace.removable;
+      const unloadUnavailable = selectedWorkspace.status !== "ready" && !(routeUnconfirmed && selectedWorkspace.backend_generation);
+      const unloadLabel = t("gateway.workspace.unloadAction");
+      const copied = copiedBackendKey === backendKey;
       const copyLabel = t(copied ? "gateway.connection.copied" : "gateway.runtime.copyDiagnostic");
-      return <article className="gateway-connection-section gateway-runtime-summary" key={groupKey}>
+      return <article className="gateway-connection-section gateway-runtime-summary" key={backendKey}>
         <header>
-          <h2>{groupTarget.name}</h2>
+          <h2>{t("gateway.control.runtime")}</h2>
           <span className="gateway-runtime-state">
-            <span className={`codicon codicon-${allMembersReady ? "pass" : "circle-outline"}`} aria-hidden="true" />
-            {t(allMembersReady ? "gateway.runtime.running" : "gateway.runtime.offlineOrError")}
-            {" · "}{t("gateway.runtime.sharedWorkspaceCount", memberWorkspaceIds.length)}
+            <span className={`codicon codicon-${backendReady ? "pass" : "circle-outline"}`} aria-hidden="true" />
+            {t(routeUnconfirmed ? "resources.status.unknown" : backendReady ? "gateway.runtime.running" : "gateway.runtime.offlineOrError")}
           </span>
-          <TooltipButton type="button" className="workspace-add-icon-button" aria-label={copyLabel} tooltip={copyLabel}
-            onClick={() => {
-              setCopyError(null);
-              void copyTextToClipboard([
-                `Gateway: ${groupTarget.gateway_id}`,
-                `Backend generation: ${groupTarget.backend_generation ?? "-"}`,
-                ...memberWorkspaceIds.map((id, index) => `${memberWorkspaces[index]?.name ?? "Workspace"}: ${id}`),
-              ].join("\n")).then(() => setCopiedGroup(groupKey), failure => setCopyError(failureSummary(failure)));
-            }}><span className={`codicon codicon-${copied ? "check" : "copy"}`} aria-hidden="true" /></TooltipButton>
+          <div className="gateway-control-actions gateway-runtime-backend-actions" role="group" aria-label={t("gateway.runtime.backendActions")}>
+            {loadsTogether && !allWorkspacesReady ? <TooltipButton type="button" disabled={actionBusy}
+              tooltip={t("gateway.workspace.startBackendDetail")}
+              onClick={() => void runRuntimeAction(() => onLoadWorkspace(gatewayWorkspaceKey(representativeWorkspace)))}>
+              {t("gateway.runtime.startBackend")}
+            </TooltipButton> : null}
+            <TooltipButton type="button" disabled={actionBusy || !backendGeneration}
+              tooltip={t("gateway.workspace.safeRestartDetail")}
+              onClick={() => void runRuntimeAction(() => onSafeRestartBackend(selectedWorkspaceKey))}>
+              {t("gateway.workspace.safeRestartAction")}
+            </TooltipButton>
+            <TooltipButton type="button" className="icon-only" disabled={actionBusy || !backendGeneration}
+              aria-haspopup="menu" aria-label={t("gateway.runtime.moreActions")} tooltip={t("gateway.runtime.moreActionsHint")}
+              onClick={event => onShowForceRestart(event.currentTarget, () => runRuntimeAction(() => onForceRestartBackend(selectedWorkspaceKey)))}>
+              <span className="codicon codicon-ellipsis" aria-hidden="true" />
+            </TooltipButton>
+            <TooltipButton type="button" className="icon-only" aria-label={copyLabel} tooltip={copyLabel}
+              onClick={() => {
+                setCopyError(null);
+                void copyTextToClipboard([
+                  `Gateway: ${representativeWorkspace.gateway_id}`,
+                  `Backend generation: ${backendGeneration ?? "-"}`,
+                  ...associatedWorkspaces.map(({ id, workspace }) => `${workspace?.name ?? "Workspace"}: ${id}`),
+                ].join("\n")).then(() => setCopiedBackendKey(backendKey), failure => setCopyError(failureSummary(failure)));
+              }}><span className={`codicon codicon-${copied ? "check" : "copy"}`} aria-hidden="true" /></TooltipButton>
+          </div>
         </header>
-        {memberWorkspaceIds.length > 1 ? <ul className="gateway-runtime-members" aria-label={t("gateway.runtime.currentMembers")}>
-          {memberWorkspaceIds.map((id, index) => <li key={id}>
-            {memberWorkspaces[index]?.name ?? t("gateway.runtime.unavailableWorkspace")}
+        <p className="gateway-runtime-workspace-count">
+          <TooltipText tooltip={t("gateway.runtime.backendWorkspacesHint")}>
+            {t(workspacesLoaded ? "gateway.runtime.loadedWorkspaceCount" : "gateway.runtime.associatedWorkspaceCount", associatedWorkspaces.length)}
+          </TooltipText>
+        </p>
+        <ul className="gateway-runtime-workspaces" aria-label={t("gateway.runtime.backendWorkspaces")}>
+          {associatedWorkspaces.map(({ id, workspace }) => <li key={id} aria-current={id === selectedWorkspace.workspace_id || undefined}>
+            <span>{workspace?.name ?? t("gateway.runtime.unavailableWorkspace")}</span>
+            {id === selectedWorkspace.workspace_id ? <div className="gateway-control-actions" role="group" aria-label={t("gateway.runtime.workspaceActions")}>
+              {!loadsTogether ? <TooltipButton type="button" disabled={actionBusy || allWorkspacesReady}
+                tooltip={t("gateway.runtime.loadWorkspaceHint")}
+                onClick={() => void runRuntimeAction(() => onLoadWorkspace(selectedWorkspaceKey))}>
+                {t("gateway.workspace.loadAction")}
+              </TooltipButton> : null}
+              {unloadRestricted
+                ? <TooltipText className="gateway-runtime-disabled-action" tooltip={t("gateway.runtime.unloadProtectedWorkspaceHint")}>
+                  <button type="button" disabled>{unloadLabel}</button>
+                </TooltipText>
+                : <TooltipButton type="button" disabled={actionBusy || unloadUnavailable}
+                  tooltip={t("gateway.runtime.unloadWorkspaceHint", selectedWorkspace.name)}
+                  onClick={() => void runRuntimeAction(() => onUnloadWorkspace(selectedWorkspaceKey))}>{unloadLabel}</TooltipButton>}
+            </div> : null}
           </li>)}
-        </ul> : null}
-        <div className="gateway-control-actions">
-          <button type="button" disabled={actionBusy || allMembersReady} onClick={() => void runRuntimeAction(() => onStart(gatewayWorkspaceKey(groupTarget)))}>
-            {t(groupTarget.backend_generation && memberWorkspaceIds.length > 1 ? "gateway.runtime.startGroup" : "gateway.workspace.startAction")}
-          </button>
-          <button type="button" disabled={actionBusy || selected.status !== "ready" || selected.system_default || !selected.removable}
-            onClick={() => void runRuntimeAction(() => onStop(gatewayWorkspaceKey(selected)))}>{t("gateway.workspace.stopAction")}</button>
-          <button type="button" disabled={actionBusy || !groupTarget.backend_generation} onClick={() => void runRuntimeAction(() => onSafeRestart(gatewayWorkspaceKey(groupTarget)))}>{t("gateway.runtime.safeRestart")}</button>
-          <TooltipButton type="button" className="icon-only" disabled={actionBusy || !groupTarget.backend_generation}
-            aria-haspopup="menu" aria-label={t("gateway.runtime.moreActions")} tooltip={t("gateway.runtime.moreActions")}
-            onClick={event => onShowForceRestart(event.currentTarget, () => runRuntimeAction(() => onForceRestart(gatewayWorkspaceKey(groupTarget))))}>
-            <span className="codicon codicon-ellipsis" aria-hidden="true" />
-          </TooltipButton>
-        </div>
+        </ul>
       </article>;
     })}
-    {visibleGroups.length === 0 ? <p>{t("gateway.runtime.selectedWorkspaceNotManaged")}</p> : null}
-    {actionBusy ? <p role="status">{t("gateway.runtime.waitForGroup")}</p> : null}
+    {visibleBackends.length === 0 ? <p>{t("gateway.runtime.selectedWorkspaceNotManaged")}</p> : null}
+    {actionBusy ? <p role="status">{t("gateway.runtime.actionPending")}</p> : null}
   </section>;
 }

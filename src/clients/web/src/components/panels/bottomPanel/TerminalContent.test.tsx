@@ -78,6 +78,8 @@ function panelProps(entries: WorkspaceResourceDTO[], threadTargetUnavailable = f
     workspaceName: "测试工作区",
     selectedTerminalId: null,
     onSelectTerminal: () => {},
+    showAll: entries.some(item => item.retention_scope === "thread"),
+    onShowAll: jest.fn(),
     renderToolbar: (controls => <PanelToolbar controls={controls} />) satisfies RenderPanelToolbar,
     showTerminalMenu: jest.fn(),
   };
@@ -314,7 +316,9 @@ describe("TerminalContent 终端连接兜底", () => {
       renderToolbar={items => { controls = items; return null; }} />); });
     const createControl = controls.find(control => control.id === "create");
     if (createControl?.kind !== "action") throw new Error("缺少新建终端操作");
-    await act(async () => { await createControl.alternatives![1]!.run(); });
+    expect(createControl.label).toBe("新建交互终端");
+    expect(createControl.alternatives?.[0]?.label).toBe("新建交互终端（随当前线程释放）");
+    await act(async () => { await createControl.run(); });
     expect(createTerminal).toHaveBeenLastCalledWith(currentThread, "workspace");
     expect(select).toHaveBeenLastCalledWith("terminal_second");
     await act(async () => { await createControl.alternatives![0]!.run(); });
@@ -333,6 +337,20 @@ describe("TerminalContent 终端连接兜底", () => {
     act(() => { renderer = create(<TerminalContent {...panelProps(items)} selectedTerminalId="terminal_second" />); });
     expect(renderer.root.findByType("iframe").props.src).toContain("terminal_second");
     expect(renderer.root.findByType("iframe").props.src).not.toContain("terminal_first");
+    act(() => renderer.unmount());
+  });
+
+  test("工作区保留的单次命令已结束时直接回放输出，不打开交互终端", () => {
+    installWindow();
+    const renderer = renderPanel([{ ...entry("workspace_test", "term_completed"),
+      status: "completed", metadata: { title: "单次命令", last_command: "pwd", exit_code: 0 } }]);
+    expect(renderer.root.findAllByType("iframe")).toHaveLength(0);
+    expect(findFrameFallback(renderer)).toBeUndefined();
+    expect(renderer.root.findByType(TerminalOutput).props.resourceId).toBe("term_completed");
+    const row = renderer.root.findByProps({ "data-resource-id": "term_completed" });
+    const button = row.findAllByType("button")[0]!;
+    expect(textOf(button.props.children)).toContain("命令已结束");
+    expect(button.props.title).toContain("工作区保留");
     act(() => renderer.unmount());
   });
 
@@ -483,7 +501,7 @@ describe("TerminalContent 终端连接兜底", () => {
     const renderer = renderPanel([entry("workspace_test", "term_pending_target")], true);
 
     const createButton = renderer.root.findAllByType("button").find(
-      (button) => textOf(button.props.children) === "新建终端",
+      (button) => textOf(button.props.children) === "新建交互终端",
     );
     expect(createButton?.props.disabled).toBe(true);
     expect(renderer.root.findAllByType("iframe")).toHaveLength(0);

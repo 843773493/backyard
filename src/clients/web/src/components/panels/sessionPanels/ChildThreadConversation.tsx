@@ -9,7 +9,7 @@ import type { ChildThreadHistoryPage } from "../../../state/childThreadDisplay";
 import type { ChildThreadSummary, TurnDetail } from "../../../types/backend";
 import type { useChildThreadConversation } from "../../../hooks/sessionTurnHistory/useChildThreadConversation";
 import type { ChatTurnHandlers } from "../../chat/turn/types";
-import { conversationModelUsage, conversationTokenUsage } from "../../../state/tokenUsage";
+import { conversationRequestUsage } from "../../../state/tokenUsage";
 import { conversationFromTurn } from "../../../state/conversations/turnProjection";
 import { buildRenderGroups, responseItemsForConversation } from "../../../state/timeline/chatResponseGroups";
 import MarkdownContent from "../../chat/MarkdownContent";
@@ -47,8 +47,6 @@ const ChildTurn = memo(function ChildTurn({ turn, threadId, onFork, loadDetails,
 }) {
   const conversation = conversationFromTurn(turn, threadId);
   const groups = buildRenderGroups(responseItemsForConversation(conversation), conversation);
-  const tokenUsage = conversationTokenUsage(conversation);
-  const modelUsage = conversationModelUsage(conversation);
   const sourceSnapshot = { sourceViewId: turn.source_view_id, sourceViewRevision: turn.source_view_revision };
   return (
     <ChatItemOwnerContext.Provider value={{ sessionId: turn.session_id, threadId }}><article className="child-thread-turn chat-turn" data-turn-id={turn.turn_id} data-conversation-id={turn.turn_id} data-root-logical-item-ordinal={turn.root_logical_item_ordinal}>
@@ -60,7 +58,7 @@ const ChildTurn = memo(function ChildTurn({ turn, threadId, onFork, loadDetails,
         <TurnActivitySummary conversation={conversation} groups={groups} showRawDetails={false}
           supplementalMedia={media}
           onLoadTurnDetails={loadDetails}
-          usage={tokenUsage || modelUsage ? { tokenUsage, modelUsage } : undefined}
+          usage={conversationRequestUsage(conversation)}
           onForkItem={onFork ? (itemId, quickDestination) => onFork({
             ...sourceSnapshot, itemId, ...(quickDestination ? { quickDestination } : {}),
           }) : undefined} />

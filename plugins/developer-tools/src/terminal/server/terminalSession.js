@@ -3,6 +3,7 @@ import { createRuntimeLogger } from "@boxteam/plugin-sdk/logging";
 import path from "node:path";
 import { TerminalPtyLifecycle, nowIso } from "./processes/terminalPtyLifecycle.js";
 import { resolveShell, shellArgs } from "./processes/terminalEnvironment.js";
+import { normalizeExitCode } from "./terminalExitCode.js";
 import { TerminalOutputMultiplexer } from "./output/terminalOutputMultiplexer.js";
 import { TerminalPlainText } from "./output/terminalPlainText.js";
 import { splitTerminalOutputChunks, trimTerminalBuffer } from "./output/terminalUtf8Output.js";
@@ -90,7 +91,7 @@ export class TerminalSession {
     this.startedAt = record.started_at || null;
     this.endedAt = record.ended_at || null;
     this.status = record.status || "created";
-    this.exitCode = record.exit_code ?? null;
+    this.exitCode = normalizeExitCode(record.exit_code);
     this.signal = record.signal ?? null;
     // PTY 执行根进程的 PID；隔离 worker PID 由 ptyProcess.workerPid 单独提供。
     this.osPid = record.os_pid ?? null;

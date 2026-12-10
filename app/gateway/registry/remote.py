@@ -20,6 +20,10 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+class RemoteGatewayConfigOwnedError(PermissionError):
+    """连接由配置来源管理，不能通过手动登记入口修改。"""
+
+
 class RegistryRemoteMixin:
     def remote_connection_revision(self, connection_id: str) -> str:
         connection = self.remote_gateway_connection(connection_id)
@@ -31,7 +35,7 @@ class RegistryRemoteMixin:
     def assert_remote_connection_revision(self, connection_id: str, expected: str) -> RemoteGatewayConnection:
         connection = self.remote_gateway_connection(connection_id)
         if connection.source_owner != "manual":
-            raise PermissionError("配置管理的连接必须通过原配置来源保存")
+            raise RemoteGatewayConfigOwnedError("配置管理的连接必须通过原配置来源保存")
         if self.remote_connection_revision(connection_id) != expected:
             raise ValueError("连接已被其它客户端修改；草稿已保留，请重新读取后保存")
         return connection
@@ -254,7 +258,7 @@ class RegistryRemoteMixin:
         """清理转发与提交解绑共用同一份 owner、活动引用校验。"""
         connection = self.remote_gateway_connection(connection_id)
         if connection.source_owner != "manual":
-            raise PermissionError("配置管理的远端连接必须通过配置 owner 删除")
+            raise RemoteGatewayConfigOwnedError("配置管理的远端连接必须通过配置 owner 删除")
         if self._has_route_references_for_connection(connection_id):
             raise RuntimeError(f"Gateway 不能删除仍有管理请求引用的远端连接: {connection_id}")
         affected = tuple(target for target in self._targets.values() if connection_id in target.remote_gateway_connection_ids)

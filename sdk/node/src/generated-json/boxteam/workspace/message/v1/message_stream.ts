@@ -6,6 +6,7 @@
 
 /* eslint-disable */
 import { ActivityTiming, ToolUi } from "../../../common/v1/tool_ui.js";
+import { TurnModelTokenUsageDTO } from "../../v2/public.js";
 
 export const protobufPackage = "boxteam.workspace.message.v1";
 
@@ -421,6 +422,11 @@ export interface ModelCompleted {
   reason?: string | undefined;
 }
 
+export interface ModelUsage {
+  model_call_id: string;
+  usage: TurnModelTokenUsageDTO | undefined;
+}
+
 export interface ModelRetrying {
   model_call_id: string;
   attempt: number;
@@ -633,6 +639,7 @@ export interface ModelCallSnapshot {
   started_at: string | undefined;
   updated_at: string | undefined;
   completed_at: string | undefined;
+  usage: TurnModelTokenUsageDTO | undefined;
 }
 
 export interface Activity {
@@ -764,6 +771,7 @@ export interface MessageStreamEvent {
     | { $case: "stream_failed"; stream_failed: StreamFailure }
     | { $case: "stream_snapshot"; stream_snapshot: StreamSnapshot }
     | { $case: "activity"; activity: Activity }
+    | { $case: "model_usage"; model_usage: ModelUsage }
     | undefined;
 }
 
@@ -885,6 +893,42 @@ export const ModelCompleted: MessageFns<ModelCompleted> = {
     message.attempt = object.attempt ?? 0;
     message.outcome = object.outcome ?? 0;
     message.reason = object.reason ?? undefined;
+    return message;
+  },
+};
+
+function createBaseModelUsage(): ModelUsage {
+  return { model_call_id: "", usage: undefined };
+}
+
+export const ModelUsage: MessageFns<ModelUsage> = {
+  fromJSON(object: any): ModelUsage {
+    return {
+      model_call_id: isSet(object.model_call_id) ? globalThis.String(object.model_call_id) : "",
+      usage: isSet(object.usage) ? TurnModelTokenUsageDTO.fromJSON(object.usage) : undefined,
+    };
+  },
+
+  toJSON(message: ModelUsage): unknown {
+    const obj: any = {};
+    if (message.model_call_id !== "") {
+      obj.model_call_id = message.model_call_id;
+    }
+    if (message.usage !== undefined) {
+      obj.usage = TurnModelTokenUsageDTO.toJSON(message.usage);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ModelUsage>, I>>(base?: I): ModelUsage {
+    return ModelUsage.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ModelUsage>, I>>(object: I): ModelUsage {
+    const message = createBaseModelUsage();
+    message.model_call_id = object.model_call_id ?? "";
+    message.usage = (object.usage !== undefined && object.usage !== null)
+      ? TurnModelTokenUsageDTO.fromPartial(object.usage)
+      : undefined;
     return message;
   },
 };
@@ -2145,6 +2189,7 @@ function createBaseModelCallSnapshot(): ModelCallSnapshot {
     started_at: undefined,
     updated_at: undefined,
     completed_at: undefined,
+    usage: undefined,
   };
 }
 
@@ -2164,6 +2209,7 @@ export const ModelCallSnapshot: MessageFns<ModelCallSnapshot> = {
       started_at: isSet(object.started_at) ? globalThis.String(object.started_at) : undefined,
       updated_at: isSet(object.updated_at) ? globalThis.String(object.updated_at) : undefined,
       completed_at: isSet(object.completed_at) ? globalThis.String(object.completed_at) : undefined,
+      usage: isSet(object.usage) ? TurnModelTokenUsageDTO.fromJSON(object.usage) : undefined,
     };
   },
 
@@ -2208,6 +2254,9 @@ export const ModelCallSnapshot: MessageFns<ModelCallSnapshot> = {
     if (message.completed_at !== undefined) {
       obj.completed_at = message.completed_at;
     }
+    if (message.usage !== undefined) {
+      obj.usage = TurnModelTokenUsageDTO.toJSON(message.usage);
+    }
     return obj;
   },
 
@@ -2229,6 +2278,9 @@ export const ModelCallSnapshot: MessageFns<ModelCallSnapshot> = {
     message.started_at = object.started_at ?? undefined;
     message.updated_at = object.updated_at ?? undefined;
     message.completed_at = object.completed_at ?? undefined;
+    message.usage = (object.usage !== undefined && object.usage !== null)
+      ? TurnModelTokenUsageDTO.fromPartial(object.usage)
+      : undefined;
     return message;
   },
 };
@@ -2909,6 +2961,8 @@ export const MessageStreamEvent: MessageFns<MessageStreamEvent> = {
         ? { $case: "stream_snapshot", stream_snapshot: StreamSnapshot.fromJSON(object.stream_snapshot) }
         : isSet(object.activity)
         ? { $case: "activity", activity: Activity.fromJSON(object.activity) }
+        : isSet(object.model_usage)
+        ? { $case: "model_usage", model_usage: ModelUsage.fromJSON(object.model_usage) }
         : undefined,
     };
   },
@@ -3006,6 +3060,8 @@ export const MessageStreamEvent: MessageFns<MessageStreamEvent> = {
       obj.stream_snapshot = StreamSnapshot.toJSON(message.payload.stream_snapshot);
     } else if (message.payload?.$case === "activity") {
       obj.activity = Activity.toJSON(message.payload.activity);
+    } else if (message.payload?.$case === "model_usage") {
+      obj.model_usage = ModelUsage.toJSON(message.payload.model_usage);
     }
     return obj;
   },
@@ -3201,6 +3257,12 @@ export const MessageStreamEvent: MessageFns<MessageStreamEvent> = {
       case "activity": {
         if (object.payload?.activity !== undefined && object.payload?.activity !== null) {
           message.payload = { $case: "activity", activity: Activity.fromPartial(object.payload.activity) };
+        }
+        break;
+      }
+      case "model_usage": {
+        if (object.payload?.model_usage !== undefined && object.payload?.model_usage !== null) {
+          message.payload = { $case: "model_usage", model_usage: ModelUsage.fromPartial(object.payload.model_usage) };
         }
         break;
       }

@@ -185,7 +185,7 @@ async def test_pause_resume_preserves_current_job_and_execution(
     service = job_service_factory(
         job_event_bus=JobEventBus(), job_executor=boundary_executor,
         session_lifecycle_guard=session_lifecycle_guard,
-        job_timeout_seconds=0.1, job_startup_timeout_seconds=0.1,
+        job_idle_timeout_seconds=0.1, job_startup_timeout_seconds=0.1,
     )
     session_id = "session_pause_resume"
     thread_id = job_fixture_thread_id(session_id)

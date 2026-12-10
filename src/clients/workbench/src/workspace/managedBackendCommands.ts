@@ -2,9 +2,9 @@ import { Action2, registerAction2 } from '../../upstream/src/vs/platform/actions
 import { IDialogService } from '../../upstream/src/vs/platform/dialogs/common/dialogs.js';
 import type { ServicesAccessor } from '../../upstream/src/vs/platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../upstream/src/vs/platform/log/common/log.js';
-import { gatewayWorkspaceKey, requireGatewayWorkspaceRequestTarget, type WorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
-import { forceRestartManagedGatewayWorkspaceBackend, listGatewayWorkspaces, safeRestartManagedGatewayWorkspaceBackend,
-  startManagedGatewayWorkspaceBackend, stopManagedGatewayWorkspaceBackend } from '../../../web/src/gatewayApi.js';
+import { gatewayWorkspaceKey, gatewayWorkspaceOwner, requireGatewayWorkspaceRequestTarget, type GatewayWorkspaceRequestTarget } from '../../../web/src/api/workspaceIdentity.js';
+import { forceRestartManagedBackend, listGatewayWorkspaces, safeRestartManagedBackend,
+  loadManagedWorkspace, unloadManagedWorkspace } from '../../../web/src/gatewayApi.js';
 import { pauseWorkspaceObservations } from '../../../web/src/hooks/workspace/workspaceObservationLifecycle.js';
 import { errorDiagnostic } from '../../../web/src/utils/errorMessage.js';
 import { t } from '../../../shared/core/i18n/index.js';
@@ -13,46 +13,48 @@ import { createManagementTargetLifecycle } from './managementTarget.js';
 import { workspaceContext } from './workspaceContext.js';
 
 export const managedBackendCommands = {
-  start: { id: 'boxteam.workspace.start', label: 'gateway.workspace.startAction' },
-  stop: { id: 'boxteam.workspace.stop', label: 'gateway.workspace.stopAction' },
+  loadWorkspace: { id: 'boxteam.workspace.start', label: 'gateway.workspace.loadAction' },
+  unloadWorkspace: { id: 'boxteam.workspace.stop', label: 'gateway.workspace.unloadAction' },
   safeRestart: { id: 'boxteam.workspace.safeRestart', label: 'gateway.workspace.safeRestartAction' },
   forceRestart: { id: 'boxteam.workspace.forceRestart', label: 'gateway.workspace.forceRestartAction' },
 } as const;
 type ManagedBackendAction = keyof typeof managedBackendCommands;
 
-async function runManagedBackendAction(accessor: ServicesAccessor, action: ManagedBackendAction, owner?: WorkspaceOwner): Promise<void> {
+async function runManagedBackendAction(accessor: ServicesAccessor, action: ManagedBackendAction, requestTarget?: GatewayWorkspaceRequestTarget): Promise<void> {
   const dialogs = accessor.get(IDialogService), log = accessor.get(ILogService);
-  if (!owner) throw new Error(t('workbench.workspaceAction.backendTargetRequired'));
-  const targetOwner = { ...owner };
+  if (!requestTarget) throw new Error(t('workbench.workspaceAction.backendTargetRequired'));
+  const frozenTarget = { ...requestTarget };
   const lifetime = createManagementTargetLifecycle(t('workbench.workspaceAction.identityChanged'));
   const command = managedBackendCommands[action];
   const execute = {
-    start: startManagedGatewayWorkspaceBackend, stop: stopManagedGatewayWorkspaceBackend,
-    safeRestart: safeRestartManagedGatewayWorkspaceBackend, forceRestart: forceRestartManagedGatewayWorkspaceBackend,
+    loadWorkspace: loadManagedWorkspace, unloadWorkspace: unloadManagedWorkspace,
+    safeRestart: safeRestartManagedBackend, forceRestart: forceRestartManagedBackend,
   }[action];
   try {
     const directory = await listGatewayWorkspaces(0, { signal: lifetime.signal });
     lifetime.check();
-    const target = requireGatewayWorkspaceRequestTarget(directory.items, targetOwner);
+    const target = requireGatewayWorkspaceRequestTarget(directory.items, gatewayWorkspaceOwner(frozenTarget));
     if (!target.managed) throw new Error(t('gateway.workspace.notManagedTarget'));
-    const generation = target.backend_generation;
-    const members = generation ? target.affected_workspace_ids : [target.workspace_id];
-    if (!members.includes(target.workspace_id)) throw new Error(t('gateway.workspace.backendMemberContractMissing'));
-    const stop = action === 'stop';
-    const affected = stop ? [target.workspace_id] : members;
-    const label = t(command.label);
-    if (action !== 'start' || members.length > 1) {
-      const names = affected.map(id => {
-        const member = directory.items.find(item => item.gateway_id === target.gateway_id && item.workspace_id === id);
-        if (!member) throw new Error(t('gateway.workspace.backendMemberNotRegistered', id));
-        return t('gateway.workspace.backendMemberBullet', member.name, id);
+    const backendGeneration = target.backend_generation;
+    const backendWorkspaceIds = backendGeneration ? target.affected_workspace_ids : [target.workspace_id];
+    if (!backendWorkspaceIds.includes(target.workspace_id)) throw new Error(t('gateway.workspace.backendMemberContractMissing'));
+    const unloadsWorkspace = action === 'unloadWorkspace';
+    const loadsBackendWorkspaces = action === 'loadWorkspace' && backendWorkspaceIds.length > 1;
+    const affectedWorkspaceIds = unloadsWorkspace ? [target.workspace_id] : backendWorkspaceIds;
+    if (action !== 'loadWorkspace' || loadsBackendWorkspaces) {
+      const label = t(loadsBackendWorkspaces ? 'gateway.runtime.startBackend' : command.label);
+      const affectedWorkspaceLabels = affectedWorkspaceIds.map(id => {
+        const workspace = directory.items.find(item => item.gateway_id === target.gateway_id && item.workspace_id === id);
+        if (!workspace) throw new Error(t('gateway.workspace.backendMemberNotRegistered', id));
+        return t('gateway.workspace.backendMemberBullet', workspace.name, id);
       });
-      const detail = t(stop ? 'gateway.workspace.stopBackendDetail'
-        : action === 'forceRestart' ? 'gateway.workspace.forceRestartDetail' : 'gateway.workspace.startBackendDetail');
+      const detail = t(unloadsWorkspace ? 'gateway.workspace.unloadWorkspaceDetail'
+        : action === 'forceRestart' ? 'gateway.workspace.forceRestartDetail'
+        : action === 'safeRestart' ? 'gateway.workspace.safeRestartDetail' : 'gateway.workspace.startBackendDetail');
       const confirmation = await dialogs.confirm({
-        type: stop || action === 'forceRestart' ? 'warning' : 'info',
-        message: stop ? t('gateway.workspace.stopWorkspaceTitle') : t('gateway.workspace.confirmActionTitle', label),
-        detail: stop ? `${names[0]}\n\n${detail}` : t('gateway.workspace.confirmActionMessage', label, names.join('\n'), detail),
+        type: unloadsWorkspace || action === 'forceRestart' ? 'warning' : 'info',
+        message: t('gateway.workspace.confirmActionTitle', label),
+        detail: t('gateway.workspace.confirmActionMessage', affectedWorkspaceLabels.join('\n'), detail),
         primaryButton: label, token: lifetime.token,
       });
       lifetime.check();
@@ -61,10 +63,12 @@ async function runManagedBackendAction(accessor: ServicesAccessor, action: Manag
     await workspaceContext.runDirectoryTask(async () => {
       lifetime.check();
       const selection = workspaceContext.selectionVersion();
-      const resume = pauseWorkspaceObservations(affected.map(workspace_id => gatewayWorkspaceKey({ gateway_id: target.gateway_id, workspace_id })));
+      const resume = pauseWorkspaceObservations(affectedWorkspaceIds.map(workspace_id => gatewayWorkspaceKey({ gateway_id: target.gateway_id, workspace_id })));
       try {
-        const request = !stop && generation ? { expected_backend_generation: generation, expected_workspace_ids: members } : undefined;
-        const result = await execute(0, gatewayWorkspaceKey(target), request).catch(async (error: unknown) => {
+        const request = !unloadsWorkspace && backendGeneration
+          ? { expected_backend_generation: backendGeneration, expected_workspace_ids: backendWorkspaceIds }
+          : undefined;
+        const result = await execute(0, frozenTarget, request).catch(async (error: unknown) => {
           if (!lifetime.signal.aborted) {
             try {
               const readback = await listGatewayWorkspaces(0, { signal: lifetime.signal });
@@ -79,11 +83,11 @@ async function runManagedBackendAction(accessor: ServicesAccessor, action: Manag
         // 已提交的真实结果照常收口，但不能在撤权后把旧目录交给新身份。
         if (!lifetime.signal.aborted) workspaceContext.applyDirectory(result.workspaces, selection);
         if (result.status === 'blocked') {
-          const details = result.blockers.map(blocker => stop
+          const details = result.blockers.map(blocker => unloadsWorkspace
             ? t('gateway.workspace.runtimeBlockerWithKind', blocker.workspace_id, blocker.kind, blocker.resource_id)
             : t('gateway.workspace.runtimeBlocker', blocker.workspace_id, blocker.detail ?? blocker.resource_id))
             .join(t('gateway.workspace.blockerSeparator'));
-          throw new Error(stop
+          throw new Error(unloadsWorkspace
             ? details ? t('gateway.workspace.workspaceHasActiveTasksWithDetails', result.blockers.length, details)
               : t('gateway.workspace.workspaceHasActiveTasks', result.blockers.length)
             : details || t('gateway.workspace.backendRestartBlocked'));
@@ -99,6 +103,6 @@ export function registerManagedBackendCommands(): void {
       const { id, label } = managedBackendCommands[action];
       super({ id, title: { value: t(label), original: messages[label] }, f1: false });
     }
-    run(accessor: ServicesAccessor, owner?: WorkspaceOwner): Promise<void> { return runManagedBackendAction(accessor, action, owner); }
+    run(accessor: ServicesAccessor, target?: GatewayWorkspaceRequestTarget): Promise<void> { return runManagedBackendAction(accessor, action, target); }
   });
 }

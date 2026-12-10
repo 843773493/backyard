@@ -14267,6 +14267,11 @@ export declare type TurnDetailDTO = Message<"boxteam.workspace.v2.TurnDetailDTO"
    * @generated from field: boxteam.workspace.v2.TurnModelRequestDTO last_model_request = 36;
    */
   lastModelRequest?: TurnModelRequestDTO | undefined;
+
+  /**
+   * @generated from field: boxteam.workspace.v2.TurnModelRequestDTO first_model_request = 37;
+   */
+  firstModelRequest?: TurnModelRequestDTO | undefined;
 };
 
 /**
@@ -15750,6 +15755,11 @@ export declare type TurnSummaryDTO = Message<"boxteam.workspace.v2.TurnSummaryDT
    * @generated from field: boxteam.workspace.v2.TurnModelRequestDTO last_model_request = 37;
    */
   lastModelRequest?: TurnModelRequestDTO | undefined;
+
+  /**
+   * @generated from field: boxteam.workspace.v2.TurnModelRequestDTO first_model_request = 38;
+   */
+  firstModelRequest?: TurnModelRequestDTO | undefined;
 };
 
 /**
@@ -15773,6 +15783,26 @@ export declare type TurnModelRequestDTO = Message<"boxteam.workspace.v2.TurnMode
    * @generated from field: boxteam.workspace.v2.TurnModelTokenUsageDTO usage = 2;
    */
   usage?: TurnModelTokenUsageDTO | undefined;
+
+  /**
+   * @generated from field: optional string model_call_id = 3;
+   */
+  modelCallId?: string | undefined;
+
+  /**
+   * @generated from field: optional string outcome = 4;
+   */
+  outcome?: string | undefined;
+
+  /**
+   * @generated from field: optional string session_id = 5;
+   */
+  sessionId?: string | undefined;
+
+  /**
+   * @generated from field: optional string thread_id = 6;
+   */
+  threadId?: string | undefined;
 };
 
 /**

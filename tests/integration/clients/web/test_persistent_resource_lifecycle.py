@@ -36,8 +36,8 @@ from tests.support.processes.gateway import (
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "phases", [("before-unload", "after-unload"), ("workspace-browser",), ("management-open",)],
-    ids=["unload-restart", "workspace-browser", "management-open"],
+    "phases", [("before-unload", "after-unload"), ("workspace-browser",), ("management-open",), ("shell-retention",)],
+    ids=["unload-restart", "workspace-browser", "management-open", "shell-retention"],
 )
 async def test_persistent_resources_through_real_workbench(
     request: pytest.FixtureRequest,
@@ -135,6 +135,9 @@ async def test_persistent_resources_through_real_workbench(
                     }, ensure_ascii=False, indent=2), encoding="utf-8")
         facts = json.loads((artifacts / f"{phases[-1]}.json").read_text())
         assert facts["passed"] is True
+        if phases == ("shell-retention",):
+            assert facts["shell_terminal_retained"].startswith("term_")
+            return
         if phases == ("workspace-browser",):
             assert facts["workspace_browser_created_and_deleted"] is True
             return

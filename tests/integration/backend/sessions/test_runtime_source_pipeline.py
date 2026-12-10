@@ -1886,7 +1886,7 @@ async def test_e07_job_timeout_entry_publishes_pending_source_for_next_real_turn
     try:
         # 只替换每 Job 读取的预算提供者；计时器、宽限、执行器和失败 owner 保持真实。
         with monkeypatch.context() as budget:
-            budget.setattr(case.container.job_service, "_job_timeout_seconds_provider", lambda: 5.0)
+            budget.setattr(case.container.job_service, "_job_idle_timeout_seconds_provider", lambda: 5.0)
             accepted = await _send(case, session_id, "等待原任务总超时，不进行用户中断。")
             job_id, turn_id = accepted["job_id"], accepted["turn_id"]
             assert isinstance(job_id, str) and isinstance(turn_id, str)

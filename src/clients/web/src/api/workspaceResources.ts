@@ -53,15 +53,22 @@ export function observeWorkspaceResources(port: number, workspaceId: string, onC
   });
 }
 
-export async function listWorkspaceResources(port: number, workspaceId: string, kind: WorkspaceConnectionKind, signal?: AbortSignal): Promise<WorkspaceResourceListDTO> {
+export async function listWorkspaceResources(port: number, workspaceId: string, kind: WorkspaceConnectionKind, signal?: AbortSignal,
+  retentionScope?: WorkspaceResourceDTO["retention_scope"],
+): Promise<WorkspaceResourceListDTO> {
+  const query = new URLSearchParams({ kind });
+  if (retentionScope) query.set("retention_scope", retentionScope);
   return unwrapApiData(await requestJson<APIResponse<WorkspaceResourceListDTO>>(
-    port, `/api/v1/resources?kind=${kind}`, { headers: workspaceHeader(workspaceId), signal },
+    port, `/api/v1/resources?${query}`, { headers: workspaceHeader(workspaceId), signal },
   ));
 }
 
-export async function getWorkspaceResource(port: number, workspaceId: string, resourceId: string, signal?: AbortSignal): Promise<WorkspaceResourceDTO> {
+export async function getWorkspaceResource(port: number, workspaceId: string, resourceId: string, signal?: AbortSignal,
+  includeOutput = true,
+): Promise<WorkspaceResourceDTO> {
   return unwrapApiData(await requestJson<APIResponse<WorkspaceResourceDTO>>(
-    port, `/api/v1/resources/${encodeURIComponent(resourceId)}`, { headers: workspaceHeader(workspaceId), signal },
+    port, `/api/v1/resources/${encodeURIComponent(resourceId)}${includeOutput ? "" : "?include_output=false"}`,
+    { headers: workspaceHeader(workspaceId), signal },
   ));
 }
 

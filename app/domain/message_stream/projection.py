@@ -117,6 +117,11 @@ def apply_event(
                 "status": "running",
             },
         )
+    elif event_type == "model.usage":
+        for call in next_state.get("model_calls", []):
+            if call["model_call_id"] == payload["model_call_id"]:
+                call["usage"] = payload["usage"]
+                break
     elif event_type in {"model.completed", "model.failed"}:
         next_state["agent_loop_status"] = "validating"
         _upsert_model_call(
@@ -486,7 +491,7 @@ def _mark_event_lifecycle(
         "activity.completed",
         "activity.failed",
     }
-    if event_type in {"model.started", "model.completed", "model.failed"}:
+    if event_type in {"model.started", "model.usage", "model.completed", "model.failed"}:
         collection = "model_calls"
     elif event_type in {"block.started", "block.delta", "block.completed"}:
         collection = "blocks"

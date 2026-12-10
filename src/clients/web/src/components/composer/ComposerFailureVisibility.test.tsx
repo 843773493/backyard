@@ -153,7 +153,7 @@ describe("Composer 切换类动作失败必须可见", () => {
     installComposerEnvironment();
     const state = appState([agent("default")]);
     const previous = { ...conversation("error"), turnId: "earlier", turnFailure: {
-      code: "execution_lost", message: "上一次服务重启",
+      code: "execution_lost", message: "上一次服务重启", details: {},
     } };
     const stopped = { ...conversation("error", "session_interrupted"), turnStatus: "cancelled" as const };
     stopped.events[0].payload = { phase: "process_exit" };

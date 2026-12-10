@@ -1,10 +1,12 @@
 import { createContext, useState } from "react";
 import { formatNumber, t } from "../../../../shared/core/i18n/index.js";
-import { failureSummary } from "../../../../shared/core/failurePresentation";
+import { failureDetails, failureSummary } from "../../../../shared/core/failurePresentation";
 import type { ThreadSystemNotice } from "../../state/threadStatus";
 import type { TranscriptNodeKey } from "../../state/timeline/transcriptNodes";
+import { copyTextToClipboard } from "../../utils/clipboard";
+import { errorMessage } from "../../utils/errorMessage";
 import { copyItemAction, useChatItemMenu } from "../chat/itemContextMenu";
-import TooltipButton, { TooltipText } from "../overlays/TooltipButton";
+import TooltipButton from "../overlays/TooltipButton";
 import WarmActionDialog from "../overlays/WarmActionDialog";
 
 /** 当前编辑器把历史失败交给同一会话状态栏呈现。 */
@@ -33,14 +35,37 @@ export function noticeTitle(notice: ThreadSystemNotice) {
     ? "thread.status.contextBlocked" : failureTitles[notice.kind]);
 }
 
+function NoticeErrorDetails({ text }: { text: string }) {
+  const [copyStatus, setCopyStatus] = useState("");
+  const copy = async () => {
+    try {
+      await copyTextToClipboard(text);
+      setCopyStatus(t("chat.actions.copied"));
+    } catch (error) {
+      setCopyStatus(t("child.copyFailed", errorMessage(error)));
+    }
+  };
+  return <details className="thread-notice-error-details">
+    <summary>{t("thread.status.errorDetails")}</summary>
+    <div className="thread-system-notice-actions">
+      <button className="thread-status-link" type="button" onClick={copy}>{t("thread.status.copyErrorDetails")}</button>
+      <span role="status">{copyStatus}</span>
+    </div>
+    <pre>{text}</pre>
+  </details>;
+}
+
 function NoticeMessage({ notice }: { notice: ThreadSystemNotice }) {
   const canCopy = notice.kind === "navigation" || notice.kind === "history-sync" || notice.kind === "execution-sync";
   const menu = useChatItemMenu(() => [copyItemAction(notice.diagnostic ?? notice.message)], canCopy);
-  if (!notice.message) return <p>{t("chat.status.noDetails")}</p>;
-  if (notice.kind === "compaction") return <p>{notice.message}</p>;
-  const summary = failureSummary(notice.message);
-  return <p {...menu}>{summary === notice.message ? summary
-    : <TooltipText tooltip={notice.message}>{summary}</TooltipText>}</p>;
+  if (notice.kind === "compaction" && notice.message) return <p>{notice.message}</p>;
+  const summary = notice.message ? failureSummary(notice.message) : t("chat.status.noDetails");
+  const reason = notice.message ? failureDetails(notice.message, notice.details) : undefined;
+  const details = notice.jobId ? `${reason ?? summary}\njob_id: ${notice.jobId}` : reason;
+  return <>
+    <p {...menu}>{summary}</p>
+    {details ? <NoticeErrorDetails key={details} text={details} /> : null}
+  </>;
 }
 
 export function ThreadSystemNotices({ notices, onDismiss, onLocate, onPickModel, onInspectContext, onRefreshExecution, retryExecution }: {

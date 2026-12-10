@@ -45,7 +45,8 @@ export const workspaceContext = {
   },
   subscribe(listener: () => void): () => void { listeners.add(listener); return () => { listeners.delete(listener); }; },
   publish(next: WorkspaceSnapshot): void {
-    if (next.activeId !== snapshot.activeId || next.gatewayId !== snapshot.gatewayId) selectionVersion += 1;
+    // 首次识别入口身份不会使并行读取的首份工作区目录失效。
+    if (next.activeId !== snapshot.activeId || (snapshot.gatewayId !== null && next.gatewayId !== snapshot.gatewayId)) selectionVersion += 1;
     if (next.gatewayId === snapshot.gatewayId && next.workspaces === snapshot.workspaces && next.activeId === snapshot.activeId
       && next.settings === snapshot.settings && next.loading === snapshot.loading && next.error === snapshot.error) return;
     snapshot = next;
@@ -90,5 +91,10 @@ export const workspaceContext = {
     if (ready.error) throw new Error(ready.error);
     if (!ready.gatewayId) throw new Error(t('workbench.resource.gatewayNotLoaded'));
     return ready;
+  },
+  async ensureGatewayReady(): Promise<void> {
+    if (snapshot.gatewayId) return;
+    const gatewayId = await browserGatewayId(0);
+    if (!snapshot.gatewayId) this.publish({ ...snapshot, gatewayId });
   },
 };

@@ -48,11 +48,13 @@ def terminal_session_to_proto(value: Mapping[str, object]) -> terminal_pb2.Termi
             setattr(message, field.name, field_value)
         elif field.type == FieldDescriptor.TYPE_INT32:
             if not isinstance(field_value, int):
-                raise ValueError(f"Terminal 会话退出码必须是整数: {field.name}")
+                raise ValueError(f"Terminal 会话整数字段必须是整数: {field.name}")
             setattr(message, field.name, field_value)
         elif field.type in (FieldDescriptor.TYPE_UINT32, FieldDescriptor.TYPE_UINT64):
             if not isinstance(field_value, int) or field_value < 0:
                 raise ValueError(f"Terminal 会话字段必须是非负整数: {field.name}")
+            if field.type == FieldDescriptor.TYPE_UINT32 and field_value > 0xFFFFFFFF:
+                raise ValueError(f"Terminal 会话 32 位字段超出范围: {field.name}={field_value}")
             setattr(message, field.name, field_value)
     message.metadata.CopyFrom(struct_from_mapping({"raw": dict(value)}))
     return message

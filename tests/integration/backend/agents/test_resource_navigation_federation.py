@@ -317,7 +317,7 @@ async def test_model_conditional_patch_shows_current_git_diff_without_snapshots(
     assert response.status_code == 200, response.text
     expected_names = ("patch-source.txt", "patch-destination.txt", "patch-delete.txt", "patch-created.txt", "written.txt")
     expected = {root + "/" + name for name in expected_names}
-    data = response.json()["data"]
+    data, = response.json()["data"]["repositories"]
     assert data["repository_id"] and expected <= {change["path"] for change in data["changes"]}
     # 后续用户编辑同一文件；详情必须显示 Git 现态而不是当时的后件。
     (source.workspace / "src/patch-created.txt").write_text("USER CURRENT\n", encoding="utf-8")
@@ -335,7 +335,7 @@ async def test_model_conditional_patch_shows_current_git_diff_without_snapshots(
     assert not (source.workspace / ".boxteam/cache/text_mutations").exists()
     await asyncio.to_thread(source.restart_backend)
     cold = await source.client.get("/api/v1/workspace/git/status")
-    assert cold.status_code == 200 and expected <= {change["path"] for change in cold.json()["data"]["changes"]}, cold.text
+    assert cold.status_code == 200 and expected <= {change["path"] for change in cold.json()["data"]["repositories"][0]["changes"]}, cold.text
     assert cold.json()["request_id"] == cold.headers["X-Request-ID"]
     wire = json.dumps(case.requests())
     assert all(str(node.workspace) not in wire for node in nodes.values())
@@ -411,7 +411,7 @@ async def test_model_remote_text_mutations_preserve_owner_versions_and_source_ch
         assert (source.workspace / "src" / name).read_text() == "SOURCE DECOY " + name
     response = await source.client.get("/api/v1/workspace/git/status")
     assert response.status_code == 200, response.text
-    assert not any(change["path"].rsplit("/", 1)[-1] in names for change in response.json()["data"]["changes"])
+    assert not any(change["path"].rsplit("/", 1)[-1] in names for change in response.json()["data"]["repositories"][0]["changes"])
     from app.core.path_utils import get_session_path_resolver
     session_path = get_session_path_resolver(source.workspace / ".boxteam/sessions").resolve_session_node(session)
     assert not (session_path / "changes").exists()

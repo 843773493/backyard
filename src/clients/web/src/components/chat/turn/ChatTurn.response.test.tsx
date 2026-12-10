@@ -689,7 +689,7 @@ describe("ChatTurn response 展示", () => {
 
     const html = renderToStaticMarkup(<ChatTurn {...chatTurnProps(value)} />);
 
-    expect(html).toContain("耗时 7.1s");
+    expect(html).toContain("耗时 7.10s");
     expect(html).toContain("Item 4 项");
     expect(html).not.toContain("Confirming test tool success with results");
     expect(html).not.toContain("chat-thinking-body");

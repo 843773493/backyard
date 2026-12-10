@@ -101,9 +101,9 @@ async def test_delegated_controls_keep_explicit_direct_transport(delegated_contr
     if operation == "probe":
         await controller._delegated_probe(target)
     elif operation == "restart":
-        assert await controller._delegated_restart(target, request_id="req-control", forced=False) == "control-result"
+        assert await controller._delegated_restart(target, connection_id="rgw_control", request_id="req-control", forced=False) == "control-result"
     else:
-        assert await controller._delegated_runtime_state(target, "start", request_id="req-control") == "control-result"
+        assert await controller._delegated_runtime_state(target, "start", connection_id="rgw_control", request_id="req-control") == "control-result"
     assert len(captured) == 1
     assert captured[0].headers["X-BoxTeam-Federation-Token"] == "test-token"
 

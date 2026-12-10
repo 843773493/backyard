@@ -26,7 +26,7 @@ Quick Access 的 Session／Thread／文件名称及消息、工具结果、LLM �
 
 Quick Access 分支只按后端 `state` 区分取消与失败：`cancelled` 显示取消、保留已有候选及原 code／reason／request_id，原 `retryable` 控制单分支明确重试；`failed` 与 `deadline` 保持原失败和超时语义，不从消息文本推断状态。
 
-`workspace ` 只调用原 Gateway 登记发现 API，沿原导航 cursor 有界续查；浏览、范围选择和取消不启动、连接或激活目标。工作区菜单和 Quick Access 的「管理后端」按明确工作区定位 Gateway 设置里的后端组。启停和重启由服务运行时发起，沿原导航 runtime 和 Backend 完整组确认。执行前固定并重新核验完整 owner。
+`workspace ` 只调用原 Gateway 登记发现 API，沿原导航 cursor 有界续查；浏览、范围选择和取消不启动、连接或激活目标。工作区菜单和 Quick Access 的「管理后端」按明确工作区定位主窗口底部面板「工作区后端」中的所属后端。启停和重启由面板交给共享的托管后端命令，不依赖导航挂载或激活工作区。执行前固定并重新核验完整 owner。
 
 会话重命名、上下文分支与删除由 `sessionActions` 的同一 Action／Command 交原导航对话框、确认与生命周期 writer；导航菜单和 Session 候选按钮不另建 writer。显式 Session／分支快照优先于发起 Thread，发起 child 的分支保留精确 Thread，仍不明确时用原 `session ` Provider 只选择，不先读取 main Thread 或打开详情。命令重解稳定 owner、核验 ready 状态及权威会话标题；原确认前身份失效拒绝写入，已受理操作继续由原 owner 结算，不重放、不把排队回执说成物理删除完成。
 

@@ -1,4 +1,4 @@
-import { gatewayWorkspaceKey, workspaceOwnerFromKey, type GatewayRequestTarget } from "./api/workspaceIdentity";
+import { gatewayWorkspaceKey, workspaceOwnerFromKey, type GatewayRequestTarget, type GatewayWorkspaceRequestTarget } from "./api/workspaceIdentity";
 import { consumeRealtimeSubscription } from './api/stream/realtime';
 import { defineRealtimeEvent } from "../../../shared/realtime.js";
 import type { GatewayDiagnosticLog } from './types/backend';
@@ -38,6 +38,7 @@ import type {
 } from "./types/backend";
 import {
   DEFAULT_API_REQUEST_TIMEOUT_MS,
+  gatewayWorkspaceRequestHeaders,
   HttpRequestError,
   LIFECYCLE_REQUEST_TIMEOUT_MS,
   normalizePageResult,
@@ -46,8 +47,9 @@ import {
   workspaceHeader,
 } from "./api/http";
 
-function gatewayWorkspacePath(workspaceKey: string): string {
-  return `/api/gateway/workspaces/${encodeURIComponent(workspaceOwnerFromKey(workspaceKey).workspaceId)}`;
+function gatewayWorkspacePath(workspace: string | GatewayWorkspaceRequestTarget): string {
+  const id = typeof workspace === "string" ? workspaceOwnerFromKey(workspace).workspaceId : workspace.workspace_id;
+  return `/api/gateway/workspaces/${encodeURIComponent(id)}`;
 }
 
 export async function getGatewayHealth(port: number, options: { signal?: AbortSignal } = {}): Promise<GatewayHealth> {
@@ -582,58 +584,58 @@ export async function removeRemoteGatewayConnection(port: number, gatewayConnect
   ));
 }
 
-export async function safeRestartManagedGatewayWorkspaceBackend(
+export async function safeRestartManagedBackend(
   port: number,
-  workspaceId: string,
+  target: GatewayWorkspaceRequestTarget,
   groupRequest?: GatewayRuntimeGroupRequest,
 ): Promise<GatewayRuntimeRestartResult> {
   return unwrapApiData(
     await requestJson<APIResponse<GatewayRuntimeRestartResult>>(
       port,
-      `${gatewayWorkspacePath(workspaceId)}/runtime/restart-safe`,
-      { headers: workspaceHeader(workspaceId), method: "POST", body: groupRequest === undefined ? undefined : JSON.stringify(groupRequest), timeoutMs: LIFECYCLE_REQUEST_TIMEOUT_MS },
+      `${gatewayWorkspacePath(target)}/runtime/restart-safe`,
+      { headers: gatewayWorkspaceRequestHeaders(target), method: "POST", body: groupRequest === undefined ? undefined : JSON.stringify(groupRequest), timeoutMs: LIFECYCLE_REQUEST_TIMEOUT_MS },
     ),
   );
 }
 
-export async function startManagedGatewayWorkspaceBackend(
+export async function loadManagedWorkspace(
   port: number,
-  workspaceId: string,
+  target: GatewayWorkspaceRequestTarget,
   groupRequest?: GatewayRuntimeGroupRequest,
 ): Promise<GatewayRuntimeStateResult> {
   return unwrapApiData(
     await requestJson<APIResponse<GatewayRuntimeStateResult>>(
       port,
-      `${gatewayWorkspacePath(workspaceId)}/runtime/start`,
-      { headers: workspaceHeader(workspaceId), method: "POST", body: groupRequest === undefined ? undefined : JSON.stringify(groupRequest), timeoutMs: LIFECYCLE_REQUEST_TIMEOUT_MS },
+      `${gatewayWorkspacePath(target)}/runtime/start`,
+      { headers: gatewayWorkspaceRequestHeaders(target), method: "POST", body: groupRequest === undefined ? undefined : JSON.stringify(groupRequest), timeoutMs: LIFECYCLE_REQUEST_TIMEOUT_MS },
     ),
   );
 }
 
-export async function stopManagedGatewayWorkspaceBackend(
+export async function unloadManagedWorkspace(
   port: number,
-  workspaceId: string,
+  target: GatewayWorkspaceRequestTarget,
   groupRequest?: GatewayRuntimeGroupRequest,
 ): Promise<GatewayRuntimeStateResult> {
   return unwrapApiData(
     await requestJson<APIResponse<GatewayRuntimeStateResult>>(
       port,
-      `${gatewayWorkspacePath(workspaceId)}/runtime/stop`,
-      { headers: workspaceHeader(workspaceId), method: "POST", body: groupRequest === undefined ? undefined : JSON.stringify(groupRequest), timeoutMs: LIFECYCLE_REQUEST_TIMEOUT_MS },
+      `${gatewayWorkspacePath(target)}/runtime/stop`,
+      { headers: gatewayWorkspaceRequestHeaders(target), method: "POST", body: groupRequest === undefined ? undefined : JSON.stringify(groupRequest), timeoutMs: LIFECYCLE_REQUEST_TIMEOUT_MS },
     ),
   );
 }
 
-export async function forceRestartManagedGatewayWorkspaceBackend(
+export async function forceRestartManagedBackend(
   port: number,
-  workspaceId: string,
+  target: GatewayWorkspaceRequestTarget,
   groupRequest?: GatewayRuntimeGroupRequest,
 ): Promise<GatewayRuntimeRestartResult> {
   return unwrapApiData(
     await requestJson<APIResponse<GatewayRuntimeRestartResult>>(
       port,
-      `${gatewayWorkspacePath(workspaceId)}/runtime/restart-force`,
-      { headers: workspaceHeader(workspaceId), method: "POST", body: groupRequest === undefined ? undefined : JSON.stringify(groupRequest), timeoutMs: LIFECYCLE_REQUEST_TIMEOUT_MS },
+      `${gatewayWorkspacePath(target)}/runtime/restart-force`,
+      { headers: gatewayWorkspaceRequestHeaders(target), method: "POST", body: groupRequest === undefined ? undefined : JSON.stringify(groupRequest), timeoutMs: LIFECYCLE_REQUEST_TIMEOUT_MS },
     ),
   );
 }

@@ -150,8 +150,8 @@ export function mountWelcomePage(container: HTMLElement, startup: HTMLElement, s
   }));
   // 侧栏在恢复后仍隐藏时，由现有工作区镜像完成一次初始化。
   void lifecycle.when(LifecyclePhase.Restored).then(() => {
-    const { gatewayId, loading } = workspaceContext.getSnapshot();
-    if (!disposables.isDisposed && loading && !gatewayId && !views.isViewVisible('boxteam.sessions')) return workspaceContext.refresh();
+    const { loading } = workspaceContext.getSnapshot();
+    if (!disposables.isDisposed && loading && !views.isViewVisible('boxteam.sessions')) return workspaceContext.refresh();
   }).catch(error => notifications.error(error));
   return { footer, dispose: () => disposables.dispose() };
 }

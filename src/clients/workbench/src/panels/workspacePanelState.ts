@@ -7,7 +7,7 @@ import { t } from '../../../shared/core/i18n/index.js';
 import type { WorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
 import { gatewayWorkspaceOwner, requireGatewayWorkspaceRequestTarget } from '../../../web/src/api/workspaceIdentity.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
-import { managementGateway, managementWorkspace, onDidChangePanelManagementTarget, selectManagementTarget, type ManagementTarget } from '../workspace/managementTarget.js';
+import { managementGateway, onDidChangePanelManagementTarget, panelManagementSelection, selectManagementTarget, type ManagementTarget } from '../workspace/managementTarget.js';
 
 interface PanelSelection { target: ManagementTarget; workspaceId?: string }
 
@@ -44,16 +44,18 @@ export class WorkspacePanelState extends Disposable {
   private key(): string { return `boxteam.panel.selection.${this.entry}`; }
   private restore(): void {
     const snapshot = workspaceContext.getSnapshot();
-    if (snapshot.loading || snapshot.error || !snapshot.gatewayId || this.entry === snapshot.gatewayId) return;
-    this.entry = snapshot.gatewayId;
-    this.restoring = true;
-    try {
-      const saved = this.storage.getObject<PanelSelection>(this.key(), StorageScope.WORKSPACE);
-      if (saved) selectManagementTarget('panel', saved.target, saved.workspaceId);
-    } catch (cause) {
-      this.notifications.error(t('workbench.panel.restoreFailed', String(cause)));
-    } finally { this.restoring = false; }
-    if (this.openMcpAfterRestore) {
+    if (!snapshot.gatewayId) return;
+    if (this.entry !== snapshot.gatewayId) {
+      this.entry = snapshot.gatewayId;
+      this.restoring = true;
+      try {
+        const saved = this.storage.getObject<PanelSelection>(this.key(), StorageScope.WORKSPACE);
+        if (saved) selectManagementTarget('panel', saved.target, saved.workspaceId);
+      } catch (cause) {
+        this.notifications.error(t('workbench.panel.restoreFailed', String(cause)));
+      } finally { this.restoring = false; }
+    }
+    if (this.openMcpAfterRestore && !snapshot.loading && !snapshot.error) {
       this.openMcpAfterRestore = false;
       const explicit = new URLSearchParams(location.search).get('mcp_workspace')!;
       try { selectPanelWorkspace(gatewayWorkspaceOwner(requireGatewayWorkspaceRequestTarget(snapshot.workspaces, explicit))); }
@@ -64,10 +66,7 @@ export class WorkspacePanelState extends Disposable {
 
   private save(): void {
     if (this.restoring || !this.entry || this.entry !== workspaceContext.getSnapshot().gatewayId) return;
-    const target = managementGateway('panel');
-    const workspace = workspaceContext.getSnapshot().workspaces.some(item => item.gateway_id === target.gateway_id)
-      ? managementWorkspace('panel', target) : undefined;
-    this.storage.store(this.key(), { target, workspaceId: workspace?.workspace_id }, StorageScope.WORKSPACE, StorageTarget.MACHINE);
+    this.storage.store(this.key(), panelManagementSelection(), StorageScope.WORKSPACE, StorageTarget.MACHINE);
   }
 }
 

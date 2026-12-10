@@ -88,8 +88,31 @@ def test_windows_cmd_wrapper_uses_cmd_syntax(
     assert "printf" not in terminal_input
     assert 'cd /d "C:\\workspace\\demo"' in terminal_input
     assert "echo __BOXTEAM_CMD_START_test__" in terminal_input
-    assert 'set "__BOXTEAM_RC=%ERRORLEVEL%"' in terminal_input
-    assert "echo __BOXTEAM_CMD_DONE_test__:%__BOXTEAM_RC%" in terminal_input
+    assert 'call echo __BOXTEAM_CMD_DONE_test__:%%ERRORLEVEL%%' in terminal_input
+    assert 'echo __BOXTEAM_CMD_DONE_test__:%__BOXTEAM_RC%' not in terminal_input
+    assert "echo BOXTEAM_CMD_OK & call echo" in terminal_input
+    assert "\r\ncall echo __BOXTEAM_CMD_DONE_test__" not in terminal_input
+
+
+def test_windows_cmd_interactive_command_has_no_queued_completion_input(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(os, "name", "nt")
+    monkeypatch.setenv("COMSPEC", r"C:\Windows\System32\cmd.exe")
+
+    terminal_input = _build_terminal_input(
+        command_text="date\r\n",
+        working_directory=None,
+        shell_executable=None,
+        login=True,
+        start_marker="__BOXTEAM_CMD_START_test__",
+        done_marker="__BOXTEAM_CMD_DONE_test__",
+    )
+
+    assert terminal_input == (
+        "echo __BOXTEAM_CMD_START_test__\r\n"
+        "date & call echo __BOXTEAM_CMD_DONE_test__:%%ERRORLEVEL%%\r"
+    )
 
 
 def test_windows_powershell_wrapper_preserves_command_and_markers(

@@ -2042,7 +2042,10 @@ async def test_scope_job_timeout_cancelled_error_keeps_job_timeout_code(
         )
 
     writer = agent_execution_dependencies["message_stream_store"].open.return_value
-    _assert_terminal_failure(agent_execution_dependencies, writer, code="job_timeout", message="Job 执行超过总超时上限")
+    _assert_terminal_failure(
+        agent_execution_dependencies, writer,
+        code="job_timeout", message="Job 因长时间没有真实进展而停止",
+    )
 
 
 @pytest.mark.asyncio
@@ -2173,7 +2176,10 @@ async def test_job_timeout_cancel_closes_stream_as_timed_out(
         )
 
     writer = agent_execution_dependencies["message_stream_store"].open.return_value
-    _assert_terminal_failure(agent_execution_dependencies, writer, code="job_timeout", message="Job 执行超过总超时上限")
+    _assert_terminal_failure(
+        agent_execution_dependencies, writer,
+        code="job_timeout", message="Job 因长时间没有真实进展而停止",
+    )
 
 
 @pytest.mark.asyncio

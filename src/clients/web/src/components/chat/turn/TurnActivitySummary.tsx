@@ -42,12 +42,14 @@ function SupplementalUserMessage({ input, parent, sessionId, media, onForkItem }
   onForkItem?: ForkItem;
 }) {
   const item_id = input.supplement_item_id;
-  const status = input.steer?.status ?? "applied";
-  const receiptLabel = status !== "pending" ? t(`composer.steer.${status}`) : undefined;
+  const status = input.steer?.status;
+  // 普通补充只在写入会话历史后出现；只有精确协作携带独立投递回执。
+  const applied = status === undefined || status === "applied";
+  const receiptLabel = status && status !== "pending" ? t(`composer.steer.${status}`) : undefined;
   const userNode = nodeKey({ kind: "item", id: item_id });
   const text = "content" in input ? input.content : input.preview ?? "";
   const target = { itemIds: [{ id: item_id, kind: "user_input" }], messageId: input.message_id };
-  const menu = useChatItemMenu(() => [copyItemAction(text), ...forkItemActions(status === "applied" && onForkItem
+  const menu = useChatItemMenu(() => [copyItemAction(text), ...forkItemActions(applied && onForkItem
     ? quickDestination => onForkItem(item_id, quickDestination) : undefined)],
   true, () => target);
   return <div className="chat-user-row"><div className="chat-user-bubble"
@@ -63,7 +65,7 @@ function SupplementalUserMessage({ input, parent, sessionId, media, onForkItem }
       onOpenAttachment={media.onOpenAttachment
         ? attachment => media.onOpenAttachment?.(sessionId, attachment) : undefined} />}
     {"metadata" in input && <MessageSkillSnapshots metadata={input.metadata} userNode={userNode}
-      target={status === "applied" ? target : undefined} />}
+      target={applied ? target : undefined} />}
   </div></div>;
 }
 

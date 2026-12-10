@@ -178,6 +178,7 @@ try {
       const bubble = steerBubble(target, supplementItem);
       await expect(tool).toBeVisible();
       await expect(bubble).toContainText(inTurn);
+      await expect(bubble.locator('.chat-supplement-receipt')).toHaveCount(0);
       expect(await tool.evaluate((item, id) => {
         const input = item.closest('.chat-turn').querySelector(`[data-chat-item-id="${id}"]`);
         return Boolean(input && item.compareDocumentPosition(input) & Node.DOCUMENT_POSITION_FOLLOWING);
@@ -196,7 +197,8 @@ try {
     const opened = (await api(operationPath(boundary))).accepted;
     expect(opened.turn_id).not.toBe(root.turn_id);
     expect(opened.execution_id).not.toBe(root.execution_id);
-    await expect.poll(async () => (await api(control)).state).toBe('idle');
+    // opened 是受理回执；新一轮还要准备模型请求并完成，等待实际终态再截图。
+    await expect.poll(async () => (await api(control)).state, { timeout: 30_000 }).toBe('idle');
     const { items: history } = await api(`${threadRoot}/history`, { turns: 2, include: ['user'] });
     const recorded = history.find(turn => turn.turn_id === root.turn_id).user_messages;
     const recordedSupplement = recorded.find(message => message.message_id === applied.message_id);
@@ -666,7 +668,7 @@ try {
     await openProcess(target, c);
     await expect(steerBubble(target, c)).toContainText('C 第一个补充');
     await expect(steerBubble(target, c)).toContainText('补充附件.txt');
-    await expect(steerBubble(target, c).getByRole('img', { name: '补充输入：已加入请求' })).toBeVisible();
+    await expect(steerBubble(target, c).locator('.chat-supplement-receipt')).toHaveCount(0);
     await expect(steerBubble(target, c).getByRole('status')).toHaveCount(0);
     await expect(steerBubble(target, { ...appliedD, item_id: `item-${appliedD.message_id}` })).toContainText('D 第二个补充');
   }

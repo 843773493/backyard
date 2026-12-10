@@ -4,6 +4,7 @@ import path from "node:path";
 import { TerminalPtyLifecycle, nowIso } from "./processes/terminalPtyLifecycle.js";
 import { resolveShell, shellArgs } from "./processes/terminalEnvironment.js";
 import { TerminalOutputMultiplexer } from "./output/terminalOutputMultiplexer.js";
+import { TerminalPlainText } from "./output/terminalPlainText.js";
 import { splitTerminalOutputChunks, trimTerminalBuffer } from "./output/terminalUtf8Output.js";
 import {
   commandMarkersFromInput,
@@ -61,6 +62,8 @@ export function validateTerminalRecord(record, workspaceId) {
  */
 
 export class TerminalSession {
+  #modelOutputText = new TerminalPlainText();
+
   constructor({ record, manager }) {
     validateTerminalRecord(record, manager.workspaceId);
     this.manager = manager;
@@ -208,6 +211,9 @@ export class TerminalSession {
   async readModelOutput() {
     this.touchUsage();
     const read = this.outputMultiplexer.readAfter(this.modelReadThroughOutputSequence);
+    // 缺口回放从快照重新开始，不把上次未结束的序列套到历史正文前。
+    if (read.replayMode === "snapshot") this.#modelOutputText.reset();
+    const output = this.#modelOutputText.push(read.output);
     this.modelReadThroughOutputSequence = read.sequence;
     if (this.lastCommandStatus === "completed") {
       this.completionObservedByModel = true;
@@ -216,7 +222,7 @@ export class TerminalSession {
     await this.manager.persist();
     return {
       terminal: this.snapshot(),
-      output: read.output,
+      output,
       sequence: read.sequence,
       replay_mode: read.replayMode,
       omitted_before_sequence: read.omittedBeforeSequence,

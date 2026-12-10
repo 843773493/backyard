@@ -778,6 +778,37 @@ test("模型读取完成输出后抑制 terminal completion notification", async
   assert.equal(session.claimCompletionNotification({ completionEventId: session.completionEventId, commandStartSequence: session.commandOutputBaselineSequence }), false);
 });
 
+test("模型跨读取过滤半截 VT 序列；原始快照和重放仍保留输入字节", async (t) => {
+  const session = completedSession(t, { last_command_status: "running", completion_event_id: null });
+  const chunks = [
+    ["开始😀\r\n\x1b", "开始😀\r\n"],
+    ["[8;", ""],
+    ["1H\x1b]0;隐藏", ""],
+    ["标题\x1b", ""],
+    ["\\\x1b[32m结束\x1b[0m\t\x07", "结束\t"],
+  ];
+  for (const [index, [chunk, text]] of chunks.entries()) {
+    session.handlePtyOutput(chunk);
+    const { output, sequence } = await session.readModelOutput();
+    assert.equal(output, text);
+    assert.equal(sequence, index + 1);
+    assert.equal((await session.readModelOutput()).output, "");
+  }
+  const raw = chunks.map(([original]) => original).join("");
+  assert.equal(session.toRecord().buffer, raw);
+  assert.equal(session.snapshot().buffer, raw);
+  assert.equal(session.outputMultiplexer.readAfter(0).output, raw);
+
+  session.handlePtyOutput("\x1b]0;未结束的标题");
+  assert.equal((await session.readModelOutput()).output, "");
+  // 旧读取点已被淘汰：新快照不能沿用旧读取点的 OSC 状态。
+  session.handlePtyOutput("x".repeat(512 * 1024) + "新正文");
+  const replay = await session.readModelOutput();
+  assert.equal(replay.replay_mode, "snapshot");
+  assert.ok(replay.output.endsWith("新正文"));
+  assert.equal(replay.output, session.snapshot().buffer);
+});
+
 test("持久记录只承载工作区内相对路径，绝不落盘任何真实绝对路径", (t) => {
   const session = completedSession(t);
   const record = session.toRecord();

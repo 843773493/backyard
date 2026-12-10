@@ -1,4 +1,6 @@
 // 命令协议的纯文本解析；不持有Session、PTY、输出缓冲或运行状态。
+import { TerminalPlainText } from "./output/terminalPlainText.js";
+
 function normalizeTerminalLines(value) {
   return value.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
 }
@@ -25,20 +27,13 @@ export function lastNonEmptyInputLine(data) {
   return trimmedInput.slice(lineStart).trim() || null;
 }
 
-function stripAnsi(value) {
-  // OSC止于BEL或首个ESC反斜杠；不跨下一条转义吞正文或反复回溯未闭合前缀。
-  return value
-    .replace(/\x1B\][^\x07\x1B]*(?:\x07|\x1B\\)/g, "")
-    .replace(/\x1B\[[0-?]*[ -/]*[@-~]/g, "");
-}
-
 // 在归一换行并去除ANSI的副本中取最后匹配的退出码，不修改原始输出。
 // doneMarker限定当前命令；缺省时按协议匹配，用于恢复记录中的状态推导。
 export function latestCommandExitCode(buffer, doneMarker = null) {
   const markerPattern = doneMarker
     ? doneMarker.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
     : "__BOXTEAM_CMD_DONE_[a-f0-9]+__";
-  const normalizedBuffer = stripAnsi(normalizeTerminalLines(buffer));
+  const normalizedBuffer = normalizeTerminalLines(new TerminalPlainText().push(buffer));
   const pattern = new RegExp(`${markerPattern}:(\\d+)`, "g");
   let latestExitCodeText = null;
   let match;

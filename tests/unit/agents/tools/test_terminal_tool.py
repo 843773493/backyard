@@ -560,7 +560,10 @@ async def test_write_stdin_returns_output_generated_between_tool_calls(terminal_
     terminal_id = first["session_id"]
     terminal = client.terminals[terminal_id]
     done_marker = terminal["last_command_done_marker"]
-    client.pending_output[terminal_id] += f"between calls\n{done_marker}:0\n"
+    client.pending_output[terminal_id] += (
+        f"\x1b[8;1H\x1b]0;WINDOW_TITLE\x07\x1b[32m轮间输出😀\x1b[0m\r\n"
+        f"\x1b[33m{done_marker}\x1b[0m:0\r\n"
+    )
     terminal["last_command_status"] = "completed"
     terminal["last_command_exit_code"] = 0
     write_tool = create_write_stdin_tool(
@@ -570,7 +573,7 @@ async def test_write_stdin_returns_output_generated_between_tool_calls(terminal_
 
     completed = await write_tool.ainvoke({"session_id": terminal_id})
 
-    assert completed["output"] == "between calls"
+    assert completed["output"] == "轮间输出😀"
     assert completed["exit_code"] == 0
     assert completed["status"] == "success"
     assert "session_id" not in completed

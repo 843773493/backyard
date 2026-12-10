@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import os
 import re
@@ -237,6 +238,32 @@ async def test_real_terminal_tool_preserves_native_external_workdir(
     finally:
         probe.unlink()
         external.rmdir()
+
+
+@pytest.mark.asyncio
+async def test_real_terminal_tool_projects_plain_text_without_changing_pty_snapshot(
+    terminal_runtime: WorkspaceToolRuntime,
+) -> None:
+    container, session_id, context = terminal_runtime
+    execute = create_exec_command_tool(
+        session_id, terminal_owner=container.terminal_resource_owner, invocation_context=context,
+    )
+    node = shutil.which("node")
+    assert node is not None
+    # 源命令只带 Base64；真实 PTY 回显不会被误认成探针的标准输出。
+    data = "\x1b]0;BOXTEAM_PROBE_TITLE\x07\x1b[32m中文输出\x1b[0m\r\n"
+    payload = base64.b64encode(data.encode()).decode("ascii")
+    command = [node, "-e", f"process.stdout.write(Buffer.from('{payload}','base64'))"]
+    result = await execute.ainvoke({
+        "cmd": subprocess.list2cmdline(command) if os.name == "nt" else shlex.join(command),
+        "retention_scope": "workspace",
+    })
+    assert result["exit_code"] == 0
+    assert "中文输出" in result["output"]
+    assert "\x1b" not in result["output"]
+    assert "BOXTEAM_PROBE_TITLE" not in result["output"]
+    snapshot = await container.terminal_manager_client.get_resource(result["terminal_id"])
+    assert re.search(r"\x1b\[[0-9;]*32m", snapshot["buffer"])
 
 
 @pytest.mark.asyncio

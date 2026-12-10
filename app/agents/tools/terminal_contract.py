@@ -14,6 +14,18 @@ DEFAULT_MAX_OUTPUT_TOKENS = 2_000
 APPROX_BYTES_PER_TOKEN = 4
 PORT_IN_USE_MARKERS = ("Address already in use", "EADDRINUSE", "Errno 98")
 
+# 工具回执是纯文本。只投影控制序列，不改 attach／历史回放所用的原始 PTY 数据。
+_TERMINAL_CONTROL = re.compile(
+    r"\x1b\][^\x07\x1b\r\n]*(?:\x07|\x1b\\|(?=[\x1b\r\n]|\Z))"  # OSC 标题等
+    r"|\x1b\[[0-?]*[ -/]*(?:[@-~]|(?=[\x1b\r\n]|\Z))"  # CSI 光标、颜色等
+    r"|\x1b[ -/]*[0-~]"
+    r"|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]"
+)
+
+
+def _plain_terminal_text(output: str) -> str:
+    return _TERMINAL_CONTROL.sub("", output).replace("\r\n", "\n").replace("\r", "\n")
+
 
 def extract_command_output(
     *,
@@ -21,7 +33,7 @@ def extract_command_output(
     start_marker: str,
     done_marker: str,
 ) -> tuple[str, int | None]:
-    normalized_output = buffer.replace("\r\n", "\n").replace("\r", "\n")
+    normalized_output = _plain_terminal_text(buffer)
     done_matches = list(
         re.finditer(
             rf"{re.escape(done_marker)}:(\d+)",
@@ -37,7 +49,7 @@ def extract_command_output(
         )
         if start_matches:
             return normalized_output[start_matches[-1].end() :].strip(), None
-        return buffer, None
+        return normalized_output, None
 
     done_match = done_matches[-1]
     start_matches = list(
@@ -59,7 +71,7 @@ def contains_command_completion_marker(output_window: str, done_marker: str) -> 
 
 
 def clean_terminal_delta(output: str, terminal: dict[str, Any]) -> str:
-    normalized = output.replace("\r\n", "\n").replace("\r", "\n")
+    normalized = _plain_terminal_text(output)
     for marker_field in ("last_command_start_marker", "last_command_done_marker"):
         marker = terminal.get(marker_field)
         if not isinstance(marker, str) or not marker:

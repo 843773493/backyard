@@ -15925,6 +15925,13 @@ export declare type TurnUserMessageDTO = Message<"boxteam.workspace.v2.TurnUserM
    * @generated from field: optional string supplement_item_id = 9;
    */
   supplementItemId?: string | undefined;
+
+  /**
+   * 首次封存采用该非根输入的 ModelCall；实时正文尚无 canonical 坐标时用它定位。
+   *
+   * @generated from field: optional string supplement_model_call_id = 10;
+   */
+  supplementModelCallId?: string | undefined;
 };
 
 /**
@@ -15978,6 +15985,11 @@ export declare type TurnUserMessageSummaryDTO = Message<"boxteam.workspace.v2.Tu
    * @generated from field: optional string supplement_item_id = 8;
    */
   supplementItemId?: string | undefined;
+
+  /**
+   * @generated from field: optional string supplement_model_call_id = 9;
+   */
+  supplementModelCallId?: string | undefined;
 };
 
 /**

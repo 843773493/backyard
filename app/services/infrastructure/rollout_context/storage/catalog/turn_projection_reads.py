@@ -406,18 +406,27 @@ class TurnProjectionReadMixin:
                 raise RuntimeError(f"所选 view final 指针与 canonical Turn 不一致: {view_id}/{turn_id}")
             if final_visible != 1 or final_source_kind != "canonical":
                 raise RuntimeError(f"canonical final item 缺少可见 view membership: {view_id}/{item_id}")
-        # 所有非根输入沿同一可见 Item 坐标；只有精确协作输入携带控制回执。
+        # 历史沿同一可见 Item 坐标；live 另使用原结算的首次封存调用。
+        # Composer 已应用输入只消费队列原回执，不从创建时间推断其所在批次。
         for row in connection.execute(
             "SELECT item.turn_id,item.item_id,member.logical_item_ordinal,"
             "json_extract(item.projection_manifest_json,'$.projection_identity.projection_message_id'),"
             "s.operation_id,e.session_id,e.thread_id,s.execution_id,e.job_id,e.turn_id,"
             "s.message_id,s.item_id,s.submission_hash,s.status,s.revision,s.created_at,"
-            "s.reason,s.assembly_id,s.model_call_id,json_extract(accepted.metadata_json,'$.after_model_call_id') "
+            "s.reason,s.assembly_id,s.model_call_id,json_extract(accepted.metadata_json,'$.after_model_call_id'),"
+            "COALESCE(s.model_call_id, assembly.model_call_id) "
             "FROM item_catalog item CROSS JOIN context_view_items member "
             "ON member.item_id=item.item_id AND member.view_id=? AND member.visible=1 "
             "LEFT JOIN execution_steers s ON s.item_id=item.item_id "
             "LEFT JOIN executions e ON e.execution_id=s.execution_id "
             "LEFT JOIN storage_commits accepted ON accepted.commit_id=s.accepted_commit_id "
+            "LEFT JOIN execution_queue application ON application.checkpoint_ns='' "
+            "AND application.composer_message_id="
+            "json_extract(item.projection_manifest_json,'$.projection_identity.projection_message_id') "
+            "AND application.composer_result='applied' "
+            "AND application.composer_target_execution_id=item.execution_id "
+            "LEFT JOIN context_assemblies assembly ON assembly.assembly_id=application.composer_assembly_id "
+            "AND assembly.execution_id=item.execution_id AND assembly.turn_id=item.turn_id "
             f"WHERE item.turn_id IN ({placeholders}) AND item.turn_scope='turn_member' "
             "AND item.semantic_kind='user_input'",
             (view_id, *ids),
@@ -427,8 +436,8 @@ class TurnProjectionReadMixin:
             if row[4] is not None:
                 require_historical_scope(connection, row[5], row[6],
                                          current_owner=(snapshot.session_id, snapshot.thread_id))
-                receipt = ExecutionSteerReceipt(*row[4:])
-            result[turn_id]["user_supplements"][message_id] = (item_id, ordinal, receipt)
+                receipt = ExecutionSteerReceipt(*row[4:-1])
+            result[turn_id]["user_supplements"][message_id] = (item_id, ordinal, receipt, row[-1])
         _merge_activity_items(result, tool_rows, activity_rows)
         tool_results = read_tool_result_summaries(connection, view_id, selected_ids)
         # 坐标来自相同轻索引，正文补读和任意分页均不重新猜组首或从页首计时。

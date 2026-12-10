@@ -23,11 +23,11 @@ function processButton(renderer: ReactTestRenderer) {
 async function click(button: ReactTestInstance) { await act(async () => button.props.onClick()); }
 
 describe("ChatTurn 历史的三层过程", () => {
-  test("补充输入按接收时的调用边界分隔工作组，搜索在原气泡中命中", async () => {
+  test("补充输入在首次采用边界分隔工作组，搜索展开原气泡", async () => {
     const value = conversation("done");
     const itemId = "item-steer";
     value.supplementalInputs = [{ message_id: "steer", supplement_item_id: itemId, content: "补充😀原文", metadata: {}, attachments: [],
-      created_at: "2026-11-29T00:00:00Z", logical_item_ordinal: 4,
+      created_at: "2026-11-29T00:00:00Z", logical_item_ordinal: 4, supplement_model_call_id: "after",
       steer: { operation_id: "op", item_id: itemId, message_id: "steer", session_id: value.sessionId,
         thread_id: "thread", execution_id: "execution", job_id: "job", turn_id: value.turnId!,
         status: "applied", revision: 2, created_at: "2026-11-29T00:00:00Z", after_model_call_id: "before", model_call_id: "after" } }];

@@ -222,7 +222,7 @@ def build_detail(
     supplements = projection.get("user_supplements", {}) if projection is not None else {}
     for item in projected_users:
         if position := supplements.get(item.message_id):
-            item.supplement_item_id, item.logical_item_ordinal, receipt = position
+            item.supplement_item_id, item.logical_item_ordinal, receipt, item.supplement_model_call_id = position
             if receipt is not None:
                 item.steer = ExecutionSteerReceiptDTO.model_validate(receipt)
     last_model_request = projection.get("last_model_request") if projection is not None else None

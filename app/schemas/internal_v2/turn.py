@@ -72,6 +72,7 @@ class TurnUserMessageDTO(BaseModel):
     steer: ExecutionSteerReceiptDTO | None = None
     supplement_item_id: str | None = None
     logical_item_ordinal: int | None = Field(default=None, ge=0)
+    supplement_model_call_id: str | None = None
     content: str
     content_truncated: bool = False
     attachments: list[TurnAttachmentDTO] = Field(default_factory=list)
@@ -84,6 +85,7 @@ class TurnUserMessageSummaryDTO(BaseModel):
     steer: ExecutionSteerReceiptDTO | None = None
     supplement_item_id: str | None = None
     logical_item_ordinal: int | None = Field(default=None, ge=0)
+    supplement_model_call_id: str | None = None
     preview: str = Field(default="", max_length=500)
     content_truncated: bool = False
     attachment_count: int = Field(default=0, ge=0)

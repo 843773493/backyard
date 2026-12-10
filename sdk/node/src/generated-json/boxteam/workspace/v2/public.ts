@@ -3763,7 +3763,11 @@ export interface TurnUserMessageDTO {
     | number
     | undefined;
   /** 非根用户输入的 canonical Item 坐标；根输入不填。 */
-  supplement_item_id?: string | undefined;
+  supplement_item_id?:
+    | string
+    | undefined;
+  /** 首次封存采用该非根输入的 ModelCall；实时正文尚无 canonical 坐标时用它定位。 */
+  supplement_model_call_id?: string | undefined;
 }
 
 export interface TurnUserMessageSummaryDTO {
@@ -3778,6 +3782,7 @@ export interface TurnUserMessageSummaryDTO {
   steer?: ExecutionSteerReceiptDTO | undefined;
   logical_item_ordinal?: number | undefined;
   supplement_item_id?: string | undefined;
+  supplement_model_call_id?: string | undefined;
 }
 
 export interface UiSnapshotResultDTO {
@@ -28191,6 +28196,7 @@ function createBaseTurnUserMessageDTO(): TurnUserMessageDTO {
     steer: undefined,
     logical_item_ordinal: undefined,
     supplement_item_id: undefined,
+    supplement_model_call_id: undefined,
   };
 }
 
@@ -28210,6 +28216,9 @@ export const TurnUserMessageDTO: MessageFns<TurnUserMessageDTO> = {
         ? globalThis.Number(object.logical_item_ordinal)
         : undefined,
       supplement_item_id: isSet(object.supplement_item_id) ? globalThis.String(object.supplement_item_id) : undefined,
+      supplement_model_call_id: isSet(object.supplement_model_call_id)
+        ? globalThis.String(object.supplement_model_call_id)
+        : undefined,
     };
   },
 
@@ -28242,6 +28251,9 @@ export const TurnUserMessageDTO: MessageFns<TurnUserMessageDTO> = {
     if (message.supplement_item_id !== undefined) {
       obj.supplement_item_id = message.supplement_item_id;
     }
+    if (message.supplement_model_call_id !== undefined) {
+      obj.supplement_model_call_id = message.supplement_model_call_id;
+    }
     return obj;
   },
 
@@ -28261,6 +28273,7 @@ export const TurnUserMessageDTO: MessageFns<TurnUserMessageDTO> = {
       : undefined;
     message.logical_item_ordinal = object.logical_item_ordinal ?? undefined;
     message.supplement_item_id = object.supplement_item_id ?? undefined;
+    message.supplement_model_call_id = object.supplement_model_call_id ?? undefined;
     return message;
   },
 };
@@ -28275,6 +28288,7 @@ function createBaseTurnUserMessageSummaryDTO(): TurnUserMessageSummaryDTO {
     steer: undefined,
     logical_item_ordinal: undefined,
     supplement_item_id: undefined,
+    supplement_model_call_id: undefined,
   };
 }
 
@@ -28291,6 +28305,9 @@ export const TurnUserMessageSummaryDTO: MessageFns<TurnUserMessageSummaryDTO> = 
         ? globalThis.Number(object.logical_item_ordinal)
         : undefined,
       supplement_item_id: isSet(object.supplement_item_id) ? globalThis.String(object.supplement_item_id) : undefined,
+      supplement_model_call_id: isSet(object.supplement_model_call_id)
+        ? globalThis.String(object.supplement_model_call_id)
+        : undefined,
     };
   },
 
@@ -28320,6 +28337,9 @@ export const TurnUserMessageSummaryDTO: MessageFns<TurnUserMessageSummaryDTO> = 
     if (message.supplement_item_id !== undefined) {
       obj.supplement_item_id = message.supplement_item_id;
     }
+    if (message.supplement_model_call_id !== undefined) {
+      obj.supplement_model_call_id = message.supplement_model_call_id;
+    }
     return obj;
   },
 
@@ -28338,6 +28358,7 @@ export const TurnUserMessageSummaryDTO: MessageFns<TurnUserMessageSummaryDTO> = 
       : undefined;
     message.logical_item_ordinal = object.logical_item_ordinal ?? undefined;
     message.supplement_item_id = object.supplement_item_id ?? undefined;
+    message.supplement_model_call_id = object.supplement_model_call_id ?? undefined;
     return message;
   },
 };

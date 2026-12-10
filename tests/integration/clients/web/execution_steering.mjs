@@ -1,4 +1,5 @@
 import { readFile, writeFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
@@ -18,10 +19,14 @@ const result = { phase: 'initialize', pageErrors: [], receipts: [], handoffs: []
   boundary: '正式Workbench、真实Gateway和工作区；仅模型HTTP transport使用仓库精确回放，不拦截业务响应' };
 let failure, page, inspectedPage;
 try {
+  const transcript = process.env.BOXTEAM_STEERING_SCENARIO === 'transcript';
+  const cdpPort = transcript ? required('BOXTEAM_STEERING_CDP_PORT') : undefined;
   const browser = await chromium.launch({ executablePath: required('PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH'),
-    headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+    headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage',
+      ...(cdpPort ? [`--remote-debugging-port=${cdpPort}`] : [])] });
   run.addCleanup('steer-browser', () => browser.close());
-  const contexts = await Promise.all([browser.newContext(), browser.newContext()]);
+  const contexts = await Promise.all([0, 1].map(() => browser.newContext(transcript
+    ? { viewport: { width: 1400, height: 990 } } : {})));
   const pages = await Promise.all(contexts.map(context => context.newPage()));
   const controlEvents = [], goalEvents = [];
   const pendingBusiness = new Set();
@@ -131,7 +136,126 @@ try {
     await expect.poll(() => controlEvents.some(item => item.client === index && item.thread === thread))
       .toBe(true);
   }
-  if (goalControl) {
+  if (transcript) {
+    const [first, followup] = await planChatCalls(session.session_id, thread, [
+      { label: 'inspect-batch', reasoning: '先同时查看项目说明和工作区配置。', calls: [
+        { id: 'read-doc', name: 'read_file', arguments: { path: 'README.md' } },
+        { id: 'read-config', name: 'read_file', arguments: { path: 'package.json', max_lines: 3 } },
+      ] },
+      { label: 'after-supplement', reasoning: '已收到补充，只总结 README 中的启动步骤。', text: '先安装依赖，再启动开发服务。' },
+      { label: 'boundary-root', text: '验证时先确认服务健康，再打开工作台。' },
+    ], 'big-pickle', required('BOXTEAM_STEER_MODEL_ENDPOINT') + '/chat/completions');
+    const barrier = { operation_id: first + ':tool-call:read-doc', phase: 'canonical.tool_result.before_commit' };
+    await testControl({ action: 'arm', ...barrier });
+    run.addCleanup('release-transcript-batch', () => testControl({ action: 'release', ...barrier }));
+    await hold(followup);
+    const send = async (text, key) => {
+      await composer(page).fill(text);
+      const response = page.waitForResponse(messageResponse);
+      await composer(page).press(key);
+      const accepted = await response;
+      expect(accepted.ok()).toBe(true);
+      return (await accepted.json()).data;
+    };
+    const original = '请检查项目说明和工作区配置。';
+    const inTurn = '补充：只总结 README 中的启动步骤。';
+    const atBoundary = '下一步，请说明怎样验证服务已启动。';
+    result.phase = 'transcript-active-batch';
+    const root = await send(original, 'Enter');
+    await testControl({ action: 'acknowledged', ...barrier });
+    const queued = await send(inTurn, 'Control+Enter');
+    expect(queued).toMatchObject({ delivery: 'supplement', disposition: 'queued', turn_id: null });
+    await expect(turnFor(page, root)).not.toContainText(inTurn);
+    await testControl({ action: 'release', ...barrier });
+    await waitFrame(followup);
+    const applied = (await api(operationPath(queued))).accepted;
+    expect(applied).toMatchObject({ disposition: 'applied', turn_id: root.turn_id, execution_id: root.execution_id });
+    const supplementItem = { ...applied, item_id: `item-${applied.message_id}` };
+    await openProcess(page, supplementItem);
+    const assertOrder = async target => {
+      const turn = turnFor(target, root);
+      const tool = turn.locator('.chat-activity-group').first();
+      const bubble = steerBubble(target, supplementItem);
+      await expect(tool).toBeVisible();
+      await expect(bubble).toContainText(inTurn);
+      expect(await tool.evaluate((item, id) => {
+        const input = item.closest('.chat-turn').querySelector(`[data-chat-item-id="${id}"]`);
+        return Boolean(input && item.compareDocumentPosition(input) & Node.DOCUMENT_POSITION_FOLLOWING);
+      }, supplementItem.item_id)).toBe(true);
+    };
+    await assertOrder(page);
+    const wire = (await modelRequest(followup)).messages;
+    const inputIndex = wire.findIndex(message => message.role === 'user' && JSON.stringify(message.content).includes(inTurn));
+    expect(wire.slice(0, inputIndex).filter(message => message.role === 'tool').map(message => message.tool_call_id).sort())
+      .toEqual(['read-config', 'read-doc']);
+    const boundary = await send(atBoundary, 'Control+Enter');
+    expect(boundary).toMatchObject({ disposition: 'queued', turn_id: null });
+    await releaseFrame(followup);
+    result.phase = 'transcript-new-turn';
+    await expect.poll(async () => (await api(operationPath(boundary))).accepted.disposition).toBe('opened');
+    const opened = (await api(operationPath(boundary))).accepted;
+    expect(opened.turn_id).not.toBe(root.turn_id);
+    expect(opened.execution_id).not.toBe(root.execution_id);
+    await expect.poll(async () => (await api(control)).state).toBe('idle');
+    const { items: history } = await api(`${threadRoot}/history`, { turns: 2, include: ['user'] });
+    const recorded = history.find(turn => turn.turn_id === root.turn_id).user_messages;
+    const recordedSupplement = recorded.find(message => message.message_id === applied.message_id);
+    expect(recordedSupplement).toMatchObject({
+      supplement_item_id: supplementItem.item_id, supplement_model_call_id: followup,
+    });
+    expect(recordedSupplement.steer ?? null).toBeNull();
+    const recordedRoot = history.find(turn => turn.turn_id === opened.turn_id).user_messages;
+    expect(recordedRoot).toHaveLength(1);
+    expect(recordedRoot[0].message_id).toBe(opened.message_id);
+    expect(recordedRoot[0].supplement_item_id ?? null).toBeNull();
+    result.transcript = { root, applied, opened, recordedSupplement, recordedRoot };
+    const newRoot = target => turnFor(target, opened).locator('.chat-user-bubble').filter({ hasText: atBoundary });
+    for (const target of pages) {
+      await expect(turnFor(target, opened)).toContainText('验证时先确认服务健康，再打开工作台。');
+      await expect(newRoot(target)).toBeVisible();
+      await expect(newRoot(target).locator('xpath=ancestor::*[contains(@class,"chat-turn-activity")]')).toHaveCount(0);
+      await openProcess(target, supplementItem);
+      await assertOrder(target);
+      const answer = turnFor(target, root).locator('.chat-response-bubble').filter({ hasText: '先安装依赖，再启动开发服务。' });
+      await expect(answer).toBeVisible();
+      expect(await answer.evaluate((item, id) => {
+        const input = item.closest('.chat-turn').querySelector(`[data-chat-item-id="${id}"]`);
+        return Boolean(input && input.compareDocumentPosition(item) & Node.DOCUMENT_POSITION_FOLLOWING);
+      }, supplementItem.item_id)).toBe(true);
+      await processHeader(target, root).click();
+      await expect(steerBubble(target, supplementItem)).toHaveCount(0);
+      await expect(newRoot(target)).toBeVisible();
+    }
+    await contexts[1].close();
+    await page.bringToFront();
+    const artifact = name => join(dirname(required('BOXTEAM_BROWSER_RESULT_PATH')), name);
+    const selectTheme = async (name, scheme) => {
+      await page.waitForFunction(() => performance.getEntriesByName('code/didHandleExtensionPoint/themes', 'mark').length > 0);
+      const selected = page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.action.selectTheme'));
+      await page.locator('.quick-input-widget input').fill(name);
+      await page.locator('.quick-input-list .monaco-list-row').filter({ hasText: name }).first().click();
+      await selected;
+      await expect(page.locator('.monaco-workbench')).toHaveClass(new RegExp(`(?:^| )${scheme}(?: |$)`));
+    };
+    await selectTheme('Dark Modern', 'vs-dark');
+    await newRoot(page).scrollIntoViewIfNeeded();
+    await page.screenshot({ path: artifact('transcript-collapsed.png') });
+    await openProcess(page, supplementItem);
+    await steerBubble(page, supplementItem).scrollIntoViewIfNeeded();
+    await page.screenshot({ path: artifact('transcript-expanded.png') });
+    const contrast = theme => writeFile(artifact(`contrast-${theme}.log`), execFileSync('bun', [
+      'run', 'check:theme-contrast', '--', page.url(), '--cdp', `http://127.0.0.1:${cdpPort}`,
+      '--selector', '.boxteam-react-surface >> .chat-turn-activity',
+    ], { timeout: 45_000, encoding: 'utf8' }));
+    await contrast('dark');
+    await selectTheme('Light Modern', 'vs');
+    await contrast('light');
+    await page.setViewportSize({ width: 800, height: 990 });
+    await assertOrder(page);
+    await steerBubble(page, supplementItem).scrollIntoViewIfNeeded();
+    await expect(steerBubble(page, supplementItem)).toBeInViewport();
+    await page.screenshot({ path: artifact('transcript-expanded-light-narrow.png') });
+  } else if (goalControl) {
     await (async () => {
       result.phase = 'composer-defaults';
       const goalPath = `/api/v1/sessions/${session.session_id}/goal`;

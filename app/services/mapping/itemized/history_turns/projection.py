@@ -317,6 +317,7 @@ def summary(detail: TurnDetailDTO) -> TurnSummaryDTO:
                 steer=item.steer,
                 supplement_item_id=item.supplement_item_id,
                 logical_item_ordinal=item.logical_item_ordinal,
+                supplement_model_call_id=item.supplement_model_call_id,
                 preview=item.content[:500],
                 content_truncated=len(item.content) > 500,
                 attachment_count=len(item.attachments),

@@ -6141,7 +6141,7 @@ class TurnToolSummaryDTO(_message.Message):
     def __init__(self, tool_name: _Optional[str] = ..., status: _Optional[str] = ..., tool_call_id: _Optional[str] = ...) -> None: ...
 
 class TurnUserMessageDTO(_message.Message):
-    __slots__ = ("message_id", "content", "content_truncated", "attachments", "metadata", "created_at", "steer", "logical_item_ordinal", "supplement_item_id")
+    __slots__ = ("message_id", "content", "content_truncated", "attachments", "metadata", "created_at", "steer", "logical_item_ordinal", "supplement_item_id", "supplement_model_call_id")
     MESSAGE_ID_FIELD_NUMBER: _ClassVar[int]
     CONTENT_FIELD_NUMBER: _ClassVar[int]
     CONTENT_TRUNCATED_FIELD_NUMBER: _ClassVar[int]
@@ -6151,6 +6151,7 @@ class TurnUserMessageDTO(_message.Message):
     STEER_FIELD_NUMBER: _ClassVar[int]
     LOGICAL_ITEM_ORDINAL_FIELD_NUMBER: _ClassVar[int]
     SUPPLEMENT_ITEM_ID_FIELD_NUMBER: _ClassVar[int]
+    SUPPLEMENT_MODEL_CALL_ID_FIELD_NUMBER: _ClassVar[int]
     message_id: str
     content: str
     content_truncated: bool
@@ -6160,10 +6161,11 @@ class TurnUserMessageDTO(_message.Message):
     steer: ExecutionSteerReceiptDTO
     logical_item_ordinal: int
     supplement_item_id: str
-    def __init__(self, message_id: _Optional[str] = ..., content: _Optional[str] = ..., content_truncated: _Optional[bool] = ..., attachments: _Optional[_Iterable[_Union[TurnAttachmentDTO, _Mapping]]] = ..., metadata: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., created_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., steer: _Optional[_Union[ExecutionSteerReceiptDTO, _Mapping]] = ..., logical_item_ordinal: _Optional[int] = ..., supplement_item_id: _Optional[str] = ...) -> None: ...
+    supplement_model_call_id: str
+    def __init__(self, message_id: _Optional[str] = ..., content: _Optional[str] = ..., content_truncated: _Optional[bool] = ..., attachments: _Optional[_Iterable[_Union[TurnAttachmentDTO, _Mapping]]] = ..., metadata: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., created_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., steer: _Optional[_Union[ExecutionSteerReceiptDTO, _Mapping]] = ..., logical_item_ordinal: _Optional[int] = ..., supplement_item_id: _Optional[str] = ..., supplement_model_call_id: _Optional[str] = ...) -> None: ...
 
 class TurnUserMessageSummaryDTO(_message.Message):
-    __slots__ = ("message_id", "preview", "content_truncated", "attachment_count", "created_at", "steer", "logical_item_ordinal", "supplement_item_id")
+    __slots__ = ("message_id", "preview", "content_truncated", "attachment_count", "created_at", "steer", "logical_item_ordinal", "supplement_item_id", "supplement_model_call_id")
     MESSAGE_ID_FIELD_NUMBER: _ClassVar[int]
     PREVIEW_FIELD_NUMBER: _ClassVar[int]
     CONTENT_TRUNCATED_FIELD_NUMBER: _ClassVar[int]
@@ -6172,6 +6174,7 @@ class TurnUserMessageSummaryDTO(_message.Message):
     STEER_FIELD_NUMBER: _ClassVar[int]
     LOGICAL_ITEM_ORDINAL_FIELD_NUMBER: _ClassVar[int]
     SUPPLEMENT_ITEM_ID_FIELD_NUMBER: _ClassVar[int]
+    SUPPLEMENT_MODEL_CALL_ID_FIELD_NUMBER: _ClassVar[int]
     message_id: str
     preview: str
     content_truncated: bool
@@ -6180,7 +6183,8 @@ class TurnUserMessageSummaryDTO(_message.Message):
     steer: ExecutionSteerReceiptDTO
     logical_item_ordinal: int
     supplement_item_id: str
-    def __init__(self, message_id: _Optional[str] = ..., preview: _Optional[str] = ..., content_truncated: _Optional[bool] = ..., attachment_count: _Optional[int] = ..., created_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., steer: _Optional[_Union[ExecutionSteerReceiptDTO, _Mapping]] = ..., logical_item_ordinal: _Optional[int] = ..., supplement_item_id: _Optional[str] = ...) -> None: ...
+    supplement_model_call_id: str
+    def __init__(self, message_id: _Optional[str] = ..., preview: _Optional[str] = ..., content_truncated: _Optional[bool] = ..., attachment_count: _Optional[int] = ..., created_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., steer: _Optional[_Union[ExecutionSteerReceiptDTO, _Mapping]] = ..., logical_item_ordinal: _Optional[int] = ..., supplement_item_id: _Optional[str] = ..., supplement_model_call_id: _Optional[str] = ...) -> None: ...
 
 class UiSnapshotResultDTO(_message.Message):
     __slots__ = ("status", "snapshot_id", "html_url", "metadata_url")

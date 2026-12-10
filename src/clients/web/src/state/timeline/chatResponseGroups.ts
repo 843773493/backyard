@@ -42,30 +42,40 @@ export function responseItemsForConversation(conversation: ConversationView): Ti
   });
 }
 
-/** 流式正文尚未拥有 canonical 序号，按后端冻结的接收边界对齐原模型调用。 */
+/** 历史按成员坐标，未提交的流式正文按首次采用该输入的模型调用对齐。 */
 export function buildRenderGroups(items: TimelineItem[], conversation?: ConversationView): RenderGroup[] {
   const insertions = new Map<number, SupplementalInput[]>();
   const calls = conversation?.messageStream?.modelCalls;
   const inputs = [...(conversation?.supplementalInputs ?? [])].sort((a, b) =>
-    (a.logical_item_ordinal ?? Infinity) - (b.logical_item_ordinal ?? Infinity)
-      || a.created_at.localeCompare(b.created_at));
+    (a.logical_item_ordinal ?? Infinity) - (b.logical_item_ordinal ?? Infinity));
   for (const input of inputs) {
-    const { after_model_call_id: after, model_call_id: appliedCall, execution_id: executionId } = input.steer ?? {};
-    const afterAttempt = after ? calls?.[after]?.attempt : 0;
-    let position = 0;
+    const appliedCall = input.supplement_model_call_id;
+    const acceptedAfter = input.steer?.after_model_call_id;
+    const appliedAttempt = appliedCall ? calls?.[appliedCall]?.attempt : undefined;
+    if (input.logical_item_ordinal == null) continue;
+    let position: number | undefined = 0;
     for (const [index, item] of items.entries()) {
       const part = item.responseSources?.[0]?.source;
       const notice = item.kind === "context_event" ? item.position : undefined;
       const model = notice?.context_model_call_id ?? part?.model_call_id;
       const ordinal = notice?.context_anchor_ordinal ?? part?.logical_item_ordinal;
       const attempt = model ? calls?.[model]?.attempt : undefined;
-      if (model && model !== after && model === appliedCall) continue;
-      const beforeInput = model && after === model
-        || (ordinal != null && input.logical_item_ordinal != null && ordinal < input.logical_item_ordinal)
-        || (ordinal == null && executionId === conversation?.executionId
-          && typeof afterAttempt === "number" && typeof attempt === "number" && attempt <= afterAttempt);
-      if (beforeInput) position = index + 1;
+      if (model && model === appliedCall) { position = index; break; }
+      if (model && model === acceptedAfter) {
+        // 协作输入可能早于已准入工具结果落盘，仍排在该调用完整收尾之后。
+        position = index + 1;
+      } else if (ordinal != null) {
+        if (ordinal >= input.logical_item_ordinal) { position = index; break; }
+        position = index + 1;
+      } else if (typeof attempt === "number" && typeof appliedAttempt === "number") {
+        if (attempt >= appliedAttempt) { position = index; break; }
+        position = index + 1;
+      } else {
+        position = undefined;
+      }
     }
+    // 暂无可证实的流式位置时等原调用坐标／canonical 投影，不把消息插到轮首。
+    if (position === undefined) continue;
     const here = insertions.get(position) ?? [];
     here.push(input);
     insertions.set(position, here);

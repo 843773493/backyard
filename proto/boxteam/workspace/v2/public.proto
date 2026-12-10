@@ -3679,6 +3679,8 @@ message TurnUserMessageDTO {
   optional int64 logical_item_ordinal = 8;
   // 非根用户输入的 canonical Item 坐标；根输入不填。
   optional string supplement_item_id = 9;
+  // 首次封存采用该非根输入的 ModelCall；实时正文尚无 canonical 坐标时用它定位。
+  optional string supplement_model_call_id = 10;
 }
 
 message TurnUserMessageSummaryDTO {
@@ -3691,6 +3693,7 @@ message TurnUserMessageSummaryDTO {
   optional ExecutionSteerReceiptDTO steer = 6;
   optional int64 logical_item_ordinal = 7;
   optional string supplement_item_id = 8;
+  optional string supplement_model_call_id = 9;
 }
 
 message UiSnapshotResultDTO {

@@ -22,6 +22,7 @@ from tests.harness.python.web_workbench import (
 )
 from tests.support.model_stream.config import ModelStreamReplay
 from tests.support.paths import chromium_temporary_environment
+from tests.support.ports import integration_ports_for_file
 from tests.support.workbench.metadata import (
     metadata_case as metadata_case,  # noqa: PLC0414
 )
@@ -36,7 +37,7 @@ def steering_web_assets(request: pytest.FixtureRequest, monkeypatch: pytest.Monk
 
 
 @pytest.mark.parametrize("metadata_case", ["tests.support.e2e_control.gateway_app:app"], indirect=True)
-@pytest.mark.parametrize("scenario", ["steering", "goal-control"])
+@pytest.mark.parametrize("scenario", ["transcript", "steering", "goal-control"])
 async def test_two_clients_steer_same_execution_and_reconnect(
     request: pytest.FixtureRequest,
     metadata_case: tuple[httpx.AsyncClient, TestRunContext, Path, ModelStreamReplay],
@@ -58,6 +59,7 @@ async def test_two_clients_steer_same_execution_and_reconnect(
             env={**os.environ, **temporary, **provider.environment, "BOXTEAM_BROWSER_BASE_URL": str(client.base_url).rstrip("/"),
                  "BOXTEAM_BROWSER_RESULT_PATH": str(result_path), "BOXTEAM_STEER_MODEL_ENDPOINT": endpoint,
                  "BOXTEAM_STEERING_SCENARIO": scenario,
+                 "BOXTEAM_STEERING_CDP_PORT": str(integration_ports_for_file(Path(request.node.path)).port(22)),
                  "BOXTEAM_BROWSER_SCREENSHOT_PATH": str(context.artifacts_dir / "failure.png"),
                  "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium},
             capture_output=True, text=True, timeout=165, check=False)

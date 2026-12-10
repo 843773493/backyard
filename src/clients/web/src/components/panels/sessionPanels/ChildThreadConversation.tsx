@@ -54,7 +54,7 @@ const ChildTurn = memo(function ChildTurn({ turn, threadId, onFork, loadDetails,
     <ChatItemOwnerContext.Provider value={{ sessionId: turn.session_id, threadId }}><article className="child-thread-turn chat-turn" data-turn-id={turn.turn_id} data-conversation-id={turn.turn_id} data-root-logical-item-ordinal={turn.root_logical_item_ordinal}>
       <small>{t("child.turnStatus", childExecutionStatusLabel(turn.status))}</small>
       <TurnLeadingContext parts={conversation.responseItems} taskTrigger={conversation.taskTrigger} />
-      {(turn.user_messages ?? []).filter(message => !message.steer).map(message =>
+      {(turn.user_messages ?? []).filter(message => message.message_id === conversation.userMessage?.message_id).map(message =>
         <ChildUserMessage key={message.message_id} message={message} turn={turn} onFork={onFork} />)}
       <div className="child-thread-assistant chat-assistant-content">
         <TurnActivitySummary conversation={conversation} groups={groups} showRawDetails={false}

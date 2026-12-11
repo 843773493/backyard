@@ -197,7 +197,7 @@ class ConfigAgentsMixin:
             "runtime_identity_description": instructions.get("runtime_identity", {}).get("description", ""),
             "require_delegated_report": require_delegated_report,
         }
-        for option_name in ("temperature", "top_p", "max_output_tokens"):
+        for option_name in ("temperature", "top_p", "max_output_tokens", "reasoning_effort"):
             if option_name in model_cfg:
                 runtime_config[option_name] = model_cfg[option_name]
         return runtime_config

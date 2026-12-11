@@ -13,6 +13,8 @@ from app.runtime.provider_model import build_model_from_provider
 def anthropic_provider(direct_proxy_routes) -> dict[str, Any]:
     return {
         "id": "anthropic-test",
+        "provider_id": "anthropic-test",
+        "model_id": "claude-test",
         "endpoint": "https://example.com/anthropic",
         "model": "claude-test",
         "api_key": "test-key",

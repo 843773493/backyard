@@ -194,6 +194,16 @@ export function AgentSettings(props: Props) {
             id => mutate(() => setWorkspaceDefaultModelPlan(0, selected.id, id || null, target)), pending || !active, effectivePlan ?? undefined)
               : <strong title={effectivePlan ?? undefined}>{effectivePlan ?? '—'}</strong>,
             undefined, t('configuration.plan.workspaceHint'))}
+            {pickerField(t('configuration.options.reasoningEffort'), choose(
+              t('configuration.options.reasoningEffort'),
+              [{ id: '', label: t('configuration.entities.inherit') },
+                ...['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].map(value => ({
+                  id: value, label: t(`configuration.reasoningEffort.${value}`),
+                }))],
+              string(selected.read(['model', 'reasoning_effort'])),
+              id => edit(['model', 'reasoning_effort'], id || undefined), !writable),
+              restore(['model', 'reasoning_effort']),
+              t('configuration.options.reasoningEffortHint'))}
           </div>
           {field(t('configuration.entities.description'), ['description'], 2)}
           {workspaceScope && active

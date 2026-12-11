@@ -108,7 +108,12 @@ from app.core.turn_execution_scope import (
     get_current_turn_execution_scope,
 )
 from app.domain.itemized.identity.model_source import ModelSource
-from app.runtime.litellm_runtime import ChatLiteLLM, litellm, prepare_model_request
+from app.runtime.litellm_runtime import (
+    ChatLiteLLM,
+    litellm,
+    prepare_model_request,
+    validate_reasoning_effort_supported,
+)
 from app.runtime.network_proxy import ProxyRoutes
 from app.runtime.provider_errors import classify_provider_failure
 
@@ -507,6 +512,7 @@ class BoxteamLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
                     tools=params.get("tools"),
                     params=wire_request_params(self, {key: value for key, value in params.items() if key != "tools"}),
                     custom_llm_provider="anthropic",
+                    allow_reasoning_params=self.thinking_blocks_replay,
                 )
             # Native body 与 SDK 响应解码参数一起交给原生发送入口，不再走 Chat 转换。
             params["_anthropic_request"] = sealed
@@ -1245,8 +1251,12 @@ def build_litellm_chat_model(
     api_mode = parse_provider_api_mode(provider)
     request_parameters = merge_request_parameters(
         request_options.get("parameters", {}),
-        {key: runtime_config[key] for key in ("temperature", "top_p", "max_output_tokens") if key in runtime_config},
+        {key: runtime_config[key] for key in ("temperature", "top_p", "max_output_tokens", "reasoning_effort") if key in runtime_config},
         protocol=api_mode.protocol,
+    )
+    validate_reasoning_effort_supported(
+        model=provider["model"], custom_llm_provider=provider["custom_llm_provider"],
+        parameters=request_parameters,
     )
     capabilities = parse_provider_capabilities(provider)
     if prompt_cache_key is not None and PROMPT_CACHE_KEY in capabilities:

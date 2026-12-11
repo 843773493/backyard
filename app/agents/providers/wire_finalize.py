@@ -47,7 +47,7 @@ from app.services.mapping.itemized.provider_request import (
 
 # 最终 wire 转换算法身份独立于 provider/model/capability profile。
 WIRE_PROJECTOR_ID = "itemized-context-provider"
-WIRE_PROJECTOR_VERSION = "v7"
+WIRE_PROJECTOR_VERSION = "v8"
 
 # 认证与本地传输只属于连接本身，不进入 request hash；其余真实语义参数
 # （含 model_kwargs 展开的 temperature/max_tokens/extra_body 等）必须参与。
@@ -198,6 +198,7 @@ def finalize_chat_wire(
     tools: Sequence[Mapping[str, Any]] | None,
     params: Mapping[str, Any],
     custom_llm_provider: str,
+    allow_reasoning_params: bool = False,
 ) -> dict[str, Any]:
     """Chat Completions 最终 wire：真实消息、sealed tools 与剩余请求参数。"""
     reject_sealed_overrides(params, CHAT_SEALED_KEYS, protocol="Chat Completions")
@@ -209,7 +210,7 @@ def finalize_chat_wire(
     if custom_llm_provider == "anthropic":
         from app.runtime.litellm_runtime import anthropic_request_body
 
-        return anthropic_request_body(payload)
+        return anthropic_request_body(payload, allow_reasoning_params=allow_reasoning_params)
     return payload
 
 
@@ -379,6 +380,7 @@ def finalize_provider_wire(
             tools=tools or None,
             params=params,
             custom_llm_provider=profile.custom_llm_provider,
+            allow_reasoning_params=profile.thinking_blocks_replay,
         )
     if not isinstance(profile, ResponsesWireProfile):
         raise TypeError("source-mismatch: Provider wire 需要纯值 profile")
@@ -678,9 +680,17 @@ def chat_wire_params(
     stream: bool | None = None,
 ) -> dict[str, Any]:
     """Chat 封存参数视图：真实发送参数归一成 HTTP body 语义后再进 request hash。"""
-    params = wire_request_params(
-        model, chat_send_params(model, stop=stop, kwargs=kwargs, stream=stream)
-    )
+    send_params = chat_send_params(model, stop=stop, kwargs=kwargs, stream=stream)
+    if getattr(model, "custom_llm_provider", None) != "anthropic":
+        # 实际线格式字段（max_tokens 别名、思考强度等）由 SDK 决定；封存参数必须带同一结果。
+        from app.runtime.litellm_runtime import mapped_chat_parameters
+
+        send_params = mapped_chat_parameters(
+            model=str(getattr(model, "model_name", None) or getattr(model, "model", "")),
+            custom_llm_provider=str(getattr(model, "custom_llm_provider", "") or ""),
+            parameters=send_params,
+        )
+    params = wire_request_params(model, send_params)
     reject_sealed_overrides(params, CHAT_SEALED_KEYS, protocol="Chat Completions")
     return params
 

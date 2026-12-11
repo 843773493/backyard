@@ -24,8 +24,8 @@ class InspectThreadInput(BaseModel):
 
     target_session_id: str | None = Field(default=None, description="目标会话 ID 或规范 Session URI，读取其主 Thread")
     target_workspace_id: str | None = None
-    team_id: str | None = None
-    target_thread_id: str | None = None
+    team_id: str | None = Field(default=None, description="团队 ID；查询团队成员时提供，省略则按 target_thread_id 解析所属团队")
+    target_thread_id: str | None = Field(default=None, description="团队成员 thread_id；与 target_session_id=当前会话 等价，可省略 team_id")
     task_id: str | None = None
     communication_id: str | None = Field(default=None, description="仅查询当前 Thread 发出的原通信回执")
     withdrawal_id: str | None = None
@@ -48,16 +48,43 @@ def create_inspect_thread_tool(
             raise RuntimeError("活动查询缺少精确 source Thread binding")
         if team_id is not None:
             if not include_team_tools:
-                raise PermissionError("当前 Agent 未启用团队协作")
+                raise ToolException("当前 Agent 未启用团队协作")
             if target_session_id is not None or target_workspace_id is not None:
-                raise ValueError("团队查询不接受会话和工作区定位参数")
+                raise ToolException(
+                    "团队查询不接受 target_session_id/target_workspace_id；"
+                    "查询团队成员请用 team_id + target_thread_id（可省略 team_id 只给 target_thread_id）"
+                )
             return await communication_service.inspect_team(
                 session_id=source.session_id, thread_id=source.thread_id, team_id=team_id,
                 target_thread_id=target_thread_id, task_id=task_id, communication_id=communication_id,
                 withdrawal_id=withdrawal_id, before_sequence=before_sequence,
             )
-        if not target_session_id or target_thread_id is not None or task_id is not None:
-            raise ValueError("会话查询必须提供目标会话，不能混用团队目标")
+        if target_thread_id is not None or task_id is not None:
+            # 同一 Session 内的成员线程就是团队读取目标；省略 team_id 由 owner 解析唯一团队。
+            if not include_team_tools:
+                raise ToolException("按团队成员线程查询需要当前 Agent 启用团队协作")
+            if target_workspace_id is not None:
+                raise ToolException("团队查询不接受 target_workspace_id")
+            if target_thread_id is None:
+                raise ToolException(
+                    "按团队任务查询请同时提供 team_id 和 task_id；"
+                    "省略 team_id 时只能按 target_thread_id 解析所属团队"
+                )
+            if target_session_id is not None and target_session_id != source.session_id:
+                raise ToolException(
+                    "精确线程冷读只支持当前 Session 内的成员线程；"
+                    "读取其它会话请只提供 target_session_id（该会话主 Thread）"
+                )
+            return await communication_service.inspect_team(
+                session_id=source.session_id, thread_id=source.thread_id, team_id=None,
+                target_thread_id=target_thread_id, task_id=task_id, communication_id=communication_id,
+                withdrawal_id=withdrawal_id, before_sequence=before_sequence,
+            )
+        if not target_session_id:
+            raise ToolException(
+                "活动查询缺少目标：读取其它会话请提供 target_session_id；"
+                "读取团队成员请提供 team_id+target_thread_id，或直接提供 target_thread_id"
+            )
         return await communication_service.inspect_thread(
             session_id=source.session_id, thread_id=source.thread_id,
             target_session_id=target_session_id, target_workspace_id=target_workspace_id,
@@ -98,12 +125,12 @@ def create_withdraw_communication_tool(
             raise RuntimeError("撤回缺少精确 source Thread binding")
         if team_id is not None:
             if not include_team_tools:
-                raise PermissionError("当前 Agent 未启用团队协作")
+                raise ToolException("当前 Agent 未启用团队协作")
             if target_session_id is not None or target_workspace_id is not None or target_thread_id is None:
-                raise ValueError("团队撤回只能选择同 Session 内的团队成员")
+                raise ToolException("团队撤回只能选择同 Session 内的团队成员：需要 team_id + target_thread_id")
             target_session_id = source.session_id
         elif target_session_id is None or target_thread_id is not None:
-            raise ValueError("会话撤回必须选择目标 Session")
+            raise ToolException("会话撤回必须提供 target_session_id；撤回团队成员请提供 team_id + target_thread_id")
         if mode != "one" and operation_id is None:
             operation_id = invocation_context.require_operation_id("withdraw")
         try:
@@ -191,11 +218,11 @@ def create_send_message_to_session_tool(
             raise RuntimeError("send 缺少精确 source thread binding")
         if delivery == "queue":
             if execution_id is not None:
-                raise ValueError("普通排队不接受 execution_id")
+                raise ToolException("普通排队（delivery=queue）不接受 execution_id")
             directed = None
         else:
             if not execution_id or queue_dispatch_policy is not None:
-                raise ValueError("定向投递必须提供 execution_id，不能指定 queue_dispatch_policy")
+                raise ToolException("定向投递必须提供 execution_id，且不能指定 queue_dispatch_policy")
             directed = DirectedDelivery(delivery, execution_id, require_current_execution_admission().execution_id)
         queue_dispatch_policy = queue_dispatch_policy or "after_execution"
         payload = CommunicationPayload(content, kind, reply_to_communication_id, queue_dispatch_policy)

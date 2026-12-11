@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import sqlite3
-from contextlib import closing
+from contextlib import closing, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
@@ -44,9 +44,14 @@ def provider_config() -> dict[str, object]:
 
 @pytest.fixture
 def runtime_config(provider_config: dict[str, object]) -> ConfigService:
-    return cast(ConfigService, SimpleNamespace(get_agent_runtime_config=lambda *_args, **_kwargs: {
-        "models": [provider_config], "system_prompt": "test", "runtime_identity_description": "",
-    }))
+    return cast(ConfigService, SimpleNamespace(
+        get_agent_runtime_config=lambda *_args, **_kwargs: {
+            "models": [provider_config], "system_prompt": "test", "runtime_identity_description": "",
+        },
+        get_snapshot=lambda: None,
+        use_snapshot=lambda _snapshot: nullcontext(),
+        expand_llm_model=lambda recipe: {**provider_config, **recipe},
+    ))
 
 
 @pytest.mark.parametrize("changed,reason", [
@@ -80,8 +85,7 @@ def test_provider_native_failure_does_not_become_a_public_runtime_error(
 
     class FailingLog(logging.Handler):
         def emit(self, record: logging.LogRecord) -> None:
-            assert record.exc_info is not None and record.exc_info[1] is not None
-            diagnostics.append(record.exc_info[1])
+            diagnostics.append(record.getMessage())
             with (blocked / "service.log").open("a", encoding="utf-8"):
                 pass
 
@@ -110,12 +114,17 @@ def test_provider_native_failure_does_not_become_a_public_runtime_error(
             assert location not in message
         assert error.args == original_args
         if broken_log:
-            assert diagnostics == [error]
+            assert len(diagnostics) == 1
+            assert type(error).__name__ in diagnostics[0] and location in diagnostics[0]
             assert "diagnostic_sink_error=NotADirectoryError" in message
             assert any(str(blocked) in note for note in error.__notes__)
         else:
-            assert any(record.exc_info and record.exc_info[1] is error for record in caplog.records)
-            assert location in caplog.text and "configuration-failure" in caplog.text
+            # 安全诊断沿日志正文发布，不再把原异常对象塞回 exc_info。
+            assert any(
+                type(error).__name__ in record.getMessage() and location in record.getMessage()
+                for record in caplog.records
+            )
+            assert "configuration-failure" in caplog.text
     finally:
         failures.logger.removeHandler(handler)
         handler.close()

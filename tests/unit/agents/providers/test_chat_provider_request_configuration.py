@@ -55,6 +55,22 @@ def test_build_model_omits_unspecified_generation_parameters(direct_proxy_routes
     assert model._default_params["max_tokens"] is None
 
 
+def test_agent_reasoning_effort_overrides_model_parameter(direct_proxy_routes):
+    """Agent 档位覆盖模型请求参数，最终只保留一个 reasoning_effort。"""
+    provider = {
+        "provider_id": "primary", "model_id": "work-model",
+        "custom_llm_provider": "openai",
+        "model": "work-model",
+        "api_key": "test-key",
+        "endpoint": "https://example.com/v1",
+        "api_mode": _chat_api_mode(),
+        "request_options": {"parameters": {"reasoning_effort": "low"}},
+        "proxy_routes": direct_proxy_routes,
+    }
+    model = build_model_from_provider(provider=provider, runtime_config={"reasoning_effort": "high"})
+    assert model.model_kwargs == {"reasoning_effort": "high"}
+
+
 @pytest.mark.asyncio
 async def test_minimal_model_does_not_send_unspecified_generation_parameters(
     monkeypatch: pytest.MonkeyPatch,

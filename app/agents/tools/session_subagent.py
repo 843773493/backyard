@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Annotated, Any, Literal
 
-from langchain_core.tools import BaseTool, tool
+from langchain_core.tools import BaseTool, ToolException, tool
 from pydantic import Field
 
 from app.abstractions.session_subagent import (
@@ -40,6 +40,8 @@ def create_session_subagent_tool(
             "thread binder 时本工具直接报错（fail closed），不会创建无法执行 "
             "的 child thread；"
             "不要为寒暄、简单问题或单步操作创建 child thread。"
+            "省略 agent_id 时继承当前执行的 Agent 与模型方案；显式切换 Agent 会同时切换其模型方案，"
+            "派发前会本地校验该方案可用，不可用则拒绝派发并返回原因。"
             + (f"可选 Agent：{agent_choices}" if agent_choices else "")
         ),
     )
@@ -68,17 +70,22 @@ def create_session_subagent_tool(
         binding = invocation_context.thread_binding
         if binding is None or binding.session_id != parent_session_id:
             raise RuntimeError("task 缺少精确 source thread binding")
-        accepted = await session_subagent_service.delegate(
-            parent_session_id=binding.session_id,
-            parent_thread_id=require_current_execution_admission().thread_id,
-            parent_agent_id=parent_agent_id,
-            parent_job_id=parent_job_id,
-            parent_tool_call_id=tool_call_id,
-            description=description,
-            subagent_type=subagent_type,
-            context=context,
-            agent_id=agent_id,
-        )
+        try:
+            accepted = await session_subagent_service.delegate(
+                parent_session_id=binding.session_id,
+                parent_thread_id=require_current_execution_admission().thread_id,
+                parent_agent_id=parent_agent_id,
+                parent_job_id=parent_job_id,
+                parent_tool_call_id=tool_call_id,
+                description=description,
+                subagent_type=subagent_type,
+                context=context,
+                agent_id=agent_id,
+            )
+        except ValueError as error:
+            # 目标 Agent 方案不可用或参数非法属于可归因失败：交回模型换用可用 Agent
+            # 或省略 agent_id 继承当前方案；不把整轮 Job 打死，也不静默回退到更贵的方案。
+            raise ToolException(str(error)) from error
         return {
             "child_thread_id": accepted.child_thread_id,
             "owner_session_id": accepted.owner_session_id,

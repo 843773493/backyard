@@ -375,3 +375,18 @@ def test_environment_routes_use_captured_generation_not_current_process(model_co
         model = resolver.get_model(REF)
     assert str(model['proxy_routes'].routes[0][1].url) == 'http://captured.example:3128'
     assert dict(graph.proxy_environment) == {'HTTP_PROXY': 'http://captured.example:3128'}
+
+
+def test_reasoning_effort_is_a_single_validated_semantic_parameter(model_config, resolver_factory):
+    model_config["profiles"]["model"]["settings"]["model_options"]["request_options"]["parameters"][
+        "reasoning_effort"
+    ] = "high"
+    resolver, _ = resolver_factory(model_config)
+    assert resolver.get_model(REF)["request_options"]["parameters"]["reasoning_effort"] == "high"
+
+    model_config["profiles"]["model"]["settings"]["model_options"]["request_options"]["parameters"][
+        "reasoning_effort"
+    ] = "turbo"
+    invalid, _ = resolver_factory(model_config)
+    with pytest.raises(Exception, match="enum"):
+        invalid.get_model(REF)

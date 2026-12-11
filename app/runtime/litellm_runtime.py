@@ -100,7 +100,9 @@ def model_request_url(connection: Mapping[str, Any]) -> str:
                                    optional_params={}, litellm_params={})
 
 
-def anthropic_request_body(payload: Mapping[str, Any]) -> dict[str, Any]:
+def anthropic_request_body(
+    payload: Mapping[str, Any], *, allow_reasoning_params: bool = False,
+) -> dict[str, Any]:
     """用 LiteLLM 生成一次最终 Anthropic 正文，供封存和直接发送。"""
     sdk = _import_litellm()
     from litellm.utils import get_optional_params
@@ -113,7 +115,14 @@ def anthropic_request_body(payload: Mapping[str, Any]) -> dict[str, Any]:
         messages=messages, model=model, custom_llm_provider="anthropic",
         api_base=params.get("api_base"), model_info=params.get("model_info"),
     )
-    options = get_optional_params(model=model, messages=messages, custom_llm_provider="anthropic", **params)
+    # 配置已声明思考能力时，放行 LiteLLM 目录未知的自定义模型；映射仍由 SDK 负责。
+    allowed = (["reasoning_effort", "thinking"] if allow_reasoning_params else None)
+    options = get_optional_params(
+        model=model, messages=messages, custom_llm_provider="anthropic",
+        allowed_openai_params=allowed, **params,
+    )
+    # Anthropic 正文没有 reasoning_effort 字段；SDK 在放行路径上会保留原始键。
+    options.pop("reasoning_effort", None)
     # 与原 handler 一致：流模式在完成正文转换后写入，内部控制值不进入 HTTP 正文。
     # TODO: LiteLLM 公开 handler 的最终正文转换后，直接复用并移除此处控制字段拆分。
     stream = options.pop("stream", None)
@@ -125,6 +134,54 @@ def anthropic_request_body(payload: Mapping[str, Any]) -> dict[str, Any]:
     if stream:
         body["stream"] = True
     return body
+
+
+def mapped_chat_parameters(
+    *, model: str, custom_llm_provider: str, parameters: Mapping[str, Any],
+    messages: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """把 Chat 参数交给 LiteLLM 映射成最终可选参数；扩展正文仍按原样进入正文。"""
+    _import_litellm()
+    from litellm.utils import get_optional_params
+
+    from app.agents.providers.wire_finalize import WIRE_EXCLUDED_KEYS
+
+    params = {key: value for key, value in parameters.items() if key not in WIRE_EXCLUDED_KEYS}
+    extra_body = params.pop("extra_body", None)
+    model_name = params.pop("model", None)
+    mapped = get_optional_params(
+        model=model, custom_llm_provider=custom_llm_provider, messages=messages, **params,
+    )
+    if model_name is not None:
+        mapped["model"] = model_name
+    if extra_body is not None:
+        mapped["extra_body"] = extra_body
+    return mapped
+
+
+def validate_reasoning_effort_supported(
+    *, model: str, custom_llm_provider: str, parameters: Mapping[str, Any],
+) -> None:
+    """按 LiteLLM 目录声明的档位快速失败；目录没有声明时交给上游判断。"""
+    effort = parameters.get("reasoning_effort")
+    if not isinstance(effort, str):
+        return
+    sdk = _import_litellm()
+    from litellm.litellm_core_utils.reasoning_effort_capability import (
+        resolve_supported_reasoning_efforts,
+    )
+
+    entry = sdk.model_cost.get(f"{custom_llm_provider}/{model}") or sdk.model_cost.get(model)
+    if not isinstance(entry, dict):
+        return
+    supported = resolve_supported_reasoning_efforts(entry, deployment_is_mapped=True)
+    if supported is None or effort in supported:
+        return
+    allowed = "、".join(supported) if supported else "无"
+    raise ValueError(
+        f"{custom_llm_provider}/{model} 不支持 reasoning_effort={effort!r}；"
+        f"LiteLLM 目录声明可用档位：{allowed}"
+    )
 
 
 class ModelMetadataRuntime:

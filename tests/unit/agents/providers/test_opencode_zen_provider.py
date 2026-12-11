@@ -63,7 +63,7 @@ def test_convert_messages_to_dicts_passthrough_when_no_reasoning_blocks(
 def test_convert_messages_to_dicts_strips_responses_api_reasoning_block(
     model: BoxteamLiteLLMChatModel,
 ):
-    """来自 Responses API 历史消息的 reasoning 块不应混入可见正文。"""
+    """Responses reasoning 摘要投影为可见摘要，原始 reasoning 块不进入正文。"""
     ai = AIMessage(
         content=[
             {
@@ -80,14 +80,14 @@ def test_convert_messages_to_dicts_strips_responses_api_reasoning_block(
     # content 仍然是 list 形式（用于下游其它组件识别），但 reasoning 块被移除
     assert isinstance(content, list)
     assert not any(b.get("type") == "reasoning" for b in content)
-    text_block = next(b for b in content if b.get("type") == "text")
-    assert text_block["text"] == "最终回答"
+    texts = [b["text"] for b in content if b.get("type") == "text"]
+    assert texts == ["思考片段1", "最终回答"]
 
 
 def test_convert_messages_to_dicts_strips_multiple_reasoning_summaries(
     model: BoxteamLiteLLMChatModel,
 ):
-    """reasoning 块有多个 summary 项时也不应注入正文。"""
+    """多个 summary 项合并为一份摘要，排在最终回答之前。"""
     ai = AIMessage(
         content=[
             {
@@ -102,8 +102,8 @@ def test_convert_messages_to_dicts_strips_multiple_reasoning_summaries(
     )
     dicts = model._convert_messages_to_dicts([ai])
     content = dicts[0]["content"]
-    text_block = next(b for b in content if b.get("type") == "text")
-    assert text_block["text"] == "回答"
+    texts = [b["text"] for b in content if b.get("type") == "text"]
+    assert texts == ["片段A片段B", "回答"]
 
 
 def test_convert_messages_to_dicts_replays_reasoning_content_when_enabled(
@@ -149,7 +149,7 @@ def test_convert_messages_to_dicts_replays_reasoning_summary_when_enabled(
 def test_convert_messages_to_dicts_returns_empty_content_when_only_reasoning(
     model: BoxteamLiteLLMChatModel,
 ):
-    """只有 reasoning 块没有 text 块时，发送给 Chat Completions 的正文应为空。"""
+    """只有 reasoning 摘要时，纯文本模型仍收到摘要正文。"""
     ai = AIMessage(
         content=[
             {
@@ -160,7 +160,7 @@ def test_convert_messages_to_dicts_returns_empty_content_when_only_reasoning(
     )
     dicts = model._convert_messages_to_dicts([ai])
     content = dicts[0]["content"]
-    assert content == ""
+    assert content == [{"type": "text", "text": "只有思考"}]
 
 
 def test_normalize_history_content_returns_original_when_not_list():

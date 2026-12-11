@@ -13,9 +13,10 @@ import type { Agent } from "../../types/backend";
 import Composer from "./Composer";
 import { installComposerTestGlobals } from "./composerTestFixtures";
 
-const WORKSPACE_ID = "workspace";
+const WORKSPACE_UUID = "00000000-0000-0000-0000-000000000001";
+const WORKSPACE_ID = JSON.stringify(["gateway-test", WORKSPACE_UUID]);
 const SESSION_ID = "session";
-const SCOPE_KEY = "workspace::session";
+const SCOPE_KEY = `["gateway-test","${WORKSPACE_UUID}"]::${SESSION_ID}`;
 
 const agent = (): Agent => ({
   agent_id: "default",
@@ -42,7 +43,7 @@ function appState(sessionId: string = SESSION_ID): AppState {
     activeGatewayWorkspaceId: WORKSPACE_ID,
     currentSession: {
       session_id: sessionId,
-      workspace_id: WORKSPACE_ID,
+      workspace_id: WORKSPACE_UUID,
       title: "回填不覆盖",
       created_at: "2026-01-01T00:00:00Z",
       updated_at: "2026-01-01T00:00:00Z",
@@ -98,7 +99,7 @@ function mountComposer(actions: Actions, sessionId: string = SESSION_ID): ReactT
     const ref = useRef<ComposerStateSnapshot | null>(null);
     const snapshot = reuseComposerStateSnapshot(
       ref.current,
-      selectComposerState(state, `workspace::${sessionId}`),
+      selectComposerState(state, `["gateway-test","${WORKSPACE_UUID}"]::${sessionId}`),
     );
     ref.current = snapshot;
     const value = useMemo<ComposerContextType>(

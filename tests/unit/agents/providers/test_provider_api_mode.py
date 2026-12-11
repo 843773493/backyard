@@ -100,6 +100,21 @@ def test_chat_completions_mode_uses_litellm_chat_model(direct_proxy_routes):
     assert isinstance(model, BoxteamLiteLLMChatModel)
 
 
+async def test_chat_wire_params_use_sdk_mapped_reasoning_effort(direct_proxy_routes):
+    """封存参数带 LiteLLM 映射后的 thinking，和真实 Chat 请求同源。"""
+    provider = _provider("chat_completions", direct_proxy_routes)
+    provider["custom_llm_provider"] = "deepseek"
+    provider["model"] = "deepseek-v4.1-flash"
+    provider["request_options"] = {"parameters": {"reasoning_effort": "high"}}
+    model = build_model_from_provider(provider, {})
+    try:
+        params = chat_wire_params(model)
+        assert params["thinking"] == {"type": "enabled"}
+        assert params["reasoning_effort"] == "high"
+    finally:
+        await model.aclose()
+
+
 @pytest.mark.parametrize("protocol", ["chat_completions", "responses", "anthropic_messages"])
 def test_input_context_capacity_sets_profile_without_changing_wire(direct_proxy_routes, protocol):
     provider = _provider(protocol, direct_proxy_routes)

@@ -1398,7 +1398,21 @@ def test_agent_runtime_omits_unspecified_generation_parameters(
     assert "temperature" not in runtime
     assert "top_p" not in runtime
     assert "max_output_tokens" not in runtime
+    assert "reasoning_effort" not in runtime
     assert runtime["require_delegated_report"] is False
+
+
+def test_agent_reasoning_effort_is_part_of_frozen_runtime_config(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TEST_API_KEY", "test-key")
+    config = _base_config()
+    config["settings"]["workspace"]["agents"]["default"]["model"] = {"reasoning_effort": "high"}
+    config_path = _write_workspace_config(tmp_path, config)
+    service = ConfigService(config_dir=Path.cwd() / "configs", config_path=config_path)
+
+    assert service.get_agent_runtime_config("default")["reasoning_effort"] == "high"
 
 
 @pytest.fixture

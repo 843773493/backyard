@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from app.agents.provider_api_mode import ApiProtocol
+from app.domain.reasoning_effort import REASONING_EFFORTS
 from configs.inheritance.merge import SettingsMerger
 from configs.inheritance.values import FieldOrigin, freeze, thaw
 
@@ -60,6 +61,7 @@ def merge_request_parameters(
         result, origins = merger.merge(result, freeze(layer),
             origin=FieldOrigin(f"request:{index}", "", ()), inherited_origins=origins)
     values = normalize_request_parameters(thaw(result), protocol=protocol)
+    validate_semantic_parameters(values)
     return {key: value for key, value in values.items() if value is not None}
 
 
@@ -83,6 +85,7 @@ def validate_configured_parameters(parameters: Mapping[str, Any]) -> None:
     forbidden = sorted(parameters.keys() & CONFIGURATION_OWNED_PARAMETERS)
     if forbidden:
         raise ValueError("request_options.parameters 不允许覆盖: " + ", ".join(forbidden))
+    validate_semantic_parameters(parameters)
     extra = parameters.get("extra_body")
     if extra is not None and not isinstance(extra, Mapping):
         raise TypeError("request_options.parameters.extra_body 必须是对象")
@@ -90,6 +93,23 @@ def validate_configured_parameters(parameters: Mapping[str, Any]) -> None:
         forbidden = sorted(extra.keys() & CONFIGURATION_OWNED_PARAMETERS)
         if forbidden:
             raise ValueError("request_options.parameters.extra_body 不允许覆盖: " + ", ".join(forbidden))
+
+
+def validate_semantic_parameters(parameters: Mapping[str, Any]) -> None:
+    """统一语义参数只允许一个思考强度键；协议专属字段不得与它并存。"""
+    effort = parameters.get("reasoning_effort")
+    if effort is None:
+        return
+    if not isinstance(effort, str) or effort not in REASONING_EFFORTS:
+        raise ValueError(
+            "request_options.parameters.reasoning_effort 必须是以下之一: "
+            + ", ".join(REASONING_EFFORTS)
+        )
+    conflicts = sorted(set(parameters) & {"reasoning", "thinking"})
+    if conflicts:
+        raise ValueError(
+            "reasoning_effort 不能与协议专属思考参数同时配置: " + ", ".join(conflicts)
+        )
 
 
 def formal_request_parameter_names(protocol: ApiProtocol) -> set[str]:

@@ -66,7 +66,11 @@ def test_responses_reasoning_replay_projects_summary_parts_without_changing_tool
         input_items=[reasoning, tool_call], tools=None, params={}, include=(), store=False,
     )
 
-    assert wire["input"] == [{**reasoning, "summary": summary}, tool_call]
+    # 服务端 reasoning id 只留在历史，不回放给上游。
+    assert wire["input"] == [
+        {"type": "reasoning", "summary": summary, "encrypted_content": "opaque"},
+        tool_call,
+    ]
     assert reasoning["summary"] == [
         {**summary[0], "index": 0},
         {**summary[1], "index": 1},

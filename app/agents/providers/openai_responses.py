@@ -82,7 +82,11 @@ from app.core.turn_execution_scope import (
     ScopeCancelledError,
     get_current_turn_execution_scope,
 )
-from app.runtime.litellm_runtime import litellm, prepare_model_request
+from app.runtime.litellm_runtime import (
+    litellm,
+    prepare_model_request,
+    validate_reasoning_effort_supported,
+)
 from app.runtime.network_proxy import ProxyRoutes
 from app.runtime.provider_errors import ProviderStreamFailure, classify_provider_failure
 from app.services.mapping.agent_content_mapper import extract_reasoning_summary
@@ -923,8 +927,12 @@ def build_openai_responses_model(
         }})
     request_parameters = merge_request_parameters(
         request_options.get("parameters", {}),
-        {key: runtime_config[key] for key in ("temperature", "top_p", "max_output_tokens") if key in runtime_config},
+        {key: runtime_config[key] for key in ("temperature", "top_p", "max_output_tokens", "reasoning_effort") if key in runtime_config},
         protocol=api_mode.protocol,
+    )
+    validate_reasoning_effort_supported(
+        model=provider["model"], custom_llm_provider=provider["custom_llm_provider"],
+        parameters=request_parameters,
     )
     if provider["custom_llm_provider"] == "chatgpt":
         if prompt_cache_key is not None:

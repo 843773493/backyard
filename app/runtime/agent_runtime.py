@@ -125,6 +125,43 @@ def build_model_plan_candidates(
     return tuple(candidates)
 
 
+async def validate_agent_model_plan(
+    config_service: ConfigService, agent_id: str, model_plan_id: str,
+    *, gateway_id: str | None = None,
+) -> None:
+    """派发前用执行期同一段候选构造判定目标方案可用，不发送任何模型请求。
+
+    复用 ``build_model_plan_candidates`` 的首选/备用语义，避免预检与执行判定漂移；
+    候选模型只构造后立即释放，凭据展开只读环境变量与本地密钥作用域。
+    """
+    from app.core.failures import bounded_failure_text
+
+    models: list[BaseChatModel] = []
+    try:
+        with config_service.use_snapshot(config_service.get_snapshot()):
+            plan = config_service.get_agent_runtime_config(agent_id, model_plan_id)
+            try:
+                credentials = await config_service.prepare_llm_credentials(plan["models"])
+                with config_service.use_llm_credentials(credentials):
+                    build_model_plan_candidates(
+                        config_service, plan, gateway_id=gateway_id, release=models.append,
+                    )
+            except (RuntimeError, ValueError) as error:
+                raise ValueError(
+                    f"Agent {agent_id} 的模型方案 {model_plan_id} 当前不可用: "
+                    f"{bounded_failure_text(str(error))}"
+                ) from error
+    finally:
+        for model in models:
+            try:
+                await model.aclose()
+            except Exception as error:  # noqa: BLE001 — 释放失败不得掩盖预检结论
+                logger.warning(
+                    "预检候选模型释放失败: agent_id=%s model_plan_id=%s error=%s",
+                    agent_id, model_plan_id, type(error).__name__,
+                )
+
+
 async def queued_model_retry_delay(
     config_service: ConfigService, queued: ExecutionQueueInput | ComposerQueueInput,
 ) -> float | None:

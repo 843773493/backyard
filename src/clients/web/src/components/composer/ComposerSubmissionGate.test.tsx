@@ -184,10 +184,12 @@ describe("Composer 提交闸门：同一次提交不得被重复触发", () => {
     const pressEnter = () => {
       renderer.root.findByProps({ id: "input" }).props.onKeyDown({
         key: "Enter",
+        keyCode: 13,
         shiftKey: false,
         ctrlKey: false,
         metaKey: false,
         altKey: false,
+        nativeEvent: { isComposing: false },
         preventDefault: () => undefined,
         currentTarget: { selectionStart: 4, selectionEnd: 4 },
       });
@@ -366,4 +368,3 @@ test("Composer 在发送前区分选择指令、执行指令和未知指令", as
     act(() => renderer.unmount());
   }
 });
-

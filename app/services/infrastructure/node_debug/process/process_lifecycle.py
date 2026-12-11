@@ -121,6 +121,18 @@ class NodeDebugProcessLifecycle:
             await self._write_launch_claim(claim_marked(claim, phase="settled"))
             await self._record_claim_action(owner, "execution_settled", decision.reason)
             return decision
+        if stop:
+            # 删除排空只需要解除调试占用，不要求核实 run 为何失联：原插件已无该 run
+            # 时继续保留 active claim 会让删除永久停在 repair_required。物理隔离仍由
+            # 目录 rename 兜底——目标进程若真在运行并持有句柄，隔离会显式失败。
+            settled_reason = f"删除排空：{decision.reason}"
+            await self._settle_process_lease(
+                owner=owner,
+                process_instance_id=claim.process_instance_id,
+            )
+            await self._write_launch_claim(claim_marked(claim, phase="settled"))
+            await self._record_claim_action(owner, "execution_settled", settled_reason)
+            return NodeDebugClaimRecoveryDecision("settled", settled_reason)
         if claim.phase != "execution_lost" or claim.reconcile_reason != decision.reason:
             await self._write_launch_claim(
                 claim_marked(claim, phase="execution_lost", reason=decision.reason)

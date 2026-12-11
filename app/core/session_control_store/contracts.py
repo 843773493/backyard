@@ -83,11 +83,12 @@ class ThreadGraphBindingRecord:
 
 @dataclass(frozen=True, slots=True)
 class ThreadSelection:
-    """Thread 的 Agent 和模型方案，以及只随这两个值变更的版本。"""
+    """Thread 的 Agent、模型方案与思考强度，以及只随这些值变更的版本。"""
 
     agent_id: str
     model_plan_id: str
     revision: int = 1
+    reasoning_effort: str | None = None
 
 
 class ThreadSelectionChangedError(ClientStateConflictError):

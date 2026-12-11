@@ -210,14 +210,37 @@ class SessionCommunicationService:
             return await run_sync_shielded(self._inspect_thread, request)
 
     async def inspect_team(
-        self, *, session_id: str, thread_id: str, team_id: str, target_thread_id: str | None,
+        self, *, session_id: str, thread_id: str, team_id: str | None, target_thread_id: str | None,
         task_id: str | None, communication_id: str | None,
         withdrawal_id: str | None = None, before_sequence: int | None = None,
     ) -> dict[str, object]:
         source = self.source_address(session_id, thread_id)
         async with self._sessions.session_read_admission(session_id):
-            return await run_sync_shielded(self._inspect_team, source, team_id, target_thread_id, task_id, communication_id,
-                                           withdrawal_id, before_sequence)
+            resolved_team_id = team_id if team_id is not None else await run_sync_shielded(
+                self._resolve_team_for_thread, session_id, target_thread_id,
+            )
+            return await run_sync_shielded(self._inspect_team, source, resolved_team_id, target_thread_id, task_id,
+                                           communication_id, withdrawal_id, before_sequence)
+
+    def _resolve_team_for_thread(self, session_id: str, thread_id: str | None) -> str:
+        """省略 team_id 时按目标成员线程在该 Session 内解析唯一团队。"""
+        if thread_id is None:
+            raise ValueError("省略 team_id 时只支持按 target_thread_id 解析团队；按任务查询请同时提供 team_id")
+        with closing(self._store(session_id, read_only=True)) as store, store.read_transaction():
+            team_ids = {
+                str(row["team_id"]) for row in store.list_team_memberships()
+                if str(row.get("child_thread_id")) == thread_id
+            }
+        if not team_ids:
+            raise ValueError(
+                "目标线程不属于任何团队；请提供 team_id，或只给 target_session_id 读取会话主 Thread: "
+                f"thread_id={thread_id}"
+            )
+        if len(team_ids) > 1:
+            raise ValueError(
+                f"目标线程同属多个团队，请显式提供 team_id: thread_id={thread_id}, teams={sorted(team_ids)}"
+            )
+        return team_ids.pop()
 
     def _inspect_team(
         self, source: GlobalThreadAddress, team_id: str, target_thread_id: str | None,

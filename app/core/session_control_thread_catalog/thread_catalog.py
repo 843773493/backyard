@@ -44,6 +44,7 @@ from app.core.session_control_thread_catalog.search import (
     ThreadCatalogRevisionChangedError,
 )
 from app.core.sqlite_state import load_sql
+from app.domain.reasoning_effort import REASONING_EFFORTS
 
 __all__ = [
     "FENCE_ROW_ID",
@@ -319,7 +320,8 @@ class ThreadCatalogMixin:
         validate_thread_id(thread_id)
         self._ensure_open()
         row = self._connection.execute(
-            "SELECT agent_id, model_plan_id, selection_revision FROM thread_catalog WHERE thread_id = ?",
+            "SELECT agent_id, model_plan_id, selection_revision, reasoning_effort "
+            "FROM thread_catalog WHERE thread_id = ?",
             (thread_id,),
         ).fetchone()
         if row is None:
@@ -328,8 +330,11 @@ class ThreadCatalogMixin:
 
     def update_thread_selection(
         self, thread_id: str, expected_revision: int, *, agent_id: str, model_plan_id: str,
+        reasoning_effort: str | None,
     ) -> ThreadSelection:
         self._ensure_open()
+        if reasoning_effort is not None and reasoning_effort not in REASONING_EFFORTS:
+            raise ValueError(f"Thread 思考强度非法: {reasoning_effort!r}")
         with self._write_transaction(notify=False):
             current = self.get_thread_selection(thread_id)
             if current.revision != expected_revision:
@@ -337,16 +342,20 @@ class ThreadCatalogMixin:
                     f"Thread 的 Agent 或模型方案已变更: thread_id={thread_id}, "
                     f"expected_revision={expected_revision}, revision={current.revision}"
                 )
-            if (current.agent_id, current.model_plan_id) == (agent_id, model_plan_id):
+            if (current.agent_id, current.model_plan_id, current.reasoning_effort) == (
+                agent_id, model_plan_id, reasoning_effort,
+            ):
                 return current
             fence = read_fence_row(self._connection, database_path=self.database_path)
             if fence["state"] != "active":
                 raise RuntimeError(f"会话正在删除: thread_id={thread_id}")
-            selection = ThreadSelection(agent_id, model_plan_id, current.revision + 1)
+            selection = ThreadSelection(agent_id, model_plan_id, current.revision + 1, reasoning_effort)
             self._connection.execute(
-                "UPDATE thread_catalog SET agent_id = ?, model_plan_id = ?, selection_revision = ? "
+                "UPDATE thread_catalog SET agent_id = ?, model_plan_id = ?, selection_revision = ?, "
+                "reasoning_effort = ? "
                 "WHERE thread_id = ?",
-                (selection.agent_id, selection.model_plan_id, selection.revision, thread_id),
+                (selection.agent_id, selection.model_plan_id, selection.revision,
+                 selection.reasoning_effort, thread_id),
             )
         self._notify_committed(thread_id=thread_id)
         return selection

@@ -1,13 +1,25 @@
-import { forwardRef, useEffect, useId, useImperativeHandle, useRef, useState, type ComponentPropsWithoutRef, type HTMLAttributes } from "react";
+import { forwardRef, useEffect, useId, useImperativeHandle, useRef, useState, type ComponentPropsWithoutRef, type HTMLAttributes, type ReactNode } from "react";
 import AnchoredOverlay from "./AnchoredOverlay";
 
-function useTooltip<T extends HTMLElement>(tooltip: string | undefined, target: HTMLAttributes<T>) {
-  const anchor = useRef<T>(null);
+interface HoverOverlayOptions {
+  /** 仅文本提示进入 aria-describedby；结构化卡片的事实以正文为准，不重复播报。 */
+  ariaText?: string;
+  className?: string;
+}
+
+function useAnchoredHover<T extends HTMLElement>(
+  content: ReactNode,
+  target: HTMLAttributes<T>,
+  options: HoverOverlayOptions = {},
+) {
+  const anchor = useRef<T | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout>>();
   const focus = useRef(false);
   const hovering = useRef(false);
   const [open, setOpen] = useState(false);
   const id = useId();
+  const hasContent = content !== undefined && content !== null && content !== false;
+  const ariaText = options.ariaText;
 
   const close = () => {
     clearTimeout(timer.current);
@@ -20,7 +32,7 @@ function useTooltip<T extends HTMLElement>(tooltip: string | undefined, target: 
 
   useEffect(() => () => clearTimeout(timer.current), []);
   useEffect(() => {
-    if (!open || !tooltip) return;
+    if (!open || !hasContent) return;
     const element = anchor.current;
     if (!element) return;
     const owner = element.ownerDocument;
@@ -35,13 +47,13 @@ function useTooltip<T extends HTMLElement>(tooltip: string | undefined, target: 
     };
     owner.addEventListener("keydown", keyboard, true);
     return () => owner.removeEventListener("keydown", keyboard, true);
-  }, [open, tooltip]);
+  }, [open, hasContent]);
 
   const trigger: HTMLAttributes<T> = {
-      "aria-describedby": open && tooltip ? [target["aria-describedby"], id].filter(Boolean).join(" ") : target["aria-describedby"],
+      "aria-describedby": open && ariaText ? [target["aria-describedby"], id].filter(Boolean).join(" ") : target["aria-describedby"],
       onPointerEnter: event => {
         target.onPointerEnter?.(event);
-        if (event.pointerType === "touch" || !tooltip) return;
+        if (event.pointerType === "touch" || !hasContent) return;
         hovering.current = true;
         clearTimeout(timer.current);
         if (!open) timer.current = setTimeout(() => setOpen(true), 350);
@@ -53,7 +65,7 @@ function useTooltip<T extends HTMLElement>(tooltip: string | undefined, target: 
       },
       onFocus: event => {
         target.onFocus?.(event);
-        if (!event.currentTarget.matches(":focus-visible") || !tooltip) return;
+        if (!event.currentTarget.matches(":focus-visible") || !ariaText) return;
         focus.current = true;
         clearTimeout(timer.current);
         setOpen(true);
@@ -66,16 +78,29 @@ function useTooltip<T extends HTMLElement>(tooltip: string | undefined, target: 
       onPointerDown: event => { close(); target.onPointerDown?.(event); },
       onClick: event => { close(); target.onClick?.(event); },
   };
-  const overlay = open && tooltip ?
+  const overlay = open && hasContent ?
     <AnchoredOverlay anchorRef={anchor} open placement="bottom"
       offset={0} dismissible={false} onClose={close}>
-      <div className="product-tooltip" role="tooltip" id={id}
+      <div className={options.className ? `product-tooltip ${options.className}` : "product-tooltip"} role="tooltip" id={id}
         onPointerEnter={() => { hovering.current = true; clearTimeout(timer.current); }}
         onPointerLeave={() => { hovering.current = false; leave(); }}>
-        {tooltip}
+        {content}
       </div>
     </AnchoredOverlay> : null;
   return { anchor, trigger, overlay };
+}
+
+function useTooltip<T extends HTMLElement>(tooltip: string | undefined, target: HTMLAttributes<T>) {
+  return useAnchoredHover<T>(tooltip, target, { ariaText: tooltip });
+}
+
+/** 结构化悬浮卡：悬停即显示完整内容，键盘用户经原控件展开同一事实。 */
+export function useHoverCard<T extends HTMLElement>(
+  content: ReactNode,
+  target: HTMLAttributes<T> = {},
+  className?: string,
+) {
+  return useAnchoredHover<T>(content, target, { className });
 }
 
 /** 保留原生按钮和归焦能力，提示由当前主题的浮层容器渲染。 */

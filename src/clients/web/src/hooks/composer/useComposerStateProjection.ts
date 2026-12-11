@@ -28,7 +28,7 @@ export function useComposerStateProjection({
   currentSessionCacheKey,
   latestStateRef,
   setStatus, sendMessage, refreshTurnHistory, compactSession, refreshGoal, updateGoal, clearGoal,
-  switchAgent, switchModelPlan, switchContentView,
+  switchAgent, switchModelPlan, switchReasoningEffort, switchContentView,
   createSession, renameSession, updateUiSettings,
 }: ComposerStateProjectionInput): ComposerStateProjection {
   const composerStateRef = useRef<ComposerStateSnapshot | null>(null);
@@ -68,12 +68,12 @@ export function useComposerStateProjection({
     state: composerState,
     getLatestAssistantContent,
     setStatus, sendMessage, refreshTurnHistory, compactSession, refreshGoal, updateGoal, clearGoal,
-    switchAgent, switchModelPlan, switchContentView,
+    switchAgent, switchModelPlan, switchReasoningEffort, switchContentView,
     createSession, renameSession, updateUiSettings,
   }), [
     composerState, getLatestAssistantContent, setStatus, sendMessage, refreshTurnHistory,
     compactSession, refreshGoal, updateGoal, clearGoal,
-    switchAgent, switchModelPlan, switchContentView, createSession,
+    switchAgent, switchModelPlan, switchReasoningEffort, switchContentView, createSession,
     renameSession,
     updateUiSettings,
   ]);

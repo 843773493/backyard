@@ -284,6 +284,7 @@ class MessageService:
     def enqueue_composer_input(
         self, message: MessageDTO, *, operation_id: str, submission_hash: str, delivery: ComposerDelivery,
         agent_id: str, model_plan_id: str, gateway_id: str | None, request_id: str | None,
+        reasoning_effort: str | None = None,
     ) -> ComposerQueueReceipt:
         saver = self._checkpointer
         if saver is None or message.thread_id is None:
@@ -293,7 +294,7 @@ class MessageService:
             message.session_id, message.thread_id, operation_id=operation_id, message_id=message.message_id,
             submission_hash=submission_hash, delivery=delivery, frozen=ComposerQueueInput(
                 agent_id, model_plan_id, gateway_id, request_id, message.created_at.isoformat(), payload,
-                "text" if isinstance(payload, str) else "structured_content", extensions,
+                "text" if isinstance(payload, str) else "structured_content", extensions, reasoning_effort,
             ),
         )
         if self._attachment_store is not None:

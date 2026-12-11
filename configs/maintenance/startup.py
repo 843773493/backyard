@@ -37,12 +37,14 @@ from configs.maintenance.session_history import (
     SESSION_ARCHIVE_JOURNAL,
     SESSION_NAMING_JOURNAL,
     THREAD_COLLABORATION_JOURNAL,
+    THREAD_REASONING_EFFORT_JOURNAL,
     TURNLESS_EXECUTION_INDEX_JOURNAL,
     WORKSPACE_COPY_JOURNAL,
     UnsupportedHistorySchemaError,
     migrate_session_history,
     preview_session_archive,
     preview_session_naming,
+    preview_thread_reasoning_effort,
     preview_workspace_copy,
 )
 from configs.maintenance.workspace_identity_commit import (
@@ -143,11 +145,14 @@ def prepare_startup_migrations(
         "thread_collaboration": THREAD_COLLABORATION_JOURNAL,
         "workspace_copy": WORKSPACE_COPY_JOURNAL,
         "session_naming": SESSION_NAMING_JOURNAL,
+        "thread_reasoning_effort": THREAD_REASONING_EFFORT_JOURNAL,
         "fork_indexes": FORK_INDEX_JOURNAL,
         "replay_header_index": REPLAY_HEADER_INDEX_JOURNAL,
         "turnless_execution_index": TURNLESS_EXECUTION_INDEX_JOURNAL,
     }
-    current_history_upgrades: dict[str, list[Path]] = {"workspace_copy": [], "session_naming": []}
+    current_history_upgrades: dict[str, list[Path]] = {
+        "workspace_copy": [], "session_naming": [], "thread_reasoning_effort": [],
+    }
     index_recoveries: dict[str, list[Path]] = {key: [] for key in history_journals}
     compatible_roots: list[Path] = []
     workspace_sql_upgrades: list[dict[str, object]] = []
@@ -168,10 +173,14 @@ def prepare_startup_migrations(
                 or index_states["thread_collaboration"] not in {None, "completed"}
                 or preview_workspace_copy(root) is not None
             )
-            naming_upgrade = index_states["session_naming"] in {None, "completed"} and (
+            naming_upgrade = index_states["session_naming"] is None and (
                 copy_upgrade or index_states["workspace_copy"] not in {None, "completed"}
                 or (all(value in {None, "completed"} for value in index_states.values())
                     and preview_session_naming(root) is not None)
+            )
+            reasoning_upgrade = index_states["thread_reasoning_effort"] in {None, "completed"} and (
+                index_states["session_naming"] in {None, "completed"}
+                and preview_thread_reasoning_effort(root) is not None
             )
         except (_StartupSQLiteSchemaError, UnsupportedHistorySchemaError) as error:
             # 显式预检仍报告拒绝；已开始的转换也不能跳过冻结计划。
@@ -193,7 +202,8 @@ def prepare_startup_migrations(
         for key, index_state in index_states.items():
             if index_state not in {None, "completed"}:
                 index_recoveries[key].append(root)
-            elif (key == "workspace_copy" and copy_upgrade) or (key == "session_naming" and naming_upgrade):
+            elif ((key == "workspace_copy" and copy_upgrade) or (key == "session_naming" and naming_upgrade)
+                  or (key == "thread_reasoning_effort" and reasoning_upgrade)):
                 if index_state == "completed":
                     raise ValueError(f"已完成 {key} 升级的会话目录又变回旧版，须核对原备份: {root}")
                 current_history_upgrades[key].append(root)
@@ -316,6 +326,17 @@ def prepare_startup_migrations(
                 report = migrate_session_history(root, **{key: True})
                 if report is not None:
                     index_reports[key].append(report)
+        # 更早阶段可能刚把控制库升到 v28；在本次启动内接着补齐 Thread 思考强度列。
+        already = {root for roots in current_history_upgrades.values() for root in roots}
+        for root in roots:
+            journal = root / ".boxteam" / THREAD_REASONING_EFFORT_JOURNAL
+            if root in already or journal.exists():
+                continue
+            if preview_thread_reasoning_effort(root) is None:
+                continue
+            report = migrate_session_history(root, thread_reasoning_effort=True)
+            if report is not None:
+                index_reports["thread_reasoning_effort"].append(report)
     for key, migrations in index_reports.items():
         planned = current_history_upgrades.get(key, [])
         if (preview and planned) or migrations:

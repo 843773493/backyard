@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import sqlite3
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
@@ -24,6 +25,12 @@ from boxteam_plugin_sdk.failures import (
 from app.domain.context_compaction import ContextCapacityError
 
 logger = logging.getLogger(__name__)
+
+_ABSOLUTE_PATH = re.compile(r"(?:[A-Za-z]:[\\/]|/)[^\s,;'\"\)\]]+")
+
+
+def _contains_absolute_path(value: str) -> bool:
+    return _ABSOLUTE_PATH.search(value) is not None
 _PROVIDER_FAILURE_ATTRIBUTE = "_boxteam_provider_failure"
 _PUBLIC_FAILURE_ATTRIBUTE = "_boxteam_public_failure"
 _HTTP_FAILURE_ATTRIBUTE = "_boxteam_http_failure"
@@ -112,11 +119,27 @@ def execution_failure_message(error: BaseException) -> str:
     """保留原执行分类，以及经过统一脱敏和预算处理的真实原因。"""
     if is_provider_failure(error):
         return failure_detail(error, stage="execution-provider", label="模型执行失败")
-    if isinstance(error, sqlite3.Error):
-        return bounded_failure_text(
-            f"执行数据库失败: error={type(error).__name__}, sqlite_errorcode={getattr(error, 'sqlite_errorcode', None)}, "
-            f"reason={failure_message(error)}"
+    from pydantic import ValidationError
+
+    if isinstance(error, ValidationError):
+        # 公开原因保留字段段与 code，但不回显输入值和本地绝对路径。
+        reasons = "; ".join(
+            f"{'.'.join('<path>' if _contains_absolute_path(str(part)) else str(part) for part in item.get('loc', ())) or '<root>'}: "
+            f"{item.get('msg', '')} ({item.get('type', '')})"
+            for item in error.errors(include_input=False, include_url=False)[:5]
         )
+        return bounded_failure_text(
+            f"执行参数校验失败: error={type(error).__name__}, reason={reasons}"
+        )
+    if isinstance(error, sqlite3.Error):
+        detail = (
+            f"执行数据库失败: error={type(error).__name__}, "
+            f"sqlite_errorcode={getattr(error, 'sqlite_errorcode', None)}"
+        )
+        reason = failure_message(error)
+        if not _contains_absolute_path(reason):
+            detail += f", reason={reason}"
+        return bounded_failure_text(detail)
     # 有 filename 的系统错误明确属于文件操作；不从任意异常正文猜测文件或目标。
     if isinstance(error, OSError) and (
         not isinstance(error, TimeoutError)

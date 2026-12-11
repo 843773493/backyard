@@ -1335,6 +1335,19 @@
           "type": "integer",
           "minimum": 1,
           "description": "Optional explicit output cap. Omit to avoid imposing a client-side output limit."
+        },
+        "reasoning_effort": {
+          "type": "string",
+          "enum": [
+            "none",
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "description": "该 Agent 的思考强度覆盖；由 LiteLLM 按实际协议映射。未设置时沿用模型请求参数，再由实际调用参数覆盖。"
         }
       }
     },
@@ -1865,9 +1878,24 @@
             },
             "parameters": {
               "type": "object",
-              "description": "请求默认或覆盖；Agent 及本次调用显式参数优先，最终 null 表示不发送，扩展放入 extra_body。",
+              "description": "请求默认或覆盖；Agent 及本次调用显式参数优先，最终 null 表示不发送，扩展放入 extra_body。reasoning_effort 是唯一的思考强度语义键，由 LiteLLM 按实际协议映射。",
               "x-key-aliases": {
                 "max_tokens": "max_output_tokens"
+              },
+              "properties": {
+                "reasoning_effort": {
+                  "type": "string",
+                  "enum": [
+                    "none",
+                    "minimal",
+                    "low",
+                    "medium",
+                    "high",
+                    "xhigh",
+                    "max"
+                  ],
+                  "description": "统一思考强度；项目只保存这一个语义值，Chat Completions、Responses 与 Anthropic Messages 的实际字段由 LiteLLM 映射。未设置时不发送，由上游决定。"
+                }
               },
               "additionalProperties": {
                 "x-merge": "replace"

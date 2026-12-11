@@ -251,6 +251,48 @@ class TestSessionService:
             )
 
     @pytest.mark.asyncio
+    async def test_thread_reasoning_effort_is_persisted_and_cleared(self):
+        config = {
+            "default_agent": "default",
+            "llm": {"model_plans": {PRIMARY_PLAN: {}, BACKUP_PLAN: {}}},
+            "agents": {
+                "default": {
+                    "name": "Default Agent",
+                    "instructions": {"system_prompt": "hello"},
+                    "model_plan_id": PRIMARY_PLAN,
+                }
+            },
+        }
+        service = SessionService(
+            config_service=SessionServiceConfigStub(config),
+            trace_event_store=self.trace_event_store,
+            workspace_id=self.workspace_id,
+            path_resolver=self.path_resolver,
+            creation_service=self.creation_service,
+        )
+        created = await service.create(SessionCreateRequest(title="思考强度持久化"))
+        service.bind_job_service(_ThreadAdmission())
+        initial = created.initial_thread_selection
+        assert initial.reasoning_effort is None
+
+        updated = await service.update_thread_selection(
+            created.session_id, initial.thread_id,
+            ThreadSelectionUpdateRequest(expected_revision=initial.revision, reasoning_effort="high"),
+        )
+        assert (updated.reasoning_effort, updated.agent_id, updated.model_plan_id) == (
+            "high", initial.agent_id, initial.model_plan_id,
+        )
+        assert updated.revision == initial.revision + 1
+        assert (await service.thread_selection(created.session_id, initial.thread_id)).reasoning_effort == "high"
+
+        cleared = await service.update_thread_selection(
+            created.session_id, initial.thread_id,
+            ThreadSelectionUpdateRequest(expected_revision=updated.revision, clear_reasoning_effort=True),
+        )
+        assert cleared.reasoning_effort is None
+        assert cleared.revision == updated.revision + 1
+
+    @pytest.mark.asyncio
     async def test_workspace_defaults_only_affect_new_sessions(self):
         config = {
             "default_agent": "default",

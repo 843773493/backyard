@@ -207,6 +207,31 @@ test('Tab 补全继承的 JSON 供继续编辑，应用后才提交字段', () =
   view.unmount();
 });
 
+test('思考强度以单一语义键写入请求参数，原始参数列表不重复展示', () => {
+  const onEdit = mock();
+  const schema = {
+    properties: {
+      request_options: { properties: { parameters: { properties: {
+        reasoning_effort: { enum: ['none', 'low', 'medium', 'high', 'xhigh', 'max'] },
+      } } } },
+    },
+  };
+  const view = create(<ModelOptionFields schema={schema} scope="model" disabled={false} onEdit={onEdit}
+    read={path => path.join('.') === 'request_options.parameters.reasoning_effort' ? 'high' : undefined}
+    inherited={() => undefined} />);
+  const select = view.root.findByProps({ 'aria-label': t('configuration.options.reasoningEffort') });
+  expect(select.props.value).toBe('high');
+  select.props.onChange({ target: { value: 'xhigh' } });
+  select.props.onChange({ target: { value: '' } });
+  expect(onEdit.mock.calls).toEqual([
+    [['request_options', 'parameters', 'reasoning_effort'], 'xhigh'],
+    [['request_options', 'parameters', 'reasoning_effort'], undefined],
+  ]);
+  // 原始参数编辑器不再重复提供同名输入，只有这一个下拉控件。
+  expect(view.root.findAllByProps({ 'aria-label': t('configuration.options.reasoningEffort') })).toHaveLength(1);
+  view.unmount();
+});
+
 test('OAuth节点不误报缺少API密钥，显式预检后重置仅移除本地端点', async () => {
   const onEditOptions = mock(), onSetSecret = mock();
   const receipt = ConfigSourcePreflightDTO.fromPartial({ provider_options: { provider_id: 'team', inherited_settings: { model_options: { endpoint: 'https://inherited.example/v1' } } } });

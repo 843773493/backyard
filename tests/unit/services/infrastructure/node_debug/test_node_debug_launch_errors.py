@@ -310,6 +310,69 @@ async def test_plugin_run_recovery_records_audit_and_preserves_owner_lease(
 
 
 @pytest.mark.asyncio
+async def test_deletion_drain_settles_claim_the_plugin_can_no_longer_verify(
+    debug_launch_context: DebugLaunchContext,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """删除排空不得因原插件已无该 run 而永久停在 repair_required。"""
+    fixture = debug_launch_context
+    binding = node_debug_binding_snapshot().model_copy(
+        update={"workspace_id": fixture.workspace.workspace_id}
+    )
+    claim = new_launch_claim(
+        session_id=fixture.session_id,
+        thread_id=fixture.thread_id,
+        run_id="run_test",
+        configuration_id=None,
+        debugger_binding=binding,
+        script_path="entry.mjs",
+        args=[],
+        node_executable="node",
+        working_directory="",
+        launch_profile_name=None,
+        breakpoints=[],
+    )
+    claim = claim_marked(
+        claim_with_target_pid(claim, pid=43210),
+        phase="execution_lost",
+        reason="原 Debug run 已不存在",
+    )
+    await fixture.service._claim_runtime.write_launch_claim(claim)
+    lease = NodeDebugProcessLeaseIdentity.for_process_instance(
+        session_id=fixture.session_id,
+        thread_id=fixture.thread_id,
+        process_instance_id=claim.process_instance_id,
+    )
+    leases = fixture.service._external_resource_leases
+    leases.register_external(
+        resource_id=lease.resource_id, kind="node_debug_process", lifetime_scope="session",
+    )
+    leases.acquire(
+        resource_id=lease.resource_id, turn_stream_id=lease.holder_id,
+        lease_id=lease.lease_id, operation_id=lease.operation_id,
+    )
+
+    async def missing_original_run(_claim: object, _stop: bool) -> NodeDebugClaimRecoveryDecision:
+        return NodeDebugClaimRecoveryDecision("execution_lost", "原 Debug run 已不存在")
+
+    monkeypatch.setattr(fixture.service._lifecycle, "_recover_run", missing_original_run)
+    decision = await fixture.service._lifecycle.reconcile_persisted_claim(
+        (fixture.session_id, fixture.thread_id), stop=True,
+    )
+    assert decision is not None and decision.outcome == "settled"
+    persisted = fixture.store.read_launch_claim(fixture.session_id, fixture.thread_id)
+    assert persisted is not None and persisted.phase == "settled"
+    lease_record = leases.get_lease(lease.lease_id)
+    assert lease_record is not None and lease_record.status == "settled"
+    manifest = fixture.store.read_manifest(fixture.session_id, fixture.thread_id)
+    assert manifest is not None
+    assert any(item.action == "execution_settled" for item in manifest.actions)
+    fixture.service._assert_no_unsettled_claim(
+        (fixture.session_id, fixture.thread_id), operation="删除 Session",
+    )
+
+
+@pytest.mark.asyncio
 async def test_launch_records_only_the_last_breakpoint_at_the_same_location(
     debug_launch_context: DebugLaunchContext,
     monkeypatch: pytest.MonkeyPatch,

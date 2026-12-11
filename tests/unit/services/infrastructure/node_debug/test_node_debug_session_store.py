@@ -104,8 +104,18 @@ def _assert_private_failure(error: Exception, fixture: DebugStore, original: byt
     assert path.read_bytes() == original, "诊断不能覆写或修复损坏原件"
 
 
-@pytest.mark.parametrize("kind", _READERS)
-@pytest.mark.parametrize("corruption", ["json", "schema", "extra"])
+_CORRUPTIONS = {
+    # claim 的读取形态容忍未知字段（跨版本存活），manifest/configurations 仍保持闭集。
+    "manifest": ["json", "schema", "extra"],
+    "claim": ["json", "schema"],
+    "listed": ["json", "schema", "extra"],
+}
+
+
+@pytest.mark.parametrize(
+    "kind,corruption",
+    [(kind, corruption) for kind in _READERS for corruption in _CORRUPTIONS[kind]],
+)
 def test_read_failure_preserves_owner_and_cause_without_path_or_input(
     debug_store: DebugStore, kind: ReaderKind, corruption: str,
 ) -> None:
@@ -128,6 +138,20 @@ def test_read_failure_preserves_owner_and_cause_without_path_or_input(
     assert {
         "json": "json_invalid", "schema": "updated_at", "extra": "extra_forbidden",
     }[corruption] in str(caught.value)
+
+
+def test_claim_read_ignores_unknown_persisted_field(debug_store: DebugStore) -> None:
+    """claim 跨版本存活：未知字段不能让读取失败，也不进入返回模型。"""
+    path, read = debug_store.reader("claim")
+    payload = json.loads(path.read_bytes())
+    payload["configuration_id"] = _CONFIGURATION_ID
+    original = json.dumps(payload).encode()
+    path.write_bytes(original)
+    claim = read()
+    assert isinstance(claim, NodeDebugLaunchClaimDTO)
+    assert claim.session_id == debug_store.session_id
+    assert claim.thread_id == debug_store.thread_id
+    assert path.read_bytes() == original, "读取不得改写落盘原件"
 
 
 @pytest.mark.parametrize("kind", _READERS)

@@ -16,6 +16,7 @@ from langchain_core.messages import HumanMessage
 
 from app.abstractions.job_service import JobServiceProtocol
 from app.abstractions.state_conflict import SessionArchiveConflictError
+from app.core.failures import bounded_failure_text
 from app.core.job_event_bus import EventType
 from app.core.key_lock_pool import KeyLockPool
 from app.core.session_control_store import ThreadExecutionIntent
@@ -189,11 +190,22 @@ class ThreadInitialExecutionService:
             if outcome == "unknown":
                 return
             content, provenance = self._saver.execution_output(session_id, intent.thread_id, intent.execution_binding_id)
+            failure = (
+                None if outcome in {"completed", "completed_empty"}
+                else self._terminal_failure(session_id, intent.thread_id, intent.job_id)
+            )
             message = internal_message_factory.build(
-                kind="generated_session_result", control="这是当前会话内 child thread 的执行结果。按任务结果继续处理。",
-                sections=(PromptSection("control_context", {"outcome": outcome}),
+                kind="generated_session_result",
+                control=(
+                    "这是当前会话内 child thread 的执行结果。按任务结果继续处理；"
+                    "outcome 为 failed 时 failure 给出失败原因，不得把空结果当作已完成。"
+                ),
+                sections=(PromptSection("control_context", {"outcome": outcome, "failure": failure}),
                           PromptSection("generated_session_result", content)),
-                display_content="委派任务已结束，正在处理返回结果。",
+                display_content=(
+                    "委派任务已结束，正在处理返回结果。" if failure is None
+                    else f"委派任务失败：{failure['message']}"
+                ),
                 display_provenance=replace(provenance, delegation_id=record.delegation_id),
             )
             gateway_token = set_current_gateway_id(frozen.gateway_id)
@@ -208,6 +220,27 @@ class ThreadInitialExecutionService:
             finally:
                 reset_current_request_id(request_token)
                 reset_current_gateway_id(gateway_token)
+
+    def _terminal_failure(self, session_id: str, thread_id: str, job_id: str) -> dict[str, str] | None:
+        """子执行失败时读取原终态 failure，避免父线程只看到空结果、没有原因。"""
+        try:
+            admission = self._saver.execution_admission_for_job(
+                session_id, thread_id=thread_id, job_id=job_id,
+            )
+            terminal = self._saver.execution_terminal_result(admission)
+        except (KeyError, ValueError):
+            # 准入尚未提交时不伪造原因；outcome 仍会如实告诉父线程执行失败。
+            return None
+        failure = None if terminal is None else terminal.failure
+        if not isinstance(failure, dict):
+            return None
+        code, message = failure.get("code"), failure.get("message")
+        if not isinstance(code, str) or not isinstance(message, str):
+            return None
+        return {
+            "code": bounded_failure_text(code, max_bytes=128),
+            "message": bounded_failure_text(message),
+        }
 
     async def stop(self) -> None:
         self._closed = True

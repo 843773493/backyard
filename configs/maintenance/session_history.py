@@ -89,11 +89,15 @@ from app.core.session_control_store.migrations.v26_sqlite_to_v27_sqlite import (
     # boxteam.source:_WORKSPACE_COPY_SOURCE
     upgrade_control_v26,
 )
-from app.core.session_control_store.migrations.v27_sqlite_to_v28_sqlite import (
-    # boxteam.migrations:session.control.sqlite:27:28
-    # boxteam.plan:session-naming
-    # boxteam.source:_SESSION_NAMING_SOURCE
-    upgrade_control_v27,
+
+# boxteam.migrations:session.control.sqlite:27:28
+# boxteam.plan:session-naming
+# boxteam.source:_SESSION_NAMING_SOURCE
+from app.core.session_control_store.migrations.v28_sqlite_to_v29_sqlite import (
+    # boxteam.migrations:session.control.sqlite:28:29
+    # boxteam.plan:thread-reasoning-effort
+    # boxteam.source:_THREAD_REASONING_EFFORT_SOURCE
+    upgrade_control_to_v29,
 )
 from app.core.session_control_thread_catalog.thread_catalog import (
     read_fence_row,
@@ -201,6 +205,8 @@ TURNLESS_EXECUTION_INDEX_JOURNAL = ".session-turnless-execution-index-migration.
 
 _SESSION_NAMING_SOURCE = "3626846bf8caa858521ef31a11377c2ac6985169"
 SESSION_NAMING_JOURNAL = ".session-naming-history-migration.json"
+_THREAD_REASONING_EFFORT_SOURCE = "9f4d0f0d3a2b4c5d6e7f8091a2b3c4d5e6f70819"
+THREAD_REASONING_EFFORT_JOURNAL = ".session-thread-reasoning-effort-migration.json"
 
 
 @dataclass(frozen=True)
@@ -422,10 +428,10 @@ def preview_session_naming(workspace: Path) -> SessionHistoryPlan | None:
     for session_id, main, control in _registered_session_controls(workspace):
         with closing(_readonly(control)) as source:
             version = source.execute("PRAGMA user_version").fetchone()[0]
-            if version not in {27, 28}:
+            if version not in {27, 28, 29}:
                 raise UnsupportedHistorySchemaError(f"会话命名升级不支持控制库 v{version}，保留原件: {control}")
-            if version == 27:
-                databases.append((control, upgrade_control_v27))
+            if version in {27, 28}:
+                databases.append((control, upgrade_control_to_v29))
             paths = _registered_session_rollouts(source, control, main)
         for thread_id, path in paths:
             jsonl = path.with_name("rollout.jsonl")
@@ -438,6 +444,30 @@ def preview_session_naming(workspace: Path) -> SessionHistoryPlan | None:
                 validate_rollout_v40(source, jsonl)
                 databases.append((path, partial(upgrade_rollout_v40, jsonl=jsonl)))
     return SessionHistoryPlan(workspace, tuple(databases), (), _SESSION_NAMING_SOURCE) if databases else None
+
+
+def preview_thread_reasoning_effort(workspace: Path) -> SessionHistoryPlan | None:
+    """把已交付的 control v28 升到 v29；更旧版本由命名阶段先升级。"""
+    catalog = workspace / ".boxteam/navigation/session-catalog.sqlite"
+    if not catalog.exists():
+        return None
+    with closing(_readonly(catalog)) as source:
+        if source.execute("PRAGMA user_version").fetchone()[0] != SessionCatalogStore.SCHEMA_VERSION:
+            return None
+    databases = []
+    for _session_id, _main, control in _registered_session_controls(workspace):
+        with closing(_readonly(control)) as source:
+            version = source.execute("PRAGMA user_version").fetchone()[0]
+        if version == 29:
+            continue
+        if version not in {27, 28}:
+            raise UnsupportedHistorySchemaError(
+                f"Thread 思考强度升级不支持控制库 v{version}，保留原件: {control}"
+            )
+        databases.append((control, upgrade_control_to_v29))
+    return SessionHistoryPlan(
+        workspace, tuple(databases), (), _THREAD_REASONING_EFFORT_SOURCE,
+    ) if databases else None
 
 
 def _registered_session_controls(workspace: Path) -> Iterator[tuple[str, str, Path]]:
@@ -629,7 +659,8 @@ def _prepare(plan: SessionHistoryPlan) -> SessionHistoryJournal:
     fsync_directory(backup_root)
     fsync_directory(backup_root.parent)
     format_notice = {
-        _SESSION_NAMING_SOURCE: "备份 control v27 与 rollout v40，仅增加命名字段和派生索引；不改 canonical JSONL。",
+        _SESSION_NAMING_SOURCE: "备份 control v27 与 rollout v40，增加命名字段、Thread 思考强度列和派生索引；不改 canonical JSONL。",
+        _THREAD_REASONING_EFFORT_SOURCE: "备份 control v28，仅增加 Thread 思考强度列；消息、检查点与 canonical JSONL 不改写。",
         _TASK_TURNS_SOURCE: "完整原始 SQLite 和 JSONL 保存在 backup_root；只改写 canonical envelope 版本，保留正文与偏移。",
         _THREAD_COLLABORATION_SOURCE: "保留原通信 ID、载荷摘要、租约和回执；不改写消息正文。",
         _WORKSPACE_COPY_SOURCE: "保留目录、创建意图、冻结缓存路由及线程身份；不改写消息正文。",
@@ -727,7 +758,7 @@ def migrate_session_history(
     workspace: Path, *, restore: bool = False, queue_dispatch: bool = False, thread_selection: bool = False,
     task_turns: bool = False, archive: bool = False, fork_indexes: bool = False, request_budget_index: bool = False,
     replay_header_index: bool = False, turnless_execution_index: bool = False, thread_collaboration: bool = False,
-    workspace_copy: bool = False, session_naming: bool = False,
+    workspace_copy: bool = False, session_naming: bool = False, thread_reasoning_effort: bool = False,
 ) -> dict[str, object] | None:
     workspace = workspace.expanduser().resolve()
     journal_name = ".session-history-migration.json"
@@ -765,6 +796,9 @@ def migrate_session_history(
     if session_naming:
         journal_name = SESSION_NAMING_JOURNAL
         plan_builder = preview_session_naming
+    if thread_reasoning_effort:
+        journal_name = THREAD_REASONING_EFFORT_JOURNAL
+        plan_builder = preview_thread_reasoning_effort
     journal_path = workspace / ".boxteam" / journal_name
     with ExitStack() as stack:
         # 与真实 Workspace 启动共用同一进程 ownership；未停写时不创建备份或候选。
@@ -814,10 +848,13 @@ if __name__ == "__main__":
     source.add_argument("--replay-header-index", action="store_true", help="核对或恢复启动使用的 v37→v38 Replay header 索引升级")
     source.add_argument("--turnless-execution-index", action="store_true", help="核对或恢复启动使用的 v38→v39 无 Turn Item 执行索引升级")
     source.add_argument("--session-naming", action="store_true", help="预检或恢复 0.0.58 会话命名存储升级")
+    source.add_argument("--thread-reasoning-effort", action="store_true", help="预检或恢复 Thread 思考强度列升级")
     args = parser.parse_args()
     if args.preview:
         workspace = args.workspace.expanduser().resolve(strict=True)
-        if args.session_naming:
+        if args.thread_reasoning_effort:
+            plan = preview_thread_reasoning_effort(workspace)
+        elif args.session_naming:
             plan = preview_session_naming(workspace)
         elif args.turnless_execution_index:
             plan = preview_turnless_execution_index(workspace)
@@ -851,5 +888,6 @@ if __name__ == "__main__":
                                          archive=args.archive, fork_indexes=args.fork_indexes,
                                          request_budget_index=args.request_budget_index, replay_header_index=args.replay_header_index,
                                          turnless_execution_index=args.turnless_execution_index,
-                                         workspace_copy=args.workspace_copy, session_naming=args.session_naming)
+                                         workspace_copy=args.workspace_copy, session_naming=args.session_naming,
+                                         thread_reasoning_effort=args.thread_reasoning_effort)
     print(json.dumps(result, ensure_ascii=False))

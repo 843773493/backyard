@@ -19,6 +19,8 @@ class CommunicationProbe:
     send_receipt: CommunicationReceipt | None = None
     wait_result: dict[str, object] | None = None
     read_result: SessionContextReadResultDTO | None = None
+    inspect_thread_result: dict[str, object] | None = None
+    inspect_team_result: dict[str, object] | None = None
     error: Exception | None = None
     calls: list[tuple[str, dict[str, object]]] = field(default_factory=list)
 
@@ -44,3 +46,15 @@ class CommunicationProbe:
         if self.read_result is None:
             raise AssertionError("测试没有配置 communication read result")
         return self.read_result
+
+    async def inspect_thread(self, **arguments: object) -> dict[str, object]:
+        self._record("inspect_thread", arguments)
+        if self.inspect_thread_result is None:
+            raise AssertionError("测试没有配置 communication inspect_thread result")
+        return self.inspect_thread_result
+
+    async def inspect_team(self, **arguments: object) -> dict[str, object]:
+        self._record("inspect_team", arguments)
+        if self.inspect_team_result is None:
+            raise AssertionError("测试没有配置 communication inspect_team result")
+        return self.inspect_team_result

@@ -140,9 +140,14 @@ export function ModelOptionFields({ schema, read, inherited, disabled, onEdit, s
   capabilityFeedback?: ReactNode;
 }) {
   const fieldsId = useId();
-  const apiMode = schema.properties?.api_mode.properties;
+  const apiMode = schema.properties?.api_mode?.properties;
+  const parameterSchema = schema.properties?.request_options?.properties?.parameters;
   const protocol = read(['api_mode', 'protocol']);
   const stream = read(['api_mode', 'streaming']);
+  const reasoningEffort = read(['request_options', 'parameters', 'reasoning_effort']);
+  const inheritedReasoningEffort = inherited(['request_options', 'parameters', 'reasoning_effort']);
+  const reasoningEfforts = (parameterSchema?.properties?.reasoning_effort?.enum ?? [])
+    .filter((value): value is string => typeof value === 'string');
   const booleanField = (name: string, path: OptionPath, description?: string) => {
     const key = path.at(-1)!;
     const value = read(path), label = t(`configuration.capability.${key}`);
@@ -164,6 +169,8 @@ export function ModelOptionFields({ schema, read, inherited, disabled, onEdit, s
     ...Object.keys(lowerParameters && typeof lowerParameters === 'object' ? lowerParameters : {}),
     ...Object.keys(rawParameters && typeof rawParameters === 'object' ? rawParameters : {}),
   ]);
+  // 思考强度有独立控件，原始参数列表不再重复暴露同一个键。
+  parameterNames.delete('reasoning_effort');
   const addParameter = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const form = event.currentTarget;
@@ -205,6 +212,19 @@ export function ModelOptionFields({ schema, read, inherited, disabled, onEdit, s
         <option value="false">{t('configuration.entities.streamDisabled')}</option>
       </select>
     </label>
+    {reasoningEfforts.length ? <label className="configuration-entity-field">{t('configuration.options.reasoningEffort')}
+      <select aria-label={t('configuration.options.reasoningEffort')} value={typeof reasoningEffort === 'string' ? reasoningEffort : ''}
+        disabled={disabled} onChange={event => onEdit(
+          ['request_options', 'parameters', 'reasoning_effort'],
+          event.target.value === '' ? undefined : event.target.value,
+        )}>
+        <option value="">{t('configuration.options.reasoningEffortDefault')}</option>
+        {reasoningEfforts.map(value => <option key={value} value={value}>{t(`configuration.reasoningEffort.${value}`)}</option>)}
+      </select>
+      <small>{typeof reasoningEffort !== 'string' && typeof inheritedReasoningEffort === 'string'
+        ? t('configuration.options.reasoningEffortInherited', t(`configuration.reasoningEffort.${inheritedReasoningEffort}`))
+        : t('configuration.options.reasoningEffortHint')}</small>
+    </label> : null}
     </div>
     <div className="configuration-model-options">
       {advanced}

@@ -116,6 +116,13 @@ from app.services.orchestration.resource_activation.contracts import (
 from app.services.orchestration.thread_residency import ThreadRuntimeLease
 
 
+def apply_reasoning_effort_override(
+    plan: dict[str, object], reasoning_effort: str | None,
+) -> dict[str, object]:
+    """Composer 本次发送的档位覆盖 Agent 默认；未选择时沿用冻结方案。"""
+    return plan if reasoning_effort is None else {**plan, "reasoning_effort": reasoning_effort}
+
+
 class StepRunner:
     def __init__(
         self,
@@ -520,6 +527,8 @@ class StepRunner:
                     binding = self.ports.config_service.freeze_model_plan(
                         resolved_agent_id, queue_record.input.model_plan_id,
                     )
+                # Composer 本次发送显式选择的档位覆盖 Agent 默认；随冻结方案持久化。
+                binding = apply_reasoning_effort_override(binding, queue_record.input.reasoning_effort)
                 plan_binding = await run_sync_shielded(
                     checkpointer.execution_model_plan, admission, checkpoint_ns=rollout_checkpoint_ns,
                     binding=binding,

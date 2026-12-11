@@ -196,15 +196,47 @@ function formatCustomToolCardContent(item: AggregatedToolItem): ToolDetails {
 export interface ToolRowDisplay {
   toolLabel?: string;
   previewText: string;
+  /** 悬停显示的完整调用参数；无可读参数时为 undefined。 */
+  parametersText?: string;
   detailsContent: ToolDetails | null;
   download?: WorkspaceFileDownloadTarget;
+}
+
+const PARAMETER_TOOLTIP_LIMIT = 1200;
+
+function toolParametersText(
+  inputRecord: Record<string, unknown>,
+  rawInput: string | undefined,
+): string | undefined {
+  const text = Object.keys(inputRecord).length > 0
+    ? JSON.stringify(inputRecord, null, 2)
+    : rawInput?.trim();
+  if (!text) {
+    return undefined;
+  }
+  return text.length > PARAMETER_TOOLTIP_LIMIT
+    ? `${truncateDisplayText(text, PARAMETER_TOOLTIP_LIMIT)}…`
+    : text;
 }
 
 export function deriveToolRowDisplay(
   item: AggregatedToolItem,
   includeExpandedContent: boolean,
 ): ToolRowDisplay {
-  const invocationInput = item.toolName === "invoke_extension_tool" ? toolInputRecord(item) : null;
+  // 参数解析只做一次：悬停参数、预览与详情共用同一调用输入记录。
+  const inputRecord = toolInputRecord(item);
+  const display = deriveToolRowDisplayFields(item, includeExpandedContent, inputRecord);
+  // 悬停卡只在折叠行出现；展开时正文已含参数，不再重复格式化。
+  const parametersText = includeExpandedContent ? undefined : toolParametersText(inputRecord, item.inputText);
+  return parametersText ? { ...display, parametersText } : display;
+}
+
+function deriveToolRowDisplayFields(
+  item: AggregatedToolItem,
+  includeExpandedContent: boolean,
+  inputRecord: Record<string, unknown>,
+): ToolRowDisplay {
+  const invocationInput = item.toolName === "invoke_extension_tool" ? inputRecord : null;
   if (item.toolName === "list_debug_configurations" ||
       invocationInput?.tool_name === "list_debug_configurations") {
     const result = toolResultRecord(item);
@@ -260,12 +292,11 @@ export function deriveToolRowDisplay(
     return {
       previewText,
       detailsContent: includeExpandedContent
-        ? formatTerminalToolContent(toolInputRecord(item), resultRecord, status, failure)
+        ? formatTerminalToolContent(inputRecord, resultRecord, status, failure)
         : null,
     };
   }
 
-  const inputRecord = invocationInput ?? toolInputRecord(item);
   const path = fieldText(inputRecord, "file_path") || fieldText(inputRecord, "path");
   const names = skillNames(item);
   const prefix = names.length > 0

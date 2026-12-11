@@ -97,6 +97,7 @@ class SessionSubagentService:
         bind_owner: Callable[[str], Awaitable[None]],
         context_forks: TaskContextForkProtocol,
         resolve_default_model_plan: Callable[[str], str],
+        validate_model_plan: Callable[[str, str], Awaitable[None]],
     ) -> None:
         self._thread_creation_factory = thread_creation_factory
         self._jobs = jobs
@@ -107,6 +108,9 @@ class SessionSubagentService:
         self._bind_owner = bind_owner
         self._context_forks = context_forks
         self._resolve_default_model_plan = resolve_default_model_plan
+        # 派发前用执行期同一段判定预检目标 Agent 的模型方案；失败即拒绝派发，
+        # 不建 thread、不写 intent、绝不静默回退到更贵的方案。
+        self._validate_model_plan = validate_model_plan
         self._delegations = KeyLockPool()
 
     async def delegate(
@@ -202,11 +206,18 @@ class SessionSubagentService:
                     parent_plan = get_current_model_plan()
                     if parent_plan is None:
                         raise RuntimeError("委派需要父执行的冻结模型方案")
+                    requested_model_plan_id = (
+                        parent_plan["model_plan_id"] if agent_id is None
+                        else self._resolve_default_model_plan(agent_id)
+                    )
+                    if agent_id is not None:
+                        # 显式切换 Agent 必须先用执行期同一段判定确认其模型方案可用：
+                        # 失败拒绝派发并让调用方得到可恢复错误，不回退父方案。
+                        await self._validate_model_plan(agent_id, requested_model_plan_id)
                     task_seed = {
                         **explicit_request,
                         "agent_id": parent_agent_id if agent_id is None else agent_id,
-                        "model_plan_id": parent_plan["model_plan_id"] if agent_id is None
-                        else self._resolve_default_model_plan(agent_id),
+                        "model_plan_id": requested_model_plan_id,
                     }
                 session_metadata["task_seed"] = task_seed
                 publish = partial(

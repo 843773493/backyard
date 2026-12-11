@@ -301,7 +301,8 @@ class RolloutComposerQueueMixin:
                 extensions=payload.extensions, writer_connection=connection,
                 queue_input=ExecutionQueueInput(
                     binding, receipt.message_id, payload.agent_id, payload.model_plan_id, policy,
-                    payload.gateway_id, payload.request_id, payload.created_at, receipt.submission_hash,
+                    payload.gateway_id, payload.request_id, payload.created_at,
+                    reasoning_effort=payload.reasoning_effort, submission_hash=receipt.submission_hash,
                 ),
             )
             record = self._execution_queue_record(connection, session_id, thread_id, "", binding.job_id)

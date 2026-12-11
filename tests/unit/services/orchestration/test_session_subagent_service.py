@@ -176,10 +176,17 @@ def jobs() -> Mock:
 
 
 @pytest.fixture
+def validate_model_plan() -> AsyncMock:
+    """委派前的模型方案预检：默认放行，由用例注入不可用结论。"""
+    return AsyncMock(return_value=None)
+
+
+@pytest.fixture
 def session_subagent_service(
     agent_plans: dict[str, str],
     owner_thread_creation_factory: OwnerThreadCreationFactory,
     jobs: Mock,
+    validate_model_plan: AsyncMock,
 ) -> SessionSubagentService:
     return SessionSubagentService(
         context_forks=Mock(),
@@ -190,6 +197,7 @@ def session_subagent_service(
         bind_owner=lambda session_id: _bind_initial_execution_for_test(
             owner_thread_creation_factory, session_id
         ),
+        validate_model_plan=validate_model_plan,
     )
 
 
@@ -437,6 +445,7 @@ async def test_delegate_binding_failure_preserves_published_pending_intent(
     parent_session: SessionDTO,
     owner_thread_creation_factory: OwnerThreadCreationFactory,
     jobs: Mock,
+    validate_model_plan: AsyncMock,
 ) -> None:
     async def fail_binding(_session_id: str) -> None:
         raise RuntimeError("真实绑定失败")
@@ -448,6 +457,7 @@ async def test_delegate_binding_failure_preserves_published_pending_intent(
         jobs=jobs,
         initial_execution_binder=_RecordingBinder(),
         bind_owner=fail_binding,
+        validate_model_plan=validate_model_plan,
     )
     with pytest.raises(RuntimeError, match="真实绑定失败"):
         await _delegate_from_parent_session(service, parent_session)
@@ -511,12 +521,33 @@ async def test_delegate_explicit_agent_reuses_first_default_and_rejects_changed_
 
 
 @pytest.mark.asyncio
+async def test_delegate_rejects_agent_whose_model_plan_is_unavailable_before_side_effects(
+    parent_session: SessionDTO,
+    session_subagent_service: SessionSubagentService,
+    owner_thread_creation_factory: OwnerThreadCreationFactory,
+    validate_model_plan: AsyncMock,
+) -> None:
+    """显式切换 Agent 前先按执行期同一段判定预检；不可用即拒绝派发、不回退父方案。"""
+    validate_model_plan.side_effect = ValueError(
+        "Agent reviewer 的模型方案 review 当前不可用: 环境变量 OPENCODE_ZEN_API_KEY 未设置"
+    )
+    with pytest.raises(ValueError, match="当前不可用"):
+        await _delegate_from_parent_session(session_subagent_service, parent_session, agent_id="reviewer")
+    validate_model_plan.assert_awaited_once_with("reviewer", "review")
+    with owner_thread_creation_factory.for_owner_session(parent_session.session_id) as thread_owner:
+        control = thread_owner.control_store
+        assert list(control.list_child_thread_rows()) == []
+        assert list(control.list_initial_execution_intents()) == []
+
+
+@pytest.mark.asyncio
 async def test_delegate_without_real_binder_fails_closed_before_side_effects(
     agent_plans: dict[str, str],
     parent_session: SessionDTO,
     owner_thread_creation_factory: OwnerThreadCreationFactory,
     session_catalog_store: SessionCatalogStore,
     jobs: Mock,
+    validate_model_plan: AsyncMock,
 ) -> None:
     """生产未装配真实 binder 时必须在任何持久化副作用前 fail closed。
 
@@ -534,6 +565,7 @@ async def test_delegate_without_real_binder_fails_closed_before_side_effects(
         bind_owner=lambda session_id: _bind_initial_execution_for_test(
             owner_thread_creation_factory, session_id
         ),
+        validate_model_plan=validate_model_plan,
     )
 
     with pytest.raises(SessionSubagentUnavailableError) as raised:

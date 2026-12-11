@@ -14,7 +14,7 @@
 # 不可修改内容
 
 - 不要把 API key、私钥内容、用户绝对路径或运行时状态写入仓库模板。
-- 不要在模型配置中擅自增加 `max_tokens`、`max_output_tokens`、采样参数或 reasoning 覆盖。
+- 不要在模型配置中擅自注入 `max_tokens`、`max_output_tokens`、采样参数或 reasoning 覆盖；用户显式配置的请求参数必须原样保留并真实发送。
 - 不要让测试配置在运行时直接修改用户全局配置或 `asset/` 模板。
 - 不要恢复旧的用户配置路径 `~/.boxteam/boxteam.jsonc`。
 
@@ -31,5 +31,5 @@
 - `gateway_inline.jsonc` 的 `settings.gateway.runtime.workspace.default_skill_groups` 只声明发行包内置 Skill 组 ID；Skill 源码统一维护在 `resources/skills/`，不要把说明正文嵌入 Gateway 配置。
 - 插件版本解析唯一入口是 `configs/plugin_versions.py` 的 `resolve_plugin_version`：`pinned: true` 的绑定保持原版本；清单声明的内置包中**所有未固定绑定**（含 `@bundled` 与旧确切版本）一律解析为清单当前版本，由 `follows_bundled()` 判定；清单未声明该包时未固定绑定保持原版本、`@bundled` 直接报错，`pinned` 与 `@bundled` 同时出现一律拒绝。消费方（Gateway 运行时、绑定冻结、面板文案）不得自行推断“是否跟随内置”，也不得在清单缺失时猜测版本。
 - 使用 `uv run python -m configs.boxteam` 调用配置安装器，不从源码文件位置向上推导项目根目录。
-- 默认生成最小模型配置；只有用户明确要求或官方接口验证为必需时才添加请求参数覆盖。
+- 默认生成的模型配置只包含协议必需字段，不补齐可省略的请求参数；只有用户明确要求或官方接口验证为必需时才添加请求参数覆盖。
 - 布局迁移必须在启动服务前完成；配置安装属于显式的整文件重建，必须使用原子替换并在失败时给出明确的源、目标和处理建议。

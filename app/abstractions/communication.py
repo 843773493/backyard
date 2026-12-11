@@ -25,7 +25,7 @@ class SessionCommunicationProtocol(Protocol):
     ) -> dict[str, object]: ...
 
     async def inspect_team(
-        self, *, session_id: str, thread_id: str, team_id: str, target_thread_id: str | None,
+        self, *, session_id: str, thread_id: str, team_id: str | None, target_thread_id: str | None,
         task_id: str | None, communication_id: str | None,
         withdrawal_id: str | None = None, before_sequence: int | None = None,
     ) -> dict[str, object]: ...

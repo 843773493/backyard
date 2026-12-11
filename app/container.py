@@ -45,6 +45,7 @@ from app.core.workspace_identity import load_or_create_workspace_id
 from app.runtime.agent_runtime import (
     AgentRuntimeDependencyProvider,
     queued_model_retry_delay,
+    validate_agent_model_plan,
 )
 from app.runtime.context_compaction import AgentSummarizationCompactor
 from app.runtime.derived_tools import build_derived_tools
@@ -1142,6 +1143,9 @@ def _build_app_container(
         bind_owner=thread_initial_execution_service.bind_owner,
         context_forks=session_context_fork_service,
         resolve_default_model_plan=config_service.get_workspace_default_model_plan_id,
+        validate_model_plan=lambda agent_id, model_plan_id: validate_agent_model_plan(
+            config_service, agent_id, model_plan_id,
+        ),
     )
     dependency_provider.set_session_subagent_service(session_subagent_service)
     team_fanout_service = TeamFanoutService(

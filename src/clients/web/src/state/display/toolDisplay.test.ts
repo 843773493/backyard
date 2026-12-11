@@ -219,3 +219,34 @@ test("Skill 加载工具由明确工具名分类，错误回执保留原结果",
   expect(isSkillInternalToolItem(item)).toBe(true);
   expect(deriveToolRowDisplay(item, false).previewText).toContain('"status":"error"');
 });
+
+test("悬停参数来自完整调用输入并保留 JSON 结构", () => {
+  const item = newProtocolToolItem(
+    "invoke_extension_tool",
+    { tool_name: "read_context", arguments: { scope: "workspace", view: "overview" } },
+    {},
+  );
+  const display = deriveToolRowDisplay(item, false);
+
+  expect(display.parametersText).toContain('"tool_name": "read_context"');
+  expect(display.parametersText).toContain('\n  "arguments": {');
+});
+
+test("既无调用正文也无原始参数的工具行不提供悬停参数", () => {
+  const display = deriveToolRowDisplay(
+    { ...toolItem("exec_command"), inputText: "", rawStart: {} },
+    false,
+  );
+
+  expect(display.parametersText).toBeUndefined();
+});
+
+test("超长调用参数按上限截断并保留省略标记", () => {
+  const display = deriveToolRowDisplay(
+    newProtocolToolItem("write_file", { path: "a.txt", content: "x".repeat(4000) }, {}),
+    false,
+  );
+
+  expect(display.parametersText?.endsWith("…")).toBe(true);
+  expect(display.parametersText?.length).toBeLessThanOrEqual(1201);
+});

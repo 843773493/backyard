@@ -674,6 +674,7 @@ class SessionService:
         return ThreadSelectionDTO(
             session_id=session_id, thread_id=thread_id, agent_id=selection.agent_id,
             model_plan_id=selection.model_plan_id, revision=selection.revision,
+            reasoning_effort=selection.reasoning_effort,
         )
 
     async def resolve_thread_input_selection(
@@ -694,6 +695,7 @@ class SessionService:
                 config.validate_agent_id(current.agent_id if agent_id is None else agent_id),
                 config.validate_model_plan_id(current.model_plan_id),
                 current.revision,
+                current.reasoning_effort,
             )
 
     async def update_thread_selection(
@@ -717,8 +719,15 @@ class SessionService:
                     model_plan_id = config.get_workspace_default_model_plan_id(agent_id)
                 elif payload.model_plan_id is not None:
                     model_plan_id = config.validate_model_plan_id(payload.model_plan_id)
+                if payload.clear_reasoning_effort:
+                    reasoning_effort = None
+                elif "reasoning_effort" in payload.model_fields_set:
+                    reasoning_effort = payload.reasoning_effort
+                else:
+                    reasoning_effort = current.reasoning_effort
                 control.update_thread_selection(
                     thread_id, payload.expected_revision, agent_id=agent_id, model_plan_id=model_plan_id,
+                    reasoning_effort=reasoning_effort,
                 )
             return self._read_thread_selection(session_id, thread_id)
 

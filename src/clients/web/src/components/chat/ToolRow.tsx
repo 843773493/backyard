@@ -10,6 +10,7 @@ import { failureSummary } from "../../../../shared/core/failurePresentation";
 import { MessageSearchLocation, MessageSearchLocationContext } from "./messageSearchLocation";
 import { useWorkspaceFileReferenceContext } from "../workspace/WorkspaceFileReferenceContext";
 import TooltipButton from "../overlays/TooltipButton";
+import { useHoverCard } from "../overlays/TooltipButton";
 
 type ToolItem = Extract<TimelineItem, { kind: "aggregated_tool" }>;
 
@@ -100,8 +101,18 @@ function ToolRow({
     : item.responseSources?.some(part => part.projection === "summary");
   const canLoadDetails = Boolean(item.toolCallId && onLoadDetails && hasSummary);
   const hasDetails = hasMaterializedDetails || canLoadDetails;
-  const { toolLabel, previewText, detailsContent, download } = deriveToolRowDisplay(item, open);
+  const { toolLabel, previewText, parametersText, detailsContent, download } = deriveToolRowDisplay(item, open);
   const status = toolStatus(item, toolLabel);
+  // 折叠时悬停行内即可核对完整参数；展开后与正文重复，因此不再显示。
+  const parameterCard = !open && parametersText
+    ? <>
+        <div className="chat-tool-parameter-heading">{t("chat.tool.parameters")}</div>
+        <pre className="chat-tool-parameter-body">{parametersText}</pre>
+      </>
+    : undefined;
+  const {
+    anchor: parameterAnchor, trigger: parameterTrigger, overlay: parameterOverlay,
+  } = useHoverCard<HTMLElement>(parameterCard, {}, "product-tooltip-tool-parameters");
   const downloadLabel = download ? t("chat.file.download", download.name) : "";
   React.useEffect(() => {
     if (!open || loading || error || !canLoadDetails || !onLoadDetails || locatedItemId) return;
@@ -115,7 +126,8 @@ function ToolRow({
   const inputSource = item.responseSources?.find(part => part.kind === "tool_call");
   const resultSource = item.responseSources?.find(part => part.kind === "tool_result");
   return (
-    <section ref={element => { focus.root.current = element; locateRef(element); }} data-tool-result-item-id={locatedToolId} className={`chat-tool-row ${status.className}`} data-response-sources={item.responseSources ? JSON.stringify(item.responseSources) : undefined}>
+    <section {...parameterTrigger} ref={element => { focus.root.current = element; locateRef(element); parameterAnchor.current = element; }} data-tool-result-item-id={locatedToolId} className={`chat-tool-row ${status.className}`} data-response-sources={item.responseSources ? JSON.stringify(item.responseSources) : undefined}>
+      {parameterOverlay}
       <div className="chat-tool-actions">
         <TooltipButton ref={focus.header}
           type="button"

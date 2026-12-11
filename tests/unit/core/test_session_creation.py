@@ -799,6 +799,7 @@ async def test_published_replay_preserves_current_catalog_business_fields(
         previous = control.get_thread_selection(first.main_thread_id)
         updated = control.update_thread_selection(
             first.main_thread_id, previous.revision, agent_id="coder", model_plan_id="default",
+            reasoning_effort=None,
         )
 
     replayed = await do_create(service)

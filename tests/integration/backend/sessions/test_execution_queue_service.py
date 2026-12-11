@@ -184,7 +184,7 @@ async def test_composer_receipt_has_no_execution_until_whole_queue_head_claim(qu
     message = create_prefixed_id("msg")
     frozen = ComposerQueueInput(
         "default", "default", None, "composer-request", datetime.now(UTC).isoformat(),
-        "普通新轮的原正文", "text", {},
+        "普通新轮的原正文", "text", {}, reasoning_effort="high",
     )
     submission = {"operation_id": operation, "message_id": message, "submission_hash": "initial-input-hash",
                   "delivery": "after_execution", "frozen": frozen}
@@ -214,6 +214,7 @@ async def test_composer_receipt_has_no_execution_until_whole_queue_head_claim(qu
     assert opened.job_id == claimed.cursor.admission.job_id
     assert opened.turn_id == claimed.cursor.admission.turn_id
     assert claimed.phase == "claimed"
+    assert claimed.input.reasoning_effort == "high"
     pending = await case.store.read_input(claimed, position=0, snapshot_version=opened.revision)
     assert pending.content == frozen.payload
     with case.saver._storage.storage.read_connection(*scope) as connection:

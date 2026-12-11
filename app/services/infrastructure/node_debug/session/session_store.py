@@ -15,6 +15,8 @@ from app.core.session_control_store import SessionControlStore
 from app.schemas.internal_v2.node_debug import (
     NodeDebugConfigurationDTO,
     NodeDebugLaunchClaimDTO,
+    NodeDebugPersistedLaunchClaimDTO,
+    NodeDebugPersistedWorkspaceLaunchClaimDTO,
     NodeDebugRunClaim,
     NodeDebugSessionManifestDTO,
     NodeDebugWorkspaceLaunchClaimDTO,
@@ -113,7 +115,11 @@ class NodeDebugSessionStore:
         payload = self._read_payload(self._launch_claim_path(session_id, thread_id), reference)
         if payload is None:
             return None
-        claim = self._read_model_bytes(payload, NodeDebugLaunchClaimDTO, reference)
+        # 读取形态忽略未知字段：claim 跨版本存活，字段增删不能把删除排空卡死；
+        # 再收敛回严格模型，调用方拿到的仍是发布契约里的 claim 形态。
+        claim = NodeDebugLaunchClaimDTO.model_validate(
+            self._read_model_bytes(payload, NodeDebugPersistedLaunchClaimDTO, reference).model_dump()
+        )
         if claim.session_id != session_id or claim.thread_id != thread_id:
             raise RuntimeError(
                 "调试启动登记的 SessionThread 不匹配: "
@@ -137,7 +143,9 @@ class NodeDebugSessionStore:
         raw = self._read_payload(self._workspace_claim_path(key), reference)
         if raw is None:
             return None
-        claim = self._read_model_bytes(raw, NodeDebugWorkspaceLaunchClaimDTO, reference)
+        claim = NodeDebugWorkspaceLaunchClaimDTO.model_validate(
+            self._read_model_bytes(raw, NodeDebugPersistedWorkspaceLaunchClaimDTO, reference).model_dump()
+        )
         if claim.configuration_id != key:
             raise RuntimeError(f"Workspace 调试启动登记的方案身份不匹配: {reference}")
         return claim

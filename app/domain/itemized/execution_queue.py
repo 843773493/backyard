@@ -13,6 +13,7 @@ from app.domain.itemized.execution_admission import (
     InternalExecutionIntent,
     TurnExecutionIdentity,
 )
+from app.domain.reasoning_effort import REASONING_EFFORTS
 
 QueueDispatchPolicy = Literal["after_execution", "after_execution_interrupt"]
 ComposerDelivery = Literal["after_execution", "after_execution_interrupt", "supplement"]
@@ -75,6 +76,7 @@ class ComposerQueueInput:
     payload: object
     payload_kind: str
     extensions: dict[str, object]
+    reasoning_effort: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,6 +106,8 @@ class ExecutionQueueInput:
     gateway_id: str | None
     request_id: str | None
     created_at: str
+    # Composer 本次发送显式选择的思考强度；覆盖 Agent 与模型请求参数。
+    reasoning_effort: str | None = None
     # 普通消息操作复用 admission key；hash 只校验同身份的原始请求，不复制正文。
     submission_hash: str | None = None
     # 提交方显式将持续任务设为后台；其余按 execution binding 区分用户输入和内部通知。
@@ -131,6 +135,8 @@ class ExecutionQueueInput:
             raise ValueError("队列输入与 internal message identity 不一致")
         if not isinstance(self.background, bool):
             raise TypeError("队列后台优先级必须是布尔值")
+        if self.reasoning_effort is not None and self.reasoning_effort not in REASONING_EFFORTS:
+            raise ValueError(f"队列输入 reasoning_effort 非法: {self.reasoning_effort!r}")
         datetime.fromisoformat(self.created_at)
 
     @classmethod

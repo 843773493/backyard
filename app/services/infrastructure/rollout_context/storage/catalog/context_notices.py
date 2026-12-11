@@ -131,10 +131,10 @@ def _notice_query(scope: str) -> str:
                  THEN json_extract(item.producer_ref_json,'$.producer_id')
                  ELSE COALESCE(json_extract(source.binding_manifest_json,'$.source_binding.source_ref'),
                                source.contribution_id) END AS source_id,
-            CASE WHEN item.semantic_kind='task_input' THEN 'task_input'
-                 WHEN selected.ref_type='canonical_item'
+            CASE WHEN selected.ref_type='canonical_item'
                  THEN COALESCE(json_extract(item.projection_manifest_json,
-                   '$.extensions."boxteam.checkpoint.annotations".value.structured_prompt_kind'),'runtime_notice')
+                   '$.extensions."boxteam.checkpoint.annotations".value.structured_prompt_kind'),
+                   CASE WHEN item.semantic_kind='task_input' THEN 'task_input' ELSE 'runtime_notice' END)
                  ELSE source.source_kind END AS kind
         FROM page_calls call CROSS JOIN context_assembly_selections selected
           ON selected.assembly_id=call.assembly_id
@@ -164,8 +164,7 @@ def _notice_query(scope: str) -> str:
         )
     ), changes AS MATERIALIZED (
         SELECT candidate.* FROM effective candidate
-        WHERE kind NOT IN ('delegated_task','generated_session_result')
-          AND (candidate.call_order,candidate.plan_ordinal)>(:after_call,:after_plan)
+        WHERE (candidate.call_order,candidate.plan_ordinal)>(:after_call,:after_plan)
           AND (candidate.item_id IS NULL OR EXISTS (
               SELECT 1 FROM context_view_items member
               WHERE member.view_id=:view_id AND member.item_id=candidate.item_id AND member.visible=1))

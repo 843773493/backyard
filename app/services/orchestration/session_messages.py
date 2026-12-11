@@ -210,6 +210,7 @@ class SessionMessageOrchestrator:
                         self._message_service.enqueue_composer_input, message, operation_id=payload.operation_id,
                         submission_hash=submission_hash, delivery=payload.run.queue_dispatch_policy,
                         agent_id=selection.agent_id, model_plan_id=selection.model_plan_id,
+                        reasoning_effort=selection.reasoning_effort,
                         gateway_id=get_current_gateway_id(), request_id=get_current_request_id(),
                     )
 

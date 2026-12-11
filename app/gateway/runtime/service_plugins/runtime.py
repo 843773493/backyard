@@ -74,7 +74,7 @@ from configs.plugin_parameters import (
     PluginParameters,
     plugin_parameters,
 )
-from configs.plugin_versions import BUNDLED_PLUGIN_VERSION, resolve_plugin_version
+from configs.plugin_versions import follows_bundled, resolve_plugin_version
 
 logger = logging.getLogger(__name__)
 Slot = tuple[str, str, str | None]
@@ -134,7 +134,7 @@ def freeze_workspace_plugin_defaults(
     entries = payload["plugins"]["workspace_defaults"]["entries"]
     return WorkspacePluginCreation(intent_id=intent_id, revision=revision, bindings=bindings,
         follow_bundled=[f"{entry['package_id']}/{entry['plugin_id']}" for entry in entries
-                        if entry["package_version"] == BUNDLED_PLUGIN_VERSION])
+                        if follows_bundled(entry)])
 
 
 def _without_channel_account_entries(values: dict[str, JsonValue]) -> dict[str, JsonValue]:

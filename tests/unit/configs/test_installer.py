@@ -24,7 +24,11 @@ from configs.boxteam import (
     install_user_configuration,
 )
 from configs.installer import install_bundled_plugins, validate_config_resource_pair
-from configs.plugin_versions import BUNDLED_PLUGIN_VERSION, resolve_plugin_version
+from configs.plugin_versions import (
+    BUNDLED_PLUGIN_VERSION,
+    follows_bundled,
+    resolve_plugin_version,
+)
 
 
 def _load_jsonc_object(path: Path) -> dict[str, object]:
@@ -104,20 +108,45 @@ def test_first_install_follows_bundled_version_without_rewriting_existing_defaul
     assert (config_root / "gateway.jsonc").read_text() == saved
 
 
-def test_bundled_selector_does_not_guess_or_replace_exact_version(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_bundled_selector_follows_manifest_and_keeps_pinned_exact(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     entry = {"package_id": "boxteam.developer-tools", "plugin_id": "terminal", "package_version": BUNDLED_PLUGIN_VERSION}
     monkeypatch.delenv("BOXTEAM_RUNTIME_MANIFEST", raising=False)
     with pytest.raises(ValueError, match="未提供内置插件"):
         resolve_plugin_version(entry)
     with pytest.raises(ValueError, match="固定插件"):
         resolve_plugin_version({**entry, "pinned": True})
+    exact = {**entry, "package_version": "0.1.1+bundle.old"}
+    # 没有发行清单时没有“内置”概念，确切绑定原样保留，不报错也不推断。
+    assert resolve_plugin_version(exact) is exact
     for version in ("0.1.1+bundle.old", "0.1.1+bundle.new"):
         manifest = tmp_path / version
         manifest.write_text(json.dumps({"bundled_plugins": [{"package_id": entry["package_id"], "package_version": version}]}))
         monkeypatch.setenv("BOXTEAM_RUNTIME_MANIFEST", str(manifest))
         assert resolve_plugin_version(entry)["package_version"] == version
-        exact = {**entry, "package_version": "0.1.1+bundle.old"}
-        assert resolve_plugin_version(exact) is exact
+        # 未固定的确切内置绑定同样跟随当前清单，升级后不再运行旧制品。
+        assert resolve_plugin_version(exact)["package_version"] == version
+        # 固定必须显式 `pinned`；固定后不随清单变化。
+        pinned = {**exact, "pinned": True}
+        assert resolve_plugin_version(pinned) is pinned
+        # 清单未声明的第三方包保持确切绑定。
+        external = {**exact, "package_id": "example.external"}
+        assert resolve_plugin_version(external) is external
+
+
+def test_follows_bundled_requires_manifest_and_absence_of_pin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    entry = {"package_id": "boxteam.developer-tools", "plugin_id": "terminal",
+             "package_version": "0.1.1+bundle.old"}
+    monkeypatch.delenv("BOXTEAM_RUNTIME_MANIFEST", raising=False)
+    # 没有发行清单时没有“内置”概念，不能推断为跟随。
+    assert not follows_bundled(entry)
+    manifest = tmp_path / "runtime-manifest.json"
+    manifest.write_text(json.dumps({"bundled_plugins": [
+        {"package_id": entry["package_id"], "package_version": "0.1.1+bundle.new"},
+    ]}))
+    monkeypatch.setenv("BOXTEAM_RUNTIME_MANIFEST", str(manifest))
+    assert follows_bundled(entry)
+    assert not follows_bundled({**entry, "pinned": True})
+    assert not follows_bundled({**entry, "package_id": "example.external"})
 
 
 def _default_custom_tool_names(config: dict[str, object]) -> set[str]:

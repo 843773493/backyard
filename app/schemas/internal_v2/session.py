@@ -5,6 +5,7 @@ from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
+from app.domain.reasoning_effort import ReasoningEffort
 from app.domain.session_catalog import (
     SessionGenerationOriginDTO,
     SessionKind,
@@ -239,6 +240,7 @@ class ThreadSelectionDTO(BaseModel):
     agent_id: str
     model_plan_id: ModelPlanId
     revision: int
+    reasoning_effort: ReasoningEffort | None = None
     display_title: str | None = None
     session_node_revision: int | None = None
     thread_catalog_revision: int | None = None
@@ -269,13 +271,18 @@ class ThreadSelectionUpdateRequest(BaseModel):
     agent_id: str | None = Field(default=None, min_length=1)
     model_plan_id: ModelPlanId | None = None
     use_agent_default: bool = False
+    reasoning_effort: ReasoningEffort | None = None
+    clear_reasoning_effort: bool = False
 
     @model_validator(mode="after")
     def validate_selection(self) -> Self:
         if self.model_plan_id is not None and self.use_agent_default:
             raise ValueError("显式模型方案与采用 Agent 默认互斥")
-        if self.agent_id is None and self.model_plan_id is None and not self.use_agent_default:
-            raise ValueError("请选择 Agent、模型方案或采用默认")
+        if self.reasoning_effort is not None and self.clear_reasoning_effort:
+            raise ValueError("设置与清除思考强度互斥")
+        if (self.agent_id is None and self.model_plan_id is None and not self.use_agent_default
+                and "reasoning_effort" not in self.model_fields_set and not self.clear_reasoning_effort):
+            raise ValueError("请选择 Agent、模型方案、思考强度或采用默认")
         return self
 
 

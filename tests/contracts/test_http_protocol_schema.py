@@ -293,10 +293,8 @@ def test_execution_http_routes_check_actual_job_and_goal_roots(http_openapi: Jso
                 body = response.get("content", {}).get("application/json")
                 if status.startswith("2") and body is not None:
                     pending.append(body["schema"])
-    # 派发快照由真实消息接受回执嵌套暴露，并非独立 HTTP 回包。
-    pending.append(schemas["MessageRunAccepted"]["properties"]["dispatch"])
     roots = _public_roots(http_openapi, pending)
-    assert roots == {"JobDTO", "StepDTO", "JobControlRequest", "JobControlResponseDTO", "JobDispatchSnapshotDTO",
+    assert roots == {"JobDTO", "StepDTO", "JobControlRequest", "JobControlResponseDTO",
                      "SessionGoalSetRequest", "SessionGoalClearRequest",
                      "SessionGoalSnapshotDTO", "SessionGoalOperationResultDTO"}
     assert roots <= HTTP_JSON_DESCRIPTORS.keys(), f"执行入口缺少 proto 结构校验: {sorted(roots - HTTP_JSON_DESCRIPTORS.keys())}"

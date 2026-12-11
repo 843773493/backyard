@@ -319,6 +319,7 @@ function parseThreadSelection(value: unknown, sessionId: string, threadId: strin
   if (!selection || selection.session_id !== sessionId || selection.thread_id !== threadId
     || typeof selection.agent_id !== "string" || !selection.agent_id
     || typeof selection.model_plan_id !== "string" || !selection.model_plan_id
+    || (selection.reasoning_effort != null && typeof selection.reasoning_effort !== "string")
     || typeof selection.revision !== "number" || !Number.isSafeInteger(selection.revision) || selection.revision < 1) {
     throw new RealtimeProtocolError("Thread 选择的版本或归属无效");
   }

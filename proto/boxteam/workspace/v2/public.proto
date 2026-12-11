@@ -3249,6 +3249,7 @@ message ThreadSelectionDTO {
   ArchiveOperationDTO session_archive_operation = 10;
   ArchiveOperationDTO thread_archive_operation = 11;
   optional string display_title = 12;
+  optional string reasoning_effort = 13;
 }
 
 message ThreadArchiveRequest {
@@ -3268,6 +3269,8 @@ message ThreadSelectionUpdateRequest {
   optional string agent_id = 2;
   optional string model_plan_id = 3;
   optional bool use_agent_default = 4;
+  optional string reasoning_effort = 5;
+  optional bool clear_reasoning_effort = 6;
 }
 
 message StaleTurnCursorErrorDTO {

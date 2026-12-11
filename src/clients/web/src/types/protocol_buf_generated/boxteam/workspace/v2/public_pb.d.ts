@@ -14124,6 +14124,11 @@ export declare type ThreadSelectionDTO = Message<"boxteam.workspace.v2.ThreadSel
    * @generated from field: optional string display_title = 12;
    */
   displayTitle?: string | undefined;
+
+  /**
+   * @generated from field: optional string reasoning_effort = 13;
+   */
+  reasoningEffort?: string | undefined;
 };
 
 /**
@@ -14207,6 +14212,16 @@ export declare type ThreadSelectionUpdateRequest = Message<"boxteam.workspace.v2
    * @generated from field: optional bool use_agent_default = 4;
    */
   useAgentDefault?: boolean | undefined;
+
+  /**
+   * @generated from field: optional string reasoning_effort = 5;
+   */
+  reasoningEffort?: string | undefined;
+
+  /**
+   * @generated from field: optional bool clear_reasoning_effort = 6;
+   */
+  clearReasoningEffort?: boolean | undefined;
 };
 
 /**

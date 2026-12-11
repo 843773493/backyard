@@ -3290,6 +3290,7 @@ export interface ThreadSelectionDTO {
   session_archive_operation: ArchiveOperationDTO | undefined;
   thread_archive_operation: ArchiveOperationDTO | undefined;
   display_title?: string | undefined;
+  reasoning_effort?: string | undefined;
 }
 
 export interface ThreadArchiveRequest {
@@ -3309,6 +3310,8 @@ export interface ThreadSelectionUpdateRequest {
   agent_id?: string | undefined;
   model_plan_id?: string | undefined;
   use_agent_default?: boolean | undefined;
+  reasoning_effort?: string | undefined;
+  clear_reasoning_effort?: boolean | undefined;
 }
 
 export interface StaleTurnCursorErrorDTO {
@@ -26125,6 +26128,7 @@ function createBaseThreadSelectionDTO(): ThreadSelectionDTO {
     session_archive_operation: undefined,
     thread_archive_operation: undefined,
     display_title: undefined,
+    reasoning_effort: undefined,
   };
 }
 
@@ -26153,6 +26157,7 @@ export const ThreadSelectionDTO: MessageFns<ThreadSelectionDTO> = {
         ? ArchiveOperationDTO.fromJSON(object.thread_archive_operation)
         : undefined,
       display_title: isSet(object.display_title) ? globalThis.String(object.display_title) : undefined,
+      reasoning_effort: isSet(object.reasoning_effort) ? globalThis.String(object.reasoning_effort) : undefined,
     };
   },
 
@@ -26194,6 +26199,9 @@ export const ThreadSelectionDTO: MessageFns<ThreadSelectionDTO> = {
     if (message.display_title !== undefined) {
       obj.display_title = message.display_title;
     }
+    if (message.reasoning_effort !== undefined) {
+      obj.reasoning_effort = message.reasoning_effort;
+    }
     return obj;
   },
 
@@ -26220,6 +26228,7 @@ export const ThreadSelectionDTO: MessageFns<ThreadSelectionDTO> = {
         ? ArchiveOperationDTO.fromPartial(object.thread_archive_operation)
         : undefined;
     message.display_title = object.display_title ?? undefined;
+    message.reasoning_effort = object.reasoning_effort ?? undefined;
     return message;
   },
 };
@@ -26311,7 +26320,14 @@ export const ThreadArchiveResultDTO: MessageFns<ThreadArchiveResultDTO> = {
 };
 
 function createBaseThreadSelectionUpdateRequest(): ThreadSelectionUpdateRequest {
-  return { expected_revision: 0, agent_id: undefined, model_plan_id: undefined, use_agent_default: undefined };
+  return {
+    expected_revision: 0,
+    agent_id: undefined,
+    model_plan_id: undefined,
+    use_agent_default: undefined,
+    reasoning_effort: undefined,
+    clear_reasoning_effort: undefined,
+  };
 }
 
 export const ThreadSelectionUpdateRequest: MessageFns<ThreadSelectionUpdateRequest> = {
@@ -26321,6 +26337,10 @@ export const ThreadSelectionUpdateRequest: MessageFns<ThreadSelectionUpdateReque
       agent_id: isSet(object.agent_id) ? globalThis.String(object.agent_id) : undefined,
       model_plan_id: isSet(object.model_plan_id) ? globalThis.String(object.model_plan_id) : undefined,
       use_agent_default: isSet(object.use_agent_default) ? globalThis.Boolean(object.use_agent_default) : undefined,
+      reasoning_effort: isSet(object.reasoning_effort) ? globalThis.String(object.reasoning_effort) : undefined,
+      clear_reasoning_effort: isSet(object.clear_reasoning_effort)
+        ? globalThis.Boolean(object.clear_reasoning_effort)
+        : undefined,
     };
   },
 
@@ -26338,6 +26358,12 @@ export const ThreadSelectionUpdateRequest: MessageFns<ThreadSelectionUpdateReque
     if (message.use_agent_default !== undefined) {
       obj.use_agent_default = message.use_agent_default;
     }
+    if (message.reasoning_effort !== undefined) {
+      obj.reasoning_effort = message.reasoning_effort;
+    }
+    if (message.clear_reasoning_effort !== undefined) {
+      obj.clear_reasoning_effort = message.clear_reasoning_effort;
+    }
     return obj;
   },
 
@@ -26350,6 +26376,8 @@ export const ThreadSelectionUpdateRequest: MessageFns<ThreadSelectionUpdateReque
     message.agent_id = object.agent_id ?? undefined;
     message.model_plan_id = object.model_plan_id ?? undefined;
     message.use_agent_default = object.use_agent_default ?? undefined;
+    message.reasoning_effort = object.reasoning_effort ?? undefined;
+    message.clear_reasoning_effort = object.clear_reasoning_effort ?? undefined;
     return message;
   },
 };

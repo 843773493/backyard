@@ -5478,7 +5478,7 @@ class ArchiveOperationDTO(_message.Message):
     def __init__(self, operation_id: _Optional[str] = ..., sequence: _Optional[int] = ..., state: _Optional[str] = ..., receipt_revision: _Optional[int] = ..., error_detail: _Optional[str] = ...) -> None: ...
 
 class ThreadSelectionDTO(_message.Message):
-    __slots__ = ("session_id", "thread_id", "agent_id", "model_plan_id", "revision", "session_node_revision", "thread_catalog_revision", "session_archived_at", "archived_at", "session_archive_operation", "thread_archive_operation", "display_title")
+    __slots__ = ("session_id", "thread_id", "agent_id", "model_plan_id", "revision", "session_node_revision", "thread_catalog_revision", "session_archived_at", "archived_at", "session_archive_operation", "thread_archive_operation", "display_title", "reasoning_effort")
     SESSION_ID_FIELD_NUMBER: _ClassVar[int]
     THREAD_ID_FIELD_NUMBER: _ClassVar[int]
     AGENT_ID_FIELD_NUMBER: _ClassVar[int]
@@ -5491,6 +5491,7 @@ class ThreadSelectionDTO(_message.Message):
     SESSION_ARCHIVE_OPERATION_FIELD_NUMBER: _ClassVar[int]
     THREAD_ARCHIVE_OPERATION_FIELD_NUMBER: _ClassVar[int]
     DISPLAY_TITLE_FIELD_NUMBER: _ClassVar[int]
+    REASONING_EFFORT_FIELD_NUMBER: _ClassVar[int]
     session_id: str
     thread_id: str
     agent_id: str
@@ -5503,7 +5504,8 @@ class ThreadSelectionDTO(_message.Message):
     session_archive_operation: ArchiveOperationDTO
     thread_archive_operation: ArchiveOperationDTO
     display_title: str
-    def __init__(self, session_id: _Optional[str] = ..., thread_id: _Optional[str] = ..., agent_id: _Optional[str] = ..., model_plan_id: _Optional[str] = ..., revision: _Optional[int] = ..., session_node_revision: _Optional[int] = ..., thread_catalog_revision: _Optional[int] = ..., session_archived_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., archived_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., session_archive_operation: _Optional[_Union[ArchiveOperationDTO, _Mapping]] = ..., thread_archive_operation: _Optional[_Union[ArchiveOperationDTO, _Mapping]] = ..., display_title: _Optional[str] = ...) -> None: ...
+    reasoning_effort: str
+    def __init__(self, session_id: _Optional[str] = ..., thread_id: _Optional[str] = ..., agent_id: _Optional[str] = ..., model_plan_id: _Optional[str] = ..., revision: _Optional[int] = ..., session_node_revision: _Optional[int] = ..., thread_catalog_revision: _Optional[int] = ..., session_archived_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., archived_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., session_archive_operation: _Optional[_Union[ArchiveOperationDTO, _Mapping]] = ..., thread_archive_operation: _Optional[_Union[ArchiveOperationDTO, _Mapping]] = ..., display_title: _Optional[str] = ..., reasoning_effort: _Optional[str] = ...) -> None: ...
 
 class ThreadArchiveRequest(_message.Message):
     __slots__ = ("archived", "expected_session_node_revision", "expected_thread_catalog_revision", "operation_id")
@@ -5526,16 +5528,20 @@ class ThreadArchiveResultDTO(_message.Message):
     def __init__(self, selection: _Optional[_Union[ThreadSelectionDTO, _Mapping]] = ..., operation: _Optional[_Union[ArchiveOperationDTO, _Mapping]] = ...) -> None: ...
 
 class ThreadSelectionUpdateRequest(_message.Message):
-    __slots__ = ("expected_revision", "agent_id", "model_plan_id", "use_agent_default")
+    __slots__ = ("expected_revision", "agent_id", "model_plan_id", "use_agent_default", "reasoning_effort", "clear_reasoning_effort")
     EXPECTED_REVISION_FIELD_NUMBER: _ClassVar[int]
     AGENT_ID_FIELD_NUMBER: _ClassVar[int]
     MODEL_PLAN_ID_FIELD_NUMBER: _ClassVar[int]
     USE_AGENT_DEFAULT_FIELD_NUMBER: _ClassVar[int]
+    REASONING_EFFORT_FIELD_NUMBER: _ClassVar[int]
+    CLEAR_REASONING_EFFORT_FIELD_NUMBER: _ClassVar[int]
     expected_revision: int
     agent_id: str
     model_plan_id: str
     use_agent_default: bool
-    def __init__(self, expected_revision: _Optional[int] = ..., agent_id: _Optional[str] = ..., model_plan_id: _Optional[str] = ..., use_agent_default: _Optional[bool] = ...) -> None: ...
+    reasoning_effort: str
+    clear_reasoning_effort: bool
+    def __init__(self, expected_revision: _Optional[int] = ..., agent_id: _Optional[str] = ..., model_plan_id: _Optional[str] = ..., use_agent_default: _Optional[bool] = ..., reasoning_effort: _Optional[str] = ..., clear_reasoning_effort: _Optional[bool] = ...) -> None: ...
 
 class StaleTurnCursorErrorDTO(_message.Message):
     __slots__ = ("code", "session_id", "cursor_epoch", "current_epoch", "message")

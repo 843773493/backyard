@@ -561,6 +561,23 @@ class NodeDebugWorkspaceLaunchClaimDTO(_NodeDebugRunClaimFields):
     configuration_id: str = Field(min_length=1)
 
 
+class NodeDebugPersistedLaunchClaimDTO(NodeDebugLaunchClaimDTO):
+    """会话级 claim 的持久化读取形态：只消费当前已知字段。
+
+    写侧仍使用 ``NodeDebugLaunchClaimDTO``（``extra="forbid"``）保证发布字段闭集；
+    读侧必须容忍未知字段——claim 跨版本存活，旧版本写入或新版本移除一个字段
+    不应把已落盘数据判成损坏，更不能因此让删除排空永久失败。
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+
+class NodeDebugPersistedWorkspaceLaunchClaimDTO(NodeDebugWorkspaceLaunchClaimDTO):
+    """工作区级 claim 的持久化读取形态；约束同会话级读取形态。"""
+
+    model_config = ConfigDict(extra="ignore")
+
+
 NodeDebugRunClaim = NodeDebugLaunchClaimDTO | NodeDebugWorkspaceLaunchClaimDTO
 
 

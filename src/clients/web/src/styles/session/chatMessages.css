@@ -953,6 +953,26 @@ button.chat-context-heading:is(:hover, :focus-visible) {
   outline: 1px solid var(--bt-focus-border);
 }
 
+/* 工具参数悬停卡：行内预览保持单行，完整参数只在悬停时展开。 */
+.product-tooltip.product-tooltip-tool-parameters {
+  max-width: min(520px, var(--anchored-overlay-available-width, 520px));
+  font-size: var(--bt-font-size-small);
+}
+
+.chat-tool-parameter-heading {
+  margin-bottom: 2px;
+  color: var(--bt-text-muted);
+}
+
+.chat-tool-parameter-body {
+  margin: 0;
+  font-family: var(--bt-font-family-mono, ui-monospace, SFMono-Regular, Consolas, monospace);
+  font-size: var(--bt-font-size-small);
+  line-height: 1.4;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .chat-working,
 .chat-inline-error {
   display: flex;

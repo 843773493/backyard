@@ -321,6 +321,7 @@ def test_connection_admission_precedes_opening_upstream(realtime_client, monkeyp
         subscribe(socket, 3, 3)
         rejected = socket.receive_json()
         assert (rejected["subscription_id"], rejected["status"]) == (3, 429)
+        assert rejected["message"] == "实时连接的逻辑订阅已达上限（2）"
         assert [call[0] for call in calls] == [1, 2]
 
 

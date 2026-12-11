@@ -54,7 +54,11 @@ class WorkspaceNavigationStore:
             if parent.kind != "workspace_folder":
                 raise ValueError("工作区文件夹只能挂在另一个工作区文件夹下")
         siblings = [node for node in nodes if node.parent_node_id == payload.parent_node_id]
-        position = payload.position if payload.position is not None else len(siblings)
+        # 兄弟节点的位置来自删除/放置后的实际取值，可能带空洞；按最大位置递增才能把
+        # 新文件夹追加到末尾，用 len(siblings) 会与既有节点撞位并插进中间。
+        position = payload.position if payload.position is not None else max(
+            (node.position for node in siblings), default=-1
+        ) + 1
         folder = WorkspaceNavigationNodeDTO(
             node_id=create_prefixed_id("gwn"),
             kind="workspace_folder",

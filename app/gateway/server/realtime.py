@@ -280,7 +280,7 @@ async def realtime(websocket: WebSocket) -> None:
                     raise ValueError("实时订阅 ID 重复")
                 if len(subscriptions) >= REALTIME_MAX_SUBSCRIPTIONS:
                     await send({"type": "error", "subscription_id": identity, "status": 429,
-                                "message": "实时连接的逻辑订阅已达上限"})
+                                "message": f"实时连接的逻辑订阅已达上限（{REALTIME_MAX_SUBSCRIPTIONS}）"})
                     continue
                 state = _Subscription(budget)
                 subscriptions[identity] = state

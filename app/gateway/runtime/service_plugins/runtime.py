@@ -222,7 +222,10 @@ class GatewayPluginRuntime:
         self.logs = ProcessLogStore(home / "state/logs")
         self.slots: dict[Slot, PluginSlot] = {}
         self._locks: dict[Slot, asyncio.Lock] = {}
-        self.client = httpx.AsyncClient(trust_env=False, timeout=10, follow_redirects=False)
+        # 插件服务观察流会长期占用到插件实例的连接。httpx 默认 100 条连接上限会让第 101 条
+        # 观察排队到响应头期限之后（表现为 504），并与 /internal/plugin 控制调用抢同一额度。
+        self.client = httpx.AsyncClient(trust_env=False, timeout=10, follow_redirects=False,
+            limits=httpx.Limits(max_connections=1000, max_keepalive_connections=100))
         self.private_inputs = PluginPrivateInputStore(directory=home / "credentials/plugins",
             gateway_id=gateway_id, workspace_id=None)
         self.workspace_parameters: Callable[[PluginBinding, str], Awaitable[dict[str, JsonValue]]] | None = None

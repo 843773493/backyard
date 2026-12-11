@@ -27,7 +27,7 @@ class _Registry:
 
     def targets(self):
         self.targets_called += 1
-        return [SimpleNamespace(workspace_id="ws-1", connection_kind="local")]
+        return [SimpleNamespace(workspace_id="ws-1", name="演示工作区", connection_kind="local")]
 
     @contextmanager
     def backend_management_routes(self, *, workspace_ids):
@@ -67,6 +67,8 @@ async def test_status_projects_registry_units() -> None:
     unavailable = next(unit for unit in response.data.units if unit.workspace_id == "ws-1")
     assert unavailable.state == "unavailable"
     assert unavailable.resource == "workspace"
+    # 范围列必须能显示工作区名，而不是只给裸 ID。
+    assert unavailable.workspace_name == "演示工作区"
     assert unavailable.error is not None and "管理路由" in unavailable.error
 
 

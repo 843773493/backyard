@@ -9,6 +9,8 @@ export interface GatewayMaintenanceUnit {
   tier: GatewayMaintenanceTier;
   resource: GatewayMaintenanceResource;
   workspace_id: string | null;
+  /** Gateway 汇总时补齐的工作区名；Gateway 自身单元为 null。 */
+  workspace_name: string | null;
   current: string | null;
   target: string | null;
   state: GatewayMaintenanceState;

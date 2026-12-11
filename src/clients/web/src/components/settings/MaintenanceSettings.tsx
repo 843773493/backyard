@@ -81,7 +81,9 @@ export function MaintenanceSettings({ load, pause, retry }: MaintenanceActions) 
         <td>{unit.owner_id}</td>
         <td>{t(`settings.maintenance.tier.${unit.tier}`)}</td>
         <td title={unit.workspace_id ?? undefined}>
-          {unit.workspace_id ? unit.workspace_id.slice(0, 8) : t(`settings.maintenance.resource.${unit.resource}`)}
+          {unit.workspace_id
+            ? unit.workspace_name ?? unit.workspace_id.slice(0, 8)
+            : t(`settings.maintenance.resource.${unit.resource}`)}
         </td>
         <td>{unit.current ?? '-'} → {unit.target ?? '-'}</td>
         <td className={stateClass(unit.state)} title={unit.error ?? undefined}>

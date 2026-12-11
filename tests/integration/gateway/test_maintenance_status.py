@@ -42,7 +42,8 @@ WORKSPACE_UNIT_OWNERS = {
 # 客户端 `GatewayMaintenanceUnit` / `GatewayMaintenanceStatus` 只消费这些字段；
 # 服务端 DTO 额外字段会改变前端读到的投影，必须在真实回执上锁住。
 CLIENT_UNIT_FIELDS = {
-    "owner_id", "tier", "resource", "workspace_id", "current", "target", "state", "error", "blocked_by",
+    "owner_id", "tier", "resource", "workspace_id", "workspace_name",
+    "current", "target", "state", "error", "blocked_by",
 }
 CLIENT_UNIT_STATES = {"current", "pending", "running", "paused", "error", "unavailable"}
 
@@ -57,6 +58,7 @@ def _assert_client_projection(status: dict) -> None:
         assert unit["resource"] in {"gateway", "workspace", "session"}
         assert unit["state"] in CLIENT_UNIT_STATES
         assert unit["workspace_id"] is None or isinstance(unit["workspace_id"], str)
+        assert unit["workspace_name"] is None or isinstance(unit["workspace_name"], str)
         assert unit["error"] is None or isinstance(unit["error"], str)
         assert all(isinstance(blocker, str) for blocker in unit["blocked_by"])
 
@@ -134,6 +136,9 @@ def test_gateway_reports_units_and_maintenance_actions(
             owners = {unit["owner_id"] for unit in workspace_units}
             assert WORKSPACE_UNIT_OWNERS <= owners, owners
             assert all(unit["workspace_id"] == workspace_units[0]["workspace_id"] for unit in workspace_units)
+            # 工作区单元必须带可读工作区名，Gateway 自身单元不带。
+            assert all(unit["workspace_name"] for unit in workspace_units), workspace_units
+            assert all(unit["workspace_name"] is None for unit in gateway_units), gateway_units
 
             paused = client.post("/api/gateway/maintenance/pause", json={"paused": True}).raise_for_status().json()["data"]
             assert paused["paused"] is True

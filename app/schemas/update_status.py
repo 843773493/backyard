@@ -16,6 +16,8 @@ class MaintenanceUnitDTO(BaseModel):
     tier: Literal["artifact", "schema", "content"]
     resource: Literal["gateway", "workspace", "session"]
     workspace_id: str | None = None
+    # 面板可读的工作区名；Gateway 汇总时补齐，工作区后端不填。
+    workspace_name: str | None = None
     current: str | None = None
     target: str | None = None
     state: Literal["current", "pending", "running", "paused", "error", "unavailable"]

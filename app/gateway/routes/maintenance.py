@@ -15,6 +15,7 @@ from app.core.gateway_credentials import get_gateway_local_token
 from app.core.update_units import UpdateRegistry
 from app.gateway.auth import verify_gateway_token
 from app.gateway.registry import GatewayWorkspaceRegistry
+from app.gateway.registry.core import WorkspaceTarget
 from app.gateway.routes._shared import get_registry
 from app.gateway.server.maintenance_coordinator import MaintenanceCoordinator
 from app.schemas.internal_v2.common import APIResponse
@@ -37,8 +38,9 @@ _COORDINATOR_STATES: dict[str, str] = {
 
 
 async def _workspace_units(
-    registry: GatewayWorkspaceRegistry, workspace_id: str, *, request_id: str,
+    registry: GatewayWorkspaceRegistry, target: WorkspaceTarget, *, request_id: str,
 ) -> list[MaintenanceUnitDTO]:
+    workspace_id = target.workspace_id
     with registry.backend_management_routes(workspace_ids=(workspace_id,)) as routes:
         route, = routes
         async with httpx.AsyncClient(timeout=_WORKSPACE_STATUS_TIMEOUT_SECONDS, trust_env=False) as client:
@@ -55,14 +57,15 @@ async def _workspace_units(
     if payload.code != 0 or payload.data is None or payload.request_id != request_id:
         raise ValueError("工作区升级状态回执与原请求不一致")
     return [
-        MaintenanceUnitDTO(**{**unit.model_dump(), "workspace_id": workspace_id})
+        MaintenanceUnitDTO(**{**unit.model_dump(), "workspace_id": workspace_id, "workspace_name": target.name})
         for unit in payload.data.units
     ]
 
 
-def _unavailable(workspace_id: str, error: Exception) -> MaintenanceUnitDTO:
+def _unavailable(target: WorkspaceTarget, error: Exception) -> MaintenanceUnitDTO:
     return MaintenanceUnitDTO(
-        owner_id="workspace_backend", tier="schema", resource="workspace", workspace_id=workspace_id,
+        owner_id="workspace_backend", tier="schema", resource="workspace",
+        workspace_id=target.workspace_id, workspace_name=target.name,
         state="unavailable",
         error=bounded_failure_text(f"{type(error).__name__}: {error}", max_bytes=512),
     )
@@ -91,14 +94,14 @@ async def _status_payload(
     targets = [target for target in registry.targets() if target.connection_kind == "local"]
     semaphore = asyncio.Semaphore(_WORKSPACE_STATUS_CONCURRENCY)
 
-    async def collect(workspace_id: str) -> list[MaintenanceUnitDTO]:
+    async def collect(target: WorkspaceTarget) -> list[MaintenanceUnitDTO]:
         async with semaphore:
             try:
-                return await _workspace_units(registry, workspace_id, request_id=request_id)
+                return await _workspace_units(registry, target, request_id=request_id)
             except Exception as error:  # noqa: BLE001 - 单个工作区不可达必须投影为 unavailable
-                return [_unavailable(workspace_id, error)]
+                return [_unavailable(target, error)]
 
-    for group in await asyncio.gather(*(collect(target.workspace_id) for target in targets)):
+    for group in await asyncio.gather(*(collect(target) for target in targets)):
         units.extend(group)
     return MaintenanceStatusDTO(units=units, paused=coordinator.paused if coordinator is not None else False)
 

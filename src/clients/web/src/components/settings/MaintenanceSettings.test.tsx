@@ -8,7 +8,7 @@ afterEach(() => act(() => view?.unmount()));
 const status = (units: unknown[], paused = false) => ({ units, paused } as never);
 
 const unit = (overrides: Record<string, unknown>) => ({
-  owner_id: 'gateway_state', tier: 'schema', resource: 'gateway', workspace_id: null,
+  owner_id: 'gateway_state', tier: 'schema', resource: 'gateway', workspace_id: null, workspace_name: null,
   current: '20', target: '21', state: 'pending', error: null, blocked_by: [], ...overrides,
 });
 
@@ -19,7 +19,8 @@ async function settle() {
 test('展示 Gateway 与工作区单元，并按状态给出类名', async () => {
   const load = mock(async () => status([
     unit({ current: '21', target: '21', state: 'current' }),
-    unit({ owner_id: 'workspace_state', resource: 'workspace', workspace_id: 'ws-1', current: null, target: '29' }),
+    unit({ owner_id: 'workspace_state', resource: 'workspace', workspace_id: 'ws-1',
+      workspace_name: '演示工作区', current: null, target: '29' }),
     unit({ owner_id: 'workspace_backend', resource: 'workspace', workspace_id: 'ws-2', current: null, target: null,
       state: 'unavailable', error: 'LookupError: 管理路由已失效' }),
   ]));
@@ -36,6 +37,9 @@ test('展示 Gateway 与工作区单元，并按状态给出类名', async () =>
     'maintenance-state maintenance-state-unavailable',
   ]);
   expect(rows[2].findAllByType('td')[4].findAllByType('div')[0].props.children).toContain('管理路由已失效');
+  // 范围列显示工作区名，没有名字时退回短 ID。
+  expect(rows[1].findAllByType('td')[2].props.children).toBe('演示工作区');
+  expect(rows[2].findAllByType('td')[2].props.children).toBe('ws-2');
 });
 
 test('加载失败显示错误，点击刷新重新读取', async () => {

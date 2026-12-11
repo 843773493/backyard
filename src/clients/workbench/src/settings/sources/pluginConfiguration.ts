@@ -212,36 +212,39 @@ export async function setPluginBindings(scope: Scope, target: PluginTarget, work
   }
   if (!selected?.source_key) return;
   const results: { binding: ConfigurationBinding; configuration: string | Error }[] = [];
-  for (let index = 0; index < bindings.length; index++) {
-    const binding = bindings[index];
+  // 切版须一次提交完整候选，否则同范围内待替换的旧绑定会挡住预检。
+  const batches = enabled === 'preserve' ? [bindings] : bindings.map(binding => [binding]);
+  for (let index = 0; index < batches.length; index++) {
+    const batch = batches[index];
     try { check(); }
     catch (error) {
       const failure = new Error(t('plugins.notSubmitted', errorMessage(error)), { cause: error });
-      results.push(...bindings.slice(index).map(item => ({ binding: item, configuration: failure })));
+      results.push(...batches.slice(index).flat().map(binding => ({ binding, configuration: failure })));
       break;
     }
     let intent: ReturnType<ConfigurationSourceOwner['intent']>;
     try {
-      // 每项重新取得来源基线；独立提交保留部分成功，不重试冲突或回滚兄弟插件。
       const document = await owner.read(selected.source_key, undefined, signal);
       check();
       if (!document.writable) throw new Error(t('plugins.sourceReadOnly', selected.source_key));
-      const jsonc = bindingJsonc(document, path, binding, enabled);
+      const jsonc = batch.reduce((text, binding) => bindingJsonc({ ...document, jsonc: text }, path, binding, enabled), document.jsonc);
       if (jsonc === document.jsonc) {
-        results.push({ binding, configuration: t('plugins.noChange', sourceStatus(document)) });
+        results.push(...batch.map(binding => ({ binding, configuration: t('plugins.noChange', sourceStatus(document)) })));
         continue;
       }
       intent = owner.intent(selected.source_key, jsonc, sourceBaseline(document));
       await owner.preflight(intent, signal);
       check();
     } catch (error) {
-      results.push({ binding, configuration: new Error(t('plugins.notSubmitted', errorMessage(error)), { cause: error }) });
+      const configuration = new Error(t('plugins.notSubmitted', errorMessage(error)), { cause: error });
+      results.push(...batch.map(binding => ({ binding, configuration })));
       continue;
     }
     const saved = await saveSourceEdit(owner, intent);
-    results.push({ binding, configuration: 'error' in saved ? saved.error
+    const configuration = 'error' in saved ? saved.error
       : saved.document.edit?.state === 'rejected' || saved.document.edit?.state === 'recovery_required'
-        ? new Error(sourceStatus(saved.document)) : sourceStatus(saved.document) });
+        ? new Error(sourceStatus(saved.document)) : sourceStatus(saved.document);
+    results.push(...batch.map(binding => ({ binding, configuration })));
   }
   return results;
 }

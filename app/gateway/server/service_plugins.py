@@ -448,10 +448,7 @@ async def _inventory_snapshot(request: Request, auth: GatewayAuthContext,
     owner: GatewayPluginRuntime, *, compatible_only: bool = False,
 ) -> PluginInventoryResultDTO:
     require_federation_capability(request, auth, "service_plugin_installation_manage")
-    packages = await asyncio.to_thread(owner.packages.inventory)
-    if compatible_only:
-        packages = await asyncio.to_thread(lambda: [
-            package for package in packages if compatible_package_target(package.manifest.target)])
+    packages = await asyncio.to_thread(owner.packages.inventory, compatible_only=compatible_only)
     require_federation_capability(request, auth, "service_plugin_installation_manage")
     retention = request.app.state.plugin_package_retention
     data = PluginInventoryResultDTO(packages=[InstalledPluginPackageDTO.model_validate({
@@ -582,7 +579,7 @@ async def uninstall(payload: PluginVersionRequest, request: Request,
     try:
         async with request.app.state.gateway_config_reload.mutation_guard(), request.app.state.registry.backend_topology_lock:
             require_federation_capability(request, auth, "service_plugin_installation_manage")
-            package = owner.packages.get(payload.package_id, payload.package_version)
+            package = await asyncio.to_thread(owner.packages.installed_metadata, payload.package_id, payload.package_version)
             references = await configuration_references(request.app.state, workspace=any(
                 plugin.instance_scope == "workspace" for plugin in package.manifest.plugins))
             require_federation_capability(request, auth, "service_plugin_installation_manage")

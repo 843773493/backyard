@@ -24,10 +24,14 @@ from jsonschema.exceptions import SchemaError
 from app.core.atomic_fs import fsync_directory
 from app.gateway.federation.policy import CAPABILITIES
 from app.gateway.plugins.dependencies import (
+    compatible_package_target,
     validate_gateway_runtime_target,
     validate_prebuilt_dependencies,
 )
-from app.gateway.plugins.extension_points import validate_plugin_admission
+from app.gateway.plugins.extension_points import (
+    PluginAdmissionError,
+    validate_plugin_admission,
+)
 from app.gateway.plugins.theme_assets import validate_theme_assets
 from app.schemas.gateway.service_plugin import (
     PluginPackageManifest,
@@ -192,7 +196,7 @@ class PluginPackageStore:
                     raise RuntimeError("开发插件源在发布期间发生变化；未发布包")
             return self._publish(manifest, digest, prepare, commit_publication, bundled=bundled)
 
-    def inventory(self) -> list[InstalledPluginPackage]:
+    def inventory(self, *, compatible_only: bool = False) -> list[InstalledPluginPackage]:
         installed: list[InstalledPluginPackage] = []
         with portalocker.Lock(self._lock_path, mode="a+b", timeout=30):
             for package_dir in sorted(self.root.iterdir()):
@@ -204,9 +208,25 @@ class PluginPackageStore:
                     if version_dir.name.startswith("."):
                         continue
                     installed.append(_read_installed(version_dir))
-        return installed
+        if not compatible_only:
+            return installed
+        compatible = []
+        for package in installed:
+            try:
+                _validate_manifest_admission(package.manifest)
+            except PluginAdmissionError:
+                continue
+            if compatible_package_target(package.manifest.target):
+                compatible.append(package)
+        return compatible
 
     def get(self, package_id: str, version: str) -> InstalledPluginPackage:
+        package = self.installed_metadata(package_id, version)
+        _validate_manifest_admission(package.manifest)
+        return package
+
+    def installed_metadata(self, package_id: str, version: str) -> InstalledPluginPackage:
+        """读取已安装身份和声明，供库存管理及卸载使用。"""
         _validate_identity(package_id, version)
         return _read_installed(self.root / package_id / version)
 
@@ -428,14 +448,14 @@ def _parse_manifest(raw: bytes) -> PluginPackageManifest:
     value = commentjson.loads(raw.decode("utf-8"))
     if not isinstance(value, dict):
         raise TypeError("plugin.jsonc 必须是对象")
-    return _admit_manifest(value)
-
-
-def _admit_manifest(value: object) -> PluginPackageManifest:
     manifest = PluginPackageManifest.model_validate(value)
+    _validate_manifest_admission(manifest)
+    return manifest
+
+
+def _validate_manifest_admission(manifest: PluginPackageManifest) -> None:
     for plugin in manifest.plugins:
         validate_plugin_admission(plugin)
-    return manifest
 
 
 def _validate_package_files(manifest: PluginPackageManifest, names: Iterable[str], open_file: Callable[[str], BinaryIO]) -> None:
@@ -560,7 +580,7 @@ def _read_installed(path: Path) -> InstalledPluginPackage:
     if metadata_path.is_symlink():
         raise RuntimeError("已安装插件元数据不能是符号链接")
     metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
-    manifest = _admit_manifest(metadata["manifest"])
+    manifest = PluginPackageManifest.model_validate(metadata["manifest"])
     if path.name != manifest.version or path.parent.name != manifest.package_id:
         raise RuntimeError("已安装插件目录与 package_id/version 不一致")
     return InstalledPluginPackage(manifest=manifest, digest=metadata["digest"], root=path,

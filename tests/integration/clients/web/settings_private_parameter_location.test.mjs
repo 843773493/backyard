@@ -24,7 +24,7 @@ if (!sourceDocumentPathNode) throw new Error('实际源码缺少 sourceDocumentP
 const sourceDocumentPathCode = ts.transpile(ts.createPrinter().printNode(ts.EmitHint.Unspecified, sourceDocumentPathNode, ownerParsed).replace(/^export /gm, ''),
   { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None });
 const sourceDocumentPath = new Function(`${sourceDocumentPathCode}\nreturn sourceDocumentPath;`)();
-const names = ['privateParameterLocation', 'updateJsonc', 'containsWriteOnly', 'writeOnlyFields', 'sourceBindings', 'bindingsAt', 'bindingJsonc'];
+const names = ['privateParameterLocation', 'updateJsonc', 'containsWriteOnly', 'writeOnlyFields', 'sourceBindings', 'bindingsAt', 'bindingSource', 'bindingJsonc'];
 const code = names.map(name => {
   const node = parsed.statements.find(item => item.name?.text === name);
   if (!node) throw new Error(`实际源码缺少 ${name}`);
@@ -43,6 +43,8 @@ const binding = { package_id: 'probe.package', plugin_id: 'probe', package_versi
 const wrap = value => ({ plugins: { configuration: { values: { [binding.package_id]: { [binding.plugin_id]: value } } } } });
 const sourceDocument = (domain, payload, sourceEffective = payload) => ({ gateway_id: 'gateway-a',
   ...(domain === 'workspace' ? { workspace_id: 'workspace-a' } : {}),
+  source_key: 'source', origins: ['runtime', 'workspace_defaults'].filter(key => sourceEffective.plugins?.[key]?.entries)
+    .map(key => ({ path: `/plugins/${key}/entries`, source_key: 'source' })),
   jsonc: JSON.stringify({ config_version: 6, settings: { [domain]: payload } }), source_effective: sourceEffective });
 const workspaceSource = (payload, sourceEffective) => sourceDocument('workspace', payload, sourceEffective);
 const document = value => workspaceSource(wrap(value));
@@ -226,7 +228,7 @@ test('批量开关读取来源后拒绝已换版项，继续提交未变化的�
     const submitted = [], preflights = [];
     const owner = { async list() { return { sources: [] }; }, async read() { return document; },
       intent(_key, jsonc) { return { jsonc }; }, async preflight(intent) { preflights.push(intent); } };
-    const batch = localizedFunction('ConfigurationSourceOwner', 'chooseSource', 'bindingJsonc', 'sourceBaseline', 'saveSourceEdit', 'sourceStatus', 'errorMessage',
+    const batch = localizedFunction('ConfigurationSourceOwner', 'chooseBindingSource', 'bindingJsonc', 'sourceBaseline', 'saveSourceEdit', 'sourceStatus', 'errorMessage',
       `${batchCode}\nreturn setPluginBindings;`)(class { constructor() { return owner; } }, async () => ({ source_key: 'source' }),
       bindingJsonc, () => ({}), async (_owner, intent) => { submitted.push(parse(intent.jsonc)); return { document }; },
       () => 'active', errorMessage);
@@ -240,4 +242,30 @@ test('批量开关读取来源后拒绝已换版项，继续提交未变化的�
     const submittedPayload = submitted[0].settings[domain];
     expect(submittedPayload.plugins[path[1]].entries).toEqual([changed, { ...sibling, enabled: false }]);
   }
+});
+
+test('更新全部一次提交同范围的版本切换，保留原启停状态', async () => {
+  const node = parsed.statements.find(item => item.name?.text === 'setPluginBindings');
+  const batchCode = ts.transpile(ts.createPrinter().printNode(ts.EmitHint.Unspecified, node, parsed).replace(/^export /gm, ''),
+    { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None });
+  const before = [{ ...binding, enabled: true }, { ...binding, plugin_id: 'sibling', enabled: false }];
+  const expected = before.map(entry => ({ ...entry, package_version: '2.0.0' }));
+  const document = { ...sourceDocument('workspace', { plugins: { runtime: { entries: before } } }), writable: true };
+  const committed = [];
+  const owner = { async list() { return { sources: [] }; }, async read() { return document; },
+    intent(_key, jsonc) { return { jsonc }; }, async preflight(intent) {
+      const entries = parse(intent.jsonc).settings.workspace.plugins.runtime.entries;
+      if (entries.some(entry => entry.package_version !== '2.0.0')) throw new Error('候选仍包含不兼容的旧版');
+    } };
+  const batch = localizedFunction('ConfigurationSourceOwner', 'chooseBindingSource', 'bindingJsonc', 'sourceBaseline', 'saveSourceEdit', 'sourceStatus', 'errorMessage',
+    `${batchCode}\nreturn setPluginBindings;`)(class { constructor() { return owner; } }, async () => ({ source_key: 'source' }),
+    bindingJsonc, () => ({}), async (_owner, intent) => { committed.push(parse(intent.jsonc)); return { document }; },
+    () => 'active', errorMessage);
+  const target = { gateway_id: 'gateway-a' };
+  const results = await batch('workspace', target, { ...target, workspace_id: 'workspace-a' }, {},
+    expected.map((entry, index) => ({ ...entry, fromVersion: before[index].package_version })),
+    'preserve', () => {}, {}, new AbortController().signal);
+  expect(results.map(item => item.configuration)).toEqual(['active', 'active']);
+  expect(committed).toHaveLength(1);
+  expect(committed[0].settings.workspace.plugins.runtime.entries).toEqual(expected);
 });

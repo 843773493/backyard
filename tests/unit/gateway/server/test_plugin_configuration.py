@@ -18,10 +18,12 @@ from app.core.trace_middleware import TraceMiddleware
 from app.gateway.auth import GatewayAuthContext, verify_gateway_access
 from app.gateway.federation.policy import FederationPolicyStore
 from app.gateway.federation.ports import principal_ref_for_gateway
+from app.gateway.plugins import extension_points
 from app.gateway.plugins.packages import PluginPackageStore
 from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceTarget
 from app.gateway.runtime.service_plugins.runtime import GatewayPluginRuntime
 from app.gateway.runtime.skill_sources import GatewaySkillSourceOwner
+from app.gateway.server.plugin_package_retention import BundledPackageRetention
 from app.gateway.server.service_plugins import router
 
 GATEWAY_ID = "gateway_" + "a" * 32
@@ -59,6 +61,7 @@ async def plugin_configuration_gateway(
     app.include_router(router)
     app.state.service_plugins = owner
     app.state.registry = registry
+    app.state.plugin_package_retention = BundledPackageRetention(app.state, {})
     app.state.federation_policy_store = FederationPolicyStore(initial={"default_effect": "deny", "rules": [
         {"capability": "configuration_read", "effect": "allow",
          "principal_ref": principal_ref_for_gateway(PEER_GATEWAY_ID)},
@@ -85,11 +88,14 @@ def _install(
     plugin_id: str,
     scope: str,
     configuration_schema: dict[str, object] | None,
+    skill_tool: str | None = None,
 ) -> None:
     package_root = tmp_path / "sources" / f"{package_id}-{version}"
     package_root.mkdir(parents=True)
     if configuration_schema is None:
         contributes = {"skills": [{"id": "guide", "path": "guide"}]}
+        if skill_tool is not None:
+            contributes["skills"][0]["tool_bindings"] = [{"tool_id": skill_tool, "contract_version": 1}]
         requires = [{"extension_point": "skills", "version": 1}]
         skill = package_root / "guide" / "SKILL.md"
         skill.parent.mkdir()
@@ -116,6 +122,35 @@ def _install(
     }
     (package_root / "plugin.jsonc").write_text(json.dumps(manifest), encoding="utf-8")
     owner.packages.install_directory(package_root)
+
+
+async def test_inventory_preserves_incompatible_installation_for_management(
+    plugin_configuration_gateway: tuple[FastAPI, GatewayPluginRuntime, GatewayWorkspaceRegistry],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app, owner, _ = plugin_configuration_gateway
+    app.state.gateway_config_reload = SimpleNamespace(config=SimpleNamespace(payload={}))
+    app.dependency_overrides[verify_gateway_access] = lambda: GatewayAuthContext(kind="local")
+    tool = "retiredTool"
+    with monkeypatch.context() as previous:
+        previous.setattr(extension_points, "_PRODUCT_APPROVED_SKILL_TOOL_IDS", {tool})
+        _install(owner, tmp_path, package_id="example.tools", version="1.0.0", plugin_id="guide",
+            scope="gateway", configuration_schema=None, skill_tool=tool)
+    _install(owner, tmp_path, package_id="example.tools", version="2.0.0", plugin_id="guide",
+        scope="gateway", configuration_schema=None)
+
+    path = "/api/gateway/service-plugins/inventory"
+    async with httpx.AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        for compatible_only, expected in [(False, ["1.0.0", "2.0.0"]), (True, ["2.0.0"])]:
+            response = await client.post(path, json={"gateway_id": GATEWAY_ID, "compatible_only": compatible_only})
+            assert response.status_code == 200
+            assert [item["manifest"]["version"] for item in response.json()["data"]["packages"]] == expected
+
+    with pytest.raises(ValueError, match="retiredTool"):
+        owner.packages.get("example.tools", "1.0.0")
+    owner.packages.uninstall("example.tools", "1.0.0")
+    assert [package.manifest.version for package in owner.packages.inventory()] == ["2.0.0"]
 
 
 async def test_configuration_schemas_read_only_needs_configuration_read_and_never_starts_plugins(
@@ -294,7 +329,10 @@ async def test_configuration_schema_events_follow_publication_and_revoke_without
         else:
             registry.remove((GATEWAY_ID, workspace_id))
         final = await asyncio.wait_for(outgoing.get(), 3)
-        assert final == {"type": "http.response.body", "body": b"", "more_body": False}
+        assert final["type"] == "http.response.body" and final["more_body"] is False
+        ended = json.loads(final["body"])
+        assert ended["event"] == "realtime_error"
+        assert ended["data"]["status"] == (503 if workspace_id else 403)
         await asyncio.wait_for(running, 3)
         assert owner.packages._change_observers == ()
         assert registry._commit_observers == []

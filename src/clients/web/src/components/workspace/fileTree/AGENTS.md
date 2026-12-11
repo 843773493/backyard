@@ -24,7 +24,7 @@ SessionWorkspaceFileTree.tsx   # 仅会话宿主管理快捷路径
 文件分工：
 
 - `WorkspaceFileTree.tsx`：文件树组件外壳与交互编排（展开/选择状态、渲染行、恢复与文件变更消费）；只调用下面的 hook 与纯逻辑模块，不内联路径算法、目录缓存规则或菜单动作。
-- `WorkspaceFileTreeContextMenu.tsx`：右键菜单的渲染层。菜单目标来自 useWorkspaceFileTreeContextMenu，本文件只做标记与事件绑定。
+- `WorkspaceFileTreeContextMenu.tsx`：把右键目标及文件操作交给宿主菜单，重命名和删除沿用文件树的确认对话框。
 - `useWorkspaceFileTreeContextMenu.ts`：菜单目标与位置、剪贴板条目、动作错误横幅及通用文件操作的唯一所有者。四个集合写入口的持久请求与恢复委托给 `useWorkspaceFileOperations.ts`；会话快捷路径由 `SessionWorkspaceFileTree.tsx` 绑定到具体会话，左侧工作区文件入口不消费这些动作。
 - `useWorkspaceFileOperations.ts`：已有新建、粘贴文本、复制及上传四入口的持久 intent 提交与目录视图协调；使用 `state/workspaceFiles/` 的 intent store 和唯一 dispatcher，不另存目录业务权威或定义文件执行规则。
 - `useWorkspaceFileTreeDirectories.ts`：目录缓存与懒加载的唯一所有者（并发请求去重、分页合并、失败登记、LRU 保护集、精确子树失效 `invalidateDirectoriesUnder` 与基于它的全树重同步 `reloadExpandedDirectories`）。目录失效只有精确子树这一种语义，不存在第二套 stale 标记；全树重同步也必须复用同一原语。展开态与活动文件夹在外部，经 ref 传入以读取最新值。
@@ -37,7 +37,7 @@ SessionWorkspaceFileTree.tsx   # 仅会话宿主管理快捷路径
 
 - `components/workspace/`：工作区会话级组件的平铺实现，本目录是文件树单一逻辑链路的下沉实现。
 - `components/panels/`：可停靠面板容器；本目录只提供文件树内容，面板组合由 `components/workspace/WorkspaceAuxiliaryPanel` 承担。
-- `components/overlays/`：通用浮层；本目录只消费 AnchoredOverlay。
+- `components/overlays/`：通用浮层；本目录复用 WarmActionDialog。
 - `state/display/`：展示态镜像；本目录不持有文件树业务权威状态，目录缓存只是渲染加速的派生数据。
 
 # 可修改内容

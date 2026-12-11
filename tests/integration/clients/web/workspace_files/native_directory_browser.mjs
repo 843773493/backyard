@@ -101,24 +101,24 @@ try {
     // 新会话默认展开工作区；等启动恢复结束，不能用禁用按钮的初始状态决定点击。
     await expect(rootButton).toHaveAttribute("aria-expanded", "true");
     await (await revealTreeRow(row(from))).click({ button: "right" });
-    await menu("重命名").click();
+    await menu("重命名").click({ delay: 120 });
     await dialog.getByRole("textbox", { name: "新名称" }).fill("重命名.txt");
     await dialog.getByRole("button", { name: "重命名", exact: true }).click();
     await expect(row(from)).toHaveCount(0);
     await (await revealTreeRow(row(renamed))).click({ button: "right" });
-    await menu("剪切（移动）").click();
+    await menu("剪切（移动）").click({ delay: 120 });
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toContain(renamed.slice("boxteam://".length));
     const destination = await revealTreeRow(row(folder));
     await destination.click();
     await destination.click({ button: "right" });
-    await page.getByRole("menuitem", { name: /^粘贴（移动）/ }).click();
+    await page.getByRole("menuitem", { name: /^粘贴（移动）/ }).click({ delay: 120 });
     await expect(row(renamed)).toHaveCount(0);
     await (await revealTreeRow(row(moved))).click({ button: "right" });
-    await menu("删除").click();
+    await menu("删除").click({ delay: 120 });
     await dialog.getByRole("button", { name: "取消", exact: true }).click();
     await expect(row(moved)).toBeVisible();
     await row(moved).click({ button: "right" });
-    await menu("删除").click();
+    await menu("删除").click({ delay: 120 });
     await expect(dialog).toContainText("此操作不可撤销");
     await dialog.getByRole("button", { name: "删除", exact: true }).click();
     await expect(row(moved)).toHaveCount(0);
@@ -328,7 +328,7 @@ try {
     await (await revealTreeRow(thread.getByTitle(directoryUri, { exact: true }))).click({ button: "right" });
     const shortcutResponse = page.waitForResponse((response) => response.request().method() === "POST"
       && new URL(response.url()).pathname === `/api/v1/sessions/${fixture.session_id}/file-tree-shortcuts`);
-    await thread.getByRole("menuitem", { name: "添加到当前会话快捷路径", exact: true }).click();
+    await page.getByRole("menuitem", { name: "添加到当前会话快捷路径", exact: true }).click({ delay: 120 });
     const added = await shortcutResponse;
     assert.equal(added.status(), 200, await added.text());
     const settings = (await added.json()).data;

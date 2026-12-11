@@ -9,7 +9,7 @@ const run = await TestRunContext.fromTestFile('tests/integration/clients/web/qui
 const root = resolve('src/clients/workbench'), bundle = join(run.artifactsDir, 'file-open-menu.fixture.mjs');
 await build({ stdin: { contents: `
 import './tests/harness/js/workbench-locale.ts';
-export { showFileOpenMenu } from './src/clients/workbench/src/resources/fileOpenMenu.js';
+export { showFileTreeMenu } from './src/clients/workbench/src/resources/fileOpenMenu.js';
 export { workspaceFileSource } from './src/clients/workbench/src/workspace/workspaceFiles.js';
 export { IEditorGroupsService, GroupDirection } from './src/clients/workbench/upstream/src/vs/workbench/services/editor/common/editorGroupsService.js';
 export { findGroup } from './src/clients/workbench/upstream/src/vs/workbench/services/editor/common/editorGroupFinder.js';
@@ -25,7 +25,7 @@ const rootUri = `boxteam://${owner.gatewayId}/workspace/${owner.workspaceId}/res
 const path = `${rootUri}/file.txt`;
 
 // 执行真实菜单 Action；仅组服务、编辑器 writer 和打开方式选择结果为边界装具。
-function fixture(direction = 'right', existing = true) {
+function fixture(direction = 'right', existing = true, kind = 'file') {
   const makeGroup = id => ({ id, editors: [], isLocked: false, isActive: () => false });
   const source = makeGroup(1), other = makeGroup(2), side = makeGroup(3), live = new Map([[1, source], [2, other]]);
   const opened = [], located = [], added = [], picking = Promise.withResolvers();
@@ -38,16 +38,33 @@ function fixture(direction = 'right', existing = true) {
     : key === 'workbench.editor.useModal' ? 'off' : false };
   const accessor = { get: service => service === m.IEditorGroupsService ? groups : configuration };
   const instantiation = { createInstance: () => ({ pick: () => picking.promise }) };
-  m.showFileOpenMenu(path, { x: 3, y: 5 }, owner, { showContextMenu: value => { menu = value; } },
+  const created = [];
+  const request = { path, kind, anchor: { x: 3, y: 5 }, source: { focus() {} }, onHide() {},
+    groups: [[{ id: 'createFile', label: '新建文件', run: () => created.push(path) }]] };
+  m.showFileTreeMenu(request, owner, { showContextMenu: value => { menu = value; } },
     { openEditor: async (input, preferred) => {
       const [target, activation] = await m.findGroup(accessor, input, preferred);
       opened.push({ input, target: target.id, preferred, activation });
     } }, groups, instantiation, source);
   groups.activeGroup = other;
-  return { source, side, other, groups, configuration, accessor, live, opened, located, added, picking,
+  return { source, side, other, groups, configuration, accessor, live, opened, located, added, picking, created,
+    actions: menu.getActions(),
     action: name => menu.getActions().find(action => action.id === `boxteam.file.${name}`),
     dispose: () => menu.onHide() };
 }
+
+test('文件编辑和文件操作同级展示，目录仅提供文件操作', async () => {
+  const file = fixture();
+  const directory = fixture('right', true, 'directory');
+  try {
+    const ids = file.actions.map(action => action.id);
+    expect(ids).toContain('boxteam.file.openWith');
+    expect(ids).toContain('boxteam.fileTree.createFile');
+    expect(directory.actions.map(action => action.id)).toEqual(['boxteam.fileTree.createFile']);
+    await file.actions.find(action => action.id === 'boxteam.fileTree.createFile').run();
+    expect(file.created).toEqual([path]);
+  } finally { file.dispose(); directory.dispose(); }
+});
 
 for (const [name, pinned] of [['open', true], ['preview', false]]) test(`${name}保留右键发起组和预览选项`, async () => {
   const f = fixture();

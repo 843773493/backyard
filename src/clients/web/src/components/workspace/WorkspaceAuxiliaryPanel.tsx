@@ -30,7 +30,7 @@ interface WorkspaceAuxiliaryPanelProps {
   onToggleSearch: () => void;
   onCollapseAll: () => void;
   onOpenFile: (node: WorkspaceFileNode) => void;
-  onFileOpenMenu?: import("./fileTree/WorkspaceFileTreeContextMenu").FileOpenMenuHandler;
+  showFileTreeMenu?: import("./fileTree/WorkspaceFileTreeContextMenu").ShowFileTreeMenu;
   registerFileDropTarget?: (element: HTMLElement) => () => void;
   onStatusChange: (message: string) => void;
 }
@@ -60,7 +60,7 @@ export default function WorkspaceAuxiliaryPanel({
   onToggleSearch,
   onCollapseAll,
   onOpenFile,
-  onFileOpenMenu,
+  showFileTreeMenu,
   registerFileDropTarget,
   onStatusChange,
 }: WorkspaceAuxiliaryPanelProps) {
@@ -114,7 +114,7 @@ export default function WorkspaceAuxiliaryPanel({
             onExpandedPathsChange={onExpandedFileTreePathsChange}
             onCloseSearch={onToggleSearch}
             onOpenFile={onOpenFile}
-            onFileOpenMenu={onFileOpenMenu}
+            showFileTreeMenu={showFileTreeMenu}
             registerFileDropTarget={registerFileDropTarget}
             onStatusChange={onStatusChange}
           />

@@ -1,3 +1,4 @@
+import { useFileTreeMenuFixture } from "./components/file_tree_menu_fixture";
 import { gatewayWorkspaceKey } from "../../../../src/clients/web/src/api/workspaceIdentity";
 import React, { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -320,6 +321,7 @@ function MeasurementHarness() {
       fileStatusObserverReady = false;
     };
   }, []);
+  const { showFileTreeMenu, overlay } = useFileTreeMenuFixture();
   const [gatewayStatus, setGatewayStatus] = useState("");
   const [name, setName] = useState("");
   const [folder, setFolder] = useState(config.gatewayFolderIds[0]);
@@ -355,8 +357,9 @@ function MeasurementHarness() {
         workspaceName="量化工作区" sessionId={config.sessionId}
         activeFilePath={null} searchOpen={false} collapseVersion={0} expandedPaths={expanded}
         onExpandedPathsChange={setExpanded} onCloseSearch={() => undefined}
-        onOpenFile={() => undefined} onStatusChange={handleFileStatusChange} />
+        onOpenFile={() => undefined} showFileTreeMenu={showFileTreeMenu} onStatusChange={handleFileStatusChange} />
     </section>
+    {overlay}
     <output id="file-status" data-completed-count={fileCompletionCount}>{fileStatus}</output>
     <section id="gateway-controls" style={{ position: "fixed", right: 0, top: 0, background: "white" }}>
       <input id="gateway-name" value={name} onChange={(event) => setName(event.target.value)} />

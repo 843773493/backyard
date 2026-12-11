@@ -31,7 +31,7 @@ import { ThreadInput, UnavailableThreadInput } from './threadInput.js';
 import { threadAttention } from './threadAttention.js';
 import { addDisposableListener } from '../../upstream/src/vs/base/browser/dom.js';
 import { ChatSurface } from './chatView.js';
-import { showFileOpenMenu } from '../resources/fileOpenMenu.js';
+import { showFileTreeMenu } from '../resources/fileOpenMenu.js';
 import './thread.css';
 import type { LLMRequestLogMatchDTO, TraceMatchDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
 import type { GatewayWorkspace, Session } from '../../../web/src/types/backend.js';
@@ -149,7 +149,7 @@ export class ThreadPane extends AbstractEditorWithViewState<ThreadPaneViewState>
     input.restoreViewState({ ...input.getViewState(), ...viewState });
     this.root.dataset.threadId = input.owner.threadId; this.root.dataset.sessionId = input.owner.sessionId;
     this.root.dataset.workspaceId = input.owner.workspaceId;
-    this.conversation = new ChatSurface(this.root, input, this.editorService, this.isVisible(), (path, anchor) => showFileOpenMenu(path, anchor, input.owner,
+    this.conversation = new ChatSurface(this.root, input, this.editorService, this.isVisible(), request => showFileTreeMenu(request, input.owner,
       this.menus, this.editorService, this.editorGroupService, this.instantiationService, this.group), this.notifications, this.commands, workspaces, this.instantiationService, this.group.id,
       (anchor, browse) => this.chooseThread(input, anchor, browse), this.onSelectionChange, options?.boxteamSession, presentation);
     this.applyLocation({ ...options, viewState });

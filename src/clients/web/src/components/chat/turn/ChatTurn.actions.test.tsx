@@ -26,6 +26,7 @@ describe("ChatTurn 用户动作", () => {
         last_model_request: { usage: tokenUsage },
       }, value.threadId!) : { ...value, displayMode, messageStream: {
         connectionStatus: "connected" as const, streamStatus: "completed" as const, failure: null, lastEventSeq: 3,
+        resumable: false,
         currentModelCallId: "call-1", modelCalls: { "call-1": { model_call_id: "call-1", usage: tokenUsage } },
       } };
       let renderer!: ReactTestRenderer;

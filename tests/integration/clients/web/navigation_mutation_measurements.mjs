@@ -1726,7 +1726,7 @@ async function measureMutations() {
         } else {
           if (kind === "copy") {
             await contextMenu(page, `a_sources/${name}`);
-            await page.getByRole("menuitem", { name: /^复制\s+Ctrl\+C$/ }).click();
+            await page.getByRole("menuitem", { name: "复制", exact: true }).click();
           } else if (kind === "paste") {
             await visibleTreePath(page, `a_sources/${name}`);
             await page.evaluate((value) => navigator.clipboard.writeText(value), `${measurementConfig.workspaceRoot}/a_sources/${name}`);
@@ -1745,7 +1745,7 @@ async function measureMutations() {
             await page.getByRole("menuitem", { name: "上传本地文件", exact: true }).click();
             await (await chooser).setFiles({ name, mimeType: "text/plain", buffer: Buffer.from("正式量化上传内容\n") });
           } else {
-            await page.getByRole("menuitem", { name: /^粘贴\s+Ctrl\+V$/ }).click();
+            await page.getByRole("menuitem", { name: "粘贴", exact: true }).click();
           }
           const fileSample = { start, start_time_origin_ms: startTimeOriginMs, start_now_ms: start,
             start_epoch_ms: startEpochMs, requestOffset, pageRequestOffset, actualRequestOffset, readsBefore, completionBaselines,

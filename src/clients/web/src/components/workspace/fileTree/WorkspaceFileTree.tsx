@@ -6,6 +6,8 @@ import {
   useRef,
   useState,
   type DragEvent,
+  type KeyboardEvent,
+  type MouseEvent,
   type ReactNode,
 } from "react";
 import { searchWorkspaceFileNames } from "../../../api/composerReferences";
@@ -71,7 +73,7 @@ export interface WorkspaceFileTreeProps {
   workspaceControls?: ReactNode;
   searchWorkspace?: boolean;
   decorations?: ReadonlyMap<string, FileTreeDecoration>;
-  onFileOpenMenu?: import("./WorkspaceFileTreeContextMenu").FileOpenMenuHandler;
+  showFileTreeMenu?: import("./WorkspaceFileTreeContextMenu").ShowFileTreeMenu;
   registerFileDropTarget?: (element: HTMLElement) => () => void;
   onStatusChange: (text: string) => void;
 }
@@ -134,7 +136,7 @@ export default function WorkspaceFileTree({
   workspaceControls,
   searchWorkspace = false,
   decorations,
-  onFileOpenMenu,
+  showFileTreeMenu,
   registerFileDropTarget,
   onStatusChange,
 }: WorkspaceFileTreeProps) {
@@ -581,7 +583,18 @@ export default function WorkspaceFileTree({
     loadDirectory,
     onStatusChange,
   });
-  const openContextMenu = menu.openContextMenu;
+  const contextMenuProps = (path: string, label: string, kind: WorkspaceFileNode["kind"],
+    shortcutSource?: "session" | "workspace" | null, createdByOperationId?: string) => {
+    if (!showFileTreeMenu) return {};
+    const open = (event: MouseEvent<HTMLElement> | KeyboardEvent<HTMLElement>) =>
+      menu.openContextMenu(event, path, label, kind, shortcutSource, createdByOperationId);
+    return {
+      onContextMenu: open,
+      onKeyDown: (event: KeyboardEvent<HTMLElement>) => {
+        if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) open(event);
+      },
+    };
+  };
 
   const handleNodeClick = (node: WorkspaceFileNode, pinned?: boolean) => {
     if (!isExpandableFileTreeNode(node)) {
@@ -713,12 +726,7 @@ export default function WorkspaceFileTree({
         onClick={(event) => { if (!searchWorkspace || event.detail < 2) handleNodeClick(node); }}
         onDoubleClick={searchWorkspace && !isDirectory ? () => handleNodeClick(node, true) : undefined}
         onDrop={(event) => dropFiles(event, isDirectory ? node.path : parentFileTreePath(node.path))}
-        onContextMenu={(event) => openContextMenu(
-          event,
-          node.path,
-          node.name,
-          node.kind,
-        )}
+        {...contextMenuProps(node.path, node.name, node.kind)}
       >
         <span
           className={`codicon files-tree-chevron${isDirectory ? ` codicon-chevron-${expanded ? "down" : "right"}` : ""}`}
@@ -849,13 +857,7 @@ export default function WorkspaceFileTree({
           aria-expanded={row.expanded}
           onClick={() => toggleDirectory(row.treePath, row.title)}
           onDrop={(event) => dropFiles(event, row.treePath)}
-          onContextMenu={(event) => openContextMenu(
-            event,
-            row.treePath,
-            row.label,
-            "directory",
-            row.shortcutSource,
-          )}
+          {...contextMenuProps(row.treePath, row.label, "directory", row.shortcutSource)}
         >
           <span
             className={`codicon files-tree-chevron codicon-chevron-${row.expanded ? "down" : "right"}`}
@@ -1030,8 +1032,7 @@ export default function WorkspaceFileTree({
       {menu.pendingCreations.map((entry) => (
         <button type="button" className="files-tree-item files-tree-row muted" key={entry.clientRef}
           disabled={entry.state === "pending_local"}
-          onContextMenu={(event) => openContextMenu(event,
-            `${entry.directoryPath}${entry.directoryPath.endsWith("/") || !entry.directoryPath ? "" : "/"}${entry.name}`,
+          {...contextMenuProps(`${entry.directoryPath}${entry.directoryPath.endsWith("/") || !entry.directoryPath ? "" : "/"}${entry.name}`,
             entry.name, "directory", null, entry.operationId)}>
           <span className="file-label">{entry.name}</span>
           <span className="files-tree-meta">{entry.state === "pending_local" ? t("fileTree.operation.waitingAcceptance") : t("fileTree.operation.acceptedWaitingCompletion")}</span>
@@ -1064,13 +1065,7 @@ export default function WorkspaceFileTree({
                   aria-expanded={expanded}
                   onClick={() => toggleDirectory(treePath, shortcut.path)}
                   onDrop={(event) => dropFiles(event, treePath)}
-                  onContextMenu={(event) => openContextMenu(
-                    event,
-                    treePath,
-                    shortcut.label,
-                    "directory",
-                    shortcut.source,
-                  )}
+                  {...contextMenuProps(treePath, shortcut.label, "directory", shortcut.source)}
                 >
                   <span
                     className={`codicon files-tree-chevron codicon-chevron-${expanded ? "down" : "right"}`}
@@ -1095,12 +1090,7 @@ export default function WorkspaceFileTree({
             ROOT_PATH,
             workspaceRoot || rootLabel,
           )}
-          onContextMenu={(event) => openContextMenu(
-            event,
-            ROOT_PATH,
-            rootLabel,
-            "directory",
-          )}
+          {...contextMenuProps(ROOT_PATH, rootLabel, "directory")}
         >
           <span
             className={`codicon files-tree-chevron codicon-chevron-${rootExpanded ? "down" : "right"}`}
@@ -1118,12 +1108,7 @@ export default function WorkspaceFileTree({
           aria-expanded={filesystemRootExpanded}
           onClick={() => toggleDirectory(FILESYSTEM_ROOT_PATH, filesystemLabel)}
           onDrop={(event) => { if (roots) dropFiles(event, FILESYSTEM_ROOT_PATH); }}
-          onContextMenu={(event) => openContextMenu(
-            event,
-            FILESYSTEM_ROOT_PATH,
-            filesystemLabel,
-            "directory",
-          )}
+          {...contextMenuProps(FILESYSTEM_ROOT_PATH, filesystemLabel, "directory")}
         >
           <span
             className={`codicon files-tree-chevron codicon-chevron-${filesystemRootExpanded ? "down" : "right"}`}
@@ -1150,11 +1135,12 @@ export default function WorkspaceFileTree({
       />
       <WorkspaceFileTreeContextMenu
         key={workspaceId ?? undefined}
+        active={active}
         menu={menu}
         shortcuts={shortcuts}
         defaultShortcutPaths={defaultShortcutPaths}
         shortcutControls={shortcutControls}
-        onFileOpenMenu={onFileOpenMenu}
+        showFileTreeMenu={showFileTreeMenu}
       />
     </div>
   );

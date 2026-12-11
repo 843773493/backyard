@@ -450,7 +450,6 @@ async function verifyNativeFileEditor(page, owner) {
   await expect(tabs).toHaveCount(before);
   await main.getByRole("button", { name: "返回文件树", exact: true }).click();
   await row.click({ button: "right" });
-  await main.getByRole("menuitem", { name: "VS Code", exact: true }).click();
   // 原版 Menu 延迟 100ms 安装 mouseup，防止打开菜单的那次点击误触动作。
   await page.getByRole("menuitem", { name: "在编辑器中打开", exact: true }).click({ delay: 120 });
   await expect(tabs).toHaveCount(before + 1);

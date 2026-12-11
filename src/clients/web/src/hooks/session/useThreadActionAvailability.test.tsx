@@ -29,11 +29,11 @@ test("精确 Thread 仅接受当前观察的有效版本，旧动作不能借新
     });
     return null;
   }
-  const selection: ThreadSelectionDTO = {
+  const selection = {
     session_id: "session", thread_id: "main", agent_id: "default", model_plan_id: "default", revision: 2,
     session_node_revision: 7, thread_catalog_revision: 10, session_archived_at: undefined, archived_at: undefined,
     session_archive_operation: undefined, thread_archive_operation: undefined,
-  };
+  } satisfies ThreadSelectionDTO;
   let renderer: ReactTestRenderer | undefined;
   try {
     act(() => { renderer = create(<Probe threadId="main" />); });

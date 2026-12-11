@@ -272,7 +272,7 @@ describe("Composer 快照身份的渲染期复用时机", () => {
     expect(snapshots).toHaveLength(1);
 
     blockNextRender = true;
-    act(() => { setContentView("changes"); });
+    act(() => { setContentView("events"); });
     // 第二次渲染被丢弃，但快照已算出并压入数组。
     expect(snapshots).toHaveLength(2);
     expect(snapshots[1]).not.toBe(snapshots[0]);

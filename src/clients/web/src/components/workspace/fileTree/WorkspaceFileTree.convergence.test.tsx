@@ -1,3 +1,4 @@
+import type { FileTreeMenuRequest } from "./WorkspaceFileTreeContextMenu";
 import { afterEach, describe, expect, test } from "bun:test";
 import React from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
@@ -89,6 +90,7 @@ function apiResponse(data: unknown): Response {
 }
 
 interface Harness {
+  menu: () => FileTreeMenuRequest | undefined;
   renderer: ReactTestRenderer;
   window: DocumentedWindow;
   listingRequests: string[];
@@ -176,6 +178,7 @@ async function mountTree(port: number, promptValue: string | null = null): Promi
     throw new Error("未声明请求: " + url.pathname);
   }, { preconnect: originalFetch.preconnect });
 
+  let menu: FileTreeMenuRequest | undefined;
   let renderer!: ReactTestRenderer;
   await act(async () => {
     renderer = create(
@@ -191,12 +194,13 @@ async function mountTree(port: number, promptValue: string | null = null): Promi
         onExpandedPathsChange={() => {}}
         onCloseSearch={() => {}}
         onOpenFile={() => {}}
+        showFileTreeMenu={request => { menu = request; return request.onHide; }}
         onStatusChange={() => {}}
       />,
     );
   });
   mountedRenderers.push(renderer);
-  return { renderer, window: windowHandle, listingRequests, identityRequests, directoryItems };
+  return { renderer, menu: () => menu, window: windowHandle, listingRequests, identityRequests, directoryItems };
 }
 
 function titlesOf(renderer: ReactTestRenderer): string[] {
@@ -227,17 +231,7 @@ function expand(renderer: ReactTestRenderer, title: string): void {
 function openMenu(renderer: ReactTestRenderer, title: string): void {
   const target = findButton(renderer, title);
   act(() => {
-    target.props.onContextMenu({ preventDefault: () => {}, clientX: 5, clientY: 6 });
-  });
-}
-
-function clickLabel(renderer: ReactTestRenderer, label: string): void {
-  const target = renderer.root.find(
-    (node) => typeof node.props?.onClick === "function"
-      && node.findAll((child) => child.children?.includes(label)).length > 0,
-  );
-  act(() => {
-    target.props.onClick();
+    target.props.onContextMenu({ preventDefault: () => {}, stopPropagation: () => {}, currentTarget: {}, button: 2, pageX: 5, pageY: 6 });
   });
 }
 
@@ -284,7 +278,9 @@ describe("工作区文件树精确收敛", () => {
     const identityBefore = handle.identityRequests.length;
     openMenu(handle.renderer, `${ROOT}/src`);
     await settle();
-    clickLabel(handle.renderer, "新建文件");
+    const request = handle.menu()!;
+    const createFile = request.groups.flat().find(action => action.label === "新建文件")!;
+    act(() => { request.onHide(); createFile.run(); });
     for (let attempt = 0; attempt < 150 && !titlesOf(handle.renderer).includes(`${ROOT}/src/new.ts`); attempt += 1) {
       await settle(10);
     }

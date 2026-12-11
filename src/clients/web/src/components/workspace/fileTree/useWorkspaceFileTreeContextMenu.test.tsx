@@ -42,6 +42,8 @@ function installWindow(overrides: Record<string, unknown> = {}): void {
   });
 }
 
+const source = {} as HTMLElement;
+
 function menuTarget(overrides: Partial<FileTreeContextMenuTarget> = {}): FileTreeContextMenuTarget {
   return {
     treePath: treePath("src/a.txt"),
@@ -49,8 +51,8 @@ function menuTarget(overrides: Partial<FileTreeContextMenuTarget> = {}): FileTre
     label: "a.txt",
     kind: "file",
     shortcutSource: null,
-    x: 10,
-    y: 20,
+    source,
+    anchor: { x: 10, y: 20 },
     ...overrides,
   };
 }
@@ -108,8 +110,8 @@ function mountMenu(options: HarnessOptions = {}): {
   };
 }
 
-function clickEvent(): { preventDefault: () => void; clientX: number; clientY: number } {
-  return { preventDefault: () => {}, clientX: 33, clientY: 44 };
+function clickEvent() {
+  return { preventDefault: () => {}, stopPropagation: () => {}, button: 2, currentTarget: source, pageX: 33, pageY: 44 };
 }
 
 afterEach(() => {
@@ -137,8 +139,8 @@ describe("文件树右键菜单", () => {
       label: "a.txt",
       kind: "file",
       shortcutSource: null,
-      x: 33,
-      y: 44,
+      source,
+      anchor: { x: 33, y: 44 },
     });
   });
 

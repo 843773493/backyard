@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type RefObject } from "react";
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type RefObject } from "react";
 import { t } from "../../../../../shared/core/i18n/index.js";
 import {
   createWorkspaceFileDownloadRequest,
@@ -30,8 +30,8 @@ export interface FileTreeContextMenuTarget {
   label: string;
   kind: WorkspaceFileNode["kind"];
   shortcutSource: "session" | "workspace" | null;
-  x: number;
-  y: number;
+  source: HTMLElement;
+  anchor: HTMLElement | { x: number; y: number };
   createdByOperationId?: string;
 }
 
@@ -66,9 +66,9 @@ export interface WorkspaceFileTreeContextMenuApi {
   actionError: string | null;
   pendingCreations: PendingFileCreation[];
   clearActionError: () => void;
-  closeContextMenu: () => void;
+  closeContextMenu: (target: FileTreeContextMenuTarget) => void;
   openContextMenu: (
-    event: ReactMouseEvent,
+    event: ReactMouseEvent<HTMLElement> | ReactKeyboardEvent<HTMLElement>,
     treePath: string,
     label: string,
     kind: WorkspaceFileNode["kind"],
@@ -122,7 +122,7 @@ export function useWorkspaceFileTreeContextMenu({
     onError: reportActionError });
 
   const openContextMenu = (
-    event: ReactMouseEvent,
+    event: ReactMouseEvent<HTMLElement> | ReactKeyboardEvent<HTMLElement>,
     treePath: string,
     label: string,
     kind: WorkspaceFileNode["kind"],
@@ -130,14 +130,16 @@ export function useWorkspaceFileTreeContextMenu({
     createdByOperationId?: string,
   ) => {
     event.preventDefault();
+    event.stopPropagation();
+    const source = event.currentTarget;
     setContextMenu({
       treePath,
       uri: referenceForTreePath(treePath),
       label,
       kind,
       shortcutSource,
-      x: event.clientX,
-      y: event.clientY,
+      source,
+      anchor: "key" in event ? source : { x: event.pageX, y: event.pageY },
       createdByOperationId,
     });
   };
@@ -354,7 +356,7 @@ export function useWorkspaceFileTreeContextMenu({
     copiedEntry,
     actionError,
     clearActionError: () => setActionError(null),
-    closeContextMenu: () => setContextMenu(null),
+    closeContextMenu: target => setContextMenu(current => current === target ? null : current),
     openContextMenu,
     runContextAction,
     runStatusAction,

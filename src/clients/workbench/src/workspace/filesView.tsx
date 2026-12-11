@@ -22,7 +22,8 @@ import WorkspaceFileTree from '../../../web/src/components/workspace/fileTree/Wo
 import { resourceFileRootUri } from '../../../web/src/utils/workspaceFileReferences.js';
 import { gatewayWorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
 import { ReactSurface } from '../react/surface.js';
-import { showFileOpenMenu } from '../resources/fileOpenMenu.js';
+import type { ShowFileTreeMenu } from '../../../web/src/components/workspace/fileTree/WorkspaceFileTreeContextMenu.js';
+import { showFileTreeMenu } from '../resources/fileOpenMenu.js';
 import { IWorkspaceBrowser, selectBrowseWorkspace } from './browseWorkspace.js';
 import { gitFileTreeDecorations } from './gitDecorations.js';
 import { workspaceFileUri, workspaceFileEditorInput, workspaceFileSource } from './workspaceFiles.js';
@@ -46,7 +47,7 @@ function BrowseFiles({ browser, visible, decorateGit, activeFile, reveal, pick, 
   browser: IWorkspaceBrowser; visible: boolean; decorateGit: boolean; activeFile?: string;
   reveal?: { path: string; missing: () => void };
   pick: () => void; open: (path: string, pinned: boolean) => void;
-  menu: (path: string, anchor: { x: number; y: number }) => void;
+  menu: ShowFileTreeMenu;
 }) {
   const { target, selectedKey, selectionError, status, gitError } = browser.state;
   const decorations = useMemo(() => decorateGit && status ? gitFileTreeDecorations(status) : undefined, [decorateGit, status]);
@@ -73,7 +74,7 @@ function BrowseFiles({ browser, visible, decorateGit, activeFile, reveal, pick, 
     onExpandedPathsChange={paths => browser.storeExpanded(selectedKey, paths)}
     workspaceControls={control} searchWorkspace decorations={decorations} onCloseSearch={keepSearchOpen}
     registerFileDropTarget={registerDrop}
-    onOpenFile={(node, pinned) => open(node.path, Boolean(pinned))} onFileOpenMenu={menu} onStatusChange={reportStatus}
+    onOpenFile={(node, pinned) => open(node.path, Boolean(pinned))} showFileTreeMenu={menu} onStatusChange={reportStatus}
   /></div>;
 }
 
@@ -149,8 +150,9 @@ export class WorkspaceFilesView extends ViewPane {
           .then(input => { if (this.groups.getGroup(group)) return this.editors.openEditor(input, group); })
           .catch(error => this.notifications.error(error));
       },
-      menu: (path, anchor) => {
-        if (owner) showFileOpenMenu(path, anchor, owner, this.menus, this.editors, this.groups, this.services, this.groups.activeGroup);
+      menu: request => {
+        if (!owner) throw new Error(t('workbench.fileMenu.rootMissing'));
+        return showFileTreeMenu(request, owner, this.menus, this.editors, this.groups, this.services, this.groups.activeGroup);
       },
     }));
   }

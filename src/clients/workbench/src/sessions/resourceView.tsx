@@ -32,7 +32,7 @@ import { changeChildThreadMembership, controlTeamTask, createSessionTeam, listTe
 import { useChildThreadConversation } from '../../../web/src/hooks/sessionTurnHistory/useChildThreadConversation.js';
 import WorkspaceFilePreviewArea from '../../../web/src/components/workspace/WorkspaceFilePreviewArea.js';
 import type { useWorkspacePreviewTabs } from '../../../web/src/hooks/workspace/useWorkspacePreviewTabs.js';
-import type { FileOpenMenuHandler } from '../../../web/src/components/workspace/fileTree/WorkspaceFileTreeContextMenu.js';
+import type { ShowFileTreeMenu } from '../../../web/src/components/workspace/fileTree/WorkspaceFileTreeContextMenu.js';
 import type { ResourceAction, ResourceThreadRef } from '../../../web/src/api/workspaceResources.js';
 
 type Runtime = ReturnType<typeof useThreadSessionRuntime>;
@@ -45,11 +45,11 @@ function registerFileDropTarget(element: HTMLElement): () => void {
 }
 
 /** 复用会话文件树与资源界面，原生编辑器按需读取 Git 差异。 */
-export function ResourceView({ input, runtime, editors, groupId, commands, active, attachment, filePreview, ratio, onUpdate, onFileOpenMenu, reportRequest, taskIntent, onForkThread, onError,
+export function ResourceView({ input, runtime, editors, groupId, commands, active, attachment, filePreview, ratio, onUpdate, showFileTreeMenu, reportRequest, taskIntent, onForkThread, onError,
   childrenSnapshot: children, archiveScope, onToggleArchiveScope, teamFilter, onTeamFilterChange, onBrowserViewChange }: {
   input: ThreadInput; runtime: Runtime; editors: IEditorService; groupId: number; commands: ICommandService; active: boolean; attachment: AttachmentRef | null; ratio: number; onUpdate: () => void;
   filePreview: ReturnType<typeof useWorkspacePreviewTabs>;
-  onFileOpenMenu: FileOpenMenuHandler;
+  showFileTreeMenu: ShowFileTreeMenu;
   reportRequest: InternalDisplayProvenance | null;
   taskIntent?: TaskViewIntent;
   onForkThread: (threadId: string, point: ChildThreadForkPoint) => void;
@@ -194,7 +194,7 @@ export function ResourceView({ input, runtime, editors, groupId, commands, activ
       searchOpen={search} collapseVersion={collapse} settingsVersion={fileTreeSettingsVersion}
       expandedFileTreePaths={expanded} onExpandedFileTreePathsChange={persistExpanded}
       onToggleSearch={() => setSearch(value => !value)} onCollapseAll={() => setCollapse(value => value + 1)}
-      onOpenFile={filePreview.openWorkspaceFilePreview} onFileOpenMenu={onFileOpenMenu} onStatusChange={reportResourceStatus}
+      onOpenFile={filePreview.openWorkspaceFilePreview} showFileTreeMenu={showFileTreeMenu} onStatusChange={reportResourceStatus}
       attachmentPreview={attachment ? <WorkspaceAttachmentPreview attachment={attachment} apiPort={0} workspaceId={owner.workspaceKey} sessionId={owner.sessionId} threadId={owner.threadId}
         onDirectoryShortcutUpdated={() => setFileTreeSettingsVersion(value => value + 1)} /> : null}
       taskPanel={<TaskView owner={owner} sessionId={owner.sessionId} editors={editors} active={visible && tab === 'goal'} intent={taskIntent} />}

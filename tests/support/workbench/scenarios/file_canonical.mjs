@@ -186,8 +186,16 @@ export async function runFileCanonical({ run, launch }) {
     const backToFiles = thread.getByRole('button', { name: '返回文件树', exact: true });
     if (await backToFiles.isVisible()) await observe('tree.file.returnFromPreview', () => backToFiles.click());
     await observe('tree.file.contextMenu', () => fileRow.click({ button: 'right' }));
-    await observe('tree.file.vscodeMenu', () => thread.getByRole('menuitem', { name: 'VS Code', exact: true }).click());
-    await observe('tree.file.openEditor', () => page.getByRole('menuitem', { name: '在编辑器中打开', exact: true }).click({ delay: 120 }));
+    const fileMenu = page.locator('.boxteam-file-tree-menu').getByRole('menu');
+    await expect(fileMenu.getByRole('menuitem', { name: '新建文件', exact: true })).toBeVisible();
+    await expect(fileMenu.getByRole('menuitem', { name: '打开方式…', exact: true })).toBeVisible();
+    await expect(fileMenu.getByRole('menuitem', { name: 'VS Code', exact: true })).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(fileMenu).toBeHidden();
+    await expect(fileRow).toBeFocused();
+    await fileRow.press('Shift+F10');
+    await expect(fileMenu.getByRole('menuitem', { name: '在编辑器中打开', exact: true })).toBeFocused();
+    await observe('tree.file.openEditor', () => page.keyboard.press('Enter'));
     await observe('tree.file.diskVisible', () => expect(editor().locator('.view-lines')).toContainText('diskOwner'));
     const canonical = await uri(targets[0], 'Mixed/Doc.json');
     await setText('{"savedBase":1}\n');

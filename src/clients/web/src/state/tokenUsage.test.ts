@@ -14,6 +14,7 @@ const conversation = {
 test("新请求开始时立即使用其身份，旧请求用量留在旧请求", () => {
   const stream = {
     connectionStatus: "connected", streamStatus: "open", lastEventSeq: 4, failure: null,
+    resumable: true,
     modelCalls: {
       first: { model_call_id: "first", attempt: 1, model: "first-model", status: "completed", usage },
       last: { model_call_id: "last", attempt: 2, model: "last-model", status: "running" },

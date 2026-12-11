@@ -341,7 +341,6 @@ try {
   const backToFiles = thread.getByRole('button', { name: '返回文件树', exact: true });
   if (await backToFiles.isVisible()) await backToFiles.click();
   await row.click({ button: 'right' });
-  await thread.getByRole('menuitem', { name: 'VS Code', exact: true }).click();
   await page.getByRole('menuitem', { name: '在编辑器中打开', exact: true }).click({ delay: 160 });
   const editor = page.locator('.monaco-editor:visible').getByRole('textbox');
   const content = `${original.content}\nELECTRON_PACKAGED_VIRTUAL_FILE_SAVE\n`;

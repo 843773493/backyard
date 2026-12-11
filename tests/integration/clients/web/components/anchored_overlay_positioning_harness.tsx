@@ -1,3 +1,4 @@
+import { useFileTreeMenuFixture } from "./file_tree_menu_fixture";
 import React, { useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "@vscode/codicons/dist/codicon.css";
@@ -24,6 +25,7 @@ function AnchoredOverlayHarness(): React.ReactNode {
   const [open, setOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [fileTreeStatus, setFileTreeStatus] = useState("");
+  const { showFileTreeMenu, overlay } = useFileTreeMenuFixture();
 
   return (
     <main
@@ -71,9 +73,11 @@ function AnchoredOverlayHarness(): React.ReactNode {
           onExpandedPathsChange={ignoreExpandedPathsChange}
           onCloseSearch={ignoreSearchClose}
           onOpenFile={ignoreFileOpen}
+          showFileTreeMenu={showFileTreeMenu}
           onStatusChange={setFileTreeStatus}
         />
       </section>
+      {overlay}
       <button
         ref={anchorRef}
         type="button"

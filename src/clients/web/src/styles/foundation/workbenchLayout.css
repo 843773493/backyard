@@ -1101,64 +1101,6 @@ body.is-layout-resizing {
   font-size: var(--bt-font-size-small);
 }
 
-.files-tree-context-menu {
-  min-width: 210px;
-}
-
-.files-tree-context-menu button {
-  grid-template-columns: 18px minmax(0, 1fr) auto;
-}
-
-.files-tree-context-separator {
-  height: 1px;
-  margin: 4px 8px;
-  background: var(--bt-menu-separator-background);
-}
-
-.files-tree-context-keybinding {
-  flex: 0 0 auto;
-  margin-left: auto;
-  padding-left: 18px;
-  color: var(--bt-text-muted);
-  font-size: var(--bt-font-size-small);
-}
-
-.files-tree-context-shortcut-action {
-  position: relative;
-  display: flex;
-  min-width: 0;
-}
-
-.files-tree-context-shortcut-action > [role="menuitem"] {
-  flex: 1 1 auto;
-  padding-right: 34px;
-}
-
-.files-tree-context-shortcut-action > .files-tree-context-apply {
-  position: absolute;
-  top: 2px;
-  right: 3px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: calc(100% - 4px);
-  padding: 0;
-  border: 0;
-  border-radius: var(--bt-radius-small);
-  background: var(--bt-toolbar-hover-background);
-  color: var(--bt-text-muted);
-  cursor: pointer;
-  opacity: 0;
-  pointer-events: none;
-}
-
-.files-tree-context-shortcut-action:hover > .files-tree-context-apply,
-.files-tree-context-shortcut-action:focus-within > .files-tree-context-apply {
-  opacity: 1;
-  pointer-events: auto;
-}
-
 .files-tree-search {
   position: relative;
   flex: 0 0 auto;

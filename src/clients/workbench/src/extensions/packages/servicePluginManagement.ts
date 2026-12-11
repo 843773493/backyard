@@ -28,7 +28,7 @@ import type { GatewayWorkspaceRequestTarget } from '../../../../web/src/api/work
 import { manageConfig, setPluginBindings, type Scope } from '../../settings/sources/pluginConfiguration.js';
 
 import { PluginScope, pluginActions, pluginStateLabel, pluginIcon, pluginDescription } from './pluginScope.js';
-import { installedPluginGroups, type InstalledPlugin } from './pluginInventory.js';
+import { installedPluginGroups, pluginDisplayVersion, type InstalledPlugin } from './pluginInventory.js';
 import { PluginEditorInput } from './pluginEditor.js';
 import { installPackageFromView, uninstallPackageFromView, pluginGatewayLabel } from './pluginInstallation.js';
 import { updatePlugins } from './pluginUpdates.js';
@@ -357,7 +357,7 @@ export class ServicePluginPackagesView extends ViewPane {
     ]);
     if (this.content !== container || revision !== this.refreshRevision) return;
     const packageVersions = (value: PluginInventoryResultDTO) => JSON.stringify(value.packages.map(item =>
-      [item.manifest?.package_id, item.manifest?.version, item.digest]));
+      [item.manifest?.package_id, item.manifest?.version, item.digest, item.bundled_state]));
     const renderedPackages = packageVersions(inventory);
     state.observeInventory(inventory);
     const runtime = state.runtime, scopeBindings = state.bindings;
@@ -400,16 +400,36 @@ export class ServicePluginPackagesView extends ViewPane {
       const packageBar = this.packageActions.add(new ActionBar(packageMenu));
       const openVersion = async (pluginId?: string) => {
         const versions = group.versions.filter(item => item.plugins.some(plugin => plugin.instance_scope === pluginScope && (!pluginId || plugin.id === pluginId)));
-        const selected = await this.quickInput.pick(versions.map(manifest => ({ label: manifest.version,
-          description: bindings.some(binding => binding.package_id === manifest.package_id && binding.package_version === manifest.version && (!pluginId || binding.plugin_id === pluginId)) ? t('plugins.boundVersion') : undefined,
-          manifest })), { title: t('plugins.installedVersions'), placeHolder: manifest.name }, state.lifecycle.token);
+        const packageBindings = bindings.filter(binding => binding.package_id === manifest.package_id && (!pluginId || binding.plugin_id === pluginId));
+        const versionItems = versions.map(manifest => {
+          const boundPlugins = manifest.plugins.filter(plugin => packageBindings.some(binding =>
+            binding.package_version === manifest.version && binding.plugin_id === plugin.id));
+          const isBound = boundPlugins.length > 0;
+          const isBundled = manifest.version === group.bundledVersion;
+          const version = pluginDisplayVersion(manifest.version);
+          const status = isBound ? t('plugins.boundVersion') : isBundled ? t('plugins.bundledVersion') : undefined;
+          const label = version === manifest.version ? version : status ?? version;
+          const description = [label === version ? status : version, isBound && isBundled ? t('plugins.bundledVersion') : undefined,
+            !pluginId && boundPlugins.length < packageBindings.length ? boundPlugins.map(plugin => plugin.name).join(', ') : undefined]
+            .filter(Boolean).join(' · ');
+          return { label, description, order: isBound ? 0 : isBundled ? 1 : 2, manifest };
+        }).sort((left, right) => left.order - right.order);
+        const history = versionItems.filter(item => item.order === 2 && group.historicalVersions.has(item.manifest.version));
+        const choices: { label: string; description?: string; manifest?: typeof manifest }[] =
+          versionItems.filter(item => !history.includes(item));
+        if (history.length) choices.push({ label: t('plugins.bundledVersionHistory') });
+        const selected = await this.quickInput.pick(choices, { title: t('plugins.installedVersions'), placeHolder: manifest.name }, state.lifecycle.token);
         if (!selected) return;
-        const plugins = selected.manifest.plugins.filter(plugin => plugin.instance_scope === pluginScope && (!pluginId || plugin.id === pluginId));
+        const selectedManifest = selected.manifest ?? (await this.quickInput.pick(history.map(item => ({
+          label: item.label, description: item.manifest.version, manifest: item.manifest,
+        })), { title: t('plugins.bundledVersionHistory'), placeHolder: manifest.name, matchOnDescription: true }, state.lifecycle.token))?.manifest;
+        if (!selectedManifest) return;
+        const plugins = selectedManifest.plugins.filter(plugin => plugin.instance_scope === pluginScope && (!pluginId || plugin.id === pluginId));
         const plugin = plugins.length === 1 ? plugins[0] : (await this.quickInput.pick(plugins.map(plugin => ({ label: plugin.name, plugin })),
           { title: manifest.name }, state.lifecycle.token))?.plugin;
         if (!plugin) return;
         state.lifecycle.check();
-        await this.editors.openEditor(new PluginEditorInput(pluginTarget, workspace, scope, manifest.package_id, selected.manifest.version, plugin.id, plugin.name));
+        await this.editors.openEditor(new PluginEditorInput(pluginTarget, workspace, scope, manifest.package_id, selectedManifest.version, plugin.id, plugin.name));
       };
       const packageActions: Action[] = [];
       if (group.versions.length > 1) packageActions.push(new Action('plugin.package.versions', t('plugins.installedVersions'), undefined, true,
@@ -500,7 +520,6 @@ export class ServicePluginPackagesView extends ViewPane {
             const header = append(append(body, $('.header-container')), $('.header'));
             const open = append(header, $('span.name'));
             open.textContent = plugin.name;
-            open.title = `${manifest.package_id}/${plugin.id} @${manifest.version}`;
             append(body, $('.description.ellipsis')).textContent = pluginDescription(plugin, manifest);
             const footer = append(body, $('.footer'));
             const publisher = append(footer, $('.publisher-container.ellipsis'));

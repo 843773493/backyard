@@ -24,7 +24,6 @@ from app.gateway.server import service_plugin_proxy
 from app.schemas.gateway.service_plugin import PluginDebuggerContribution
 from app.schemas.internal_v2.node_debug import (
     NodeDebugBindingSnapshotDTO,
-    NodeDebugConfigurationCreateRequest,
 )
 from app.schemas.internal_v2.session import SessionCreateRequest
 from app.services.infrastructure.gateway_client_common import GatewayTransportConnection
@@ -162,13 +161,9 @@ async def test_delete_reconciles_original_debug_claim_without_attaching_inspecto
     source = resolver.resolve_session_node(owner[0])
     script = container.workspace_root / "debug-delete.mjs"
     script.write_text("console.log(1);\n", encoding="utf-8")
-    configured = await service.create_configuration(NodeDebugConfigurationCreateRequest(
-        session_id=owner[0], thread_id=owner[1], name="待核实的调试", script_path=script.name,
-    ))
-    assert configured.active_configuration_id is not None
     claim = new_launch_claim(
         session_id=owner[0], thread_id=owner[1], run_id=create_prefixed_id("op"),
-        configuration_id=configured.active_configuration_id, debugger_binding=debug_gateway.binding,
+        configuration_id=None, debugger_binding=debug_gateway.binding,
         script_path=script.name, args=[], node_executable="node", working_directory="",
         launch_profile_name=None, breakpoints=[],
     )

@@ -253,7 +253,6 @@ async def test_internal_attachment_admission_cold_read_and_provider_request(
             assert [diagnostic["status"] for diagnostic in without_vision["diagnostics"]] == ["not_sent"]
         _, resources, _, _ = await cold.forks.source.read_display_point(
             source_session_id=owner.session_id, source_owner=owner, mode="full_rollout_copy",
-            source_uri=f"boxteam://workspace/{read_workspace_id(Path(integration_workspace_root_path))}/resources/session/{owner.session_id}/threads/{owner.thread_id}",
         )
         assert [(resource.resource_uri, resource.availability) for resource in resources] == [
             (message.attachments[0].file_id, "available"),

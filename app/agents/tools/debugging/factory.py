@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
 from typing import Literal
 
 from langchain_core.tools import BaseTool
@@ -21,10 +20,12 @@ from app.core.trace_middleware import require_current_gateway_id
 from app.schemas.internal_v2.node_debug import (
     ExtensionCatalogBindingAuditDTO,
     NodeDebugActionRequest,
+    NodeDebugBreakpointRequest,
     NodeDebugClearBreakpointActionRequest,
     NodeDebugClearBreakpointParams,
-    NodeDebugConfigurationCreateRequest,
+    NodeDebugConfigurationDraftRequest,
     NodeDebugConfigurationDTO,
+    NodeDebugConfigurationSummaryDTO,
     NodeDebugControlActionRequest,
     NodeDebugEvaluateActionRequest,
     NodeDebugEvaluateParams,
@@ -33,6 +34,9 @@ from app.schemas.internal_v2.node_debug import (
     NodeDebugStateDTO,
     NodeDebugVariableDTO,
     NodeDebugWorkspaceStateDTO,
+)
+from app.services.infrastructure.node_debug.configuration.configuration_registry import (
+    NodeDebugConfigurationNotFound,
 )
 from app.services.infrastructure.node_debug.service import NodeDebugService
 
@@ -53,14 +57,6 @@ _RUN_TOOLS = frozenset({
     "remove_breakpoint", "clear_all_breakpoints", "list_breakpoints", "evaluate_expression",
     "list_variable_names", "get_variables_values",
 })
-
-
-@dataclass(frozen=True, slots=True)
-class _LaunchConfigurationSelection:
-    """启动前的方案选择结果：命中方案或明确的“显式 ID 不存在”。"""
-
-    configuration: NodeDebugConfigurationDTO | None = None
-    missing_configuration_id: str | None = None
 
 
 class DebuggingToolFactory:
@@ -188,7 +184,8 @@ class DebuggingToolFactory:
     ) -> str:
         if targeted_selection is None:
             targeted_selection = self._targets_selection(tool_name)
-        message = report_failure(error, detail=execution_failure_message(error))
+        detail = str(error) if isinstance(error, NodeDebugConfigurationNotFound) else execution_failure_message(error)
+        message = report_failure(error, detail=detail)
         state = None
         if not targeted_selection:
             await self._record_action(tool_name, "error", message, tool_call_id=tool_call_id)
@@ -201,7 +198,7 @@ class DebuggingToolFactory:
     @staticmethod
     def _error_code(error: Exception) -> str:
         message = str(error)
-        if "调试方案不存在" in message:
+        if isinstance(error, NodeDebugConfigurationNotFound):
             return "debug_configuration_not_found"
         if "不支持" in message:
             return "UNSUPPORTED_DEBUG_FEATURE"
@@ -222,43 +219,17 @@ class DebuggingToolFactory:
         )
         return "" if normalized == "." else normalized
 
-    async def _select_launch_configuration(
-        self,
-        *,
-        session_id: str,
-        thread_id: str,
-        state: NodeDebugStateDTO,
-        configuration_id: str | None,
-    ) -> _LaunchConfigurationSelection:
-        """按 显式 ID → 当前 thread 活动方案 → 无方案 的顺序解析启动方案。
-
-        显式 ID 只在受信 thread 内解析；ID 不存在时立即返回 not-found 选择，
-        绝不先激活方案或触碰任何进程。
-        """
-        selected_id = configuration_id or state.active_configuration_id
-        if selected_id is None:
-            return _LaunchConfigurationSelection()
-        configurations = self._node_debug_service.list_configurations(
-            session_id,
-            thread_id,
-        )
-        for configuration in configurations:
-            if configuration.configuration_id == selected_id:
-                return _LaunchConfigurationSelection(configuration=configuration)
-        return _LaunchConfigurationSelection(missing_configuration_id=selected_id)
-
     def _launch_parameter_conflicts(
         self,
         configuration: NodeDebugConfigurationDTO,
         *,
-        path: str,
-        working_directory: str,
+        path: str | None,
+        working_directory: str | None,
         launch_profile_name: str | None,
     ) -> dict[str, dict[str, str]]:
         """比较启动请求与选中方案；返回按字段聚合的冲突明细。
 
-        两个必填路径必须与方案的有效入口/工作目录规范化相等；显式 profile 必须与
-        方案解析结果一致。调用方必须在激活方案、停止旧进程和启动新进程之前检查。
+        显式路径和 profile 必须与保存内容解析后的值一致。启动前先检查这些约束。
         """
         if configuration.script_path is None:
             raise ValueError(f"调试方案没有目标文件: {configuration.name}")
@@ -267,7 +238,7 @@ class DebuggingToolFactory:
             configuration.script_path,
             "script_path",
         )
-        if path != expected_path:
+        if path is not None and path != expected_path:
             conflicts["fileFullPath"] = {
                 "provided": path,
                 "expected": expected_path,
@@ -276,7 +247,7 @@ class DebuggingToolFactory:
             configuration.working_directory,
             "working_directory",
         )
-        if working_directory != expected_directory:
+        if working_directory is not None and working_directory != expected_directory:
             conflicts["workingDirectory"] = {
                 "provided": working_directory,
                 "expected": expected_directory,
@@ -294,109 +265,73 @@ class DebuggingToolFactory:
 
     async def start_debugging(
         self,
-        fileFullPath: str,
-        workingDirectory: str,
+        fileFullPath: str | None = None,
+        workingDirectory: str | None = None,
         testName: str | None = None,
         configurationName: str | None = None,
         debugConfigurationId: str | None = None,
+        breakpoints: list[NodeDebugBreakpointRequest] | None = None,
     ) -> str:
-        session_id, thread_id = self._owner
-        if self._has_run_selection():
-            return self._thread_target_required()
         if testName:
-            message = "当前 Node Inspector adapter 暂不支持通过 testName 启动单个测试。"
-            await self._record_action("start_debugging", "error", message)
-            return _failure(
-                "UNSUPPORTED_TEST_TARGET",
-                message,
-                await self._node_debug_service.get_state(session_id, thread_id),
-                tool_name="start_debugging",
-            )
+            return _failure("UNSUPPORTED_TEST_TARGET", "当前 Node Inspector adapter 暂不支持启动单个测试。", None)
         try:
-            state = await self._node_debug_service.get_state(session_id, thread_id)
-            selection = await self._select_launch_configuration(
-                session_id=session_id,
-                thread_id=thread_id,
-                state=state,
-                configuration_id=debugConfigurationId,
-            )
-            if selection.missing_configuration_id is not None:
-                # 启动前拒绝不写调试动作时间线：此时没有方案被激活、没有进程被触碰，
-                # 失败事实由 Agent 工具轨迹与这里的结构化错误承载。
-                return _failure(
-                    "debug_configuration_not_found",
-                    "显式指定的调试方案不存在于当前 SessionThread: "
-                    f"{selection.missing_configuration_id}",
-                    state,
-                    tool_name="start_debugging",
-                    error_details={
-                        "configuration_id": selection.missing_configuration_id,
-                        "available_configuration_ids": [
-                            item.configuration_id for item in state.configurations
-                        ],
-                    },
-                )
-            selected_configuration = selection.configuration
-            path = self._node_debug_service.workspace_relative_path(
-                fileFullPath, "fileFullPath"
-            )
-            working_directory = self._canonical_directory(
-                workingDirectory,
-                "workingDirectory",
-            )
-            if selected_configuration is not None:
+            configuration = (self._node_debug_service.get_workspace_configuration(debugConfigurationId)
+                             if debugConfigurationId is not None else None)
+            if configuration is None and self._has_run_selection():
+                return _failure("DEBUG_THREAD_TARGET_REQUIRED", "临时启动前请先解除当前运行的附加。", None)
+            path = self._node_debug_service.workspace_relative_path(fileFullPath, "fileFullPath") if fileFullPath is not None else None
+            directory = self._canonical_directory(workingDirectory, "workingDirectory") if workingDirectory is not None else None
+            if configuration is not None:
                 conflicts = self._launch_parameter_conflicts(
-                    selected_configuration,
-                    path=path,
-                    working_directory=working_directory,
+                    configuration, path=path, working_directory=directory,
                     launch_profile_name=configurationName,
                 )
-                if conflicts:
+                if conflicts or breakpoints:
                     return _failure(
                         "debug_launch_parameter_conflict",
-                        "启动参数与选中调试方案不一致；已拒绝在启动前覆盖方案: "
-                        f"{', '.join(sorted(conflicts))}",
-                        state,
-                        tool_name="start_debugging",
-                        error_details={
-                            "configuration_id": selected_configuration.configuration_id,
-                            "configuration_name": selected_configuration.name,
-                            "fields": sorted(conflicts),
-                            "conflicts": conflicts,
-                        },
+                        "共享运行使用已保存的启动参数和断点。",
+                        None, tool_name="start_debugging",
+                        error_details={"configuration_id": debugConfigurationId, "conflicts": conflicts},
                     )
+                return await self._invoke(
+                    "start_debugging",
+                    lambda tool_call_id: self._node_debug_service.start_workspace_debug_for_agent(
+                        self._owner, self._gateway, configuration.configuration_id, configuration.revision,
+                        tool_call_id=tool_call_id,
+                    ),
+                )
+            if path is None:
+                raise ValueError("临时启动需要 fileFullPath")
             return await self._invoke(
                 "start_debugging",
                 lambda tool_call_id: self._node_debug_service.start(
-                    session_id=session_id,
-                    thread_id=thread_id,
-                    configuration_id=(
-                        selected_configuration.configuration_id
-                        if selected_configuration is not None
-                        else None
-                    ),
-                    path=path,
-                    args=[],
-                    breakpoints=[],
-                    launch_profile_name=configurationName,
-                    working_directory=working_directory,
-                    actor="ai",
-                    tool_name="start_debugging",
-                    tool_call_id=tool_call_id,
+                    session_id=self._owner[0], thread_id=self._owner[1],
+                    path=path, args=[], breakpoints=breakpoints or [],
+                    launch_profile_name=configurationName, working_directory=directory,
+                    actor="ai", tool_name="start_debugging", tool_call_id=tool_call_id,
                 ),
             )
-        except Exception as error:  # noqa: BLE001 - 参数错误也必须返回可审计的工具结果
+        except Exception as error:  # noqa: BLE001 - 参数错误也通过工具信封返回。
             return await self._failure_from_error("start_debugging", error)
 
-    async def list_debug_configurations(self) -> str:
-        session_id, thread_id = self._owner
-        return await self._invoke(
-            "list_debug_configurations",
-            lambda _tool_call_id: self._node_debug_service.get_state(
-                session_id,
-                thread_id,
-            ),
-        )
+    @staticmethod
+    def _configuration_summary(configuration: NodeDebugConfigurationDTO) -> dict[str, object]:
+        return NodeDebugConfigurationSummaryDTO(
+            configuration_id=configuration.configuration_id, name=configuration.name,
+            script_path=configuration.script_path, launch_profile_name=configuration.launch_profile_name,
+            breakpoint_count=len(configuration.breakpoints),
+            revision=configuration.revision, updated_at=configuration.updated_at,
+        ).model_dump(mode="json")
+
+    async def list_debug_configurations(self, query: str = "", limit: int = 20) -> str:
+        try:
+            configurations = self._node_debug_service.list_workspace_configurations(query, limit=limit)
+            return _json_result({
+                "ok": True, "scope": "workspace",
+                "configurations": [self._configuration_summary(item) for item in configurations],
+            })
+        except Exception as error:  # noqa: BLE001 - 工具信封保留失败详情。
+            return await self._failure_from_error("list_debug_configurations", error)
 
     async def create_debug_configuration(
         self,
@@ -405,77 +340,23 @@ class DebuggingToolFactory:
         workingDirectory: str,
         configurationName: str | None = None,
         arguments: list[str] | None = None,
+        breakpoints: list[NodeDebugBreakpointRequest] | None = None,
     ) -> str:
-        if self._has_run_selection():
-            return self._thread_target_required()
-        session_id, thread_id = self._owner
         try:
-            path = self._node_debug_service.workspace_relative_path(
-                fileFullPath, "fileFullPath"
-            )
-            working_directory = self._canonical_directory(
-                workingDirectory,
-                "workingDirectory",
-            )
-            return await self._invoke(
-                "create_debug_configuration",
-                lambda tool_call_id: self._node_debug_service.create_configuration(
-                    NodeDebugConfigurationCreateRequest(
-                        session_id=session_id,
-                        thread_id=thread_id,
-                        name=name,
-                        script_path=path,
-                        working_directory=working_directory,
-                        launch_profile_name=configurationName,
-                        args=arguments or [],
-                        activate=True,
-                    ),
-                    actor="ai",
-                    tool_name="create_debug_configuration",
-                    tool_call_id=tool_call_id,
+            path = self._node_debug_service.workspace_relative_path(fileFullPath, "fileFullPath")
+            directory = self._canonical_directory(workingDirectory, "workingDirectory")
+            configuration = self._node_debug_service.create_workspace_configuration(
+                NodeDebugConfigurationDraftRequest(
+                    name=name, script_path=path, working_directory=directory,
+                    launch_profile_name=configurationName, args=arguments or [], breakpoints=breakpoints or [],
                 ),
             )
-        except Exception as error:  # noqa: BLE001 - 参数错误必须返回结构化结果
-            return await self._failure_from_error(
-                "create_debug_configuration",
-                error,
-            )
-
-    async def activate_debug_configuration(
-        self,
-        debugConfigurationId: str,
-    ) -> str:
-        if self._has_run_selection():
-            return self._thread_target_required()
-        session_id, thread_id = self._owner
-        return await self._invoke(
-            "activate_debug_configuration",
-            lambda tool_call_id: self._node_debug_service.activate_configuration(
-                session_id,
-                debugConfigurationId,
-                thread_id=thread_id,
-                actor="ai",
-                tool_name="activate_debug_configuration",
-                tool_call_id=tool_call_id,
-            ),
-        )
-
-    async def delete_debug_configuration(
-        self,
-        debugConfigurationId: str,
-    ) -> str:
-        session_id, thread_id = self._owner
-        return await self._invoke(
-            "delete_debug_configuration",
-            lambda tool_call_id: self._node_debug_service.delete_configuration(
-                session_id,
-                debugConfigurationId,
-                thread_id=thread_id,
-                actor="ai",
-                tool_name="delete_debug_configuration",
-                tool_call_id=tool_call_id,
-            ),
-        )
+            await self._record_action("create_debug_configuration", "success", f"已创建工作区调试方案 {configuration.name}")
+            return _json_result({
+                "ok": True, "scope": "workspace", "created_configuration": self._configuration_summary(configuration),
+            })
+        except Exception as error:  # noqa: BLE001 - 工具信封保留失败详情。
+            return await self._failure_from_error("create_debug_configuration", error)
 
     @property
     def _gateway(self) -> str:
@@ -486,14 +367,6 @@ class DebuggingToolFactory:
 
     def _has_run_selection(self) -> bool:
         return self._node_debug_service.has_debug_run_selection(self._owner) is True
-
-    @staticmethod
-    def _thread_target_required() -> str:
-        return _failure(
-            "DEBUG_THREAD_TARGET_REQUIRED",
-            "目前已附加调试运行；要创建、激活或启动当前 Thread 方案，"
-            "先用 select_debug_run(runReference=null) 解除附加。解除附加不会停止程序。",
-        )
 
     async def list_debug_runs(self) -> str:
         try:
@@ -552,8 +425,13 @@ class DebuggingToolFactory:
         )
 
     async def restart_debugging(self) -> str:
-        if self._targets_selection("restart_debugging"):
-            return _failure("DEBUG_ACTION_NOT_SUPPORTED", "已附加运行不能由 Agent 隐式换绑；请在原入口重启后重新选择运行。", None)
+        if self._has_run_selection():
+            return await self._invoke(
+                "restart_debugging",
+                lambda tool_call_id: self._node_debug_service.restart_selected_debug_run(
+                    self._owner, self._gateway, tool_call_id=tool_call_id,
+                ),
+            )
         session_id, thread_id = self._owner
         return await self._invoke(
             "restart_debugging",

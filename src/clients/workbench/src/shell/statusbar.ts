@@ -46,7 +46,7 @@ class HarnessStatusbar extends Disposable {
   private updateDebugBreakpoints(): void {
     const selection = breakpointSelectionLabel();
     if (!selection) { this.debugBreakpoints.clear(); return; }
-    const scope = t(selection.scope === 'thread' ? 'workbench.debug.threadConfigurations' : 'workbench.debug.workspace');
+    const scope = t('workbench.debug.workspace');
     const label = t('workbench.debug.breakpointScopeLabel', selection.name);
     const detail = t(selection.ready ? 'workbench.debug.breakpointScopeHint' : 'workbench.debug.breakpointScopeUnavailable',
       scope, selection.owner);

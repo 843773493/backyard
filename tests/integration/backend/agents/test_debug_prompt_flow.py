@@ -15,7 +15,6 @@ from app.core.path_utils import get_session_path_resolver
 from app.core.workspace_identity import read_workspace_id
 from app.domain.itemized.epoch.source_protocol import parse_source_blocks
 from app.schemas.internal_v2.node_debug import (
-    NodeDebugConfigurationDTO,
     NodeDebugSessionManifestDTO,
 )
 from app.services.infrastructure.node_debug.session.session_store import (
@@ -91,51 +90,31 @@ async def test_corrupt_debug_storage_http_errors_keep_owner_without_native_locat
         workspace_root / ".boxteam/sessions", workspace_id=read_workspace_id(workspace_root),
     )
     store = NodeDebugSessionStore(resolver)
-    configuration_id = "dbgcfg_" + "1" * 32
-    for artifact, corruption in (
-        ("configuration", "json"), ("configuration", "schema"),
-        ("configuration", "extra"), ("configuration", "id"),
-        ("manifest", "json"), ("manifest", "owner"),
-    ):
+    for corruption in ("json", "owner"):
+        artifact = "manifest"
         created = await scripted_client.post("/api/v1/sessions", json={"title": "损坏调试数据诊断"})
         assert created.status_code == 200, created.text
         session_id = created.json()["data"]["session_id"]
         thread_id = await _session_main_thread_id(scripted_client, session_id)
         now = datetime.now(UTC)
-        store.write_configuration(session_id, NodeDebugConfigurationDTO(
-            configuration_id=configuration_id, name="主方案", created_at=now, updated_at=now,
-        ), thread_id)
         store.write_manifest(NodeDebugSessionManifestDTO(
             session_id=session_id, thread_id=thread_id, updated_at=now,
         ))
         directory = resolver.resolve_thread_node(session_id, thread_id) / "debug/node"
-        path = (
-            directory / "manifest.json" if artifact == "manifest"
-            else directory / "configurations" / f"{configuration_id}.json"
-        )
+        path = directory / "manifest.json"
         original = path.read_bytes()
         payload = json.loads(original)
         private_input = str(directory / "private-input")
-        if corruption == "json":
-            corrupted = b"{"
-        else:
-            if corruption == "schema":
-                payload["updated_at"] = [private_input]
-            elif corruption == "extra":
-                payload[private_input] = "invalid"
-            elif corruption == "id":
-                payload["configuration_id"] = "dbgcfg_" + "2" * 32
-            else:
-                payload["session_id"] = private_input
-            corrupted = json.dumps(payload).encode()
+        payload["session_id"] = private_input
+        corrupted = b"{" if corruption == "json" else json.dumps(payload).encode()
         path.write_bytes(corrupted)
         request_id = f"debug-storage-{artifact}-{corruption}"
-        endpoint = f"/api/v1/debug/node/configurations/{configuration_id}"
+        endpoint = "/api/v1/debug/node"
         response = await scripted_client.get(
             endpoint, params={"session_id": session_id, "thread_id": thread_id},
             headers={"X-Request-ID": request_id},
         )
-        assert response.status_code == 409, response.text
+        assert response.status_code == 500, response.text
         body = response.json()
         assert response.headers["X-Request-ID"] == body["request_id"] == request_id
         assert session_id in response.text and thread_id in response.text
@@ -148,7 +127,7 @@ async def test_corrupt_debug_storage_http_errors_keep_owner_without_native_locat
             endpoint, params={"session_id": session_id, "thread_id": thread_id},
         )
         assert repaired.status_code == 200, repaired.text
-        assert repaired.json()["data"]["configuration_id"] == configuration_id
+        assert repaired.json()["data"]["thread_id"] == thread_id
 
 
 @pytest.mark.asyncio
@@ -187,8 +166,7 @@ async def test_save_boxteam_debug_configuration_without_starting(
     ]
     skill_message = skill_source.body
     assert isinstance(skill_message, str)
-    assert "只保存调试配置" in skill_message
-    assert "不要调用 `start_debugging`" in skill_message
+    assert "保存工作区调试配置" in skill_message
     assert '"tool_name":"create_debug_configuration"' in skill_message
     assert "`search_tools(" in skill_message and "`input_schema`" in skill_message
     assert '"arguments_schema"' not in skill_message
@@ -201,13 +179,15 @@ async def test_save_boxteam_debug_configuration_without_starting(
         "skill_load", "list_debug_configurations", "create_debug_configuration",
     ]
     receipt = json.loads(str(calls[-1]["result"]))
-    assert receipt["ok"] is True and receipt["created_configuration"]["scope"] == "thread"
+    assert receipt["ok"] is True and receipt["scope"] == "workspace"
+    configs = await scripted_client.get("/api/v1/debug/node/workspace/configurations", params={"query": entry.name})
+    assert configs.status_code == 200, configs.text
+    assert [item["configuration_id"] for item in configs.json()["data"]] == [receipt["created_configuration"]["configuration_id"]]
     debug_state = await _wait_for_debug_status(
         scripted_client, session_id=session_id, thread_id=thread_id, expected="idle",
     )
     assert debug_state["thread_id"] == thread_id
-    assert debug_state["active_configuration_id"] == receipt["created_configuration"]["configuration_id"]
-    assert debug_state["script_path"] == entry.name
+    assert debug_state["script_path"] is None
     assert debug_state["run_id"] is None and debug_state["pid"] is None
     assert debug_state["breakpoints"] == []
     assert not (workspace_root / ".vscode" / "launch.json").exists()
@@ -283,8 +263,8 @@ async def test_prompt_drives_agent_debug_tools_through_real_backend(
         skill_content = json.dumps(skill_request, ensure_ascii=False)
         assert "# 源码调试工具" in skill_content
         assert "invoke_extension_tool" in skill_content
-        assert "只保存调试配置" in skill_content
-        assert "BoxTeam 原生 Thread 调试配置" in skill_content
+        assert "只保存配置的调用示例" in skill_content
+        assert "保存工作区调试配置" in skill_content
         assert "不以 `.vscode/launch.json` 代替" in skill_content
     finally:
         state.control.release(state.call_ids[1], "model.response_ready")
@@ -316,8 +296,6 @@ async def test_prompt_drives_agent_debug_tools_through_real_backend(
         "list_debug_configurations",
         "list_breakpoints",
         "create_debug_configuration",
-        "add_breakpoint",
-        "add_breakpoint",
         "start_debugging",
         "evaluate_expression",
         "continue_execution",
@@ -330,7 +308,6 @@ async def test_prompt_drives_agent_debug_tools_through_real_backend(
         "list_debug_configurations",
         "list_breakpoints",
         "create_debug_configuration",
-        "add_breakpoint",
         "start_debugging",
         "evaluate_expression",
         "continue_execution",
@@ -411,9 +388,9 @@ async def test_prompt_drives_agent_debug_tools_through_real_backend(
             assert private_field not in serialized, (name, private_field)
     start_state = decoded_results["start_debugging"]["state"]
     created = decoded_results["create_debug_configuration"]["created_configuration"]
-    assert created == {
-        "scope": "thread", "name": "计数流程调试", "configuration_id": start_state["active_configuration_id"],
-    }
+    assert decoded_results["create_debug_configuration"]["scope"] == "workspace"
+    assert created["name"] == "计数流程调试"
+    assert start_state["scope"] == "thread"
     assert not (workspace_root / ".vscode" / "launch.json").exists()
     assert start_state["status"] == "paused", start_state
     assert start_state["call_stack"], start_state
@@ -441,7 +418,6 @@ async def test_prompt_drives_agent_debug_tools_through_real_backend(
         scripted_client, session_id=session_id, thread_id=main_thread_id, expected="exited",
     )
     assert debug_state["thread_id"] == main_thread_id
-    assert debug_state["active_configuration_name"] == "计数流程调试"
     evaluations = [_json_object(item) for item in _json_array(debug_state["evaluations"])]
     last_stopped_frame = _json_object(debug_state["last_stopped_frame"])
     assert [item["value"] for item in evaluations] == ["2", "5"]
@@ -483,16 +459,14 @@ async def test_prompt_drives_agent_debug_tools_through_real_backend(
     assert any(EXTENSION_TOOL_INVOKER_NAME in names for names in exposed_tool_names)
     assert all(not debug_tool_names & names for names in exposed_tool_names), exposed_tool_names
 
-    configuration_id = debug_state["active_configuration_id"]
-    assert isinstance(configuration_id, str)
     human_start = await scripted_client.post(
         "/api/v1/debug/node/start",
         json={
             "session_id": session_id,
             "thread_id": main_thread_id,
-            "configuration_id": configuration_id,
             "path": launch_profile["program"],
             "working_directory": launch_profile["working_directory"],
+            "breakpoints": [{"path": fixture_path.name, "line": 3}, {"path": worker_path.name, "line": 2}],
         },
     )
     assert human_start.status_code == 200, human_start.text
@@ -579,17 +553,9 @@ async def test_debug_run_recovers_after_backend_process_crash_without_relaunch(
     session_id = created.json()["data"]["session_id"]
     thread_id = await _session_main_thread_id(scripted_client, session_id)
     owner = {"session_id": session_id, "thread_id": thread_id}
-    configured = await scripted_client.post("/api/v1/debug/node/configurations", json={
-        **owner,
-        "name": "Backend 崩溃恢复原 run",
-        "script_path": script_path.name,
-        "working_directory": ".",
-        "breakpoints": [{"path": script_path.name, "line": 2}],
-    })
-    assert configured.status_code == 200, configured.text
-    configuration_id = configured.json()["data"]["active_configuration_id"]
     started = await scripted_client.post("/api/v1/debug/node/start", json={
-        **owner, "configuration_id": configuration_id, "path": script_path.name,
+        **owner, "path": script_path.name,
+        "breakpoints": [{"path": script_path.name, "line": 2}],
     })
     assert started.status_code == 200, started.text
     original = started.json()["data"]

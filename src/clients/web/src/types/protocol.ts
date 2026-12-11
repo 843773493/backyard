@@ -356,47 +356,13 @@ export type NodeDebugConfiguration = Omit<WorkspaceProtocol.NodeDebugConfigurati
   updated_at: string;
 };
 export type NodeDebugConfigurationSummary = WorkspaceProtocol.NodeDebugConfigurationSummaryDTO;
-export type NodeDebugConfigurationActivateRequest = WorkspaceProtocol.NodeDebugConfigurationActivateRequest;
-export type NodeDebugConfigurationCopyRequest = Omit<
-  WorkspaceProtocol.NodeDebugConfigurationCopyRequest,
-  "name" | "source_thread_id" | "target_thread_id"
-> & {
-  source_thread_id?: string;
-  target_thread_id?: string;
-  name?: string | null;
-};
-export type NodeDebugConfigurationCreateRequest = Omit<
-  WorkspaceProtocol.NodeDebugConfigurationCreateRequest,
-  "script_path" | "launch_profile_name" | "args" | "breakpoints"
-> & {
-  script_path?: string | null;
-  launch_profile_name?: string | null;
-  args?: string[];
-  breakpoints?: NodeDebugBreakpointRequest[];
-};
-export type NodeDebugConfigurationImportRequest = Omit<
-  WorkspaceProtocol.NodeDebugConfigurationImportRequest,
-  "configuration"
-> & {
-  configuration: NodeDebugConfiguration;
-};
-export type NodeDebugConfigurationUpdateRequest = Omit<
-  WorkspaceProtocol.NodeDebugConfigurationUpdateRequest,
-  "script_path" | "launch_profile_name" | "args" | "breakpoints"
-> & {
-  script_path?: string | null;
-  launch_profile_name?: string | null;
-  args?: string[];
-  breakpoints?: NodeDebugBreakpointRequest[];
-};
 export type NodeDebugEvaluation = WorkspaceProtocol.NodeDebugEvaluationDTO;
 export type NodeDebugLaunchProfile = WorkspaceProtocol.NodeDebugLaunchProfileDTO;
 export type NodeDebugStackFrame = WorkspaceProtocol.NodeDebugStackFrameDTO;
 export type NodeDebugStartRequest = Omit<
   WorkspaceProtocol.NodeDebugStartRequest,
-  "configuration_id" | "working_directory" | "launch_profile_name" | "args" | "breakpoints"
+  "working_directory" | "launch_profile_name" | "args" | "breakpoints"
 > & {
-  configuration_id?: string | null;
   working_directory?: string | null;
   launch_profile_name?: string | null;
   args?: string[];

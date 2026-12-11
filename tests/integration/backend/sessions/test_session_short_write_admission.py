@@ -46,8 +46,6 @@ from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.runtime.context_compaction import AgentSummarizationCompactor
 from app.schemas.internal_v2.goal import GoalStatus, SessionGoalDTO
 from app.schemas.internal_v2.node_debug import (
-    NodeDebugConfigurationCreateRequest,
-    NodeDebugConfigurationUpdateRequest,
     NodeDebugDebuggerContributionDTO,
 )
 from app.services.business.context_compaction_service import ContextCompactionService
@@ -945,121 +943,6 @@ async def test_node_debug_state_read_finishes_before_delete_drain(
             if not task.done():
                 task.cancel()
         await asyncio.gather(read_task, delete_task, return_exceptions=True)
-
-
-@pytest.mark.asyncio
-async def test_cross_session_configuration_copy_releases_source_gate_after_snapshot(
-    harness: _Harness,
-    node_debug: NodeDebugService,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    source_session_id = await harness.workspace.create_session(
-        "复制来源", current_model_plan_id="default"
-    )
-    target_session_id = await harness.workspace.create_session(
-        "复制目标", current_model_plan_id="default"
-    )
-    source_thread_id = harness.workspace.resolver.main_thread_id(source_session_id)
-    target_thread_id = harness.workspace.resolver.main_thread_id(target_session_id)
-    (harness.workspace.workspace_root / "main.mjs").write_text(
-        "console.log('copy');\n", encoding="utf-8"
-    )
-    source_state = await node_debug.create_configuration(
-        NodeDebugConfigurationCreateRequest(
-            session_id=source_session_id,
-            thread_id=source_thread_id,
-            name="来源原名",
-            script_path="main.mjs",
-        )
-    )
-    configuration_id = source_state.active_configuration_id
-    assert configuration_id is not None
-
-    original_admission = harness.session_service.session_write_admission
-    source_snapshot_ready = asyncio.Event()
-    resume_copy = asyncio.Event()
-    active_sessions: set[str] = set()
-    admitted_sessions: list[str] = []
-    max_active_sessions = 0
-    paused_source_once = False
-
-    @asynccontextmanager
-    async def track_session_gate(
-        current_session_id: str, *, new_operation: bool = False, thread_id: str | None = None,
-    ) -> AsyncIterator[None]:
-        nonlocal max_active_sessions, paused_source_once
-        async with original_admission(current_session_id, new_operation=new_operation, thread_id=thread_id):
-            active_sessions.add(current_session_id)
-            admitted_sessions.append(current_session_id)
-            max_active_sessions = max(max_active_sessions, len(active_sessions))
-            try:
-                yield
-            finally:
-                active_sessions.remove(current_session_id)
-        if current_session_id == source_session_id and not paused_source_once:
-            paused_source_once = True
-            source_snapshot_ready.set()
-            await resume_copy.wait()
-
-    monkeypatch.setattr(
-        harness.session_service,
-        "session_write_admission",
-        track_session_gate,
-    )
-    copy_task = asyncio.create_task(
-        node_debug.copy_configuration(
-            source_session_id=source_session_id,
-            target_session_id=target_session_id,
-            configuration_id=configuration_id,
-            source_thread_id=source_thread_id,
-            target_thread_id=target_thread_id,
-        )
-    )
-    try:
-        await asyncio.wait_for(source_snapshot_ready.wait(), timeout=3)
-        updated = await node_debug.update_configuration(
-            configuration_id,
-            NodeDebugConfigurationUpdateRequest(
-                session_id=source_session_id,
-                thread_id=source_thread_id,
-                name="来源新名",
-                script_path="main.mjs",
-            ),
-        )
-        assert updated.configurations[0].name == "来源新名"
-
-        resume_copy.set()
-        copied = await asyncio.wait_for(copy_task, timeout=3)
-        assert copied.name == "来源原名"
-        assert max_active_sessions == 1
-        assert admitted_sessions == [
-            source_session_id,
-            source_session_id,
-            target_session_id,
-        ]
-        assert active_sessions == set()
-
-        same_session_copy = await node_debug.copy_configuration(
-            source_session_id=source_session_id,
-            target_session_id=source_session_id,
-            configuration_id=configuration_id,
-            source_thread_id=source_thread_id,
-            target_thread_id=source_thread_id,
-            name="同会话副本",
-        )
-        assert same_session_copy.name == "同会话副本"
-        assert admitted_sessions == [
-            source_session_id,
-            source_session_id,
-            target_session_id,
-            source_session_id,
-        ]
-        assert max_active_sessions == 1
-    finally:
-        resume_copy.set()
-        if not copy_task.done():
-            copy_task.cancel()
-        await asyncio.gather(copy_task, return_exceptions=True)
 
 
 @pytest.mark.asyncio

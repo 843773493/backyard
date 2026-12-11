@@ -6,6 +6,7 @@
       "name": "@boxteam/workbench",
       "dependencies": {
         "@hpke/core": "^1.9.0",
+        "@joaomoreno/unique-names-generator": "5.2.0",
         "@microsoft/1ds-core-js": "3.2.13",
         "@microsoft/1ds-post-js": "3.2.13",
         "@microsoft/applicationinsights-common": "^3.3.4",
@@ -94,6 +95,7 @@
         "oss-which-pm-2.2.0": "npm:which-pm@2.2.0",
         "oss-yaml-2.9.0": "npm:yaml@2.9.0",
         "path-browserify": "^1.0.1",
+        "picomatch": "4.0.7",
         "react": "18.3.1",
         "react-dom": "18.3.1",
         "tas-client": "0.4.6",
@@ -224,6 +226,8 @@
     "@internationalized/number": ["@internationalized/number@3.6.9", "", { "dependencies": { "@swc/helpers": "^0.5.0" } }, "sha512-GgWy2caO/+hV9sT/oCTWGHvbjmJMPT9kkXzoKRLnkEq7adghhR7UprhvY9sXrKfrp3NcDfhF6QQHXR1KfQbB8g=="],
 
     "@internationalized/string": ["@internationalized/string@3.2.10", "", { "dependencies": { "@swc/helpers": "^0.5.0" } }, "sha512-PDx6//vHSpRnHfxqMqto11zQvhsaU74O3mKv2F/0eicGZcl9NLjQmGlbHz/LsJh5tLKp4A4L7ZVTzN1/MmMTvA=="],
+
+    "@joaomoreno/unique-names-generator": ["@joaomoreno/unique-names-generator@5.2.0", "", {}, "sha512-JEh3qZ85Z6syFvQlhRGRyTPI1M5VticiiP8Xl8EV0XfyfI4Mwzd6Zw28BBrEgUJCYv/cpKCQClVj3J8Tn0KFiA=="],
 
     "@mermaid-js/parser": ["@mermaid-js/parser@1.2.1", "", { "dependencies": { "@chevrotain/types": "~11.1.2" } }, "sha512-n12NohV3mrUyUL2o93IgG/ifeW9FTyeJn3zDxkhwa8MJ9Fxg3HQMlA3RiGmD/3UnJvheztkjjQAjA2T4LmUcpw=="],
 

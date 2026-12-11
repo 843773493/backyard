@@ -3,6 +3,7 @@ import { basename, join, relative, resolve, sep } from 'node:path';
 import { spawn } from 'node:child_process';
 import { extensionDependencies, isBuiltinExtensionFolder } from './dependencies.mjs';
 import { transformedSourcePaths } from './sourceTransform.mjs';
+import { projectGitManifest } from './workspace/gitTransform.mjs';
 
 // 在构建目录运行官方扩展脚本，绝不向固定上游子模块写入生成文件。
 export async function buildExtensions(root, dist, transformSource) {
@@ -42,6 +43,16 @@ export async function buildExtensions(root, dist, transformSource) {
       await writeFile(path, await transformSource(join(source, sourcePath), await readFile(path, 'utf8')));
     }
     let manifest = JSON.parse(await readFile(join(folder, 'package.json'), 'utf8'));
+    if (name === 'git') {
+      // 该清单只接通已验证的原生贡献；不能激活上游 Node main。
+      manifest = projectGitManifest(manifest);
+      const packageNLS = JSON.parse(await readFile(join(folder, 'package.nls.json'), 'utf8'));
+      extensions.push({ extensionPath: name, packageJSON: manifest, packageNLS });
+      const output = join(dist, 'extensions', name);
+      await cp(join(folder, 'resources/icons'), join(output, 'resources/icons'), { recursive: true });
+      await writeFile(join(output, 'package.json'), JSON.stringify(manifest));
+      continue;
+    }
     if (manifest.main && !manifest.browser) continue;
     for (const entry of dependencies.filter(entry => entry.name === name)) {
       const target = join(folder, entry.scope, 'node_modules', entry.dependency);

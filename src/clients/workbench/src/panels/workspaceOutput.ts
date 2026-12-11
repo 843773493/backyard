@@ -77,7 +77,7 @@ class WorkspaceOutput extends Disposable {
   private ready?: Promise<void>;
   private navigation?: { abort: AbortController; channelId?: string; target: GatewayLogTarget; opening: boolean };
   private loading?: Promise<void>;
-  private initialized = false;
+  private useInitialDiagnosticChannel = true;
   private readonly workspaceScopedContext: IContextKey<boolean>;
   private readonly earlierContext: IContextKey<boolean>;
   private readonly laterContext: IContextKey<boolean>;
@@ -102,6 +102,7 @@ class WorkspaceOutput extends Disposable {
     this._register({ dispose: onGatewayTokenInvalidated(0, () => this.clearScope()) });
     this._register(views.onDidChangeViewVisibility(event => { if (event.id === OUTPUT_VIEW_ID) this.updateScope(); }));
     this._register(output.onActiveOutputChannel(id => {
+      if (!id.startsWith('boxteam.log.')) this.useInitialDiagnosticChannel = false;
       if (this.navigation?.channelId && this.navigation.channelId !== id) this.navigation.abort.abort();
       if (this.observed?.id !== id) this.stopReading();
       if (!this.navigation) void this.readSelected();
@@ -217,6 +218,7 @@ class WorkspaceOutput extends Disposable {
         // 显式打开自身会更改面板目标；原操作继续核验冻结的目标。
         this.navigation = undefined; this.clearScope(); this.navigation = navigation;
       } else { this.scope.abort.abort(); this.stopReading(false); }
+      const activeBeforeDiscovery = this.output.getActiveChannel()?.id;
       const scope = { key, abort: new AbortController() }; this.scope = scope;
       const register = async (log: GatewayDiagnosticLog, plugin = false, queryable = true) => {
         if (scope.abort.signal.aborted) return;
@@ -256,11 +258,14 @@ class WorkspaceOutput extends Disposable {
           if (!this.navigation.target.log_id && !this.navigation.target.location && selectedLog)
             await this.output.showChannel(this.idFor(target.gateway_id, selectedLog), true);
         } else {
-          if (initial && (!this.initialized || !previous || previous.startsWith('boxteam.log.'))
-            && this.output.getActiveChannel()?.id !== initial) await this.output.showChannel(initial, true);
+          // 日志发现期间显式选中的原生通道优先，例如 Git: 显示 Git 输出。
+          const active = this.output.getActiveChannel()?.id;
+          if (initial && active !== initial
+            && (!active || active === activeBeforeDiscovery && (this.useInitialDiagnosticChannel
+              || !previous || previous.startsWith('boxteam.log.')))) await this.output.showChannel(initial, true);
           else await this.readSelected();
         }
-        this.initialized = true;
+        this.useInitialDiagnosticChannel = false;
       });
       void this.loading.catch(error => {
         if (scope.abort.signal.aborted) return;

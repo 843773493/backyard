@@ -13,7 +13,10 @@ export const fileEditorsSourcePaths = [
   'src/vs/workbench/contrib/mediaPreview/browser/imagePreviewEditor.ts',
   'src/vs/workbench/contrib/files/browser/editors/fileEditorInput.ts',
   'src/vs/workbench/services/textfile/common/textEditorService.ts',
+  'src/vs/workbench/contrib/scm/browser/activity.ts',
   'src/vs/workbench/contrib/scm/browser/scmViewPane.ts',
+  'src/vs/workbench/contrib/scm/browser/scmViewService.ts',
+  'src/vs/workbench/contrib/scm/common/scmService.ts',
 ];
 
 export function transformFileEditors(root, path, contents, replaceOnce) {
@@ -51,10 +54,10 @@ ${marker}`);
       contents = replaceOnce(contents, 'interface IBackupMetaData extends IWorkingCopyBackupMeta {',
         'interface IBackupMetaData extends IWorkingCopyBackupMeta {\nboxteamFileRevision?: string;\nboxteamConfigSource?: ConfigSourceBackup;');
       contents = replaceOnce(contents, 'return { meta, content };',
-        'const revision = workspaceFileRevisionForBackup(this.fileService, this.resource);\nif (meta && revision !== undefined) meta.boxteamFileRevision = revision;\nconst source = configSourceBackup(this.fileService, this.resource);\nif (meta && source !== undefined) meta.boxteamConfigSource = source;\nreturn { meta, content };');
+        'const revision = workspaceFileExpectedRevision(this.fileService, this.resource);\nif (meta && revision !== undefined) meta.boxteamFileRevision = revision;\nconst source = configSourceBackup(this.fileService, this.resource);\nif (meta && source !== undefined) meta.boxteamConfigSource = source;\nreturn { meta, content };');
       const restore = 'private async doResolveFromBackup(backup: IResolvedWorkingCopyBackup<IBackupMetaData>, encoding: string, options?: ITextFileResolveOptions): Promise<void> {';
       contents = replaceOnce(contents, restore, `${restore}\nrestoreWorkspaceFileRevision(this.fileService, this.resource, backup.meta?.boxteamFileRevision);\nawait restoreConfigSourceBackup(this.fileService, this.resource, backup.meta?.boxteamConfigSource);`);
-      contents = `import { configSourceBackup, configSourceScheme, restoreConfigSourceBackup, type ConfigSourceBackup } from ${JSON.stringify(join(root, 'src/settings/sources/sourceEditor.js'))};\nimport { workspaceFileRevisionForBackup, restoreWorkspaceFileRevision } from ${JSON.stringify(join(root, 'src/workspace/workspaceFiles.js'))};\n` + contents;
+      contents = `import { configSourceBackup, configSourceScheme, restoreConfigSourceBackup, type ConfigSourceBackup } from ${JSON.stringify(join(root, 'src/settings/sources/sourceEditor.js'))};\nimport { workspaceFileExpectedRevision, restoreWorkspaceFileRevision } from ${JSON.stringify(join(root, 'src/workspace/workspaceFiles.js'))};\n` + contents;
     }
     if (path === join(upstream, 'src/vs/workbench/services/textmodelResolver/common/textModelResolverService.ts')) {
       const entry = 'async createModelReference(resource: URI): Promise<IReference<IResolvedTextEditorModel>> {';
@@ -181,14 +184,51 @@ const model = reference.object;`);
 ` + contents;
       contents = `import { normalizeReadonlyInput } from ${JSON.stringify(join(root, 'src/resources/readonlyDocuments.js'))};\n` + contents;
     }
+    if (path === join(upstream, 'src/vs/workbench/contrib/scm/browser/activity.ts')) {
+      const root = 'basename(activeRepository.repository.provider.rootUri)';
+      contents = replaceOnce(contents, root,
+        "(activeRepository.repository.provider.rootUri.scheme === 'boxteam-file' ? activeRepository.repository.provider.name : " + root + ')');
+    }
+    if (path === join(upstream, 'src/vs/workbench/contrib/scm/browser/scmViewService.ts')) {
+      contents = replaceOnce(contents, 'const folder = workspaceContextService.getWorkspaceFolder(repository.provider.rootUri);',
+        "if (repository.provider.rootUri.scheme === 'boxteam-file') return repository.provider.name;\n\tconst folder = workspaceContextService.getWorkspaceFolder(repository.provider.rootUri);");
+    }
     if (path === join(upstream, 'src/vs/workbench/contrib/scm/browser/scmViewPane.ts')) {
-      const repositoryRows = "const alwaysShowRepositories = this.configurationService.getValue<boolean>('scm.alwaysShowRepositories') === true;";
-      contents = replaceOnce(contents, repositoryRows, `${repositoryRows.slice(0,-1)}
-  || this.scmViewService.visibleRepositories.some(repository => repository.provider.providerId === 'boxteam.workspaceGit');`);
+      contents = replaceOnce(contents, 'import { basename, dirname }', 'import { basename, dirname, relativePath }');
+      const tree = 'type TreeElement =';
+      contents = replaceOnce(contents, tree, `function scmResourcePath(resource: URI, provider: ISCMResourceGroup['provider']): string | undefined {
+	return resource.scheme === 'boxteam-file' && provider.rootUri ? relativePath(provider.rootUri, resource) : undefined;
+}
+
+${tree}`);
+      contents = replaceOnce(contents, 'readonly fileLabelOptions: Partial<IFileLabelOptions>;',
+        'readonly fileLabelOptions: Partial<IFileLabelOptions>;\n\treadonly relativeDirectory?: string;');
+      contents = replaceOnce(contents, 'tooltip, uri, fileLabelOptions: { hidePath, fileKind, matches, descriptionMatches, strikethrough }, iconResource',
+        `tooltip, uri, fileLabelOptions: { hidePath, fileKind, matches, descriptionMatches, strikethrough }, iconResource,
+			relativeDirectory: scmResourcePath(dirname(uri), ResourceTree.isResourceNode(resourceOrFolder)
+				? resourceOrFolder.context.provider : resourceOrFolder.resourceGroup.provider)`);
       contents = replaceOnce(contents, 'fileDecorations: { colors: false, badges: true }',
         "fileDecorations: { colors: folder.uri.scheme === 'boxteam-file', badges: true }");
-      contents = replaceOnce(contents, 'fileDecorations: { colors: false, badges: !icon }',
-        "fileDecorations: { colors: data.uri.scheme === 'boxteam-file', badges: !icon }");
+      contents = replaceOnce(contents, `template.fileLabel.setFile(data.uri, {
+			...data.fileLabelOptions,
+			fileDecorations: { colors: false, badges: !icon },
+		});`, `const options = { ...data.fileLabelOptions, fileDecorations: { colors: data.uri.scheme === 'boxteam-file', badges: !icon } };
+		if (data.relativeDirectory !== undefined) {
+			template.fileLabel.setResource({ resource: data.uri, name: basename(data.uri),
+				description: options.hidePath ? undefined : data.relativeDirectory }, options);
+		} else {
+			template.fileLabel.setFile(data.uri, options);
+		}`);
+      contents = replaceOnce(contents, 'const filePath = this.labelService.getUriLabel(element.sourceUri, { relative: true });',
+        'const filePath = scmResourcePath(element.sourceUri, element.resourceGroup.provider)\n\t\t\t\t\t?? this.labelService.getUriLabel(element.sourceUri, { relative: true });');
+      contents = replaceOnce(contents, 'return this.labelService.getUriLabel(element.uri, { relative: true, noPrefix: true }) || element.name;',
+        'return (scmResourcePath(element.uri, element.context.provider)\n\t\t\t\t?? this.labelService.getUriLabel(element.uri, { relative: true, noPrefix: true })) || element.name;');
+      contents = replaceOnce(contents, 'const path = this.labelService.getUriLabel(dirname(element.sourceUri), { relative: true, noPrefix: true });',
+        'const directory = dirname(element.sourceUri);\n\t\t\tconst path = scmResourcePath(directory, element.resourceGroup.provider)\n\t\t\t\t?? this.labelService.getUriLabel(directory, { relative: true, noPrefix: true });');
+    }
+    if (path === join(upstream, 'src/vs/workbench/contrib/scm/common/scmService.ts')) {
+      contents = replaceOnce(contents, 'idOrResource.scheme !== Schemas.vscodeRemote)',
+        "idOrResource.scheme !== Schemas.vscodeRemote && idOrResource.scheme !== 'boxteam-file')");
     }
     return contents;
 }

@@ -894,15 +894,6 @@ URI的位置、revision/view/anchor的并列字段及ResourceIdentity职责 MUST
 - **WHEN** thread范围资源或未知状态资源被请求复用到另一个thread
 - **THEN** 通用入口不能自动提升scope、伪造可用状态或绕过lease；实际owner拒绝或按已授权的操作完成后返回权威结果
 
-### Requirement: Session 文件差异是 Git 的只读视图
-
-此旧标题只保留给 `unify-workspace-files-and-source-control` 的 REMOVED delta 在归档时删除。当前 Git 差异 SHALL 从工作区 SCM 按需打开，不登记公开差异 URI，也不恢复会话级更改入口。
-
-#### Scenario: 打开旧会话差异引用
-
-- **WHEN** 新版本遇到旧会话级差异引用
-- **THEN** 不再解析为公开资源，不推断同名工作区文件或 Git 比较组，不改动原会话或用户文件
-
 ### Requirement: 自有插件配置与业务资源必须复用现行寻址 owner
 
 插件配置 SHALL 使用其 Gateway／Workspace 原配置来源资源，继续遵守现行 config kind、逻辑来源名、独立 layer 及 URI／身份分离合同；无稳定可寻址来源文件时保持无 URI。Workbench 展示态仍使用原 profile，不为插件模拟 vscode settings／多根 view 或扩展宿主文件。

@@ -112,10 +112,8 @@ describe("渐进 Markdown 渲染", () => {
 describe("折叠详情按需解析", () => {
   test("扩展调试配置卡显示人类可读摘要，展开才显示完整原始工具结果", async () => {
     const result = JSON.stringify({
-      ok: true, state: {
-        status: "exited", active_configuration_name: "debug_demo",
-        configurations: [{ name: "debug_demo" }], output: ["x".repeat(13_000), "Sum of squares: 14"],
-      },
+      ok: true, scope: "workspace", configurations: [{ name: "debug_demo", script_path: "debug_demo.mjs" }],
+      diagnostics: "x".repeat(13_000),
     });
     const [item] = responseItemsToTimelineItems([
       { id: "debug-input", kind: "tool_call", projection: "detail", status: "completed",
@@ -134,7 +132,7 @@ describe("折叠详情按需解析", () => {
     try {
       expect(header().props["aria-expanded"]).toBe(false);
       expect(renderer.root.findByProps({ className: "chat-tool-label" }).children).toEqual(["查看调试配置"]);
-      expect(renderer.root.findByProps({ className: "chat-tool-preview" }).children).toEqual(["1 套 · debug_demo · 已退出"]);
+      expect(renderer.root.findByProps({ className: "chat-tool-preview" }).children).toEqual(["1 套"]);
       expect(rawResults()).toHaveLength(0);
       await act(async () => header().props.onClick());
       expect(rawResults()[0].children).toEqual([result]);

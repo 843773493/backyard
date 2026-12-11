@@ -77,6 +77,11 @@ try {
     }, { timeout: 30_000 }).toBe('completed');
   }
   const filePath = 'diff-history.txt';
+  const { repositories: [gitStatus] } = await api('/api/v1/workspace/git/status', undefined, owner);
+  const staged = await api('/api/v1/workspace/git/local-action', {
+    repository_id: gitStatus.repository_id, action: 'stage', repository_paths: [filePath],
+  }, owner);
+  expect(staged.outcome).toBe('succeeded');
   const fileUri = `boxteam://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/files/root/${filePath}`;
   await page.reload({ waitUntil: 'domcontentloaded' });
   const command = (id, ...args) => page.evaluate(async ({ id, args }) => {

@@ -238,9 +238,11 @@ async function start() {
     const restrictNavigation = (event, url) => { if (new URL(url).origin !== navigationOrigin) event.preventDefault(); };
     contents.on('will-navigate', restrictNavigation);
     contents.on('will-redirect', restrictNavigation);
+    // 原生辅助窗口和独立打开的同源 Workbench 都使用同一宿主外壳。
+    const isWorkbenchChild = (/** @type {string} */ url) => workbench
+      && (url === 'about:blank' || (new URL(url).origin === origin && new URL(url).pathname === '/'));
     contents.setWindowOpenHandler(({ url }) => {
-      // 扩展工作台窗口从 about:blank 继承 opener 的同源文档，由工作台在其中挂载编辑器。
-      const childWorkbench = workbench && url === 'about:blank';
+      const childWorkbench = isWorkbenchChild(url);
       if (childWorkbench || ['https:', 'http:'].includes(new URL(url).protocol)) {
         return { action: 'allow', overrideBrowserWindowOptions: { webPreferences, ...(childWorkbench ? workbenchChrome : {}), icon } };
       }
@@ -249,7 +251,7 @@ async function start() {
     });
     contents.on('will-attach-webview', event => event.preventDefault());
     contents.on('did-create-window', (child, details) => {
-      const childWorkbench = workbench && details.url === 'about:blank';
+      const childWorkbench = isWorkbenchChild(details.url);
       attachWindow(child, childWorkbench ? origin : new URL(details.url).origin, childWorkbench);
     });
     contents.on('render-process-gone', (_event, details) => {

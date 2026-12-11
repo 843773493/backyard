@@ -28,13 +28,13 @@ _THREAD_ID = "thr_00000000700070008000000000000001"
 
 from app.api.node_debug import (
     apply_node_debug_action,
-    create_node_debug_configuration,
-    get_node_debug_configuration,
+    create_workspace_debug_configuration,
+    get_workspace_debug_configuration,
     start_node_debug,
 )
 from app.core.exceptions import ForbiddenError
 from app.schemas.internal_v2.node_debug import (
-    NodeDebugConfigurationCreateRequest,
+    NodeDebugConfigurationDraftRequest,
     NodeDebugSetBreakpointActionRequest,
     NodeDebugSetBreakpointParams,
     NodeDebugStartRequest,
@@ -105,8 +105,8 @@ def test_client_error_message_extracts_forbidden_message_body() -> None:
 
 def _node_debug_service_raising(error: Exception) -> MagicMock:
     service = MagicMock()
-    service.create_configuration = AsyncMock(side_effect=error)
-    service.get_configuration = Mock(side_effect=error)
+    service.create_workspace_configuration = Mock(side_effect=error)
+    service.get_workspace_configuration = Mock(side_effect=error)
     service.start = AsyncMock(side_effect=error)
     service.apply_action = AsyncMock(side_effect=error)
     return service
@@ -117,12 +117,12 @@ async def test_node_debug_create_configuration_traversal_is_403() -> None:
     service = _node_debug_service_raising(ForbiddenError("Path traversal detected"))
 
     with pytest.raises(HTTPException) as raised:
-        await create_node_debug_configuration(
-            payload=NodeDebugConfigurationCreateRequest(
-                session_id="ses_x", thread_id=_THREAD_ID, name="t",
+        await create_workspace_debug_configuration(
+            payload=NodeDebugConfigurationDraftRequest(
+                name="t",
                 script_path=_TRAVERSAL,
             ),
-            _="local", request_id="req", node_debug_service=service,
+            _="local", request_id="req", service=service,
         )
 
     assert raised.value.status_code == 403
@@ -134,9 +134,9 @@ async def test_node_debug_get_configuration_traversal_is_403() -> None:
     service = _node_debug_service_raising(ForbiddenError("Path traversal detected"))
 
     with pytest.raises(HTTPException) as raised:
-        await get_node_debug_configuration(
-            session_id="ses_x", configuration_id="dbgcfg_x", thread_id=_THREAD_ID,
-            _="local", request_id="req", node_debug_service=service,
+        await get_workspace_debug_configuration(
+            configuration_id="dbgcfg_x",
+            _="local", request_id="req", service=service,
         )
 
     assert raised.value.status_code == 403

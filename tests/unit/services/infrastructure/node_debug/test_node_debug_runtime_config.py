@@ -15,9 +15,6 @@ from app.services.infrastructure.external_resource_leases import (
     ExternalResourceLeaseLedger,
 )
 from app.services.infrastructure.node_debug.service import NodeDebugService
-from app.services.infrastructure.node_debug.session.fork import (
-    build_workspace_fork_config,
-)
 from configs.inheritance.resolver import ConfigNodeValidationError
 from configs.installer import install_workspace_configuration
 from configs.runtime import read_jsonc_object
@@ -167,12 +164,6 @@ def test_capability_profiles_project_future_files_without_native_paths(
     assert str(tmp_path) not in json.dumps(payload)
     assert not (tmp_path / "future").exists()
     # fork 冻结内部配置输入，公开能力独立投影 URI，不把 DTO 当作运行配置。
-    frozen = build_workspace_fork_config(tmp_path, config.get_debug_runtime_config())
-    assert frozen.launch_profiles["future"].program == program
-    assert frozen.launch_profiles["future"].working_directory == directory
-    # 能力查询不检查存在性；同一引用到真正启动校验时仍明确失败。
-    with pytest.raises(FileNotFoundError, match="调试脚本不存在"):
-        service._configuration_factory.resolve_script_path(profile["program"])
 
 
 @pytest.mark.parametrize("field", ["program", "working_directory"])

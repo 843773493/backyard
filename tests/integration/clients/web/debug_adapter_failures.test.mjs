@@ -42,7 +42,7 @@ function fixture() {
   release.push(() => request.mockRestore(), () => token.mockRestore(), () => invalidation.mockRestore());
   const thread = { stoppedDetails: { boxteamPauseGeneration: 4 }, stopped: true };
   const session = { configuration: { request: 'attach', pluginDebuggerRegistration: binding.registration_id,
-    pluginDebug: { owner, debugger: binding, runId: 'run-A', configurationId: 'configuration-A', rootUris: [] } },
+    pluginDebug: { owner, debugger: binding, runId: 'run-A', rootUris: [] } },
     getThread: id => id === 1 ? thread : undefined };
   const adapter = new PluginDebugAdapter(session, { onDidChangeBreakpoints: VSCodeEvent.None });
   release.push(() => adapter.dispose());

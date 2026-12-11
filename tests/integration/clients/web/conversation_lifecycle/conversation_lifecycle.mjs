@@ -6277,10 +6277,8 @@ async function publishedForkOwner(source, request, fork, sourceEvidence, targetS
   assert.equal(fork.source_uri, frozen.source_uri, "结果的来源 URI 必须逐字来自原 committed capture");
   assert.deepEqual([frozen.mode, frozen.creation_kind, frozen.source_view_id, frozen.source_view_revision, frozen.anchor_item_id, frozen.anchor_mode, frozen.relationship, frozen.target_main_thread_id],
     [request.mode, request.creation_kind, request.source_view_id, request.source_view_revision, anchorItemId, request.anchor_mode, request.relationship, main.thread_id]);
-  const requestedDebugPrefix = request.source_uri + "/debug/node/configurations/";
   assert.deepEqual(frozen.resources.map((choice) => [choice.resource_uri, choice.action]),
-    request.resources.filter((choice) => !choice.owner_reference).map((choice) => [choice.resource_uri.startsWith(requestedDebugPrefix)
-      ? frozen.source_uri + choice.resource_uri.slice(request.source_uri.length) : choice.resource_uri, choice.action]));
+    request.resources.filter((choice) => !choice.owner_reference).map((choice) => [choice.resource_uri, choice.action]));
   const mappings = await readAttachmentSql(targetSurface,
     "SELECT m.source_file_id,m.target_session_id,m.target_thread_id,m.snapshot_json,r.attachment_id,r.state AS owner_state,b.availability AS directory_availability,f.digest AS original_digest,f.length AS original_length,c.claim_id,c.state AS claim_state FROM attachment_directory_fork_aliases m LEFT JOIN attachment_directory_associations r ON r.attachment_id=json_extract(m.snapshot_json,'$.target_attachment_id') AND r.session_id=m.target_session_id AND r.thread_id=m.target_thread_id LEFT JOIN attachment_directories b ON b.attachment_id=r.attachment_id LEFT JOIN attachment_directory_files f ON f.attachment_id=b.attachment_id AND f.relative_path='original/content' LEFT JOIN attachment_directory_fork_claims c ON c.claim_id=json_extract(m.snapshot_json,'$.claim_id') WHERE m.copy_operation_id=? AND m.target_session_id=? AND m.target_thread_id=? ORDER BY m.source_file_id",
     [capture.copy_operation_id, target.sessionId, target.threadId]);
@@ -6303,20 +6301,6 @@ async function publishedForkOwner(source, request, fork, sourceEvidence, targetS
     resources.push({ resource_uri: snapshot.source_file_id, action: snapshot.target_action, availability: snapshot.availability,
       target_uri: snapshot.availability === "available" ? snapshot.target_file_id : null,
       reason: snapshot.availability === "available" ? null : snapshot.unavailable_reason });
-  }
-  const debug = await readFrozenRollout(target, catalog,
-    "SELECT state,proof_json FROM fork_debug_snapshots WHERE materialization_id=? AND target_session_id=? AND target_thread_id=?",
-    [capture.materialization_id, target.sessionId, target.threadId]);
-  assert.ok(debug.length <= 1);
-  if (debug.length) assert.equal(debug[0].state, "published");
-  const configurationMap = debug.length ? JSON.parse(debug[0].proof_json).target_configuration_id_map : {};
-  const debugPrefix = frozen.source_uri + "/debug/node/configurations/";
-  for (const choice of frozen.resources.filter((choice) => choice.resource_uri.startsWith(debugPrefix))) {
-    const targetId = configurationMap[choice.resource_uri.slice(debugPrefix.length)];
-    if (choice.action === "copy_snapshot") assert.equal(typeof targetId, "string");
-    resources.push({ resource_uri: choice.resource_uri, action: choice.action, availability: targetId ? "available" : "unavailable",
-      target_uri: targetId ? `${fork.thread_uri}/debug/node/configurations/${targetId}` : null,
-      reason: targetId ? null : "用户未继承该静态方案" });
   }
   assert.deepEqual(fork.resources.filter((resource) => !resource.owner_reference), resources,
     "完整静态资源结果只能来自目标 owner 已发布的映射，不得省略默认继承附件或回读来源");
@@ -6419,7 +6403,7 @@ async function publishedForkOwner(source, request, fork, sourceEvidence, targetS
     assert.deepEqual(targetTurn, sourceTurn);
   }
   return { owner: target, result: fork, sourceHistory: before, targetHistory: after, displayed, sourceEvidence, targetEvidence,
-    publication: { capture, frozen, attachmentSnapshots, debug } };
+    publication: { capture, frozen, attachmentSnapshots } };
 }
 
 async function forkOwner(source, options = {}, targetSurface = source) {

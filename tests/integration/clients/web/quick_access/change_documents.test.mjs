@@ -49,7 +49,7 @@ const ownerKey = `${owner.gatewayId}/${owner.workspaceId}`;
 const filePath = 'nested/中文 %.txt';
 const rootUri = `boxteam://workspace/${owner.workspaceId}/resources/files/root/`;
 const fileUri = rootUri + filePath.split('/').map(encodeURIComponent).join('/');
-const gitSpec = { gatewayId: owner.gatewayId, workspaceId: owner.workspaceId, repositoryId: 'a'.repeat(64), path: fileUri, group: 'unstaged' };
+const gitSpec = { gatewayId: owner.gatewayId, workspaceId: owner.workspaceId, repositoryId: 'a'.repeat(64), repositoryRoot: rootUri.slice(0, -1), path: fileUri, group: 'unstaged' };
 const uri = (spec = gitSpec, side = 'modified') => m.gitComparisonUri(spec, side);
 const receipt = { boundary: '真实内容Provider、TextModelResolverService及TextResourceEditorModel；仅HTTP、路由、底层文本存取为计数装具', checks: [] };
 
@@ -98,7 +98,8 @@ async function fixture(callback) {
         media_type: 'text', content_encoding: 'utf-8', truncated: false } });
     return Response.json({ code: 0, message: 'ok', request_id: 'changes-' + calls.length,
       data: { workspace_id: state.responseWorkspace, repository_id: gitSpec.repositoryId, comparison: gitSpec.group,
-        path: new URL(url, 'http://127.0.0.1').searchParams.get('path'), original: 'before',
+        path: new URL(url, 'http://127.0.0.1').searchParams.get('path'),
+        original_repository_path: new URL(url, 'http://127.0.0.1').searchParams.get('original_repository_path'), original: 'before',
         modified: target + ' ' + state.diff },
     }, { headers: { 'X-Request-ID': 'changes-' + calls.length } });
   });
@@ -124,6 +125,9 @@ test('原生双栏的引用保留精确工作区、文件、比较组和侧', ()
   }
   expect(uri(gitSpec, 'original').toString()).not.toBe(uri().toString());
   expect(uri({ ...gitSpec, group: 'staged' }).toString()).not.toBe(uri().toString());
+  const rename = { ...gitSpec, group: 'staged', originalRepositoryPath: 'old/原文件 #.txt' };
+  expect(m.gitComparisonSource(m.URI.parse(uri(rename, 'original').toString()))).toEqual({ ...rename, side: 'original' });
+  expect(uri(rename).toString()).not.toBe(uri({ ...rename, originalRepositoryPath: 'another.txt' }).toString());
   expect(() => m.gitComparisonSource(uri().with({ query: 'route=old' }))).toThrow('Git 比较引用无效');
 });
 

@@ -90,7 +90,7 @@ def _plan_debug_calls(
         (
             "create_debug_configuration",
             {
-                "name": "计数流程调试",
+                "name": "仅保存调试配置" if save_only else "计数流程调试",
                 "fileFullPath": state.fixture_path,
                 "workingDirectory": state.working_directory,
                 "configurationName": "node-default",
@@ -99,26 +99,14 @@ def _plan_debug_calls(
             None,
         ),
         (
-            "add_breakpoint",
-            {
-                "fileFullPath": state.fixture_path,
-                "line": 3,
-            },
-            None,
-        ),
-        (
-            "add_breakpoint",
-            {
-                "fileFullPath": state.worker_path,
-                "line": 2,
-            },
-            None,
-        ),
-        (
             "start_debugging",
             {
                 "fileFullPath": state.fixture_path,
                 "workingDirectory": state.working_directory,
+                "breakpoints": [
+                    {"path": state.fixture_path, "line": 3},
+                    {"path": state.worker_path, "line": 2},
+                ],
             },
             None,
         ),
@@ -141,7 +129,7 @@ def _plan_debug_calls(
         scripted_calls = tuple(
             call for call in scripted_calls if call[0] in {"list_debug_configurations", "create_debug_configuration"}
         )
-        completion = "已保存当前 Thread 的调试配置，未启动程序。"
+        completion = "已保存工作区调试配置，未启动程序。"
     if discover:
         scripted_calls = (("search_tools", {
             "tool_ids": list(dict.fromkeys(name for name, _arguments, _text in scripted_calls)),

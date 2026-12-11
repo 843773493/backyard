@@ -290,7 +290,7 @@ class SessionContextForkService:
         owner = self._checkpointer.forks.source.resolve_thread_owner(session_id, thread_id)
         source_uri = thread_resource_uri(session.workspace_id, session_id, thread_id)
         point, resources, anchor_kind, anchor_preview = await self._checkpointer.forks.source.read_display_point(
-            source_session_id=session_id, source_owner=owner, source_uri=source_uri, turn_id=turn_id, item_id=item_id,
+            source_session_id=session_id, source_owner=owner, turn_id=turn_id, item_id=item_id,
             source_view_id=source_view_id, source_view_revision=source_view_revision,
             mode=mode, anchor_mode=anchor_mode, quick=quick,
         )
@@ -1213,7 +1213,7 @@ class SessionContextForkService:
             target.scope_id, session_id, thread_id, gateway_authority=intent["target_gateway_id"],
         )
         resources = [SessionForkResourceResult.model_validate(resource) for resource in
-                     self._checkpointer.forks.copy_resource_results(capture, target_thread_uri=target_thread_uri)]
+                     self._checkpointer.forks.copy_resource_results(capture)]
         # 先读取原 publication 的完整响应事实，再完成原 owner 的附件提交。
         # 提交成功后的删除可以关闭实时读取，但不能把原成功回执改成准入失败。
         if isinstance(creation, SessionCreationRecord):

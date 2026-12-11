@@ -65,7 +65,7 @@ export async function inspectSharedRuns({ api, browser, baseUrl, page, result, o
   result.workspaceCreateMs = performance.now() - started;
   const configurationId = configuration.configuration_id;
   const runRoute = `/api/v1/debug/node/runs/current?configuration_id=${configurationId}`;
-  const startRoute = `/api/v1/debug/node/configurations/${configurationId}/start`;
+  const startRoute = `/api/v1/debug/node/workspace/configurations/${configurationId}/start`;
   const root = (await api('/api/v1/workspace/files/roots', {}, owner)).workspace_uri;
 
   result.phase = 'workspace-native-breakpoint';
@@ -87,14 +87,13 @@ export async function inspectSharedRuns({ api, browser, baseUrl, page, result, o
   await monaco.locator('.margin-view-overlays > div').nth(2).hover({ position: { x: 4, y: 4 } });
   await expect(monaco.locator('.glyph-margin-widgets .codicon-debug-hint')).toBeVisible();
   const patch = page.waitForResponse(response => response.request().method() === 'PATCH'
-    && new URL(response.url()).pathname === `/api/v1/debug/node/configurations/${configurationId}/breakpoints`);
+    && new URL(response.url()).pathname === `/api/v1/debug/node/workspace/configurations/${configurationId}/breakpoints`);
   await monaco.locator('.glyph-margin-widgets .codicon-debug-hint').click();
   const update = await patch;
   assert.equal(update.status(), 200, await update.text());
   assert.equal((await read()).breakpoints[0].line, 3);
   const originalThread = await observeThread();
   assert.equal(originalThread.status, 'idle');
-  assert.notEqual(originalThread.active_configuration_id, configurationId);
   assert.equal(originalThread.breakpoints.length, 0);
 
   result.phase = 'workspace-native-start';
@@ -126,19 +125,15 @@ export async function inspectSharedRuns({ api, browser, baseUrl, page, result, o
     duplicateReused: true, actorResults: workspaceResults };
 
   result.phase = 'agent-start-thread-native-attach';
-  const draft = await api('/api/v1/debug/node/configurations', { method: 'POST', body: {
-    session_id: owner.sessionId, thread_id: owner.threadId, name: workspaceNameInUI,
-    script_path: 'debug-ui.mjs', working_directory: '.', breakpoints: [{ path: 'debug-ui.mjs', line: 2 }],
-  } }, owner);
-  const threadRun = await executeAgent(JSON.parse(JSON.stringify(replay.thread).replaceAll('THREAD_CONFIGURATION_REFERENCE',
-    draft.active_configuration_id)), '在当前 Thread 从已保存的调试配置启动。', 'debug-native-thread-');
+  const threadRun = await executeAgent(replay.thread,
+    '在当前 Thread 临时启动脚本并传入断点。', 'debug-native-thread-');
   const paused = await observeThread();
   assert.equal(threadRun.calls['debug-native-thread-1'].state.run_id, paused.run_id);
   assert.equal(paused.status, 'paused');
   assert.equal(paused.call_stack[0].line, 2);
   assert.notEqual(paused.run_id, first.run_id);
-  const threadConfiguration = (await api(`/api/v1/debug/node/configurations/${draft.active_configuration_id}?${exactThread}`, {}, owner));
-  assert.equal(threadConfiguration.breakpoints[0].line, 2);
+  assert.deepEqual((await api(configurations, {}, owner)).map(item => item.configuration_id), [configurationId]);
+  assert.equal(paused.breakpoints[0].line, 2);
   assert.equal((await read()).breakpoints[0].line, 3);
   const workspaceChannel = `/api/v1/debug/node/runs/${first.run_id}/dap`;
   const workspaceStops = () => frames.filter(item => item.channel === workspaceChannel && item.value.event === 'stopped').length;
@@ -171,7 +166,7 @@ export async function inspectSharedRuns({ api, browser, baseUrl, page, result, o
         if (await resources.getAttribute('aria-expanded') !== 'true') await resources.click();
         await thread.getByRole('tab', { name: '调试', exact: true }).click();
         const summary = thread.getByRole('region', { name: 'Node 源码调试' });
-        await expect(summary.getByRole('status')).toContainText(workspaceNameInUI);
+        await expect(summary.getByRole('status')).toContainText("debug-ui.mjs");
         await expect(summary.getByRole('status')).toContainText('debug-ui.mjs:2');
         const subscription = summaries.find(request => {
           const { searchParams } = new URL(request.url);
@@ -183,8 +178,8 @@ export async function inspectSharedRuns({ api, browser, baseUrl, page, result, o
         assert.equal(await summary.getByRole('button').count(), 1, '右栏只留原生入口');
         await summary.getByRole('button', { name: '在运行和调试中打开' }).click();
       } else {
-        const attach = await openAction(client, '附加到 Thread 调试运行…');
-        await attach.getByText(workspaceNameInUI, { exact: true }).click();
+        const attach = await openAction(client, '附加到调试运行…');
+        await attach.getByRole('option', { name: /^debug-ui\.mjs(?:,|$)/ }).click();
       }
       await expect.poll(() => received.findLast(frame => frame.command === 'stackTrace' && frame.success)
         ?.body.stackFrames[0].line, { timeout: 20_000 }).toBe(2);
@@ -200,7 +195,6 @@ export async function inspectSharedRuns({ api, browser, baseUrl, page, result, o
   const stillPaused = await observeThread();
   assert.equal(stillPaused.run_id, paused.run_id);
   assert.equal(stillPaused.pid, paused.pid);
-  assert.equal(stillPaused.configuration_revision, paused.configuration_revision);
   assert.deepEqual(stillPaused.breakpoints, paused.breakpoints);
   assert.equal(stillPaused.status, 'paused');
   assert.deepEqual(writes, []);

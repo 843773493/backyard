@@ -32,9 +32,6 @@ from app.services.infrastructure.attachment_blob_catalog.records import (
     ForkAttachmentDirectorySnapshot,
     attachment_snapshot_from_payload,
 )
-from app.services.infrastructure.node_debug.session.fork import (
-    NodeDebugSourceCopySnapshot,
-)
 from app.services.infrastructure.rollout_context.fork.source_snapshot import (
     PREFIX_CONTROL_NAME,
     ForkRolloutSourceSnapshot,
@@ -97,7 +94,6 @@ def publish_captured_snapshot(record: ForkSourceCaptureRecord, snapshot: ForkSou
             "source_lifecycle_generation": snapshot.rollout.source_lifecycle_generation,
         },
         "attachments": [item.to_payload() for item in snapshot.attachments],
-        "node_debug": snapshot.node_debug.to_payload() if snapshot.node_debug is not None else None,
         "claim_ids": sorted(item.claim_id for item in snapshot.attachments if item.claim_id is not None),
     }
     if snapshot.rollout.selected_prefix:
@@ -239,7 +235,6 @@ def read_captured_snapshot(sessions_root: Path, record: ForkSourceCaptureRecord)
             seed_checkpoint_id=prefix["seed_checkpoint_id"] if prefix is not None else None,
         ),
         attachments=tuple(attachment_snapshot_from_payload(item) for item in raw["attachments"]),
-        node_debug=NodeDebugSourceCopySnapshot.from_payload(raw["node_debug"]) if raw["node_debug"] is not None else None,
         # 旧格式只消费显式迁移后 journal 的原冻结坐标，不读取 live source。
         source_point=ForkCapturedPoint.model_validate(raw["source_point"]) if raw["schema"] == "source-copy-snapshot:v5" else record.captured_point,
     )

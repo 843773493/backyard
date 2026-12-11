@@ -142,7 +142,6 @@ class ForkMaterializationJournalMixin:
                 target_thread_id, checkpoint_ns, session_id=target_session_id
             ) as connection,
         ):
-            self._assert_fork_debug_snapshot_published(connection, materialization_id)
             result = connection.execute(
                 "UPDATE fork_materializations SET status = 'committed', committed_at = ?, error_message = NULL WHERE materialization_id = ? AND status = 'target_committed'",
                 (_now(), materialization_id),
@@ -210,7 +209,6 @@ class ForkMaterializationJournalMixin:
                     f"target_session_id={target_session_id}, count={len(rows)}"
                 )
             row = rows[0]
-            self._assert_fork_debug_snapshot_published(connection, materialization_id)
             actual = (
                 required_text(row[0], field="fork_materializations.materialization_id"),
                 required_text(row[1], field="fork_materializations.fork_id"),

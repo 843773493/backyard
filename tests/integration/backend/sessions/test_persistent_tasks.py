@@ -1146,7 +1146,7 @@ async def test_session_archival_serializes_with_messages_and_automation(restart_
         for path, data in (
             ("/resources/terminals", {}),
             ("/resources/browsers", {"thread_id": thread_id}),
-            ("/debug/node/configurations", {"thread_id": thread_id, "name": "归档调试准入"}),
+            ("/debug/node/action", {"thread_id": thread_id, "action": "stop"}),
         ):
             response = await case.client.post(f"/api/v1{path}", json={"session_id": session_id, **data})
             assert response.status_code == 409 and response.json()["detail"]["code"] == code, response.text

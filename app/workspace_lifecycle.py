@@ -154,6 +154,7 @@ class WorkspaceLifespan:
             ("team_fanout.stop", container.team_fanout_service.stop),
             ("runtime.shutdown", container.agent_execution_service.shutdown),
             ("compaction_policy.close", container.summarization_compactor.close),
+            ("workspace_git.stop", container.workspace_service.git.stop),
             ("resource_platform.close", container.resource_platform.close),
             ("tool_test.shutdown", container.tool_test_service.shutdown),
             ("trace_recorder.stop", container.trace_event_recorder.stop),
@@ -413,9 +414,12 @@ class WorkspaceLifespan:
                     )
                 container.config_service.validate_candidate(candidate, mcp_tool_names=mcp_tool_names)
 
+                watch_worktrees = candidate_config.get("runtime", {}).get("workspace", {}).get("git", {}).get("realtime_worktrees", [])
+
                 def activate() -> None:
                     activate_mcp()
                     container.config_service.set_mcp_tool_names(mcp_tool_names)
+                    container.workspace_service.git.configure_watches(watch_worktrees)
 
                 return activate
 
@@ -424,6 +428,10 @@ class WorkspaceLifespan:
                     candidate_applier=apply_config_candidate,
                     shadow_reconcile=container.resource_platform.prepare_config,
                 )
+            config = container.config_service.config_from_snapshot(container.config_service.get_active_snapshot())
+            git = container.workspace_service.git
+            git.configure_watches(config.get("runtime", {}).get("workspace", {}).get("git", {}).get("realtime_worktrees", []))
+            git.start(container.workspace_file_watch_service, container.workspace_service.file_operations)
             with _workspace_startup_stage(container, "trace_event_recorder.start"):
                 await container.trace_event_recorder.start()
             with _workspace_startup_stage(container, "job_event_bus.register_durable_listeners"):

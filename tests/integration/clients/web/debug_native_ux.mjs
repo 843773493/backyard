@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { promisify } from 'node:util';
 import { expect } from 'playwright/test';
 import { workspaceDebugPane } from './debug_workspace_pane.mjs';
 
@@ -9,7 +12,7 @@ const paths = {
 };
 const firstScriptLine = 'const state = { counter: 1 };';
 
-export async function inspectNativeDebugUX({ page, api, owner, workspaceName, result, artifacts }) {
+export async function inspectNativeDebugUX({ page, browser, baseUrl, api, owner, workspaceName, result, artifacts, cdpPort }) {
   const pane = workspaceDebugPane(page);
   const sidebar = page.locator('.part.sidebar:visible');
   const picker = page.locator('.quick-input-widget:visible');
@@ -18,6 +21,11 @@ export async function inspectNativeDebugUX({ page, api, owner, workspaceName, re
   const notes = result.ux = { stages: [] };
   const photograph = async label => {
     await page.screenshot({ path: join(artifacts, `debug-ux-${label}.png`) });
+  };
+  const checkContrast = async theme => {
+    const scan = await promisify(execFile)('bun', ['run', 'check:theme-contrast', '--', page.url(),
+      '--cdp', `http://127.0.0.1:${cdpPort}`, '--selector', '.boxteam-debug-configurations'], { timeout: 45_000 });
+    await writeFile(join(artifacts, `debug-contrast-${theme}.log`), scan.stdout + scan.stderr);
   };
   const openDebug = () => pane.open();
   const selectBreakpoints = async name => {
@@ -28,29 +36,19 @@ export async function inspectNativeDebugUX({ page, api, owner, workspaceName, re
   };
 
   result.phase = 'ux-visible-entry';
-  const firstListResponse = page.waitForResponse(response => response.request().method() === 'GET'
-    && new URL(response.url()).pathname === paths.configurations);
   await openDebug();
   await expect(pane.scope).toHaveAccessibleName(`调试工作区：${workspaceName}`);
   await expect(sidebar.locator('.start-debug-action-item')).toHaveCount(0);
   await expect(sidebar).not.toContainText(/launch\.json|Legacy launch file sentinel/);
   await page.keyboard.press('F5');
-  await expect(picker.getByText('Thread 调试配置', { exact: true })).toBeVisible();
-  await expect(picker.getByText('工作区调试配置', { exact: true })).toBeVisible();
+  await expect(picker).not.toContainText('Thread 调试配置');
   await expect(picker).not.toContainText('Legacy launch file sentinel');
   await page.keyboard.press('Escape');
+  if (await picker.isVisible()) await page.keyboard.press('Escape');
   await expect(picker).not.toBeVisible();
   notes.welcome = await sidebar.innerText();
   await photograph('visible-entry');
-  const firstList = await firstListResponse;
-  const empty = await firstList.json();
-  assert.equal(firstList.status(), 200);
-  assert.equal(empty.request_id, firstList.headers()['x-request-id']);
-  assert.deepEqual(empty.data, []);
-  const firstListTiming = firstList.request().timing();
-  notes.firstList = { requestId: empty.request_id, milliseconds: firstListTiming.responseEnd,
-    bytes: (await firstList.body()).length, configurations: 0 };
-  assert(notes.firstList.milliseconds < 3000);
+  assert.deepEqual(await api(paths.configurations, {}, owner), []);
   result.phase = 'ux-create-configuration';
   await pane.create(name, 'debug-ui.mjs');
   const filter = pane.view.getByRole('textbox', { name: '按名称或脚本路径筛选' });
@@ -125,7 +123,7 @@ export async function inspectNativeDebugUX({ page, api, owner, workspaceName, re
   result.phase = 'ux-start-process';
   const before = await sidebar.innerText();
   const starting = page.waitForResponse(response => new URL(response.url()).pathname ===
-    `/api/v1/debug/node/configurations/${draft.configuration_id}/start`);
+    `/api/v1/debug/node/workspace/configurations/${draft.configuration_id}/start`);
   const launchStarted = performance.now();
   await pane.row(name).getByRole('button', { name: '启动或附加', exact: true }).click();
   const immediately = await sidebar.innerText();
@@ -142,6 +140,8 @@ export async function inspectNativeDebugUX({ page, api, owner, workspaceName, re
   notes.stages.push({ step: '启动至暂停', before, immediately, complete: await sidebar.innerText(),
     runId: run.run_id, requestId: receipt.request_id, milliseconds: performance.now() - launchStarted });
   await photograph('paused-light');
+  await expect(page.locator('.monaco-workbench')).toHaveClass(/(?:^| )vs(?: |$)/);
+  await checkContrast('light');
   await stepOver.click();
   const exactRun = `${paths.runs}/current?configuration_id=${draft.configuration_id}`;
   await expect.poll(async () => {
@@ -174,6 +174,8 @@ export async function inspectNativeDebugUX({ page, api, owner, workspaceName, re
   await expect(callstack).toContainText('debug-ui.mjs');
   await expect(page.locator('.editor-group-container:visible')).toHaveCount(2);
   await photograph('paused-dark-split');
+  await expect(pane.row(name).getByRole('button', { name: '调试配置操作' })).toBeInViewport();
+  await checkContrast('dark');
   notes.layout = { sidebarWidth: (await sidebar.boundingBox()).width, direction: 'split', theme: 'dark' };
 
   result.phase = 'ux-return-to-same-run';
@@ -195,7 +197,7 @@ export async function inspectNativeDebugUX({ page, api, owner, workspaceName, re
   result.phase = 'ux-native-restart';
   const restarting = page.waitForResponse(response => {
     const url = new URL(response.url());
-    return url.pathname === `/api/v1/debug/node/configurations/${draft.configuration_id}/start`
+    return url.pathname === `/api/v1/debug/node/workspace/configurations/${draft.configuration_id}/start`
       && url.searchParams.get('replace_run_id') === run.run_id;
   });
   await page.locator('.debug-toolbar .codicon-debug-restart:visible').click();
@@ -249,16 +251,66 @@ export async function inspectNativeDebugUX({ page, api, owner, workspaceName, re
   await input.fill(other);
   await input.press('Enter');
   await expect.poll(async () => (await configurations()).length).toBe(2);
+  const listNames = client => workspaceDebugPane(client).view.locator('.debug-config-name').allTextContents();
+  await expect.poll(() => listNames(page)).toEqual([other, name]);
+  const peer = await browser.newPage();
+  try {
+    await peer.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+    await workspaceDebugPane(peer).open();
+    await expect.poll(() => listNames(peer)).toEqual([other, name]);
+    await pane.menu(name, '置顶配置');
+    await expect.poll(() => listNames(page)).toEqual([name, other]);
+    await expect.poll(() => listNames(peer)).toEqual([other, name]);
+    await photograph('local-pin');
+  } finally {
+    await peer.close();
+  }
   await source.locator('.margin-view-overlays > div').nth(1).click({ button: 'right', position: { x: 4, y: 4 } });
   await page.getByRole('menuitem', { name: /添加条件断点/ }).click();
   const draftEditor = source.locator('.zone-widget-container.breakpoint-widget');
   await expect(draftEditor).toBeVisible();
+  await expect(draftEditor.locator('.monaco-editor')).toHaveClass(/\bfocused\b/);
   await page.keyboard.insertText('state.counter > 0');
+  await expect(draftEditor.locator('.view-lines')).toContainText('state.counter > 0');
   await selectBreakpoints(other);
   await draftEditor.locator('.view-lines').click();
   await page.keyboard.press('Enter');
   await expect(page.getByText('断点配置已变化，请重新打开断点编辑。', { exact: true })).toBeVisible();
   await expect(draftEditor).toHaveCount(0);
+  await expect(source.locator('.view-lines')).toContainText('state.counter += 2;');
   assert((await configurations()).every(value => value.breakpoints.length === 0));
   notes.stages.push({ step: '配置切换后旧条件断点草稿不得改写新配置' });
+
+  result.phase = 'ux-many-configurations';
+  const batchSize = 60;
+  const batchName = index => `验收配置 ${String(index).padStart(2, '0')}`;
+  for (let index = 1; index <= batchSize; index++) {
+    await api(paths.configurations, { method: 'POST', body: {
+      name: batchName(index), script_path: 'debug-ui.mjs', working_directory: '.',
+    } }, owner);
+  }
+  const persisted = await configurations();
+  assert.equal(persisted.length, batchSize + 2);
+  assert.deepEqual(persisted.slice(0, 2).map(item => item.name), [batchName(batchSize), batchName(batchSize - 1)]);
+  await expect.poll(async () => (await listNames(page)).slice(0, 2)).toEqual([name, batchName(batchSize)]);
+  const renderedRows = (await listNames(page)).length;
+  assert(renderedRows < persisted.length, '仅渲染列表可视区域');
+  await pane.row(name).click();
+  await page.keyboard.press('End');
+  await expect(pane.row(other)).toBeVisible();
+  await filter.fill(batchName(1));
+  await expect.poll(() => listNames(page)).toEqual([batchName(1)]);
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await pane.open();
+  await expect.poll(async () => (await listNames(page)).slice(0, 2)).toEqual([name, batchName(batchSize)]);
+  await photograph('many-configurations');
+  await page.keyboard.press('F5');
+  await expect(picker).toBeVisible();
+  await picker.getByText(workspaceName, { exact: true }).click();
+  await input.fill('验收配置');
+  const picks = picker.getByRole('option');
+  await expect(picks.nth(0)).toContainText(batchName(batchSize));
+  await expect(picks.nth(1)).toContainText(batchName(batchSize - 1));
+  await input.press('Escape');
+  notes.largeList = { stored: persisted.length, renderedRows, pinAfterReload: true };
 }

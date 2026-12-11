@@ -21,9 +21,6 @@ from app.services.infrastructure.attachment_blob_catalog.records import (
     ForkAttachmentDirectorySnapshot,
     ForkAttachmentSnapshot,
 )
-from app.services.infrastructure.node_debug.session.fork import (
-    NodeDebugSourceCopySnapshot,
-)
 from app.services.infrastructure.rollout_context.assembly.detail_identity import (
     detail_ref_from_key,
 )
@@ -83,7 +80,6 @@ class ForkSourceSnapshot:
     rollout: ForkRolloutSourceSnapshot
     source_point: ForkCapturedPoint
     attachments: tuple[ForkAttachmentSnapshot | ForkAttachmentDirectorySnapshot, ...] = ()
-    node_debug: NodeDebugSourceCopySnapshot | None = None
 
     @property
     def source_session_id(self) -> str:
@@ -104,7 +100,7 @@ class ForkSourceSnapshot:
             "rollout_manifest_sha256": self.rollout.manifest_sha256,
             "session_control_sha256": self.rollout.control_sha256,
             "attachments": [item.to_payload() for item in self.attachments],
-            "node_debug": self.node_debug.to_payload() if self.node_debug is not None else None,
+            "node_debug": None,  # 保留未选旧方案的冻结快照摘要。
         }
         # snapshot hash 标识原文件/资源；选择坐标由 captured marker hash 独立覆盖，
         # 不重写旧快照的内容身份。

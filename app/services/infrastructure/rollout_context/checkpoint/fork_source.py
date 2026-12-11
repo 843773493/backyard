@@ -6,7 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sqlite3
-from collections.abc import AsyncIterator, Callable, Iterable
+from collections.abc import AsyncIterator, Iterable
 from contextlib import asynccontextmanager, closing, nullcontext
 from contextvars import copy_context
 from dataclasses import dataclass, replace
@@ -41,17 +41,6 @@ from app.schemas.internal_v2.session_navigation.copy_scope import (
 )
 from app.services.infrastructure.attachment_blob_catalog.store import (
     AttachmentBlobStore,
-)
-from app.services.infrastructure.node_debug.session.fork import (
-    NodeDebugWorkspaceForkConfig,
-    capture_source_copy_snapshot,
-    debug_configuration_resource_uri,
-)
-from app.services.infrastructure.node_debug.session.session_store import (
-    NodeDebugSessionStore,
-)
-from app.services.infrastructure.resource_platform.virtual_resources.resolver import (
-    check_resource_target,
 )
 from app.services.infrastructure.resource_platform.virtual_resources.values import (
     ResourceTargetContext,
@@ -114,15 +103,11 @@ class CheckpointForkSource:
     def __init__(
         self, *, checkpoint: RolloutCheckpointSaver, storage, context_reader,
         attachment_store: AttachmentBlobStore | None,
-        node_debug_store: NodeDebugSessionStore,
-        node_debug_workspace_config: Callable[[], NodeDebugWorkspaceForkConfig] | None,
     ) -> None:
         self._checkpoint = checkpoint
         self._storage = storage
         self._context_reader = context_reader
         self.attachment_store = attachment_store
-        self.node_debug_store = node_debug_store
-        self.node_debug_workspace_config = node_debug_workspace_config
 
     @asynccontextmanager
     async def _source_read_admission(self, session_id: str) -> AsyncIterator[None]:
@@ -320,45 +305,14 @@ class CheckpointForkSource:
                 ) if references else ()
             finally:
                 reset_current_gateway_id(gateway_token)
-            debug_prefix = request["source_uri"] + "/debug/node/configurations/"
-            debug_choices = {uri: action for uri, action in choices.items() if uri.startswith(debug_prefix)}
-            selected_debug = []
-            if debug_choices:
-                manifest = self.node_debug_store.read_manifest(source_session_id, source_owner.thread_id)
-                registered = {
-                    debug_configuration_resource_uri(request["source_uri"], configuration_id): configuration_id
-                    for configuration_id in manifest.configuration_ids
-                } if manifest is not None else {}
-                for uri, action in debug_choices.items():
-                    if uri not in registered:
-                        raise ValueError(f"unknown_fork_resource: 来源 owner 未登记调试方案: {uri}")
-                    decision = check_resource_target(
-                        ResourceTargetFacts(
-                            resource_uri=uri, storage_domain_id=source_domain,
-                            lifecycle="snapshot", available=True, snapshot_import_supported=True,
-                            owner_session_id=source_session_id, owner_thread_id=source_owner.thread_id,
-                        ), target, choice=action,
-                    )
-                    if decision.action == "copy_snapshot":
-                        selected_debug.append(registered[uri])
-            debug_snapshot = None
-            if selected_debug:
-                if self.node_debug_workspace_config is None:
-                    raise RuntimeError("显式调试方案复制缺少 Workspace debug 配置 provider")
-                config = self.node_debug_workspace_config()
-                debug_snapshot = capture_source_copy_snapshot(
-                    self.node_debug_store, session_id=source_session_id, thread_id=source_owner.thread_id,
-                    configuration_ids=tuple(selected_debug), workspace_config_revision=config.revision,
-                    workspace_config_hash=config.content_hash, workspace_id=config.workspace_id,
-                )
-            known = {request["source_uri"], *debug_choices}
+            known = {request["source_uri"]}
             for attachment in attachments:
                 known.update((attachment.source_file_id, *attachment.source_file_aliases))
             known.update(activation_uris)
             if unknown := choices.keys() - known:
                 raise ValueError(f"unknown_fork_resource: 来源冻结选择未登记资源: {sorted(unknown)}")
             snapshot = ForkSourceSnapshot(
-                rollout=rollout_snapshot, attachments=attachments, node_debug=debug_snapshot,
+                rollout=rollout_snapshot, attachments=attachments,
                 source_point=ForkCapturedPoint(
                     source_view_id=point.source_view_id, source_view_revision=point.source_view_revision,
                     anchor_item_id=point.anchor_item_id,
@@ -421,7 +375,7 @@ class CheckpointForkSource:
 
     def _project_display_resources(
         self, connection: sqlite3.Connection, *, source_owner: MutationIntentOwner,
-        point: RolloutForkResult, mode: str, source_uri: str, quick: bool,
+        point: RolloutForkResult, mode: str,
     ) -> tuple[SessionForkResourceSourceDTO, ...]:
         """预览只消费同一已解析选点；完整正文闭包由捕获核验。"""
         source_session_id = source_owner.session_id
@@ -475,21 +429,11 @@ class CheckpointForkSource:
         attachments = self.attachment_store.project_fork_attachment_sources(
             source_session_id=source_session_id, source_thread_id=source_owner.thread_id, references=native,
         ) if native else ()
-        if quick:
-            return attachments
-        manifest = self.node_debug_store.read_manifest(source_session_id, source_owner.thread_id)
-        configurations = self.node_debug_store.read_registered_configuration_payloads(
-            source_session_id, source_owner.thread_id, tuple(manifest.configuration_ids),
-        ) if manifest is not None else {}
-        return (*attachments, *(SessionForkResourceSourceDTO(
-            resource_uri=debug_configuration_resource_uri(source_uri, configuration_id),
-            name=configuration.name, content_type="application/json", availability="available",
-            required_for_context=False,
-        ) for configuration_id, (configuration, _) in configurations.items()))
+        return attachments
 
     async def read_display_point(
         self, *, source_session_id: str, source_owner: MutationIntentOwner,
-        source_uri: str, turn_id: str | None = None, item_id: str | None = None,
+        turn_id: str | None = None, item_id: str | None = None,
         source_view_id: str | None = None, source_view_revision: int | None = None,
         mode: str = "view_prefix_fork", anchor_mode: str = "inclusive", quick: bool = False,
     ) -> tuple[RolloutForkResult, tuple[SessionForkResourceSourceDTO, ...], str | None, str | None]:
@@ -553,7 +497,7 @@ class CheckpointForkSource:
                         retreat_to_safe_boundary=quick,
                     )
                     resources = self._project_display_resources(
-                        connection, source_owner=source_owner, point=point, mode=mode, source_uri=source_uri, quick=quick,
+                        connection, source_owner=source_owner, point=point, mode=mode,
                     )
                     kind, preview = (
                         self._describe_anchor(connection, point.anchor_item_id)

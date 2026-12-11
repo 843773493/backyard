@@ -2495,14 +2495,6 @@ class NodeDebugBindingSnapshotDTO(_message.Message):
     dap_version: int
     def __init__(self, registration_id: _Optional[str] = ..., type: _Optional[str] = ..., gateway_id: _Optional[str] = ..., workspace_id: _Optional[str] = ..., package_id: _Optional[str] = ..., plugin_id: _Optional[str] = ..., package_version: _Optional[str] = ..., package_digest: _Optional[str] = ..., instance_id: _Optional[str] = ..., service_id: _Optional[str] = ..., contract_version: _Optional[int] = ..., declaration_revision: _Optional[str] = ..., dap_version: _Optional[int] = ...) -> None: ...
 
-class NodeDebugConfigurationActivateRequest(_message.Message):
-    __slots__ = ("session_id", "thread_id")
-    SESSION_ID_FIELD_NUMBER: _ClassVar[int]
-    THREAD_ID_FIELD_NUMBER: _ClassVar[int]
-    session_id: str
-    thread_id: str
-    def __init__(self, session_id: _Optional[str] = ..., thread_id: _Optional[str] = ...) -> None: ...
-
 class NodeDebugConfigurationBreakpointDTO(_message.Message):
     __slots__ = ("breakpoint_id", "path", "line", "column", "condition", "hit_condition", "log_message", "original_line", "source_line", "previous_line", "next_line", "source_digest", "relocation_status", "relocation_message", "created_at", "enabled")
     BREAKPOINT_ID_FIELD_NUMBER: _ClassVar[int]
@@ -2539,44 +2531,6 @@ class NodeDebugConfigurationBreakpointDTO(_message.Message):
     enabled: bool
     def __init__(self, breakpoint_id: _Optional[str] = ..., path: _Optional[str] = ..., line: _Optional[int] = ..., column: _Optional[int] = ..., condition: _Optional[str] = ..., hit_condition: _Optional[int] = ..., log_message: _Optional[str] = ..., original_line: _Optional[int] = ..., source_line: _Optional[str] = ..., previous_line: _Optional[str] = ..., next_line: _Optional[str] = ..., source_digest: _Optional[str] = ..., relocation_status: _Optional[str] = ..., relocation_message: _Optional[str] = ..., created_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., enabled: _Optional[bool] = ...) -> None: ...
 
-class NodeDebugConfigurationCopyRequest(_message.Message):
-    __slots__ = ("source_session_id", "target_session_id", "name", "activate", "source_thread_id", "target_thread_id")
-    SOURCE_SESSION_ID_FIELD_NUMBER: _ClassVar[int]
-    TARGET_SESSION_ID_FIELD_NUMBER: _ClassVar[int]
-    NAME_FIELD_NUMBER: _ClassVar[int]
-    ACTIVATE_FIELD_NUMBER: _ClassVar[int]
-    SOURCE_THREAD_ID_FIELD_NUMBER: _ClassVar[int]
-    TARGET_THREAD_ID_FIELD_NUMBER: _ClassVar[int]
-    source_session_id: str
-    target_session_id: str
-    name: str
-    activate: bool
-    source_thread_id: str
-    target_thread_id: str
-    def __init__(self, source_session_id: _Optional[str] = ..., target_session_id: _Optional[str] = ..., name: _Optional[str] = ..., activate: _Optional[bool] = ..., source_thread_id: _Optional[str] = ..., target_thread_id: _Optional[str] = ...) -> None: ...
-
-class NodeDebugConfigurationCreateRequest(_message.Message):
-    __slots__ = ("session_id", "name", "script_path", "working_directory", "launch_profile_name", "args", "breakpoints", "activate", "thread_id")
-    SESSION_ID_FIELD_NUMBER: _ClassVar[int]
-    NAME_FIELD_NUMBER: _ClassVar[int]
-    SCRIPT_PATH_FIELD_NUMBER: _ClassVar[int]
-    WORKING_DIRECTORY_FIELD_NUMBER: _ClassVar[int]
-    LAUNCH_PROFILE_NAME_FIELD_NUMBER: _ClassVar[int]
-    ARGS_FIELD_NUMBER: _ClassVar[int]
-    BREAKPOINTS_FIELD_NUMBER: _ClassVar[int]
-    ACTIVATE_FIELD_NUMBER: _ClassVar[int]
-    THREAD_ID_FIELD_NUMBER: _ClassVar[int]
-    session_id: str
-    name: str
-    script_path: str
-    working_directory: str
-    launch_profile_name: str
-    args: _containers.RepeatedScalarFieldContainer[str]
-    breakpoints: _containers.RepeatedCompositeFieldContainer[NodeDebugBreakpointRequest]
-    activate: bool
-    thread_id: str
-    def __init__(self, session_id: _Optional[str] = ..., name: _Optional[str] = ..., script_path: _Optional[str] = ..., working_directory: _Optional[str] = ..., launch_profile_name: _Optional[str] = ..., args: _Optional[_Iterable[str]] = ..., breakpoints: _Optional[_Iterable[_Union[NodeDebugBreakpointRequest, _Mapping]]] = ..., activate: _Optional[bool] = ..., thread_id: _Optional[str] = ...) -> None: ...
-
 class NodeDebugConfigurationDTO(_message.Message):
     __slots__ = ("schema_version", "configuration_id", "name", "revision", "script_path", "working_directory", "launch_profile_name", "args", "breakpoints", "created_at", "updated_at")
     SCHEMA_VERSION_FIELD_NUMBER: _ClassVar[int]
@@ -2603,6 +2557,14 @@ class NodeDebugConfigurationDTO(_message.Message):
     updated_at: _timestamp_pb2.Timestamp
     def __init__(self, schema_version: _Optional[int] = ..., configuration_id: _Optional[str] = ..., name: _Optional[str] = ..., revision: _Optional[int] = ..., script_path: _Optional[str] = ..., working_directory: _Optional[str] = ..., launch_profile_name: _Optional[str] = ..., args: _Optional[_Iterable[str]] = ..., breakpoints: _Optional[_Iterable[_Union[NodeDebugConfigurationBreakpointDTO, _Mapping]]] = ..., created_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., updated_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ...) -> None: ...
 
+class NodeDebugConfigurationsSnapshotDTO(_message.Message):
+    __slots__ = ("configurations", "runs")
+    CONFIGURATIONS_FIELD_NUMBER: _ClassVar[int]
+    RUNS_FIELD_NUMBER: _ClassVar[int]
+    configurations: _containers.RepeatedCompositeFieldContainer[NodeDebugConfigurationDTO]
+    runs: _containers.RepeatedCompositeFieldContainer[NodeDebugRunReferenceDTO]
+    def __init__(self, configurations: _Optional[_Iterable[_Union[NodeDebugConfigurationDTO, _Mapping]]] = ..., runs: _Optional[_Iterable[_Union[NodeDebugRunReferenceDTO, _Mapping]]] = ...) -> None: ...
+
 class NodeDebugConfigurationDraftRequest(_message.Message):
     __slots__ = ("name", "script_path", "working_directory", "launch_profile_name", "args", "breakpoints")
     NAME_FIELD_NUMBER: _ClassVar[int]
@@ -2618,18 +2580,6 @@ class NodeDebugConfigurationDraftRequest(_message.Message):
     args: _containers.RepeatedScalarFieldContainer[str]
     breakpoints: _containers.RepeatedCompositeFieldContainer[NodeDebugBreakpointRequest]
     def __init__(self, name: _Optional[str] = ..., script_path: _Optional[str] = ..., working_directory: _Optional[str] = ..., launch_profile_name: _Optional[str] = ..., args: _Optional[_Iterable[str]] = ..., breakpoints: _Optional[_Iterable[_Union[NodeDebugBreakpointRequest, _Mapping]]] = ...) -> None: ...
-
-class NodeDebugConfigurationImportRequest(_message.Message):
-    __slots__ = ("session_id", "configuration", "activate", "thread_id")
-    SESSION_ID_FIELD_NUMBER: _ClassVar[int]
-    CONFIGURATION_FIELD_NUMBER: _ClassVar[int]
-    ACTIVATE_FIELD_NUMBER: _ClassVar[int]
-    THREAD_ID_FIELD_NUMBER: _ClassVar[int]
-    session_id: str
-    configuration: NodeDebugConfigurationDTO
-    activate: bool
-    thread_id: str
-    def __init__(self, session_id: _Optional[str] = ..., configuration: _Optional[_Union[NodeDebugConfigurationDTO, _Mapping]] = ..., activate: _Optional[bool] = ..., thread_id: _Optional[str] = ...) -> None: ...
 
 class NodeDebugConfigurationSummaryDTO(_message.Message):
     __slots__ = ("configuration_id", "name", "script_path", "launch_profile_name", "breakpoint_count", "revision", "updated_at")
@@ -2648,26 +2598,6 @@ class NodeDebugConfigurationSummaryDTO(_message.Message):
     revision: int
     updated_at: _timestamp_pb2.Timestamp
     def __init__(self, configuration_id: _Optional[str] = ..., name: _Optional[str] = ..., script_path: _Optional[str] = ..., launch_profile_name: _Optional[str] = ..., breakpoint_count: _Optional[int] = ..., revision: _Optional[int] = ..., updated_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ...) -> None: ...
-
-class NodeDebugConfigurationUpdateRequest(_message.Message):
-    __slots__ = ("session_id", "name", "script_path", "working_directory", "launch_profile_name", "args", "breakpoints", "thread_id")
-    SESSION_ID_FIELD_NUMBER: _ClassVar[int]
-    NAME_FIELD_NUMBER: _ClassVar[int]
-    SCRIPT_PATH_FIELD_NUMBER: _ClassVar[int]
-    WORKING_DIRECTORY_FIELD_NUMBER: _ClassVar[int]
-    LAUNCH_PROFILE_NAME_FIELD_NUMBER: _ClassVar[int]
-    ARGS_FIELD_NUMBER: _ClassVar[int]
-    BREAKPOINTS_FIELD_NUMBER: _ClassVar[int]
-    THREAD_ID_FIELD_NUMBER: _ClassVar[int]
-    session_id: str
-    name: str
-    script_path: str
-    working_directory: str
-    launch_profile_name: str
-    args: _containers.RepeatedScalarFieldContainer[str]
-    breakpoints: _containers.RepeatedCompositeFieldContainer[NodeDebugBreakpointRequest]
-    thread_id: str
-    def __init__(self, session_id: _Optional[str] = ..., name: _Optional[str] = ..., script_path: _Optional[str] = ..., working_directory: _Optional[str] = ..., launch_profile_name: _Optional[str] = ..., args: _Optional[_Iterable[str]] = ..., breakpoints: _Optional[_Iterable[_Union[NodeDebugBreakpointRequest, _Mapping]]] = ..., thread_id: _Optional[str] = ...) -> None: ...
 
 class NodeDebugEvaluationDTO(_message.Message):
     __slots__ = ("expression", "value", "type", "description", "error", "evaluated_at")
@@ -2704,22 +2634,18 @@ class NodeDebugLaunchProfileDTO(_message.Message):
     def __init__(self, name: _Optional[str] = ..., adapter: _Optional[str] = ..., runtime: _Optional[str] = ..., supported: _Optional[bool] = ..., program: _Optional[str] = ..., working_directory: _Optional[str] = ..., args: _Optional[_Iterable[str]] = ...) -> None: ...
 
 class NodeDebugSessionManifestDTO(_message.Message):
-    __slots__ = ("schema_version", "session_id", "active_configuration_id", "actions", "updated_at", "thread_id", "configuration_ids")
+    __slots__ = ("schema_version", "session_id", "actions", "updated_at", "thread_id")
     SCHEMA_VERSION_FIELD_NUMBER: _ClassVar[int]
     SESSION_ID_FIELD_NUMBER: _ClassVar[int]
-    ACTIVE_CONFIGURATION_ID_FIELD_NUMBER: _ClassVar[int]
     ACTIONS_FIELD_NUMBER: _ClassVar[int]
     UPDATED_AT_FIELD_NUMBER: _ClassVar[int]
     THREAD_ID_FIELD_NUMBER: _ClassVar[int]
-    CONFIGURATION_IDS_FIELD_NUMBER: _ClassVar[int]
     schema_version: int
     session_id: str
-    active_configuration_id: str
     actions: _containers.RepeatedCompositeFieldContainer[NodeDebugActionRecordDTO]
     updated_at: _timestamp_pb2.Timestamp
     thread_id: str
-    configuration_ids: _containers.RepeatedScalarFieldContainer[str]
-    def __init__(self, schema_version: _Optional[int] = ..., session_id: _Optional[str] = ..., active_configuration_id: _Optional[str] = ..., actions: _Optional[_Iterable[_Union[NodeDebugActionRecordDTO, _Mapping]]] = ..., updated_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., thread_id: _Optional[str] = ..., configuration_ids: _Optional[_Iterable[str]] = ...) -> None: ...
+    def __init__(self, schema_version: _Optional[int] = ..., session_id: _Optional[str] = ..., actions: _Optional[_Iterable[_Union[NodeDebugActionRecordDTO, _Mapping]]] = ..., updated_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., thread_id: _Optional[str] = ...) -> None: ...
 
 class NodeDebugStackFrameDTO(_message.Message):
     __slots__ = ("call_frame_id", "function_name", "url", "path", "line", "column", "scope_names", "variables")
@@ -2742,9 +2668,8 @@ class NodeDebugStackFrameDTO(_message.Message):
     def __init__(self, call_frame_id: _Optional[str] = ..., function_name: _Optional[str] = ..., url: _Optional[str] = ..., path: _Optional[str] = ..., line: _Optional[int] = ..., column: _Optional[int] = ..., scope_names: _Optional[_Iterable[str]] = ..., variables: _Optional[_Iterable[_Union[NodeDebugVariableDTO, _Mapping]]] = ...) -> None: ...
 
 class NodeDebugStartRequest(_message.Message):
-    __slots__ = ("session_id", "configuration_id", "path", "working_directory", "launch_profile_name", "args", "breakpoints", "thread_id", "debugger_registration_id")
+    __slots__ = ("session_id", "path", "working_directory", "launch_profile_name", "args", "breakpoints", "thread_id", "debugger_registration_id")
     SESSION_ID_FIELD_NUMBER: _ClassVar[int]
-    CONFIGURATION_ID_FIELD_NUMBER: _ClassVar[int]
     PATH_FIELD_NUMBER: _ClassVar[int]
     WORKING_DIRECTORY_FIELD_NUMBER: _ClassVar[int]
     LAUNCH_PROFILE_NAME_FIELD_NUMBER: _ClassVar[int]
@@ -2753,7 +2678,6 @@ class NodeDebugStartRequest(_message.Message):
     THREAD_ID_FIELD_NUMBER: _ClassVar[int]
     DEBUGGER_REGISTRATION_ID_FIELD_NUMBER: _ClassVar[int]
     session_id: str
-    configuration_id: str
     path: str
     working_directory: str
     launch_profile_name: str
@@ -2761,10 +2685,10 @@ class NodeDebugStartRequest(_message.Message):
     breakpoints: _containers.RepeatedCompositeFieldContainer[NodeDebugBreakpointRequest]
     thread_id: str
     debugger_registration_id: str
-    def __init__(self, session_id: _Optional[str] = ..., configuration_id: _Optional[str] = ..., path: _Optional[str] = ..., working_directory: _Optional[str] = ..., launch_profile_name: _Optional[str] = ..., args: _Optional[_Iterable[str]] = ..., breakpoints: _Optional[_Iterable[_Union[NodeDebugBreakpointRequest, _Mapping]]] = ..., thread_id: _Optional[str] = ..., debugger_registration_id: _Optional[str] = ...) -> None: ...
+    def __init__(self, session_id: _Optional[str] = ..., path: _Optional[str] = ..., working_directory: _Optional[str] = ..., launch_profile_name: _Optional[str] = ..., args: _Optional[_Iterable[str]] = ..., breakpoints: _Optional[_Iterable[_Union[NodeDebugBreakpointRequest, _Mapping]]] = ..., thread_id: _Optional[str] = ..., debugger_registration_id: _Optional[str] = ...) -> None: ...
 
 class NodeDebugThreadSummaryDTO(_message.Message):
-    __slots__ = ("session_id", "thread_id", "status", "configuration_name", "script_path", "paused_path", "paused_line", "run_id", "error_message")
+    __slots__ = ("session_id", "thread_id", "status", "configuration_name", "script_path", "paused_path", "paused_line", "run_id", "error_message", "configuration_id")
     SESSION_ID_FIELD_NUMBER: _ClassVar[int]
     THREAD_ID_FIELD_NUMBER: _ClassVar[int]
     STATUS_FIELD_NUMBER: _ClassVar[int]
@@ -2774,6 +2698,7 @@ class NodeDebugThreadSummaryDTO(_message.Message):
     PAUSED_LINE_FIELD_NUMBER: _ClassVar[int]
     RUN_ID_FIELD_NUMBER: _ClassVar[int]
     ERROR_MESSAGE_FIELD_NUMBER: _ClassVar[int]
+    CONFIGURATION_ID_FIELD_NUMBER: _ClassVar[int]
     session_id: str
     thread_id: str
     status: str
@@ -2783,7 +2708,8 @@ class NodeDebugThreadSummaryDTO(_message.Message):
     paused_line: int
     run_id: str
     error_message: str
-    def __init__(self, session_id: _Optional[str] = ..., thread_id: _Optional[str] = ..., status: _Optional[str] = ..., configuration_name: _Optional[str] = ..., script_path: _Optional[str] = ..., paused_path: _Optional[str] = ..., paused_line: _Optional[int] = ..., run_id: _Optional[str] = ..., error_message: _Optional[str] = ...) -> None: ...
+    configuration_id: str
+    def __init__(self, session_id: _Optional[str] = ..., thread_id: _Optional[str] = ..., status: _Optional[str] = ..., configuration_name: _Optional[str] = ..., script_path: _Optional[str] = ..., paused_path: _Optional[str] = ..., paused_line: _Optional[int] = ..., run_id: _Optional[str] = ..., error_message: _Optional[str] = ..., configuration_id: _Optional[str] = ...) -> None: ...
 
 class NodeDebugRunReferenceDTO(_message.Message):
     __slots__ = ("run_id", "configuration_id", "session_id", "thread_id", "debugger_binding", "script_path", "status", "pause_generation", "error_message")
@@ -2808,12 +2734,11 @@ class NodeDebugRunReferenceDTO(_message.Message):
     def __init__(self, run_id: _Optional[str] = ..., configuration_id: _Optional[str] = ..., session_id: _Optional[str] = ..., thread_id: _Optional[str] = ..., debugger_binding: _Optional[_Union[NodeDebugBindingSnapshotDTO, _Mapping]] = ..., script_path: _Optional[str] = ..., status: _Optional[str] = ..., pause_generation: _Optional[int] = ..., error_message: _Optional[str] = ...) -> None: ...
 
 class NodeDebugStateDTO(_message.Message):
-    __slots__ = ("session_id", "status", "active_configuration_id", "active_configuration_name", "configurations", "script_path", "working_directory", "launch_profile_name", "args", "pid", "paused_reason", "error_message", "call_stack", "last_stopped_frame", "breakpoints", "output", "last_evaluation", "evaluations", "actions", "configuration_revision", "requires_restart", "source_changed_paths", "thread_id", "run_id", "debugger_binding")
+    __slots__ = ("session_id", "status", "active_configuration_id", "active_configuration_name", "script_path", "working_directory", "launch_profile_name", "args", "pid", "paused_reason", "error_message", "call_stack", "last_stopped_frame", "breakpoints", "output", "last_evaluation", "evaluations", "actions", "configuration_revision", "requires_restart", "source_changed_paths", "thread_id", "run_id", "debugger_binding")
     SESSION_ID_FIELD_NUMBER: _ClassVar[int]
     STATUS_FIELD_NUMBER: _ClassVar[int]
     ACTIVE_CONFIGURATION_ID_FIELD_NUMBER: _ClassVar[int]
     ACTIVE_CONFIGURATION_NAME_FIELD_NUMBER: _ClassVar[int]
-    CONFIGURATIONS_FIELD_NUMBER: _ClassVar[int]
     SCRIPT_PATH_FIELD_NUMBER: _ClassVar[int]
     WORKING_DIRECTORY_FIELD_NUMBER: _ClassVar[int]
     LAUNCH_PROFILE_NAME_FIELD_NUMBER: _ClassVar[int]
@@ -2838,7 +2763,6 @@ class NodeDebugStateDTO(_message.Message):
     status: str
     active_configuration_id: str
     active_configuration_name: str
-    configurations: _containers.RepeatedCompositeFieldContainer[NodeDebugConfigurationSummaryDTO]
     script_path: str
     working_directory: str
     launch_profile_name: str
@@ -2859,7 +2783,7 @@ class NodeDebugStateDTO(_message.Message):
     thread_id: str
     run_id: str
     debugger_binding: NodeDebugBindingSnapshotDTO
-    def __init__(self, session_id: _Optional[str] = ..., status: _Optional[str] = ..., active_configuration_id: _Optional[str] = ..., active_configuration_name: _Optional[str] = ..., configurations: _Optional[_Iterable[_Union[NodeDebugConfigurationSummaryDTO, _Mapping]]] = ..., script_path: _Optional[str] = ..., working_directory: _Optional[str] = ..., launch_profile_name: _Optional[str] = ..., args: _Optional[_Iterable[str]] = ..., pid: _Optional[int] = ..., paused_reason: _Optional[str] = ..., error_message: _Optional[str] = ..., call_stack: _Optional[_Iterable[_Union[NodeDebugStackFrameDTO, _Mapping]]] = ..., last_stopped_frame: _Optional[_Union[NodeDebugStackFrameDTO, _Mapping]] = ..., breakpoints: _Optional[_Iterable[_Union[NodeDebugBreakpointDTO, _Mapping]]] = ..., output: _Optional[_Iterable[str]] = ..., last_evaluation: _Optional[_Union[NodeDebugEvaluationDTO, _Mapping]] = ..., evaluations: _Optional[_Iterable[_Union[NodeDebugEvaluationDTO, _Mapping]]] = ..., actions: _Optional[_Iterable[_Union[NodeDebugActionRecordDTO, _Mapping]]] = ..., configuration_revision: _Optional[int] = ..., requires_restart: _Optional[bool] = ..., source_changed_paths: _Optional[_Iterable[str]] = ..., thread_id: _Optional[str] = ..., run_id: _Optional[str] = ..., debugger_binding: _Optional[_Union[NodeDebugBindingSnapshotDTO, _Mapping]] = ...) -> None: ...
+    def __init__(self, session_id: _Optional[str] = ..., status: _Optional[str] = ..., active_configuration_id: _Optional[str] = ..., active_configuration_name: _Optional[str] = ..., script_path: _Optional[str] = ..., working_directory: _Optional[str] = ..., launch_profile_name: _Optional[str] = ..., args: _Optional[_Iterable[str]] = ..., pid: _Optional[int] = ..., paused_reason: _Optional[str] = ..., error_message: _Optional[str] = ..., call_stack: _Optional[_Iterable[_Union[NodeDebugStackFrameDTO, _Mapping]]] = ..., last_stopped_frame: _Optional[_Union[NodeDebugStackFrameDTO, _Mapping]] = ..., breakpoints: _Optional[_Iterable[_Union[NodeDebugBreakpointDTO, _Mapping]]] = ..., output: _Optional[_Iterable[str]] = ..., last_evaluation: _Optional[_Union[NodeDebugEvaluationDTO, _Mapping]] = ..., evaluations: _Optional[_Iterable[_Union[NodeDebugEvaluationDTO, _Mapping]]] = ..., actions: _Optional[_Iterable[_Union[NodeDebugActionRecordDTO, _Mapping]]] = ..., configuration_revision: _Optional[int] = ..., requires_restart: _Optional[bool] = ..., source_changed_paths: _Optional[_Iterable[str]] = ..., thread_id: _Optional[str] = ..., run_id: _Optional[str] = ..., debugger_binding: _Optional[_Union[NodeDebugBindingSnapshotDTO, _Mapping]] = ...) -> None: ...
 
 class NodeDebugVariableDTO(_message.Message):
     __slots__ = ("name", "value", "type", "object_id", "scope")
@@ -3209,46 +3133,689 @@ class RuntimeStatusDTO(_message.Message):
     def __init__(self, pid: _Optional[int] = ..., uptime_seconds: _Optional[int] = ..., workspace_id: _Optional[str] = ..., active_jobs: _Optional[int] = ..., lifecycle_state: _Optional[str] = ..., accepting_jobs: _Optional[bool] = ..., blockers: _Optional[_Iterable[_Union[RuntimeDrainBlockerDTO, _Mapping]]] = ..., loaded_agents: _Optional[_Iterable[str]] = ...) -> None: ...
 
 class WorkspaceGitChangeDTO(_message.Message):
-    __slots__ = ("path", "staged", "unstaged", "untracked", "conflicted")
+    __slots__ = ("path", "staged", "unstaged", "untracked", "conflicted", "repository_path", "original_repository_path", "workspace_path")
     PATH_FIELD_NUMBER: _ClassVar[int]
     STAGED_FIELD_NUMBER: _ClassVar[int]
     UNSTAGED_FIELD_NUMBER: _ClassVar[int]
     UNTRACKED_FIELD_NUMBER: _ClassVar[int]
     CONFLICTED_FIELD_NUMBER: _ClassVar[int]
+    REPOSITORY_PATH_FIELD_NUMBER: _ClassVar[int]
+    ORIGINAL_REPOSITORY_PATH_FIELD_NUMBER: _ClassVar[int]
+    WORKSPACE_PATH_FIELD_NUMBER: _ClassVar[int]
     path: str
     staged: str
     unstaged: str
     untracked: bool
     conflicted: bool
-    def __init__(self, path: _Optional[str] = ..., staged: _Optional[str] = ..., unstaged: _Optional[str] = ..., untracked: _Optional[bool] = ..., conflicted: _Optional[bool] = ...) -> None: ...
+    repository_path: str
+    original_repository_path: str
+    workspace_path: str
+    def __init__(self, path: _Optional[str] = ..., staged: _Optional[str] = ..., unstaged: _Optional[str] = ..., untracked: _Optional[bool] = ..., conflicted: _Optional[bool] = ..., repository_path: _Optional[str] = ..., original_repository_path: _Optional[str] = ..., workspace_path: _Optional[str] = ...) -> None: ...
+
+class WorkspaceGitParentDTO(_message.Message):
+    __slots__ = ("repository_id", "native_root", "can_open")
+    REPOSITORY_ID_FIELD_NUMBER: _ClassVar[int]
+    NATIVE_ROOT_FIELD_NUMBER: _ClassVar[int]
+    CAN_OPEN_FIELD_NUMBER: _ClassVar[int]
+    repository_id: str
+    native_root: str
+    can_open: bool
+    def __init__(self, repository_id: _Optional[str] = ..., native_root: _Optional[str] = ..., can_open: _Optional[bool] = ...) -> None: ...
+
+class WorkspaceGitRepositoryDTO(_message.Message):
+    __slots__ = ("repository_id", "root_uri", "name", "changes", "rebasing", "refs_revision", "linked_worktree", "merging", "cherry_picking", "branch", "commit", "upstream", "ahead", "behind", "has_remotes", "watch_native_root", "watch_configuration_entries", "watch_state", "watch_error")
+    REPOSITORY_ID_FIELD_NUMBER: _ClassVar[int]
+    ROOT_URI_FIELD_NUMBER: _ClassVar[int]
+    NAME_FIELD_NUMBER: _ClassVar[int]
+    CHANGES_FIELD_NUMBER: _ClassVar[int]
+    REBASING_FIELD_NUMBER: _ClassVar[int]
+    REFS_REVISION_FIELD_NUMBER: _ClassVar[int]
+    LINKED_WORKTREE_FIELD_NUMBER: _ClassVar[int]
+    MERGING_FIELD_NUMBER: _ClassVar[int]
+    CHERRY_PICKING_FIELD_NUMBER: _ClassVar[int]
+    BRANCH_FIELD_NUMBER: _ClassVar[int]
+    COMMIT_FIELD_NUMBER: _ClassVar[int]
+    UPSTREAM_FIELD_NUMBER: _ClassVar[int]
+    AHEAD_FIELD_NUMBER: _ClassVar[int]
+    BEHIND_FIELD_NUMBER: _ClassVar[int]
+    HAS_REMOTES_FIELD_NUMBER: _ClassVar[int]
+    WATCH_NATIVE_ROOT_FIELD_NUMBER: _ClassVar[int]
+    WATCH_CONFIGURATION_ENTRIES_FIELD_NUMBER: _ClassVar[int]
+    WATCH_STATE_FIELD_NUMBER: _ClassVar[int]
+    WATCH_ERROR_FIELD_NUMBER: _ClassVar[int]
+    repository_id: str
+    root_uri: str
+    name: str
+    changes: _containers.RepeatedCompositeFieldContainer[WorkspaceGitChangeDTO]
+    rebasing: bool
+    refs_revision: int
+    linked_worktree: bool
+    merging: bool
+    cherry_picking: bool
+    branch: str
+    commit: str
+    upstream: str
+    ahead: int
+    behind: int
+    has_remotes: bool
+    watch_native_root: str
+    watch_configuration_entries: _containers.RepeatedScalarFieldContainer[str]
+    watch_state: str
+    watch_error: str
+    def __init__(self, repository_id: _Optional[str] = ..., root_uri: _Optional[str] = ..., name: _Optional[str] = ..., changes: _Optional[_Iterable[_Union[WorkspaceGitChangeDTO, _Mapping]]] = ..., rebasing: _Optional[bool] = ..., refs_revision: _Optional[int] = ..., linked_worktree: _Optional[bool] = ..., merging: _Optional[bool] = ..., cherry_picking: _Optional[bool] = ..., branch: _Optional[str] = ..., commit: _Optional[str] = ..., upstream: _Optional[str] = ..., ahead: _Optional[int] = ..., behind: _Optional[int] = ..., has_remotes: _Optional[bool] = ..., watch_native_root: _Optional[str] = ..., watch_configuration_entries: _Optional[_Iterable[str]] = ..., watch_state: _Optional[str] = ..., watch_error: _Optional[str] = ...) -> None: ...
+
+class WorkspaceGitUnsafeRepositoryDTO(_message.Message):
+    __slots__ = ("repository_id", "native_root", "root_uri")
+    REPOSITORY_ID_FIELD_NUMBER: _ClassVar[int]
+    NATIVE_ROOT_FIELD_NUMBER: _ClassVar[int]
+    ROOT_URI_FIELD_NUMBER: _ClassVar[int]
+    repository_id: str
+    native_root: str
+    root_uri: str
+    def __init__(self, repository_id: _Optional[str] = ..., native_root: _Optional[str] = ..., root_uri: _Optional[str] = ...) -> None: ...
 
 class WorkspaceGitStatusDTO(_message.Message):
-    __slots__ = ("workspace_id", "repository_id", "changes", "root_uri")
+    __slots__ = ("workspace_id", "parent", "repositories", "unsafe_repositories")
     WORKSPACE_ID_FIELD_NUMBER: _ClassVar[int]
-    REPOSITORY_ID_FIELD_NUMBER: _ClassVar[int]
-    CHANGES_FIELD_NUMBER: _ClassVar[int]
-    ROOT_URI_FIELD_NUMBER: _ClassVar[int]
+    PARENT_FIELD_NUMBER: _ClassVar[int]
+    REPOSITORIES_FIELD_NUMBER: _ClassVar[int]
+    UNSAFE_REPOSITORIES_FIELD_NUMBER: _ClassVar[int]
     workspace_id: str
-    repository_id: str
-    changes: _containers.RepeatedCompositeFieldContainer[WorkspaceGitChangeDTO]
-    root_uri: str
-    def __init__(self, workspace_id: _Optional[str] = ..., repository_id: _Optional[str] = ..., changes: _Optional[_Iterable[_Union[WorkspaceGitChangeDTO, _Mapping]]] = ..., root_uri: _Optional[str] = ...) -> None: ...
+    parent: WorkspaceGitParentDTO
+    repositories: _containers.RepeatedCompositeFieldContainer[WorkspaceGitRepositoryDTO]
+    unsafe_repositories: _containers.RepeatedCompositeFieldContainer[WorkspaceGitUnsafeRepositoryDTO]
+    def __init__(self, workspace_id: _Optional[str] = ..., parent: _Optional[_Union[WorkspaceGitParentDTO, _Mapping]] = ..., repositories: _Optional[_Iterable[_Union[WorkspaceGitRepositoryDTO, _Mapping]]] = ..., unsafe_repositories: _Optional[_Iterable[_Union[WorkspaceGitUnsafeRepositoryDTO, _Mapping]]] = ...) -> None: ...
+
+class WorkspaceGitMergeDTO(_message.Message):
+    __slots__ = ("base", "current", "incoming")
+    BASE_FIELD_NUMBER: _ClassVar[int]
+    CURRENT_FIELD_NUMBER: _ClassVar[int]
+    INCOMING_FIELD_NUMBER: _ClassVar[int]
+    base: str
+    current: str
+    incoming: str
+    def __init__(self, base: _Optional[str] = ..., current: _Optional[str] = ..., incoming: _Optional[str] = ...) -> None: ...
 
 class WorkspaceGitComparisonDTO(_message.Message):
-    __slots__ = ("workspace_id", "repository_id", "path", "comparison", "original", "modified")
+    __slots__ = ("workspace_id", "repository_id", "path", "comparison", "original", "modified", "original_repository_path", "original_revision", "merge", "commit", "base_commit", "modified_revision")
     WORKSPACE_ID_FIELD_NUMBER: _ClassVar[int]
     REPOSITORY_ID_FIELD_NUMBER: _ClassVar[int]
     PATH_FIELD_NUMBER: _ClassVar[int]
     COMPARISON_FIELD_NUMBER: _ClassVar[int]
     ORIGINAL_FIELD_NUMBER: _ClassVar[int]
     MODIFIED_FIELD_NUMBER: _ClassVar[int]
+    ORIGINAL_REPOSITORY_PATH_FIELD_NUMBER: _ClassVar[int]
+    ORIGINAL_REVISION_FIELD_NUMBER: _ClassVar[int]
+    MERGE_FIELD_NUMBER: _ClassVar[int]
+    COMMIT_FIELD_NUMBER: _ClassVar[int]
+    BASE_COMMIT_FIELD_NUMBER: _ClassVar[int]
+    MODIFIED_REVISION_FIELD_NUMBER: _ClassVar[int]
     workspace_id: str
     repository_id: str
     path: str
     comparison: str
     original: str
     modified: str
-    def __init__(self, workspace_id: _Optional[str] = ..., repository_id: _Optional[str] = ..., path: _Optional[str] = ..., comparison: _Optional[str] = ..., original: _Optional[str] = ..., modified: _Optional[str] = ...) -> None: ...
+    original_repository_path: str
+    original_revision: str
+    merge: WorkspaceGitMergeDTO
+    commit: str
+    base_commit: str
+    modified_revision: str
+    def __init__(self, workspace_id: _Optional[str] = ..., repository_id: _Optional[str] = ..., path: _Optional[str] = ..., comparison: _Optional[str] = ..., original: _Optional[str] = ..., modified: _Optional[str] = ..., original_repository_path: _Optional[str] = ..., original_revision: _Optional[str] = ..., merge: _Optional[_Union[WorkspaceGitMergeDTO, _Mapping]] = ..., commit: _Optional[str] = ..., base_commit: _Optional[str] = ..., modified_revision: _Optional[str] = ...) -> None: ...
+
+class WorkspaceGitSelectionRequest(_message.Message):
+    __slots__ = ("base_revision", "modified_revision", "content")
+    BASE_REVISION_FIELD_NUMBER: _ClassVar[int]
+    MODIFIED_REVISION_FIELD_NUMBER: _ClassVar[int]
+    CONTENT_FIELD_NUMBER: _ClassVar[int]
+    base_revision: str
+    modified_revision: str
+    content: str
+    def __init__(self, base_revision: _Optional[str] = ..., modified_revision: _Optional[str] = ..., content: _Optional[str] = ...) -> None: ...
+
+class WorkspaceGitSelectionDTO(_message.Message):
+    __slots__ = ("content", "revision")
+    CONTENT_FIELD_NUMBER: _ClassVar[int]
+    REVISION_FIELD_NUMBER: _ClassVar[int]
+    content: str
+    revision: str
+    def __init__(self, content: _Optional[str] = ..., revision: _Optional[str] = ...) -> None: ...
+
+class WorkspaceGitDiscardUntracked(_message.Message):
+    __slots__ = ("paths",)
+    PATHS_FIELD_NUMBER: _ClassVar[int]
+    paths: _containers.RepeatedScalarFieldContainer[str]
+    def __init__(self, paths: _Optional[_Iterable[str]] = ...) -> None: ...
+
+class WorkspaceGitCreateWorktree(_message.Message):
+    __slots__ = ("destination", "reference", "expected_commit", "new_branch", "include_files", "symlink_folders")
+    DESTINATION_FIELD_NUMBER: _ClassVar[int]
+    REFERENCE_FIELD_NUMBER: _ClassVar[int]
+    EXPECTED_COMMIT_FIELD_NUMBER: _ClassVar[int]
+    NEW_BRANCH_FIELD_NUMBER: _ClassVar[int]
+    INCLUDE_FILES_FIELD_NUMBER: _ClassVar[int]
+    SYMLINK_FOLDERS_FIELD_NUMBER: _ClassVar[int]
+    destination: str
+    reference: str
+    expected_commit: str
+    new_branch: str
+    include_files: _containers.RepeatedScalarFieldContainer[str]
+    symlink_folders: _containers.RepeatedScalarFieldContainer[str]
+    def __init__(self, destination: _Optional[str] = ..., reference: _Optional[str] = ..., expected_commit: _Optional[str] = ..., new_branch: _Optional[str] = ..., include_files: _Optional[_Iterable[str]] = ..., symlink_folders: _Optional[_Iterable[str]] = ...) -> None: ...
+
+class WorkspaceGitSelectedRef(_message.Message):
+    __slots__ = ("id", "revision")
+    ID_FIELD_NUMBER: _ClassVar[int]
+    REVISION_FIELD_NUMBER: _ClassVar[int]
+    id: str
+    revision: str
+    def __init__(self, id: _Optional[str] = ..., revision: _Optional[str] = ...) -> None: ...
+
+class WorkspaceGitCommitOptions(_message.Message):
+    __slots__ = ("amend", "allow_empty", "signoff", "sign", "no_verify", "editor_message", "require_user_config")
+    AMEND_FIELD_NUMBER: _ClassVar[int]
+    ALLOW_EMPTY_FIELD_NUMBER: _ClassVar[int]
+    SIGNOFF_FIELD_NUMBER: _ClassVar[int]
+    SIGN_FIELD_NUMBER: _ClassVar[int]
+    NO_VERIFY_FIELD_NUMBER: _ClassVar[int]
+    EDITOR_MESSAGE_FIELD_NUMBER: _ClassVar[int]
+    REQUIRE_USER_CONFIG_FIELD_NUMBER: _ClassVar[int]
+    amend: bool
+    allow_empty: bool
+    signoff: bool
+    sign: bool
+    no_verify: bool
+    editor_message: bool
+    require_user_config: bool
+    def __init__(self, amend: _Optional[bool] = ..., allow_empty: _Optional[bool] = ..., signoff: _Optional[bool] = ..., sign: _Optional[bool] = ..., no_verify: _Optional[bool] = ..., editor_message: _Optional[bool] = ..., require_user_config: _Optional[bool] = ...) -> None: ...
+
+class WorkspaceGitConflictOption(_message.Message):
+    __slots__ = ("path", "revision", "status", "needs_confirmation")
+    PATH_FIELD_NUMBER: _ClassVar[int]
+    REVISION_FIELD_NUMBER: _ClassVar[int]
+    STATUS_FIELD_NUMBER: _ClassVar[int]
+    NEEDS_CONFIRMATION_FIELD_NUMBER: _ClassVar[int]
+    path: str
+    revision: str
+    status: str
+    needs_confirmation: bool
+    def __init__(self, path: _Optional[str] = ..., revision: _Optional[str] = ..., status: _Optional[str] = ..., needs_confirmation: _Optional[bool] = ...) -> None: ...
+
+class WorkspaceGitConflictChoice(_message.Message):
+    __slots__ = ("path", "revision", "delete", "confirm_unresolved")
+    PATH_FIELD_NUMBER: _ClassVar[int]
+    REVISION_FIELD_NUMBER: _ClassVar[int]
+    DELETE_FIELD_NUMBER: _ClassVar[int]
+    CONFIRM_UNRESOLVED_FIELD_NUMBER: _ClassVar[int]
+    path: str
+    revision: str
+    delete: bool
+    confirm_unresolved: bool
+    def __init__(self, path: _Optional[str] = ..., revision: _Optional[str] = ..., delete: _Optional[bool] = ..., confirm_unresolved: _Optional[bool] = ...) -> None: ...
+
+class WorkspaceGitConflictResolution(_message.Message):
+    __slots__ = ("choices",)
+    CHOICES_FIELD_NUMBER: _ClassVar[int]
+    choices: _containers.RepeatedCompositeFieldContainer[WorkspaceGitConflictChoice]
+    def __init__(self, choices: _Optional[_Iterable[_Union[WorkspaceGitConflictChoice, _Mapping]]] = ...) -> None: ...
+
+class WorkspaceGitConflictOptions(_message.Message):
+    __slots__ = ("entries",)
+    ENTRIES_FIELD_NUMBER: _ClassVar[int]
+    entries: _containers.RepeatedCompositeFieldContainer[WorkspaceGitConflictOption]
+    def __init__(self, entries: _Optional[_Iterable[_Union[WorkspaceGitConflictOption, _Mapping]]] = ...) -> None: ...
+
+class WorkspaceGitWorktree(_message.Message):
+    __slots__ = ("repository_id", "name", "native_root", "main", "branch", "commit", "subject", "root_uri")
+    REPOSITORY_ID_FIELD_NUMBER: _ClassVar[int]
+    NAME_FIELD_NUMBER: _ClassVar[int]
+    NATIVE_ROOT_FIELD_NUMBER: _ClassVar[int]
+    MAIN_FIELD_NUMBER: _ClassVar[int]
+    BRANCH_FIELD_NUMBER: _ClassVar[int]
+    COMMIT_FIELD_NUMBER: _ClassVar[int]
+    SUBJECT_FIELD_NUMBER: _ClassVar[int]
+    ROOT_URI_FIELD_NUMBER: _ClassVar[int]
+    repository_id: str
+    name: str
+    native_root: str
+    main: bool
+    branch: str
+    commit: str
+    subject: str
+    root_uri: str
+    def __init__(self, repository_id: _Optional[str] = ..., name: _Optional[str] = ..., native_root: _Optional[str] = ..., main: _Optional[bool] = ..., branch: _Optional[str] = ..., commit: _Optional[str] = ..., subject: _Optional[str] = ..., root_uri: _Optional[str] = ...) -> None: ...
+
+class WorkspaceGitWorktreesDTO(_message.Message):
+    __slots__ = ("workspace_id", "repository_id", "worktrees")
+    WORKSPACE_ID_FIELD_NUMBER: _ClassVar[int]
+    REPOSITORY_ID_FIELD_NUMBER: _ClassVar[int]
+    WORKTREES_FIELD_NUMBER: _ClassVar[int]
+    workspace_id: str
+    repository_id: str
+    worktrees: _containers.RepeatedCompositeFieldContainer[WorkspaceGitWorktree]
+    def __init__(self, workspace_id: _Optional[str] = ..., repository_id: _Optional[str] = ..., worktrees: _Optional[_Iterable[_Union[WorkspaceGitWorktree, _Mapping]]] = ...) -> None: ...
+
+class WorkspaceGitLocalActionRequest(_message.Message):
+    __slots__ = ("action", "repository_id", "repository_paths", "branch", "message", "commit_mode", "update", "expected_branch", "selection", "expected_head", "discard_untracked", "worktree", "ref", "commit_id", "commit_options", "detached", "tag", "stash", "conflict_resolution", "worktree_repository_id", "pull_before_checkout")
+    ACTION_FIELD_NUMBER: _ClassVar[int]
+    REPOSITORY_ID_FIELD_NUMBER: _ClassVar[int]
+    REPOSITORY_PATHS_FIELD_NUMBER: _ClassVar[int]
+    BRANCH_FIELD_NUMBER: _ClassVar[int]
+    MESSAGE_FIELD_NUMBER: _ClassVar[int]
+    COMMIT_MODE_FIELD_NUMBER: _ClassVar[int]
+    UPDATE_FIELD_NUMBER: _ClassVar[int]
+    EXPECTED_BRANCH_FIELD_NUMBER: _ClassVar[int]
+    SELECTION_FIELD_NUMBER: _ClassVar[int]
+    EXPECTED_HEAD_FIELD_NUMBER: _ClassVar[int]
+    DISCARD_UNTRACKED_FIELD_NUMBER: _ClassVar[int]
+    WORKTREE_FIELD_NUMBER: _ClassVar[int]
+    REF_FIELD_NUMBER: _ClassVar[int]
+    COMMIT_ID_FIELD_NUMBER: _ClassVar[int]
+    COMMIT_OPTIONS_FIELD_NUMBER: _ClassVar[int]
+    DETACHED_FIELD_NUMBER: _ClassVar[int]
+    TAG_FIELD_NUMBER: _ClassVar[int]
+    STASH_FIELD_NUMBER: _ClassVar[int]
+    CONFLICT_RESOLUTION_FIELD_NUMBER: _ClassVar[int]
+    WORKTREE_REPOSITORY_ID_FIELD_NUMBER: _ClassVar[int]
+    PULL_BEFORE_CHECKOUT_FIELD_NUMBER: _ClassVar[int]
+    action: str
+    repository_id: str
+    repository_paths: _containers.RepeatedScalarFieldContainer[str]
+    branch: str
+    message: str
+    commit_mode: str
+    update: bool
+    expected_branch: str
+    selection: WorkspaceGitSelectionRequest
+    expected_head: str
+    discard_untracked: WorkspaceGitDiscardUntracked
+    worktree: WorkspaceGitCreateWorktree
+    ref: WorkspaceGitSelectedRef
+    commit_id: str
+    commit_options: WorkspaceGitCommitOptions
+    detached: bool
+    tag: str
+    stash: WorkspaceGitStashRequest
+    conflict_resolution: WorkspaceGitConflictResolution
+    worktree_repository_id: str
+    pull_before_checkout: bool
+    def __init__(self, action: _Optional[str] = ..., repository_id: _Optional[str] = ..., repository_paths: _Optional[_Iterable[str]] = ..., branch: _Optional[str] = ..., message: _Optional[str] = ..., commit_mode: _Optional[str] = ..., update: _Optional[bool] = ..., expected_branch: _Optional[str] = ..., selection: _Optional[_Union[WorkspaceGitSelectionRequest, _Mapping]] = ..., expected_head: _Optional[str] = ..., discard_untracked: _Optional[_Union[WorkspaceGitDiscardUntracked, _Mapping]] = ..., worktree: _Optional[_Union[WorkspaceGitCreateWorktree, _Mapping]] = ..., ref: _Optional[_Union[WorkspaceGitSelectedRef, _Mapping]] = ..., commit_id: _Optional[str] = ..., commit_options: _Optional[_Union[WorkspaceGitCommitOptions, _Mapping]] = ..., detached: _Optional[bool] = ..., tag: _Optional[str] = ..., stash: _Optional[_Union[WorkspaceGitStashRequest, _Mapping]] = ..., conflict_resolution: _Optional[_Union[WorkspaceGitConflictResolution, _Mapping]] = ..., worktree_repository_id: _Optional[str] = ..., pull_before_checkout: _Optional[bool] = ...) -> None: ...
+
+class WorkspaceGitStashEntry(_message.Message):
+    __slots__ = ("index", "revision", "parents", "description", "branch", "timestamp")
+    INDEX_FIELD_NUMBER: _ClassVar[int]
+    REVISION_FIELD_NUMBER: _ClassVar[int]
+    PARENTS_FIELD_NUMBER: _ClassVar[int]
+    DESCRIPTION_FIELD_NUMBER: _ClassVar[int]
+    BRANCH_FIELD_NUMBER: _ClassVar[int]
+    TIMESTAMP_FIELD_NUMBER: _ClassVar[int]
+    index: int
+    revision: str
+    parents: _containers.RepeatedScalarFieldContainer[str]
+    description: str
+    branch: str
+    timestamp: int
+    def __init__(self, index: _Optional[int] = ..., revision: _Optional[str] = ..., parents: _Optional[_Iterable[str]] = ..., description: _Optional[str] = ..., branch: _Optional[str] = ..., timestamp: _Optional[int] = ...) -> None: ...
+
+class WorkspaceGitStashesDTO(_message.Message):
+    __slots__ = ("workspace_id", "repository_id", "stashes", "branch")
+    WORKSPACE_ID_FIELD_NUMBER: _ClassVar[int]
+    REPOSITORY_ID_FIELD_NUMBER: _ClassVar[int]
+    STASHES_FIELD_NUMBER: _ClassVar[int]
+    BRANCH_FIELD_NUMBER: _ClassVar[int]
+    workspace_id: str
+    repository_id: str
+    stashes: _containers.RepeatedCompositeFieldContainer[WorkspaceGitStashEntry]
+    branch: str
+    def __init__(self, workspace_id: _Optional[str] = ..., repository_id: _Optional[str] = ..., stashes: _Optional[_Iterable[_Union[WorkspaceGitStashEntry, _Mapping]]] = ..., branch: _Optional[str] = ...) -> None: ...
+
+class WorkspaceGitStashRequest(_message.Message):
+    __slots__ = ("mode", "index", "revision", "confirmed_revisions")
+    MODE_FIELD_NUMBER: _ClassVar[int]
+    INDEX_FIELD_NUMBER: _ClassVar[int]
+    REVISION_FIELD_NUMBER: _ClassVar[int]
+    CONFIRMED_REVISIONS_FIELD_NUMBER: _ClassVar[int]
+    mode: str
+    index: int
+    revision: str
+    confirmed_revisions: _containers.RepeatedScalarFieldContainer[str]
+    def __init__(self, mode: _Optional[str] = ..., index: _Optional[int] = ..., revision: _Optional[str] = ..., confirmed_revisions: _Optional[_Iterable[str]] = ...) -> None: ...
+
+class WorkspaceGitLocalActionDTO(_message.Message):
+    __slots__ = ("workspace_id", "repository_id", "action", "outcome", "detail", "selection", "created_root_uri", "conflict_options")
+    WORKSPACE_ID_FIELD_NUMBER: _ClassVar[int]
+    REPOSITORY_ID_FIELD_NUMBER: _ClassVar[int]
+    ACTION_FIELD_NUMBER: _ClassVar[int]
+    OUTCOME_FIELD_NUMBER: _ClassVar[int]
+    DETAIL_FIELD_NUMBER: _ClassVar[int]
+    SELECTION_FIELD_NUMBER: _ClassVar[int]
+    CREATED_ROOT_URI_FIELD_NUMBER: _ClassVar[int]
+    CONFLICT_OPTIONS_FIELD_NUMBER: _ClassVar[int]
+    workspace_id: str
+    repository_id: str
+    action: str
+    outcome: str
+    detail: str
+    selection: WorkspaceGitSelectionDTO
+    created_root_uri: str
+    conflict_options: WorkspaceGitConflictOptions
+    def __init__(self, workspace_id: _Optional[str] = ..., repository_id: _Optional[str] = ..., action: _Optional[str] = ..., outcome: _Optional[str] = ..., detail: _Optional[str] = ..., selection: _Optional[_Union[WorkspaceGitSelectionDTO, _Mapping]] = ..., created_root_uri: _Optional[str] = ..., conflict_options: _Optional[_Union[WorkspaceGitConflictOptions, _Mapping]] = ...) -> None: ...
+
+class WorkspaceGitBranchesDTO(_message.Message):
+    __slots__ = ("workspace_id", "repository_id", "names", "current")
+    WORKSPACE_ID_FIELD_NUMBER: _ClassVar[int]
+    REPOSITORY_ID_FIELD_NUMBER: _ClassVar[int]
+    NAMES_FIELD_NUMBER: _ClassVar[int]
+    CURRENT_FIELD_NUMBER: _ClassVar[int]
+    workspace_id: str
+    repository_id: str
+    names: _containers.RepeatedScalarFieldContainer[str]
+    current: str
+    def __init__(self, workspace_id: _Optional[str] = ..., repository_id: _Optional[str] = ..., names: _Optional[_Iterable[str]] = ..., current: _Optional[str] = ...) -> None: ...
+
+class WorkspaceGitHeadDTO(_message.Message):
+    __slots__ = ("workspace_id", "repository_id", "branch", "commit", "parents", "message", "commit_template")
+    WORKSPACE_ID_FIELD_NUMBER: _ClassVar[int]
+    REPOSITORY_ID_FIELD_NUMBER: _ClassVar[int]
+    BRANCH_FIELD_NUMBER: _ClassVar[int]
+    COMMIT_FIELD_NUMBER: _ClassVar[int]
+    PARENTS_FIELD_NUMBER: _ClassVar[int]
+    MESSAGE_FIELD_NUMBER: _ClassVar[int]
+    COMMIT_TEMPLATE_FIELD_NUMBER: _ClassVar[int]
+    workspace_id: str
+    repository_id: str
+    branch: str
+    commit: str
+    parents: _containers.RepeatedScalarFieldContainer[str]
+    message: str
+    commit_template: str
+    def __init__(self, workspace_id: _Optional[str] = ..., repository_id: _Optional[str] = ..., branch: _Optional[str] = ..., commit: _Optional[str] = ..., parents: _Optional[_Iterable[str]] = ..., message: _Optional[str] = ..., commit_template: _Optional[str] = ...) -> None: ...
+
+class WorkspaceGitHistoryRef(_message.Message):
+    __slots__ = ("id", "name", "revision", "author", "subject", "timestamp", "tag_object")
+    ID_FIELD_NUMBER: _ClassVar[int]
+    NAME_FIELD_NUMBER: _ClassVar[int]
+    REVISION_FIELD_NUMBER: _ClassVar[int]
+    AUTHOR_FIELD_NUMBER: _ClassVar[int]
+    SUBJECT_FIELD_NUMBER: _ClassVar[int]
+    TIMESTAMP_FIELD_NUMBER: _ClassVar[int]
+    TAG_OBJECT_FIELD_NUMBER: _ClassVar[int]
+    id: str
+    name: str
+    revision: str
+    author: str
+    subject: str
+    timestamp: int
+    tag_object: str
+    def __init__(self, id: _Optional[str] = ..., name: _Optional[str] = ..., revision: _Optional[str] = ..., author: _Optional[str] = ..., subject: _Optional[str] = ..., timestamp: _Optional[int] = ..., tag_object: _Optional[str] = ...) -> None: ...
+
+class WorkspaceGitHistoryRefsDTO(_message.Message):
+    __slots__ = ("workspace_id", "repository_id", "head", "upstream", "refs", "base")
+    WORKSPACE_ID_FIELD_NUMBER: _ClassVar[int]
+    REPOSITORY_ID_FIELD_NUMBER: _ClassVar[int]
+    HEAD_FIELD_NUMBER: _ClassVar[int]
+    UPSTREAM_FIELD_NUMBER: _ClassVar[int]
+    REFS_FIELD_NUMBER: _ClassVar[int]
+    BASE_FIELD_NUMBER: _ClassVar[int]
+    workspace_id: str
+    repository_id: str
+    head: WorkspaceGitHistoryRef
+    upstream: WorkspaceGitHistoryRef
+    refs: _containers.RepeatedCompositeFieldContainer[WorkspaceGitHistoryRef]
+    base: WorkspaceGitHistoryRef
+    def __init__(self, workspace_id: _Optional[str] = ..., repository_id: _Optional[str] = ..., head: _Optional[_Union[WorkspaceGitHistoryRef, _Mapping]] = ..., upstream: _Optional[_Union[WorkspaceGitHistoryRef, _Mapping]] = ..., refs: _Optional[_Iterable[_Union[WorkspaceGitHistoryRef, _Mapping]]] = ..., base: _Optional[_Union[WorkspaceGitHistoryRef, _Mapping]] = ...) -> None: ...
+
+class WorkspaceGitHistoryCommit(_message.Message):
+    __slots__ = ("id", "parents", "subject", "message", "author", "email", "timestamp")
+    ID_FIELD_NUMBER: _ClassVar[int]
+    PARENTS_FIELD_NUMBER: _ClassVar[int]
+    SUBJECT_FIELD_NUMBER: _ClassVar[int]
+    MESSAGE_FIELD_NUMBER: _ClassVar[int]
+    AUTHOR_FIELD_NUMBER: _ClassVar[int]
+    EMAIL_FIELD_NUMBER: _ClassVar[int]
+    TIMESTAMP_FIELD_NUMBER: _ClassVar[int]
+    id: str
+    parents: _containers.RepeatedScalarFieldContainer[str]
+    subject: str
+    message: str
+    author: str
+    email: str
+    timestamp: int
+    def __init__(self, id: _Optional[str] = ..., parents: _Optional[_Iterable[str]] = ..., subject: _Optional[str] = ..., message: _Optional[str] = ..., author: _Optional[str] = ..., email: _Optional[str] = ..., timestamp: _Optional[int] = ...) -> None: ...
+
+class WorkspaceGitHistoryPageDTO(_message.Message):
+    __slots__ = ("workspace_id", "repository_id", "commits")
+    WORKSPACE_ID_FIELD_NUMBER: _ClassVar[int]
+    REPOSITORY_ID_FIELD_NUMBER: _ClassVar[int]
+    COMMITS_FIELD_NUMBER: _ClassVar[int]
+    workspace_id: str
+    repository_id: str
+    commits: _containers.RepeatedCompositeFieldContainer[WorkspaceGitHistoryCommit]
+    def __init__(self, workspace_id: _Optional[str] = ..., repository_id: _Optional[str] = ..., commits: _Optional[_Iterable[_Union[WorkspaceGitHistoryCommit, _Mapping]]] = ...) -> None: ...
+
+class WorkspaceGitTimelineEntry(_message.Message):
+    __slots__ = ("commit", "committed_at", "path", "previous_path", "previous_commit")
+    COMMIT_FIELD_NUMBER: _ClassVar[int]
+    COMMITTED_AT_FIELD_NUMBER: _ClassVar[int]
+    PATH_FIELD_NUMBER: _ClassVar[int]
+    PREVIOUS_PATH_FIELD_NUMBER: _ClassVar[int]
+    PREVIOUS_COMMIT_FIELD_NUMBER: _ClassVar[int]
+    commit: WorkspaceGitHistoryCommit
+    committed_at: int
+    path: str
+    previous_path: str
+    previous_commit: str
+    def __init__(self, commit: _Optional[_Union[WorkspaceGitHistoryCommit, _Mapping]] = ..., committed_at: _Optional[int] = ..., path: _Optional[str] = ..., previous_path: _Optional[str] = ..., previous_commit: _Optional[str] = ...) -> None: ...
+
+class WorkspaceGitTimelineDTO(_message.Message):
+    __slots__ = ("workspace_id", "repository_id", "entries", "next_commit", "next_path")
+    WORKSPACE_ID_FIELD_NUMBER: _ClassVar[int]
+    REPOSITORY_ID_FIELD_NUMBER: _ClassVar[int]
+    ENTRIES_FIELD_NUMBER: _ClassVar[int]
+    NEXT_COMMIT_FIELD_NUMBER: _ClassVar[int]
+    NEXT_PATH_FIELD_NUMBER: _ClassVar[int]
+    workspace_id: str
+    repository_id: str
+    entries: _containers.RepeatedCompositeFieldContainer[WorkspaceGitTimelineEntry]
+    next_commit: str
+    next_path: str
+    def __init__(self, workspace_id: _Optional[str] = ..., repository_id: _Optional[str] = ..., entries: _Optional[_Iterable[_Union[WorkspaceGitTimelineEntry, _Mapping]]] = ..., next_commit: _Optional[str] = ..., next_path: _Optional[str] = ...) -> None: ...
+
+class WorkspaceGitBlameRange(_message.Message):
+    __slots__ = ("start", "end", "commit", "author", "email", "timestamp", "subject")
+    START_FIELD_NUMBER: _ClassVar[int]
+    END_FIELD_NUMBER: _ClassVar[int]
+    COMMIT_FIELD_NUMBER: _ClassVar[int]
+    AUTHOR_FIELD_NUMBER: _ClassVar[int]
+    EMAIL_FIELD_NUMBER: _ClassVar[int]
+    TIMESTAMP_FIELD_NUMBER: _ClassVar[int]
+    SUBJECT_FIELD_NUMBER: _ClassVar[int]
+    start: int
+    end: int
+    commit: str
+    author: str
+    email: str
+    timestamp: int
+    subject: str
+    def __init__(self, start: _Optional[int] = ..., end: _Optional[int] = ..., commit: _Optional[str] = ..., author: _Optional[str] = ..., email: _Optional[str] = ..., timestamp: _Optional[int] = ..., subject: _Optional[str] = ...) -> None: ...
+
+class WorkspaceGitBlameDTO(_message.Message):
+    __slots__ = ("workspace_id", "repository_id", "path", "committed", "index", "ranges")
+    WORKSPACE_ID_FIELD_NUMBER: _ClassVar[int]
+    REPOSITORY_ID_FIELD_NUMBER: _ClassVar[int]
+    PATH_FIELD_NUMBER: _ClassVar[int]
+    COMMITTED_FIELD_NUMBER: _ClassVar[int]
+    INDEX_FIELD_NUMBER: _ClassVar[int]
+    RANGES_FIELD_NUMBER: _ClassVar[int]
+    workspace_id: str
+    repository_id: str
+    path: str
+    committed: str
+    index: str
+    ranges: _containers.RepeatedCompositeFieldContainer[WorkspaceGitBlameRange]
+    def __init__(self, workspace_id: _Optional[str] = ..., repository_id: _Optional[str] = ..., path: _Optional[str] = ..., committed: _Optional[str] = ..., index: _Optional[str] = ..., ranges: _Optional[_Iterable[_Union[WorkspaceGitBlameRange, _Mapping]]] = ...) -> None: ...
+
+class WorkspaceGitHistoryChange(_message.Message):
+    __slots__ = ("path", "original_repository_path", "kind")
+    PATH_FIELD_NUMBER: _ClassVar[int]
+    ORIGINAL_REPOSITORY_PATH_FIELD_NUMBER: _ClassVar[int]
+    KIND_FIELD_NUMBER: _ClassVar[int]
+    path: str
+    original_repository_path: str
+    kind: str
+    def __init__(self, path: _Optional[str] = ..., original_repository_path: _Optional[str] = ..., kind: _Optional[str] = ...) -> None: ...
+
+class WorkspaceGitHistoryChangesDTO(_message.Message):
+    __slots__ = ("workspace_id", "repository_id", "commit", "base_commit", "changes")
+    WORKSPACE_ID_FIELD_NUMBER: _ClassVar[int]
+    REPOSITORY_ID_FIELD_NUMBER: _ClassVar[int]
+    COMMIT_FIELD_NUMBER: _ClassVar[int]
+    BASE_COMMIT_FIELD_NUMBER: _ClassVar[int]
+    CHANGES_FIELD_NUMBER: _ClassVar[int]
+    workspace_id: str
+    repository_id: str
+    commit: str
+    base_commit: str
+    changes: _containers.RepeatedCompositeFieldContainer[WorkspaceGitHistoryChange]
+    def __init__(self, workspace_id: _Optional[str] = ..., repository_id: _Optional[str] = ..., commit: _Optional[str] = ..., base_commit: _Optional[str] = ..., changes: _Optional[_Iterable[_Union[WorkspaceGitHistoryChange, _Mapping]]] = ...) -> None: ...
+
+class WorkspaceGitHistoryAncestorDTO(_message.Message):
+    __slots__ = ("workspace_id", "repository_id", "commit")
+    WORKSPACE_ID_FIELD_NUMBER: _ClassVar[int]
+    REPOSITORY_ID_FIELD_NUMBER: _ClassVar[int]
+    COMMIT_FIELD_NUMBER: _ClassVar[int]
+    workspace_id: str
+    repository_id: str
+    commit: str
+    def __init__(self, workspace_id: _Optional[str] = ..., repository_id: _Optional[str] = ..., commit: _Optional[str] = ...) -> None: ...
+
+class WorkspaceGitNetworkOptionsDTO(_message.Message):
+    __slots__ = ("workspace_id", "repository_id", "branch", "upstream_remote", "upstream_ref", "remote_revisions")
+    class RemoteRevisionsEntry(_message.Message):
+        __slots__ = ("key", "value")
+        KEY_FIELD_NUMBER: _ClassVar[int]
+        VALUE_FIELD_NUMBER: _ClassVar[int]
+        key: str
+        value: str
+        def __init__(self, key: _Optional[str] = ..., value: _Optional[str] = ...) -> None: ...
+    WORKSPACE_ID_FIELD_NUMBER: _ClassVar[int]
+    REPOSITORY_ID_FIELD_NUMBER: _ClassVar[int]
+    BRANCH_FIELD_NUMBER: _ClassVar[int]
+    UPSTREAM_REMOTE_FIELD_NUMBER: _ClassVar[int]
+    UPSTREAM_REF_FIELD_NUMBER: _ClassVar[int]
+    REMOTE_REVISIONS_FIELD_NUMBER: _ClassVar[int]
+    workspace_id: str
+    repository_id: str
+    branch: str
+    upstream_remote: str
+    upstream_ref: str
+    remote_revisions: _containers.ScalarMap[str, str]
+    def __init__(self, workspace_id: _Optional[str] = ..., repository_id: _Optional[str] = ..., branch: _Optional[str] = ..., upstream_remote: _Optional[str] = ..., upstream_ref: _Optional[str] = ..., remote_revisions: _Optional[_Mapping[str, str]] = ...) -> None: ...
+
+class WorkspaceGitNetworkRequest(_message.Message):
+    __slots__ = ("action", "repository_id", "remote", "expected_branch", "expected_upstream_remote", "expected_upstream_ref", "force_mode", "fetch_all", "prune", "rebase", "destination_ref", "tags", "remote_source", "expected_remote_revision", "expected_destination_commit", "remote_tag", "fetch_before_pull", "pull_tags", "auto_stash", "replace_conflicting_tags", "confirmed_conflicting_tags", "skip_rebase_warning")
+    ACTION_FIELD_NUMBER: _ClassVar[int]
+    REPOSITORY_ID_FIELD_NUMBER: _ClassVar[int]
+    REMOTE_FIELD_NUMBER: _ClassVar[int]
+    EXPECTED_BRANCH_FIELD_NUMBER: _ClassVar[int]
+    EXPECTED_UPSTREAM_REMOTE_FIELD_NUMBER: _ClassVar[int]
+    EXPECTED_UPSTREAM_REF_FIELD_NUMBER: _ClassVar[int]
+    FORCE_MODE_FIELD_NUMBER: _ClassVar[int]
+    FETCH_ALL_FIELD_NUMBER: _ClassVar[int]
+    PRUNE_FIELD_NUMBER: _ClassVar[int]
+    REBASE_FIELD_NUMBER: _ClassVar[int]
+    DESTINATION_REF_FIELD_NUMBER: _ClassVar[int]
+    TAGS_FIELD_NUMBER: _ClassVar[int]
+    REMOTE_SOURCE_FIELD_NUMBER: _ClassVar[int]
+    EXPECTED_REMOTE_REVISION_FIELD_NUMBER: _ClassVar[int]
+    EXPECTED_DESTINATION_COMMIT_FIELD_NUMBER: _ClassVar[int]
+    REMOTE_TAG_FIELD_NUMBER: _ClassVar[int]
+    FETCH_BEFORE_PULL_FIELD_NUMBER: _ClassVar[int]
+    PULL_TAGS_FIELD_NUMBER: _ClassVar[int]
+    AUTO_STASH_FIELD_NUMBER: _ClassVar[int]
+    REPLACE_CONFLICTING_TAGS_FIELD_NUMBER: _ClassVar[int]
+    CONFIRMED_CONFLICTING_TAGS_FIELD_NUMBER: _ClassVar[int]
+    SKIP_REBASE_WARNING_FIELD_NUMBER: _ClassVar[int]
+    action: str
+    repository_id: str
+    remote: str
+    expected_branch: str
+    expected_upstream_remote: str
+    expected_upstream_ref: str
+    force_mode: str
+    fetch_all: bool
+    prune: bool
+    rebase: bool
+    destination_ref: str
+    tags: str
+    remote_source: str
+    expected_remote_revision: str
+    expected_destination_commit: str
+    remote_tag: WorkspaceGitSelectedRef
+    fetch_before_pull: bool
+    pull_tags: bool
+    auto_stash: bool
+    replace_conflicting_tags: bool
+    confirmed_conflicting_tags: _containers.RepeatedCompositeFieldContainer[WorkspaceGitSelectedRef]
+    skip_rebase_warning: bool
+    def __init__(self, action: _Optional[str] = ..., repository_id: _Optional[str] = ..., remote: _Optional[str] = ..., expected_branch: _Optional[str] = ..., expected_upstream_remote: _Optional[str] = ..., expected_upstream_ref: _Optional[str] = ..., force_mode: _Optional[str] = ..., fetch_all: _Optional[bool] = ..., prune: _Optional[bool] = ..., rebase: _Optional[bool] = ..., destination_ref: _Optional[str] = ..., tags: _Optional[str] = ..., remote_source: _Optional[str] = ..., expected_remote_revision: _Optional[str] = ..., expected_destination_commit: _Optional[str] = ..., remote_tag: _Optional[_Union[WorkspaceGitSelectedRef, _Mapping]] = ..., fetch_before_pull: _Optional[bool] = ..., pull_tags: _Optional[bool] = ..., auto_stash: _Optional[bool] = ..., replace_conflicting_tags: _Optional[bool] = ..., confirmed_conflicting_tags: _Optional[_Iterable[_Union[WorkspaceGitSelectedRef, _Mapping]]] = ..., skip_rebase_warning: _Optional[bool] = ...) -> None: ...
+
+class WorkspaceGitRemoteTagsDTO(_message.Message):
+    __slots__ = ("workspace_id", "repository_id", "remote", "tags")
+    WORKSPACE_ID_FIELD_NUMBER: _ClassVar[int]
+    REPOSITORY_ID_FIELD_NUMBER: _ClassVar[int]
+    REMOTE_FIELD_NUMBER: _ClassVar[int]
+    TAGS_FIELD_NUMBER: _ClassVar[int]
+    workspace_id: str
+    repository_id: str
+    remote: str
+    tags: _containers.RepeatedCompositeFieldContainer[WorkspaceGitSelectedRef]
+    def __init__(self, workspace_id: _Optional[str] = ..., repository_id: _Optional[str] = ..., remote: _Optional[str] = ..., tags: _Optional[_Iterable[_Union[WorkspaceGitSelectedRef, _Mapping]]] = ...) -> None: ...
+
+class WorkspaceGitCloneRequest(_message.Message):
+    __slots__ = ("source", "parent", "folder", "recursive")
+    SOURCE_FIELD_NUMBER: _ClassVar[int]
+    PARENT_FIELD_NUMBER: _ClassVar[int]
+    FOLDER_FIELD_NUMBER: _ClassVar[int]
+    RECURSIVE_FIELD_NUMBER: _ClassVar[int]
+    source: str
+    parent: str
+    folder: str
+    recursive: bool
+    def __init__(self, source: _Optional[str] = ..., parent: _Optional[str] = ..., folder: _Optional[str] = ..., recursive: _Optional[bool] = ...) -> None: ...
+
+class WorkspaceGitNetworkDTO(_message.Message):
+    __slots__ = ("workspace_id", "repository_id", "action", "outcome", "completed", "detail", "root_uri", "conflicting_tags", "rebase_warning")
+    WORKSPACE_ID_FIELD_NUMBER: _ClassVar[int]
+    REPOSITORY_ID_FIELD_NUMBER: _ClassVar[int]
+    ACTION_FIELD_NUMBER: _ClassVar[int]
+    OUTCOME_FIELD_NUMBER: _ClassVar[int]
+    COMPLETED_FIELD_NUMBER: _ClassVar[int]
+    DETAIL_FIELD_NUMBER: _ClassVar[int]
+    ROOT_URI_FIELD_NUMBER: _ClassVar[int]
+    CONFLICTING_TAGS_FIELD_NUMBER: _ClassVar[int]
+    REBASE_WARNING_FIELD_NUMBER: _ClassVar[int]
+    workspace_id: str
+    repository_id: str
+    action: str
+    outcome: str
+    completed: _containers.RepeatedScalarFieldContainer[str]
+    detail: str
+    root_uri: str
+    conflicting_tags: _containers.RepeatedCompositeFieldContainer[WorkspaceGitSelectedRef]
+    rebase_warning: bool
+    def __init__(self, workspace_id: _Optional[str] = ..., repository_id: _Optional[str] = ..., action: _Optional[str] = ..., outcome: _Optional[str] = ..., completed: _Optional[_Iterable[str]] = ..., detail: _Optional[str] = ..., root_uri: _Optional[str] = ..., conflicting_tags: _Optional[_Iterable[_Union[WorkspaceGitSelectedRef, _Mapping]]] = ..., rebase_warning: _Optional[bool] = ...) -> None: ...
+
+class WorkspaceGitNetworkStartedDTO(_message.Message):
+    __slots__ = ("workspace_id", "repository_id", "operation_id")
+    WORKSPACE_ID_FIELD_NUMBER: _ClassVar[int]
+    REPOSITORY_ID_FIELD_NUMBER: _ClassVar[int]
+    OPERATION_ID_FIELD_NUMBER: _ClassVar[int]
+    workspace_id: str
+    repository_id: str
+    operation_id: str
+    def __init__(self, workspace_id: _Optional[str] = ..., repository_id: _Optional[str] = ..., operation_id: _Optional[str] = ...) -> None: ...
 
 class SessionCompactResultDTO(_message.Message):
     __slots__ = ("session_id", "status", "message", "before_message_count", "effective_message_count_before", "effective_message_count_after", "summarized_message_count", "retained_message_count", "summary", "strategy", "compacted_at", "thread_id", "task_id")
@@ -6504,17 +7071,33 @@ class WorkspaceFileUpdateRequest(_message.Message):
     expected_revision: str
     def __init__(self, content: _Optional[str] = ..., expected_revision: _Optional[str] = ...) -> None: ...
 
+class WorkspaceGitAutoFetch(_message.Message):
+    __slots__ = ("repository_id", "mode", "period_seconds", "prune")
+    REPOSITORY_ID_FIELD_NUMBER: _ClassVar[int]
+    MODE_FIELD_NUMBER: _ClassVar[int]
+    PERIOD_SECONDS_FIELD_NUMBER: _ClassVar[int]
+    PRUNE_FIELD_NUMBER: _ClassVar[int]
+    repository_id: str
+    mode: str
+    period_seconds: float
+    prune: bool
+    def __init__(self, repository_id: _Optional[str] = ..., mode: _Optional[str] = ..., period_seconds: _Optional[float] = ..., prune: _Optional[bool] = ...) -> None: ...
+
 class WorkspaceFileWatchRequest(_message.Message):
-    __slots__ = ("paths", "operation_ids", "expected_workspace_id", "git_status")
+    __slots__ = ("paths", "operation_ids", "expected_workspace_id", "git_status", "git_autofetch", "git_focused")
     PATHS_FIELD_NUMBER: _ClassVar[int]
     OPERATION_IDS_FIELD_NUMBER: _ClassVar[int]
     EXPECTED_WORKSPACE_ID_FIELD_NUMBER: _ClassVar[int]
     GIT_STATUS_FIELD_NUMBER: _ClassVar[int]
+    GIT_AUTOFETCH_FIELD_NUMBER: _ClassVar[int]
+    GIT_FOCUSED_FIELD_NUMBER: _ClassVar[int]
     paths: _containers.RepeatedScalarFieldContainer[str]
     operation_ids: _containers.RepeatedScalarFieldContainer[str]
     expected_workspace_id: str
     git_status: bool
-    def __init__(self, paths: _Optional[_Iterable[str]] = ..., operation_ids: _Optional[_Iterable[str]] = ..., expected_workspace_id: _Optional[str] = ..., git_status: _Optional[bool] = ...) -> None: ...
+    git_autofetch: _containers.RepeatedCompositeFieldContainer[WorkspaceGitAutoFetch]
+    git_focused: bool
+    def __init__(self, paths: _Optional[_Iterable[str]] = ..., operation_ids: _Optional[_Iterable[str]] = ..., expected_workspace_id: _Optional[str] = ..., git_status: _Optional[bool] = ..., git_autofetch: _Optional[_Iterable[_Union[WorkspaceGitAutoFetch, _Mapping]]] = ..., git_focused: _Optional[bool] = ...) -> None: ...
 
 class WorkspaceIndexRebuildDTO(_message.Message):
     __slots__ = ("status", "job_id")

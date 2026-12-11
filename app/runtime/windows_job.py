@@ -9,6 +9,7 @@ import sys
 import time
 from contextlib import ExitStack
 from ctypes import wintypes
+from pathlib import Path
 
 import win32api
 import win32con
@@ -16,6 +17,7 @@ import win32event
 import win32file
 import win32job
 import win32process
+
 
 class _CompletionPort(ctypes.Structure):
     _fields_ = [("key", ctypes.c_void_p), ("port", wintypes.HANDLE)]
@@ -84,10 +86,13 @@ def run_windows_job(
     timeout_seconds: float | None = None,
     timeout_message: str = "Windows 受管进程树超时",
     memory_limit_message: str = "Windows 受管进程树内存超限",
+    cancel_file: Path | None = None,
 ) -> int:
     if not command or memory_bytes <= 0:
         raise ValueError("Windows Job Object 需要非空命令和正内存上限")
     deadline = None if timeout_seconds is None else time.monotonic() + timeout_seconds
+    if cancel_file is not None and cancel_file.exists():
+        return 130
     with ExitStack() as handles:
         job = win32job.CreateJobObject(None, "")
         handles.callback(job.Close)
@@ -139,6 +144,10 @@ def run_windows_job(
         win32process.ResumeThread(thread)
 
         while True:
+            if cancel_file is not None and cancel_file.exists():
+                if win32event.WaitForSingleObject(process, 0) == win32event.WAIT_OBJECT_0:
+                    return win32process.GetExitCodeProcess(process)
+                return 130
             if deadline is not None:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
@@ -163,10 +172,12 @@ def main(arguments: list[str]) -> int:
     parser = argparse.ArgumentParser(allow_abbrev=False)
     parser.add_argument("--memory-limit-kb", type=int, required=True)
     parser.add_argument("--timeout-seconds", type=float)
+    parser.add_argument("--cancel-file", type=Path)
     parser.add_argument("command", nargs=argparse.REMAINDER)
     options = parser.parse_args(arguments)
     command = options.command[1:] if options.command[:1] == ["--"] else options.command
-    return run_windows_job(command, memory_bytes=options.memory_limit_kb * 1024, timeout_seconds=options.timeout_seconds)
+    return run_windows_job(command, memory_bytes=options.memory_limit_kb * 1024,
+                           timeout_seconds=options.timeout_seconds, cancel_file=options.cancel_file)
 
 
 if __name__ == "__main__":

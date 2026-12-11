@@ -60,3 +60,5 @@
 .boxteam-debug-configurations .debug-config-run { font-size: 11px; }
 .boxteam-debug-configurations.debug-config-compact .debug-config-run { display: none; }
 .boxteam-debug-configurations .debug-config-actions { flex: none; }
+
+.boxteam-debug-configurations .debug-config-row > .codicon[hidden] { display: none; }

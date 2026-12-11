@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import threading
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, AbstractContextManager
 from pathlib import Path
 from types import TracebackType
@@ -17,7 +17,6 @@ from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from app.abstractions.session_context import SessionContextAssemblySummary
 from app.core.execution_admission_context import require_current_execution_admission
 from app.core.history_loading import HistoryLoadingConfig
-from app.core.path_utils import get_session_path_resolver
 from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
 from app.domain.itemized.mutation_intents import (
     MutationIntentOwner,
@@ -40,12 +39,6 @@ from app.schemas.internal_v2.turn_search import (
 )
 from app.services.infrastructure.attachment_blob_catalog.store import (
     AttachmentBlobStore,
-)
-from app.services.infrastructure.node_debug.session.fork import (
-    NodeDebugWorkspaceForkConfig,
-)
-from app.services.infrastructure.node_debug.session.session_store import (
-    NodeDebugSessionStore,
 )
 from app.services.infrastructure.rollout_context.activation.lineage import (
     ActivationLineageBodyStore,
@@ -173,9 +166,6 @@ class RolloutCheckpointSaver(
         context_reader: RolloutContextReader | None = None,
         history_reader: RolloutHistoryReader | None = None,
         detail_store: ContextPlanDetailStore | None = None,
-        node_debug_store: NodeDebugSessionStore | None = None,
-        node_debug_workspace_config: Callable[[], NodeDebugWorkspaceForkConfig]
-        | None = None,
         attachment_store: AttachmentBlobStore | None = None,
     ) -> None:
         super().__init__(serde=serde)
@@ -206,9 +196,6 @@ class RolloutCheckpointSaver(
         )
         self._resource_activation_store = ResourceActivationStore(
             self._storage, ActivationLineageBodyStore(self._storage, self._detail_store),
-        )
-        self._node_debug_store = node_debug_store or NodeDebugSessionStore(
-            get_session_path_resolver(Path(sessions_dir).resolve())
         )
         self._context_plan_composers: dict[
             tuple[str, str, str], ContextPlanComposer
@@ -244,8 +231,6 @@ class RolloutCheckpointSaver(
         fork_source = CheckpointForkSource(
             checkpoint=self, storage=self._storage, context_reader=self._context_reader,
             attachment_store=attachment_store,
-            node_debug_store=self._node_debug_store,
-            node_debug_workspace_config=node_debug_workspace_config,
         )
         self.forks = CheckpointForkOwner(
             storage=self._storage, source=fork_source,

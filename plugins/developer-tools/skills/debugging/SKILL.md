@@ -1,7 +1,7 @@
 ---
 name: debugging
 description: 保存 JavaScript/Node.js 的 BoxTeam 调试配置，或调试源码、设置断点、查看变量、求值和单步执行。
-allowed-tools: list_debug_runs, select_debug_run, list_debug_configurations, create_debug_configuration, activate_debug_configuration, delete_debug_configuration, start_debugging, stop_debugging, step_over, step_into, step_out, continue_execution, pause_execution, restart_debugging, add_breakpoint, add_logpoint, remove_breakpoint, clear_all_breakpoints, list_breakpoints, list_variable_names, get_variables_values, evaluate_expression
+allowed-tools: list_debug_runs, select_debug_run, list_debug_configurations, create_debug_configuration, start_debugging, stop_debugging, step_over, step_into, step_out, continue_execution, pause_execution, restart_debugging, add_breakpoint, add_logpoint, remove_breakpoint, clear_all_breakpoints, list_breakpoints, list_variable_names, get_variables_values, evaluate_expression
 ---
 
 # 源码调试工具
@@ -10,9 +10,9 @@ allowed-tools: list_debug_runs, select_debug_run, list_debug_configurations, cre
 
 ## 先选目标
 
-- **只保存调试配置**：用 `list_debug_configurations` 查当前 Thread，已有匹配方案就复用。否则确认入口和工作目录，调用 `create_debug_configuration` 创建并激活 BoxTeam 原生 Thread 调试配置。它不会启动程序；仅保存时不要调用 `start_debugging`。从 `created_configuration` 读取名称和 ID。若运行中不能创建并激活，明确说尚未保存，不擅自停止程序。
-- **启动当前 Thread 的调试**：已有匹配运行就复用；否则先选方案，没有匹配方案就创建。需要切换时用 `activate_debug_configuration`，传列表里的方案 ID 给 `debugConfigurationId`。按需设断点，再用 `start_debugging` 启动：用方案回执的 `script_path` 和 `working_directory` 填 `fileFullPath` / `workingDirectory`（空目录表示根，传 `.`）。不猜目录或参数，不用临时参数覆盖方案；`testName` 不支持。
-- **附加已有工作区运行**：用 `list_debug_runs` 取 `runReference`，再用 `select_debug_run` 选中；先看 `list_breakpoints` 的状态再控制。只操作所选 run；旧暂停失效就重新观察，运行被替换必须重新选择，不改投 Thread。需要回到 Thread 创建、激活或启动时，传 `runReference: null` 解除附加，不会停止原运行。附加运行不能通过 `restart_debugging` 重启。
+- **保存工作区调试配置**：用 `list_debug_configurations` 按名称或入口搜索。已有匹配方案就复用。否则用 `create_debug_configuration` 保存入口、工作目录、参数和可选断点，从 `created_configuration` 读取方案 ID。
+- **启动源码调试**：用 `start_debugging(debugConfigurationId=…)` 启动或附加共享方案的运行。一次性调试提供 `fileFullPath`、可选工作目录和断点。临时启动和运行中编辑的断点都只属于本次运行。
+- **附加已有工作区运行**：用 `list_debug_runs` 取 `runReference`，再用 `select_debug_run` 选中；先看 `list_breakpoints` 的状态再控制。只操作所选 run；旧暂停失效就重新观察，运行被替换必须重新选择，不改投 Thread。用 `restart_debugging` 重启当前精确运行。要回到 Thread 临时调试，传 `runReference: null` 解除附加，原运行继续。
 
 只保存配置的调用示例（文件名和目录按实际项目填写）：
 
@@ -20,7 +20,7 @@ allowed-tools: list_debug_runs, select_debug_run, list_debug_configurations, cre
 {"tool_name":"create_debug_configuration","arguments":{"name":"平方和调试","fileFullPath":"debug_demo.js","workingDirectory":"."}}
 ```
 
-`name` 是显示名，`configurationName` 是已配置的 launch profile，未知就省略。文件和目录按目标工作区解释，优先用相对路径（也支持同工作区绝对路径和文件资源 URI）；不猜入口，不把工作区外路径改成相对路径。保存 BoxTeam 调试方案使用上述工具，不以 `.vscode/launch.json` 代替。找已保存的方案时，在工作台「运行和调试 → 调试配置和运行 → Thread 调试配置」选择同一个 Thread；工作区共享方案用「工作区调试配置」。
+`name` 是显示名，`configurationName` 是已配置的 launch profile，未知就省略。文件和目录按目标工作区解释，优先用相对路径（也支持同工作区绝对路径和文件资源 URI）；不猜入口，不把工作区外路径改成相对路径。保存 BoxTeam 调试方案使用上述工具，不以 `.vscode/launch.json` 代替。工作台「运行和调试 → 工作区调试配置」显示同一工作区的方案。
 
 ## 先看状态再行动
 

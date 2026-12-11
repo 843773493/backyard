@@ -27,6 +27,7 @@ import { editorGroupSourcePaths, transformEditorGroups } from './workspace/edito
 import { outputSourcePaths, transformOutput } from './panels/outputTransform.mjs';
 import { localHistorySourcePaths, transformLocalHistory } from './workspace/localHistoryTransform.mjs';
 import { fileEditorsSourcePaths, transformFileEditors } from './workspace/fileEditorsTransform.mjs';
+import { builtinScannerPath, gitActionButtonPath, gitArtifactProviderPath, gitBlamePath, gitCloneManagerPath, gitCommandsPath, gitDiagnosticsPath, gitImplementationPath, gitModelPath, gitMultiDiffSourcePath, gitMultiDiffTemplatePath, gitPostCommitPath, gitRepositoryPath, gitStatusbarPath, gitTimelineProviderPath, localizeBuiltinGit, transformGitActionButton, transformGitArtifacts, transformGitBlame, transformGitClone, transformGitCloneManager, transformGitCommands, transformGitDiagnostics, transformGitModel, transformGitMultiDiffSource, transformGitMultiDiffTemplate, transformGitPostCommit, transformGitRepository, transformGitStatusbar, transformGitTimeline } from './workspace/gitTransform.mjs';
 import { quickAccessSourcePaths, transformQuickAccess } from './search/quickAccessTransform.mjs';
 import { auxiliaryWindowSourcePaths, transformAuxiliaryWindows } from './shell/auxiliaryWindowTransform.mjs';
 import { productSurfaceSourcePaths, transformProductSurfaces } from './shell/productSurfaceTransform.mjs';
@@ -58,6 +59,22 @@ export const transformedSourcePaths = [...new Set([
   'src/vs/workbench/browser/parts/compositePart.ts',
   ...outputSourcePaths,
   ...fileEditorsSourcePaths,
+  'src/vs/workbench/contrib/scm/browser/scmInput.ts',
+  gitCommandsPath,
+  gitArtifactProviderPath,
+  gitTimelineProviderPath,
+  gitBlamePath,
+  gitDiagnosticsPath,
+  gitImplementationPath,
+  gitCloneManagerPath,
+  gitModelPath,
+  gitMultiDiffSourcePath,
+  gitMultiDiffTemplatePath,
+  gitPostCommitPath,
+  gitRepositoryPath,
+  gitActionButtonPath,
+  gitStatusbarPath,
+  builtinScannerPath,
   'src/vs/editor/contrib/documentSymbols/browser/outlineModel.ts',
   'src/vs/workbench/services/extensionManagement/browser/webExtensionsScannerService.ts',
   'src/vs/workbench/services/configuration/common/configurationCache.ts',
@@ -602,6 +619,26 @@ this._register(toDisposable(workspaceContext.subscribe(() => {
       contents = `import { installBackendFiles } from ${JSON.stringify(join(root, 'src/workspace/workspaceFiles.js'))};\nimport { installWorkspaceFileSystem, workspaceFolder } from ${JSON.stringify(join(root, 'src/workspace/filesystem.js'))};\n` + contents;
     }
     contents = transformFileEditors(root, path, contents, replaceOnce);
+    if (path === join(upstream, 'src/vs/workbench/contrib/scm/browser/scmInput.ts')) {
+      contents = replaceOnce(contents, 'import { CodeActionController }',
+        "import { MarkerDecorationsContribution } from '../../../../editor/browser/services/markerDecorations.js';\nimport { CodeActionController }");
+      contents = replaceOnce(contents, 'CodeActionController.ID,', 'CodeActionController.ID,\n\t\t\t\tMarkerDecorationsContribution.ID,');
+    }
+    if (path === join(upstream, gitCommandsPath)) contents = transformGitCommands(contents);
+    if (path === join(upstream, gitImplementationPath)) contents = transformGitClone(contents);
+    if (path === join(upstream, gitCloneManagerPath)) contents = transformGitCloneManager(contents);
+    if (path === join(upstream, gitModelPath)) contents = transformGitModel(contents);
+    if (path === join(upstream, gitMultiDiffSourcePath)) contents = transformGitMultiDiffSource(contents, replaceOnce);
+    if (path === join(upstream, gitMultiDiffTemplatePath)) contents = transformGitMultiDiffTemplate(contents, replaceOnce);
+    if (path === join(upstream, gitPostCommitPath)) contents = transformGitPostCommit(contents);
+    if (path === join(upstream, gitRepositoryPath)) contents = transformGitRepository(contents);
+    if (path === join(upstream, gitBlamePath)) contents = transformGitBlame(contents);
+    if (path === join(upstream, gitDiagnosticsPath)) contents = transformGitDiagnostics(contents);
+    if (path === join(upstream, gitTimelineProviderPath)) contents = transformGitTimeline(contents);
+    if (path === join(upstream, gitArtifactProviderPath)) contents = transformGitArtifacts(contents);
+    if (path === join(upstream, gitActionButtonPath)) contents = transformGitActionButton(contents);
+    if (path === join(upstream, gitStatusbarPath)) contents = transformGitStatusbar(contents);
+    if (path === join(upstream, builtinScannerPath)) contents = localizeBuiltinGit(root, contents, replaceOnce);
     contents = transformSettingsEditorScope(root, path, contents, replaceOnce);
     if (path === join(upstream, 'src/vs/editor/contrib/documentSymbols/browser/outlineModel.ts')) {
       // 旧版本的最后一个消费者取消时，只释放原分析条目，不能删掉后来建立的新版本缓存。

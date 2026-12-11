@@ -26,10 +26,7 @@ import type { NodeDebugCapabilitiesDTO, NodeDebugConfigurationDTO, NodeDebugDebu
 import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
 import { gateway, type ThreadOwner } from '../workspace/agentApi.js';
 import { ThreadPane } from '../sessions/threadPane.js';
-import type { SearchInvocationOptions } from '../search/target.js';
-import type { ResourcePick } from '../search/quickAccess/quickAccessPicks.js';
 import { PluginDebugAdapter, launchContext, type DebugSelection, type DebugTarget, type PluginDebugConfiguration } from './adapter.js';
-import { gatewayWorkspaceKey } from '../../../web/src/api/workspaceIdentity.js';
 
 /** 每窗口的同一调试服务只保留一个 dispatcher，配置与实例身份来自各自原生 session。 */
 const adapterFactories = new WeakMap<IDebugService, IDebugAdapterFactory>();
@@ -62,23 +59,12 @@ registerAction2(class ManagePluginDebug extends Action2 {
   async run(accessor: ServicesAccessor): Promise<void> {
     const quick = accessor.get(IQuickInputService);
     const services = debugServices(accessor);
-    const { editors, transfer } = services;
-    const scope = await quick.pick([
-      { label: t('workbench.debug.workspace'), description: t('workbench.debug.workspaceScopeHint'), thread: false },
-      { label: t('workbench.debug.threadConfigurations'), description: t('workbench.debug.threadScopeHint'), thread: true },
-    ], { title: t('workbench.debug.manage') });
-    if (!scope) return;
-    if (scope.thread) {
-      const owner = await chooseThread(editors, quick);
-      if (owner) await manageThreadConfiguration(quick, services, { owner, ...transfer });
-      return;
-    }
     const owner = await pickDebugWorkspace(quick);
     if (!owner) return;
     const { configurations, runs } = await listWorkspaceConfigurations(owner);
     const chosen = await quick.pick(configurations.map(configuration => ({ configuration, label: configuration.name,
       detail: configuration.script_path ?? undefined, run: runs.get(configuration.configuration_id),
-    })), { title: owner.title, matchOnDetail: true });
+    })), { title: owner.title, matchOnDetail: true, sortByLabel: false });
     if (chosen) await runConfiguration(services, { ...owner, source: 'workspace', configurationId: chosen.configuration.configuration_id },
       chosen.configuration, chosen.run ? 'attach' : 'start', chosen.run);
   }
@@ -95,12 +81,13 @@ Registry.as<IViewsRegistry>(Extensions.ViewsRegistry).registerViews([{
 
 for (const action of [
   { id: 'create', key: 'workbench.debug.createConfiguration', icon: Codicon.add },
+  { id: 'import', key: 'debug.config.importJson', icon: Codicon.cloudDownload },
   { id: 'refresh', key: 'workbench.debug.refreshConfigurations', icon: Codicon.refresh },
 ] as const) {
   registerAction2(class extends Action2 {
     constructor() {
       super({ id: CONFIGURATION_VIEW_ID + '.' + action.id, title: t(action.key), icon: action.icon,
-        menu: { id: MenuId.ViewTitle, when: ContextKeyExpr.equals('view', CONFIGURATION_VIEW_ID), group: 'navigation', order: action.id === 'create' ? 0 : 1 } });
+        menu: { id: MenuId.ViewTitle, when: ContextKeyExpr.equals('view', CONFIGURATION_VIEW_ID), group: 'navigation', order: action.id === 'create' ? 0 : action.id === 'import' ? 1 : 2 } });
     }
     async run(accessor: ServicesAccessor): Promise<void> {
       await accessor.get(IViewsService).getActiveViewWithId<DebugConfigurationPane>(CONFIGURATION_VIEW_ID)?.[action.id]();
@@ -110,7 +97,7 @@ for (const action of [
 
 function debugServices(accessor: ServicesAccessor) {
   return { debug: accessor.get(IDebugService), notification: accessor.get(INotificationService),
-    editors: accessor.get(IEditorService), progress: accessor.get(IProgressService), dialogs: accessor.get(IDialogService),
+    progress: accessor.get(IProgressService), dialogs: accessor.get(IDialogService),
     transfer: { dialogs: accessor.get(IFileDialogService), files: accessor.get(IFileService) } };
 }
 
@@ -130,8 +117,33 @@ registerAction2(class AttachPluginDebug extends Action2 {
       f1: true });
   }
 
-  run(accessor: ServicesAccessor, explicit?: Readonly<ThreadOwner>, runId?: string): Promise<void> {
-    return openPluginDebug(accessor, 'attach', explicit, runId);
+  async run(accessor: ServicesAccessor, explicit?: Readonly<ThreadOwner>, runId?: string, configurationId?: string): Promise<void> {
+    if (explicit) return openPluginDebug(accessor, 'attach', explicit, runId, configurationId);
+    const quick = accessor.get(IQuickInputService);
+    const debug = accessor.get(IDebugService);
+    const notification = accessor.get(INotificationService);
+    const editor = accessor.get(IEditorService).activeEditorPane;
+    const thread = editor instanceof ThreadPane ? editor.threadTarget?.input.owner : undefined;
+    const owner = thread ?? await pickDebugWorkspace(quick);
+    if (!owner) return;
+    const [{ configurations, runs }, temporary] = await Promise.all([
+      listWorkspaceConfigurations(owner),
+      thread && gateway.request<NodeDebugRunReferenceDTO | null>(
+        `/api/v1/debug/node/runs/current?${fromScope({ ...thread, source: 'thread' })}`, {}, thread.workspaceKey),
+    ]);
+    type AttachOption = { label: string; description?: string; run: NodeDebugRunReferenceDTO; selection: DebugSelection };
+    const options: AttachOption[] = configurations.flatMap(configuration => {
+      const run = runs.get(configuration.configuration_id);
+      const selection = { ...owner, source: 'workspace' as const, configurationId: configuration.configuration_id };
+      return run ? [{ label: configuration.name, description: configuration.script_path ?? undefined, run, selection }] : [];
+    });
+    if (thread && temporary && (temporary.status === 'running' || temporary.status === 'paused')) {
+      options.unshift({ label: temporary.script_path, description: thread.title, run: temporary,
+        selection: { ...thread, source: 'thread' } });
+    }
+    if (!options.length) throw new Error(t('workbench.debug.noAttachableRun'));
+    const chosen = await quick.pick(options, { title: t('workbench.debug.attachRun'), matchOnDescription: true, sortByLabel: false });
+    if (chosen) await selectAndAttach(debug, notification, chosen.selection, chosen.run, chosen.label);
   }
 });
 
@@ -151,7 +163,7 @@ async function chooseThread(editors: IEditorService, quick: IQuickInputService):
 }
 
 async function openPluginDebug(accessor: ServicesAccessor, request: 'launch' | 'attach',
-  explicit?: Readonly<ThreadOwner>, expectedRunId?: string): Promise<void> {
+  explicit?: Readonly<ThreadOwner>, expectedRunId?: string, configurationId?: string): Promise<void> {
     const editors = accessor.get(IEditorService), quick = accessor.get(IQuickInputService), debug = accessor.get(IDebugService);
     const notification = accessor.get(INotificationService);
     let invalidated = false;
@@ -166,50 +178,43 @@ async function openPluginDebug(accessor: ServicesAccessor, request: 'launch' | '
           && pane.threadTarget.input.owner.workspaceKey === owner.workspaceKey)) throw new Error(t('workbench.debug.originExpired'));
       };
       assertOwner();
-      const query = new URLSearchParams({ session_id: owner.sessionId, thread_id: owner.threadId });
-      const selection = { ...owner, source: 'thread' } as const;
       if (request === 'attach') {
+        const selection: DebugSelection = configurationId
+          ? { ...owner, source: 'workspace', configurationId } : { ...owner, source: 'thread' };
         const run = await gateway.request<NodeDebugRunReferenceDTO | null>(
-          `/api/v1/debug/node/runs/current?${query}`, {}, owner.workspaceKey);
+          `/api/v1/debug/node/runs/current?${fromScope(selection)}`, {}, owner.workspaceKey);
         if (!run || (expectedRunId && run.run_id !== expectedRunId) || !['paused', 'running'].includes(run.status)) throw new Error(t('workbench.debug.noAttachableRun'));
-        const configuration = await gateway.request<NodeDebugConfigurationDTO>(
-          `/api/v1/debug/node/configurations/${encodeURIComponent(run.configuration_id)}?${query}`, {}, owner.workspaceKey);
-        if (!expectedRunId && !await quick.pick([{ label: configuration.name, description: run.status }], { title: t('workbench.debug.attachRun') })) return;
+        const name = configurationId ? (await gateway.request<NodeDebugConfigurationDTO>(
+          `${workspaceConfigurations}/${encodeURIComponent(configurationId)}`, {}, owner.workspaceKey)).name : run.script_path;
+        if (!expectedRunId && !await quick.pick([{ label: name, description: run.status }], { title: t('workbench.debug.attachRun') })) return;
         assertOwner();
-        await selectAndAttach(debug, notification, selection, run, configuration.name, { assertOwner });
+        await selectAndAttach(debug, notification, selection, run, name, { assertOwner });
         return;
       }
       const binding = await readyDebugger(owner);
-      const configurations = await gateway.request<NodeDebugConfigurationDTO[]>(`/api/v1/debug/node/configurations?${query}`, {}, owner.workspaceKey);
-      const picked = await quick.pick([
-        ...configurations.map(configuration => ({ label: configuration.name, description: configuration.script_path, configuration })),
-        { label: t('workbench.debug.enterScript'), description: t('workbench.debug.scriptInputDescription'), configuration: undefined },
-      ], { title: `${binding.label} · ${owner.title}`, placeHolder: t('workbench.debug.configurationHint') });
-      if (!picked) return;
-      const configuration = picked?.configuration;
-      const path = configuration?.script_path ?? await quick.input({ title: t('workbench.debug.targetScript'), prompt: `${owner.gatewayId} · ${owner.workspaceId}`, placeHolder: t('workbench.debug.scriptPathHint'), validateInput: async value => value.trim() ? undefined : t('workbench.debug.scriptPathRequired') });
+      const path = await quick.input({ title: t('workbench.debug.targetScript'), prompt: owner.title,
+        placeHolder: t('workbench.debug.scriptPathHint'), validateInput: async value => value.trim() ? undefined : t('workbench.debug.scriptPathRequired') });
       if (!path) return;
       assertOwner();
-      const run = configuration
-        ? await gateway.request<NodeDebugRunReferenceDTO>(
-          `/api/v1/debug/node/configurations/${encodeURIComponent(configuration.configuration_id)}/start?${query}&expected_revision=${configuration.revision}&debugger_registration_id=${encodeURIComponent(binding.registration_id)}`,
-          { method: 'POST' }, owner.workspaceKey)
-        : await startThreadRun(owner, { session_id: owner.sessionId, thread_id: owner.threadId,
-          path, args: [], breakpoints: [], debugger_registration_id: binding.registration_id,
-        }, binding.registration_id);
-      await selectAndAttach(debug, notification, selection, run, configuration?.name ?? path, { assertOwner });
-
+      const start = { session_id: owner.sessionId, thread_id: owner.threadId,
+        path, args: [], breakpoints: [], debugger_registration_id: binding.registration_id };
+      const run = await startThreadRun(owner, start);
+      await selectAndAttach(debug, notification, { ...owner, source: 'thread' }, run, path, { assertOwner });
     } finally { releaseToken(); }
 }
 
-async function startThreadRun(owner: Readonly<ThreadOwner>, start: NodeDebugStartRequest, registrationId: string): Promise<NodeDebugRunReferenceDTO> {
+async function startThreadRun(owner: Readonly<ThreadOwner>, start: NodeDebugStartRequest): Promise<NodeDebugRunReferenceDTO> {
   const state = await gateway.request<NodeDebugStateDTO>('/api/v1/debug/node/start',
     { method: 'POST', body: JSON.stringify(start) }, owner.workspaceKey);
-  if (!state.run_id || !state.active_configuration_id || !state.debugger_binding || state.debugger_binding.registration_id !== registrationId) {
+  return threadRunReference(state, start.debugger_registration_id);
+}
+
+function threadRunReference(state: NodeDebugStateDTO, registrationId?: string): NodeDebugRunReferenceDTO {
+  if (!state.run_id || !state.script_path || !state.debugger_binding || state.debugger_binding.registration_id !== registrationId) {
     throw new Error(t('workbench.debug.launchReceiptMismatch'));
   }
-  return { run_id: state.run_id, configuration_id: state.active_configuration_id, status: state.status,
-    script_path: state.script_path ?? start.path, session_id: state.session_id,
+  return { run_id: state.run_id, status: state.status,
+    script_path: state.script_path, session_id: state.session_id,
     thread_id: state.thread_id, debugger_binding: state.debugger_binding, error_message: state.error_message };
 }
 
@@ -234,8 +239,8 @@ async function selectAndAttach(debug: IDebugService, notification: INotification
   if (!['paused', 'running'].includes(run.status)) throw new Error(run.error_message ?? t('workbench.debug.noAttachableRun'));
   const roots = await gateway.request<WorkspaceFileRootsDTO>('/api/v1/workspace/files/roots', {}, owner.workspaceKey);
   options.assertOwner?.();
-  if (!options.keepBreakpointSelection
-    && !await selectBreakpointConfiguration(debug, notification, owner, run.configuration_id, name, roots)) return;
+  if (owner.source === 'workspace' && !options.keepBreakpointSelection
+    && !await selectBreakpointConfiguration(debug, notification, owner, owner.configurationId, name, roots)) return;
   options.assertOwner?.();
   const existing = debug.getModel().getSessions().find(session => {
     const context = (session.configuration as Partial<PluginDebugConfiguration>).pluginDebug;
@@ -244,7 +249,7 @@ async function selectAndAttach(debug: IDebugService, notification: INotification
   if (existing) { await debug.focusStackFrame(undefined, undefined, existing, { explicit: true }); return; }
   const config: PluginDebugConfiguration = { type: `boxteam-plugin:${binding.package_id}/${binding.plugin_id}/${binding.type}`, request: 'attach',
     name: `${name} · ${owner.title}`, pluginDebuggerRegistration: binding.registration_id,
-    pluginDebug: { launchId: crypto.randomUUID(), owner, debugger: binding, rootUris: [roots.workspace_uri, roots.filesystem_uri], runId: run.run_id, configurationId: run.configuration_id } };
+    pluginDebug: { launchId: crypto.randomUUID(), owner, debugger: binding, rootUris: [roots.workspace_uri, roots.filesystem_uri], runId: run.run_id } };
   const resources = new DisposableStore();
   resources.add(debug.getAdapterManager().registerPluginDebugger(binding.registration_id, {
     type: config.type, label: 'Node.js', languages: ['javascript', 'javascriptreact'],
@@ -257,23 +262,28 @@ async function selectAndAttach(debug: IDebugService, notification: INotification
   catch (error) { resources.dispose(); throw error; }
 }
 
-async function startSavedConfiguration(owner: DebugSelection, configuration: NodeDebugConfigurationDTO, replaceRunId?: string) {
-  const query = fromScope(owner);
-  query.set('expected_revision', String(configuration.revision));
+async function startSavedConfiguration(owner: DebugTarget, configuration: NodeDebugConfigurationDTO, replaceRunId?: string) {
+  const query = new URLSearchParams({ expected_revision: String(configuration.revision) });
   if (replaceRunId) query.set('replace_run_id', replaceRunId);
   return gateway.request<NodeDebugRunReferenceDTO>(
-    `/api/v1/debug/node/configurations/${encodeURIComponent(configuration.configuration_id)}/start?${query}`,
+    `${workspaceConfigurations}/${encodeURIComponent(configuration.configuration_id)}/start?${query}`,
     { method: 'POST' }, owner.workspaceKey);
 }
 
 CommandsRegistry.registerCommand('boxteam.debug.restartFocusedRun', async (accessor, config: PluginDebugConfiguration) => {
   const { debug, notification, progress } = debugServices(accessor);
-  const { owner, configurationId, runId } = launchContext(config);
+  const { owner, debugger: binding, runId } = launchContext(config);
   await reportProgress(progress, t('workbench.debug.startingRun', config.name), async () => {
-    const prefix = owner.source === 'workspace' ? '/workspace' : '';
+    if (owner.source === 'thread') {
+      const query = new URLSearchParams({ run_id: runId, ...Object.fromEntries(fromScope(owner)) });
+      const state = await gateway.request<NodeDebugStateDTO>(`/api/v1/debug/node/runs/restart?${query}`,
+        { method: 'POST' }, owner.workspaceKey);
+      const next = threadRunReference(state, binding.registration_id);
+      await selectAndAttach(debug, notification, owner, next, next.script_path);
+      return;
+    }
     const configuration = await gateway.request<NodeDebugConfigurationDTO>(
-      `/api/v1/debug/node${prefix}/configurations/${encodeURIComponent(configurationId)}?${fromScope(owner)}`,
-      {}, owner.workspaceKey);
+      `${workspaceConfigurations}/${encodeURIComponent(owner.configurationId)}`, {}, owner.workspaceKey);
     const next = await startSavedConfiguration(owner, configuration, runId);
     await selectAndAttach(debug, notification, owner, next, configuration.name, { keepBreakpointSelection: true });
   });
@@ -285,8 +295,9 @@ registerAction2(class ManageWorkspaceDebug extends Action2 {
       f1: true });
   }
 
-  async run(accessor: ServicesAccessor): Promise<void> {
-    await accessor.get(IViewsService).openView(CONFIGURATION_VIEW_ID, true);
+  async run(accessor: ServicesAccessor, owner?: DebugTarget, configurationId?: string): Promise<void> {
+    const pane = await accessor.get(IViewsService).openView<DebugConfigurationPane>(CONFIGURATION_VIEW_ID, true);
+    if (owner) await pane?.showWorkspace(owner, configurationId);
   }
 });
 
@@ -299,7 +310,6 @@ async function runConfiguration(
     let run = visibleRun;
     if (action === 'attach' && !run) {
       const query = fromScope(owner);
-      if (owner.source === 'workspace') query.set('configuration_id', configuration.configuration_id);
       run = (await gateway.request<NodeDebugRunReferenceDTO | null>(
         `/api/v1/debug/node/runs/current?${query}`, {}, owner.workspaceKey)) ?? undefined;
     }
@@ -323,7 +333,22 @@ CommandsRegistry.registerCommand(CONFIGURATION_ACTION, async (accessor, action: 
       { method: action === 'edit' ? 'PUT' : 'POST', body: JSON.stringify(draft) }, owner.workspaceKey);
     return true;
   }
+  if (action === 'import') {
+    const picked = await services.transfer.dialogs.showOpenDialog({
+      title: t('debug.config.importOperation'), canSelectFiles: true, canSelectMany: false,
+      availableFileSystems: ['file'], filters: [{ name: 'JSON', extensions: ['json'] }],
+    });
+    if (!picked?.length) return false;
+    const body = JSON.parse((await services.transfer.files.readFile(picked[0])).value.toString());
+    await gateway.request(`${workspaceConfigurations}/import`, { method: 'POST', body: JSON.stringify(body) }, owner.workspaceKey);
+    return true;
+  }
   if (!configuration) return false;
+  if (action === 'export') {
+    const data = await gateway.request<NodeDebugConfigurationDTO>(resource!, {}, owner.workspaceKey);
+    triggerDownload(new TextEncoder().encode(JSON.stringify(data, null, 2) + '\n'), `${data.configuration_id}.json`);
+    return false;
+  }
   if (action === 'copy') {
     const name = await quick.input({ title: t('workbench.debug.copyConfiguration'), value: configuration.name });
     if (!name?.trim()) return false;
@@ -346,139 +371,6 @@ CommandsRegistry.registerCommand(CONFIGURATION_ACTION, async (accessor, action: 
   }
   return true;
 });
-
-registerAction2(class ManageThreadDebug extends Action2 {
-  constructor() {
-    super({ id: 'boxteam.debug.threadConfiguration', title: { value: t('workbench.debug.threadConfigurations'),
-      original: actionTitles['workbench.debug.threadConfigurations'] }, f1: true });
-  }
-
-  async run(accessor: ServicesAccessor, explicit?: Readonly<ThreadOwner>): Promise<void> {
-    const quick = accessor.get(IQuickInputService);
-    const services = debugServices(accessor);
-    const thread = explicit ?? await chooseThread(services.editors, quick);
-    if (thread) await manageThreadConfiguration(quick, services, { owner: thread, ...services.transfer });
-  }
-});
-
-interface ThreadConfigurationActions {
-  owner: Readonly<ThreadOwner>;
-  dialogs: IFileDialogService;
-  files: IFileService;
-}
-
-async function manageThreadConfiguration(quick: IQuickInputService, services: ReturnType<typeof debugServices>,
-  threadActions: ThreadConfigurationActions): Promise<void> {
-  const { debug, notification, progress } = services;
-  const { owner } = threadActions;
-  const url = '/api/v1/debug/node/configurations';
-  const scope = { session_id: owner.sessionId, thread_id: owner.threadId };
-  const query = new URLSearchParams(scope);
-  const [configurations, runs] = await Promise.all([
-    gateway.request<NodeDebugConfigurationDTO[]>(`${url}?${query}`, {}, owner.workspaceKey),
-    gateway.request<NodeDebugRunReferenceDTO | null>(`/api/v1/debug/node/runs/current?${query}`, {}, owner.workspaceKey)
-      .then(run => run ? [run] : []),
-  ]);
-  const visibleRuns = new Map(runs.filter(run => run.status === 'paused' || run.status === 'running')
-    .map(run => [run.configuration_id, run]));
-  const scopeLabel = t('workbench.debug.threadConfigurations');
-  const selected = await quick.pick([
-    ...configurations.map(configuration => {
-      const run = visibleRuns.get(configuration.configuration_id);
-      return { label: configuration.name, description: run ? t(run.status === 'paused'
-        ? 'workbench.debug.runPaused' : 'workbench.debug.runRunning') : undefined,
-        detail: configuration.script_path ?? undefined, op: 'select' as const, configuration };
-    }),
-    { label: t('workbench.debug.createConfiguration'), op: 'create' as const, configuration: undefined },
-    { label: t('debug.config.importJson'), op: 'import' as const, configuration: undefined },
-  ], { title: `${scopeLabel} · ${owner.title}` });
-  if (!selected) return;
-  if (selected.op === 'import') {
-    const picked = await threadActions.dialogs.showOpenDialog({
-      title: t('debug.config.importOperation'), canSelectFiles: true, canSelectMany: false,
-      availableFileSystems: ['file'], filters: [{ name: 'JSON', extensions: ['json'] }],
-    });
-    if (!picked?.length) return;
-    const configuration: unknown = JSON.parse((await threadActions.files.readFile(picked[0])).value.toString());
-    await gateway.request(`${url}/import`, { method: 'POST', body: JSON.stringify({
-      ...scope, activate: false, configuration,
-    }) }, owner.workspaceKey);
-    notification.info(t('workbench.debug.configurationSaved', scopeLabel));
-    return;
-  }
-  const current = selected.configuration;
-  if (!current) {
-    const draft = await editDebugConfiguration(quick, services.dialogs, owner);
-    if (draft) {
-      await gateway.request(url, { method: 'POST', body: JSON.stringify({ ...draft, ...scope }) }, owner.workspaceKey);
-      notification.info(t('workbench.debug.configurationSaved', draft.name));
-    }
-    return;
-  }
-  const resource = `${url}/${encodeURIComponent(current.configuration_id)}`;
-  const visibleRun = visibleRuns.get(current.configuration_id);
-  const action = await quick.pick([
-    ...(visibleRun ? [
-      { label: t('workbench.debug.attachExisting'), id: 'attach' },
-      { label: t('workbench.debug.restartRun'), id: 'restart' },
-    ] : [
-      { label: t('workbench.debug.launchOrAttach'), id: 'start' },
-      { label: t('workbench.debug.attachExisting'), id: 'attach' },
-    ]),
-    { label: t('workbench.debug.chooseBreakpoints'), id: 'breakpoints' },
-    { label: t('workbench.debug.editConfiguration'), id: 'edit' },
-    { label: t('workbench.debug.copyConfiguration'), id: 'copy' },
-    { label: t('workbench.debug.useForThread'), id: 'activate' },
-    { label: t('debug.config.copyTo'), id: 'copyThread' },
-    { label: t('debug.config.exportJson'), id: 'export' },
-    { label: t('workbench.debug.deleteConfiguration'), id: 'delete' },
-  ], { title: current.name });
-  if (!action) return;
-  const selection: DebugSelection = { ...owner, source: 'thread' };
-  if (action.id === 'breakpoints') {
-    await reportProgress(progress, t('workbench.debug.selectingBreakpoints', current.name),
-      () => selectBreakpointConfiguration(debug, notification, selection, current.configuration_id, current.name));
-  } else if (action.id === 'start' || action.id === 'attach' || action.id === 'restart') {
-    await runConfiguration(services, selection, current, action.id, visibleRun);
-  } else if (action.id === 'edit') {
-    const draft = await editDebugConfiguration(quick, services.dialogs, owner, current);
-    query.set('expected_revision', String(current.revision));
-    if (draft) {
-      await gateway.request(`${resource}?${query}`, { method: 'PUT', body: JSON.stringify({ ...draft, ...scope }) }, owner.workspaceKey);
-      notification.info(t('workbench.debug.configurationSaved', draft.name));
-    }
-  } else if (action.id === 'activate') {
-    await gateway.request(`${resource}/activate`, { method: 'POST', body: JSON.stringify(scope) }, owner.workspaceKey);
-    notification.info(t('workbench.debug.threadDefaultSaved', current.name));
-  } else if (action.id === 'export') {
-    const data = await gateway.request<NodeDebugConfigurationDTO>(`${resource}?${query}`, {}, owner.workspaceKey);
-    triggerDownload(new TextEncoder().encode(JSON.stringify(data, null, 2) + '\n'), `${data.configuration_id}.json`);
-  } else if (action.id === 'copy' || action.id === 'copyThread') {
-    let targetSessionId = owner.sessionId, targetThreadId = owner.threadId;
-    if (action.id === 'copyThread') {
-      const providerOptions: SearchInvocationOptions = { searchOwners: [owner], resourceSelection: 'session' };
-      const selectedSession = await quick.quickAccess.pick('session ', {
-        preserveValue: true, enabledProviderPrefixes: ['session '], providerOptions,
-        placeholder: t('debug.config.copyTo'),
-      });
-      if (!selectedSession?.length) return;
-      const target = (selectedSession[0] as ResourcePick).sessionTarget;
-      if (!target || gatewayWorkspaceKey(target.owner) !== owner.workspaceKey) throw new Error(t('workbench.debug.breakpointOwnerMismatch'));
-      targetSessionId = target.sessionId;
-      targetThreadId = (await gateway.mainThread(owner.workspaceKey, target.sessionId)).thread_id;
-    }
-    const name = await quick.input({ title: t('workbench.debug.copyConfiguration'), value: current.name });
-    if (!name?.trim()) return;
-    await gateway.request(`${resource}/copy`, { method: 'POST', body: JSON.stringify({
-      name: name.trim(), source_session_id: owner.sessionId, source_thread_id: owner.threadId,
-      target_session_id: targetSessionId, target_thread_id: targetThreadId, activate: false,
-    }) }, owner.workspaceKey);
-    notification.info(t('workbench.debug.configurationSaved', name.trim()));
-  } else if (action.id === 'delete' && await quick.pick([{ label: t('workbench.debug.deleteConfiguration') }], { title: current.name })) {
-    query.set('expected_revision', String(current.revision));
-    await gateway.request(`${resource}?${query}`, { method: 'DELETE' }, owner.workspaceKey);
-  }
-}
 
 async function editDebugConfiguration(quick: IQuickInputService, dialog: IDialogService, owner: DebugTarget, current?: NodeDebugConfigurationDTO): Promise<Omit<NodeDebugConfigurationDraftRequest, 'breakpoints'> | undefined> {
   const { launch_profiles } = await gateway.request<NodeDebugCapabilitiesDTO>('/api/v1/debug/node/capabilities', {}, owner.workspaceKey);

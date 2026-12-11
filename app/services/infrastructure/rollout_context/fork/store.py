@@ -18,9 +18,6 @@ from app.services.infrastructure.rollout_context.fork.lineage.recovery import (
 from app.services.infrastructure.rollout_context.fork.materialization import (
     ForkMaterializationMixin,
 )
-from app.services.infrastructure.rollout_context.fork.node_debug_journal import (
-    NodeDebugForkJournalMixin,
-)
 from app.services.infrastructure.rollout_context.fork.retention_release import (
     release_fork_retentions,
 )
@@ -33,7 +30,6 @@ class RolloutForkStore(
     ForkMetadataMixin,
     ForkMaterializationMixin,
     ForkMaterializationJournalMixin,
-    NodeDebugForkJournalMixin,
     RolloutForkRecoveryMixin,
     RolloutForkDeletionMixin,
 ):

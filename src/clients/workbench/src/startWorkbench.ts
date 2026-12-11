@@ -1,6 +1,7 @@
 import './resources/itemDocuments.js';
 import { create, URI, commands } from '../upstream/src/vs/workbench/workbench.web.main.internal.js';
 import { workspaceFolder } from './workspace/filesystem.js';
+import { gitWindowParameter, gitWindowScheme } from './workspace/gitWindow.js';
 import './sessions/thread.contribution.js';
 import './resources/resourceOpener.js';
 import './sessions/composerActions.js';
@@ -43,10 +44,16 @@ export async function startWorkbench(): Promise<void> {
       workspace, trusted: folder || workspaceFile ? undefined : true,
       async open(next, options) {
         const target = new URL(location.href);
-        target.searchParams.delete('folder');
-        target.searchParams.delete('workspace');
-        if (next && 'folderUri' in next) target.searchParams.set('folder', next.folderUri.toString());
-        if (next && 'workspaceUri' in next) target.searchParams.set('workspace', next.workspaceUri.toString());
+        if (next && 'folderUri' in next && next.folderUri.scheme === gitWindowScheme) {
+          // 新窗口只接收选择意图，不挂载入口机器的目录，也不改 Workbench 的 workspace。
+          target.searchParams.set(gitWindowParameter, next.folderUri.toString());
+        } else {
+          target.searchParams.delete(gitWindowParameter);
+          target.searchParams.delete('folder');
+          target.searchParams.delete('workspace');
+          if (next && 'folderUri' in next) target.searchParams.set('folder', next.folderUri.toString());
+          if (next && 'workspaceUri' in next) target.searchParams.set('workspace', next.workspaceUri.toString());
+        }
         if (options?.reuse) { location.assign(target.href); return true; }
         return window.open(target.href) !== null;
       },

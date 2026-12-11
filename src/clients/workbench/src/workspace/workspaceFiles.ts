@@ -60,12 +60,12 @@ export function workspaceFileSource(resource: URI): WorkspaceOwner & { path: str
       .replace(/[!'()*]/g, character => '%' + character.charCodeAt(0).toString(16).toUpperCase())).join('/') : '') };
 }
 
-/** 备份复用原完整读取建立的 CAS；不为热退出重新读取或计算文件 hash。 */
-export function workspaceFileRevisionForBackup(files: IFileService, resource: URI): string | undefined {
+/** 复用原完整读取建立的保存基线，不重复读取或计算文件 hash。 */
+export function workspaceFileExpectedRevision(files: IFileService, resource: URI): string | undefined {
   if (resource.scheme !== scheme) return undefined;
   const provider = files.getProvider(scheme);
-  if (!(provider instanceof WorkspaceFiles)) throw new Error('工作区文件 Provider 未注册，不能备份保存基线');
-  return provider.revisionForBackup(resource);
+  if (!(provider instanceof WorkspaceFiles)) throw new Error('工作区文件 Provider 未注册，无法取得保存基线');
+  return provider.expectedRevisionOf(resource);
 }
 
 export function restoreWorkspaceFileRevision(files: IFileService, resource: URI, revision: string | undefined): void {
@@ -212,7 +212,7 @@ class WorkspaceFiles implements IFileSystemProviderWithFileReadWriteCapability, 
   private readonly watches = new Map<string, FileWatch>();
   constructor(private readonly identity: IUriIdentityService) { }
   private key(resource: URI): string { return this.identity.extUri.getComparisonKey(resource); }
-  revisionForBackup(resource: URI): string | undefined { return this.revisions.get(this.key(resource)); }
+  expectedRevisionOf(resource: URI): string | undefined { return this.revisions.get(this.key(resource)); }
   restoreRevision(resource: URI, revision: string | undefined): void {
     if (revision !== undefined && !/^[0-9a-f]{64}$/.test(revision)) throw new Error('草稿备份的文件 revision 不是有效的原字节 SHA-256');
     if (revision === undefined) this.revisions.delete(this.key(resource));
@@ -411,13 +411,13 @@ class WorkspaceFiles implements IFileSystemProviderWithFileReadWriteCapability, 
   }
   watch(resource: URI): IDisposable {
     const source = workspaceFileSource(resource);
-    const key = this.key(workspaceFileUri(source, source.root, source.root));
+    const key = this.key(workspaceFileUri(source, source.path, source.root));
     let watch = this.watches.get(key);
     if (!watch) {
       watch = { controller: new AbortController(), resources: new Map() };
       this.watches.set(key, watch);
       const active = watch;
-      void this.watchRoot(source, active).catch(error => {
+      void this.watchPath(source, active).catch(error => {
         if (!active.controller.signal.aborted) this.watchErrors.fire(`文件监听失败：${error instanceof Error ? error.message : String(error)}`);
       });
     }
@@ -430,14 +430,14 @@ class WorkspaceFiles implements IFileSystemProviderWithFileReadWriteCapability, 
     });
   }
 
-  /** 同一规范根只订阅一次原 watcher／SSE；通知不读正文或推进保存基线。 */
-  private async watchRoot(source: ReturnType<typeof workspaceFileSource>, watch: FileWatch): Promise<void> {
+  /** 只订阅调用者请求的资源；目标后端在实际父目录共享原生监听。 */
+  private async watchPath(source: ReturnType<typeof workspaceFileSource>, watch: FileWatch): Promise<void> {
     const signal = watch.controller.signal;
     const workspaceKey = gatewayWorkspaceKey(source);
     if (signal.aborted) return;
     const invalidate = () => this.changes.fire([...watch.resources.values()].map(({ resource }) => ({ resource, type: FileChangeType.UPDATED })));
     let connected = false;
-    await streamWorkspaceFileEvents(0, [source.root], {
+    await streamWorkspaceFileEvents(0, [source.path], {
       workspaceId: workspaceKey, signal,
       // 首次注册不是文件变化；连接重建可能漏掉事件，届时才重新核实已打开资源。
       onReady: () => { if (connected) invalidate(); connected = true; },
@@ -446,8 +446,7 @@ class WorkspaceFiles implements IFileSystemProviderWithFileReadWriteCapability, 
         if (batch.overflow || batch.invalidated_roots.length) { invalidate(); return; }
         const watched = [...watch.resources.values()];
         const changes = batch.changes.flatMap(change => {
-          // 原观察通道也可覆盖默认工作区；仅接收本次明确根的事件。
-          if (change.path !== source.root && !change.path.startsWith(source.root + '/')) return [];
+          if (change.path !== source.path && !change.path.startsWith(source.path + '/')) return [];
           const resource = workspaceFileUri(source, change.path, source.root);
           if (!watched.some(entry => this.identity.extUri.isEqualOrParent(resource, entry.resource) || this.identity.extUri.isEqualOrParent(entry.resource, resource))) return [];
           const type = change.kind === 'create' ? FileChangeType.ADDED : change.kind === 'delete' ? FileChangeType.DELETED : FileChangeType.UPDATED;

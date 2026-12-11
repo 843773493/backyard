@@ -1,17 +1,12 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from contextlib import nullcontext
 
 from app.core.failures import failure_detail
 from app.core.shielded_cleanup import run_sync_shielded
-from app.schemas.internal_v2.node_debug import (
-    NodeDebugBreakpointDTO,
-    NodeDebugConfigurationDTO,
-)
+from app.schemas.internal_v2.node_debug import NodeDebugBreakpointDTO
 from app.services.infrastructure.node_debug.breakpoint.breakpoints import (
     BreakpointSource,
-    runtime_breakpoint,
 )
 from app.services.infrastructure.node_debug.runtime_state import (
     LIVE_NODE_DEBUG_RUNTIME_STATUSES,
@@ -65,34 +60,14 @@ class NodeDebugSourceReconciliation:
             del observed
         return reconciled, digests
 
-    async def reconcile(
-        self,
-        session_id: str | None,
-        thread_id: str | None,
-        runtime: NodeDebugRuntime | None,
-        configuration: NodeDebugConfigurationDTO | None,
-    ) -> list[NodeDebugBreakpointDTO]:
-        """一次读取同时核对配置锚点与运行投影；两者不能互相回写。"""
-        defined = [runtime_breakpoint(item) for item in configuration.breakpoints] if configuration else []
-        if runtime is None and not defined:
-            return []
-        async with runtime.state_lock if runtime is not None else nullcontext():
-            breakpoints = list(runtime.breakpoints.values()) if runtime is not None else []
-            observed, digests = await run_sync_shielded(
-                self.observe_sources, [*defined, *breakpoints],
-                tuple(runtime.loaded_source_digests) if runtime is not None else (),
+    async def reconcile(self, runtime: NodeDebugRuntime) -> None:
+        """对账运行时断点和已载入文件的版本。"""
+        session_id, thread_id = runtime.session_id, runtime.thread_id
+        async with runtime.state_lock:
+            breakpoints = list(runtime.breakpoints.values())
+            reconciled, digests = await run_sync_shielded(
+                self.observe_sources, breakpoints, tuple(runtime.loaded_source_digests),
             )
-        observed_definitions, reconciled = observed[:len(defined)], observed[len(defined):]
-        if runtime is None:
-            if session_id is not None and thread_id is not None:
-                for before, after in zip(defined, observed_definitions, strict=True):
-                    if before != after:
-                        self._session_state.append_pending_action(
-                            session_id, thread_id, "breakpoint_reconciled",
-                            after.relocation_message or f"断点状态已更新: {after.path}:{after.line}",
-                            actor="system",
-                        )
-            return observed_definitions
 
         changed = False
         relocation_messages: list[str] = []
@@ -174,4 +149,3 @@ class NodeDebugSourceReconciliation:
                     )
         if (changed or newly_changed_paths) and session_id is not None and thread_id is not None:
             self._session_state.write_session_manifest(session_id, thread_id)
-        return observed_definitions

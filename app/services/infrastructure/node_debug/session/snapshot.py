@@ -86,27 +86,24 @@ def append_runtime_debug_action(
 
 def build_node_debug_snapshot(
     runtime: NodeDebugRuntime,
-    registry: NodeDebugConfigurationRegistry,
 ) -> NodeDebugStateDTO:
     session_id, thread_id = runtime.session_id, runtime.thread_id
     fields = _runtime_snapshot_fields(runtime)
     return NodeDebugStateDTO(
         **fields,
         session_id=session_id, thread_id=thread_id,
-        active_configuration_name=registry.active_name(session_id, thread_id),
-        configurations=registry.summaries(session_id, thread_id),
         actions=[action.model_copy(deep=True) for action in runtime.actions if isinstance(action, NodeDebugActionRecordDTO)],
-        configuration_revision=registry.active_revision(session_id, thread_id),
     )
 
 
 def build_workspace_debug_snapshot(
     runtime: NodeDebugRuntime, registry: NodeDebugConfigurationRegistry,
 ) -> NodeDebugWorkspaceStateDTO:
-    configuration = registry.get(None, None, runtime.configuration_id)
+    configuration = registry.find(runtime.owner[1])
     return NodeDebugWorkspaceStateDTO(
         **_runtime_snapshot_fields(runtime),
-        active_configuration_name=configuration.name, configuration_revision=configuration.revision,
+        active_configuration_name=configuration.name if configuration else None,
+        configuration_revision=configuration.revision if configuration else 0,
         actions=[action.model_copy(deep=True) for action in runtime.actions if isinstance(action, NodeDebugWorkspaceActionRecordDTO)],
     )
 

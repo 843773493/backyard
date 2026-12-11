@@ -60,6 +60,7 @@ export interface WorkspaceFileTreeProps {
   workspaceId: string | null;
   workspaceName: string | null;
   activeFilePath: string | null;
+  reveal?: { path: string; missing: () => void };
   searchOpen: boolean;
   collapseVersion: number;
   shortcutControls?: FileTreeShortcutControls;
@@ -102,8 +103,8 @@ interface WorkspaceFileTreeNotification {
   message: string;
 }
 
-function visibleBranches(expanded: ReadonlySet<string>, root?: string): string[] {
-  return [...expanded].filter(path => (!root || isTreePathInside(path, root)) && isExpandedBranch(path, expanded));
+function visibleBranches(expanded: ReadonlySet<string>, shortcuts: ReadonlySet<string>, root?: string): string[] {
+  return [...expanded].filter(path => path && (!root || isTreePathInside(path, root)) && isExpandedBranch(path, expanded, shortcuts));
 }
 
 function fileIcon(node: WorkspaceFileNode): string {
@@ -122,6 +123,7 @@ export default function WorkspaceFileTree({
   workspaceId,
   workspaceName,
   activeFilePath,
+  reveal,
   searchOpen,
   collapseVersion,
   shortcutControls,
@@ -247,10 +249,10 @@ export default function WorkspaceFileTree({
     updateDirectories(current => current);
   }, [shortcutTreePaths, updateDirectories]);
 
-  const commitExpandedPaths = (next: Set<string>) => {
+  const commitExpandedPaths = useCallback((next: Set<string>) => {
     expandedPathsRef.current = next;
     setExpandedPaths(next);
-  };
+  }, []);
 
   const flushExpandedPathsPersistence = useCallback(() => {
     if (expandedPersistenceTimerRef.current !== null) {
@@ -301,17 +303,15 @@ export default function WorkspaceFileTree({
     workspaceId,
   ]);
 
-  const watchedShortcutPaths = useMemo(
-    () => shortcuts
-      .map((shortcut) => shortcut.path)
-      .filter((path) => !/^\/$|^[A-Za-z]:[\\/]?$/.test(path.trim())),
-    [shortcuts],
+  const watchedDirectories = useMemo(
+    () => visibleBranches(expandedPaths, shortcutTreePaths),
+    [expandedPaths, shortcutTreePaths],
   );
   useWorkspaceFileWatch({
     active: active && roots !== null && (!shortcutControls || shortcutControls.entries !== undefined),
     port,
     workspaceId,
-    paths: watchedShortcutPaths,
+    paths: watchedDirectories,
     onOverflow: reloadExpandedDirectories,
     onStatusChange,
   });
@@ -359,7 +359,7 @@ export default function WorkspaceFileTree({
         if (!activeRef.current) {
           continue;
         }
-        for (const expandedPath of searchWorkspace ? visibleBranches(nextExpanded, parentPath) : nextExpanded) {
+        for (const expandedPath of searchWorkspace ? visibleBranches(nextExpanded, shortcutTreePathsRef.current, parentPath) : nextExpanded) {
           if (isTreePathInside(expandedPath, parentPath)) {
             reloadPaths.add(expandedPath);
           }
@@ -439,7 +439,7 @@ export default function WorkspaceFileTree({
     resetDirectories();
     if (activeRef.current) {
       void restoreDirectoriesInOrder(
-        searchWorkspace ? visibleBranches(restoredPaths) : [...restoredPaths],
+        searchWorkspace ? visibleBranches(restoredPaths, shortcutTreePathsRef.current) : [...restoredPaths],
         (path) => loadDirectory(path),
         parentFileTreePath,
       );
@@ -469,7 +469,7 @@ export default function WorkspaceFileTree({
       return;
     }
     const expanded = expandedPathsRef.current;
-    const pathsToRestore = (searchWorkspace ? visibleBranches(expanded) : [...expanded]).filter((path) => {
+    const pathsToRestore = (searchWorkspace ? visibleBranches(expanded, shortcutTreePathsRef.current) : [...expanded]).filter((path) => {
       const entry = directoriesRef.current[path];
       return resumedAfterPause || !entry;
     });
@@ -479,6 +479,43 @@ export default function WorkspaceFileTree({
       parentFileTreePath,
     );
   }, [abortAllDirectoryRequests, active, loadDirectory, updateDirectories, roots, searchWorkspace]);
+
+  useEffect(() => {
+    if (!active || !reveal || !ROOT_PATH || !reveal.path.startsWith(ROOT_PATH + "/")) return;
+    let current = true;
+    setSearchQuery("");
+    const entries: string[] = [];
+    for (let path = reveal.path; path !== ROOT_PATH; path = parentFileTreePath(path)) entries.unshift(path);
+    const parents = [ROOT_PATH, ...entries.slice(0, -1)];
+    const next = new Set([...expandedPathsRef.current, ...parents]);
+    commitExpandedPaths(next);
+    scheduleExpandedPathsPersistenceRef.current([...next].sort());
+    const locate = async () => {
+      for (const [index, parent] of parents.entries()) {
+        if (!current) return;
+        if (!directoriesRef.current[parent]?.directoryKey && !await loadDirectory(parent)) return;
+        const child = entries[index];
+        while (current && !directoriesRef.current[parent]?.items.some(item => item.path === child)) {
+          if (!directoriesRef.current[parent]?.nextCursor) {
+            reveal.missing();
+            return;
+          }
+          if (!await loadDirectory(parent, false, true)) return;
+        }
+      }
+    };
+    void locate();
+    return () => { current = false; };
+  }, [active, ROOT_PATH, reveal, directoriesRef, commitExpandedPaths, loadDirectory]);
+
+  const focusRevealedRow = useCallback((row: HTMLButtonElement | null) => {
+    if (!reveal || !row) return;
+    requestAnimationFrame(() => {
+      if (!row.isConnected) return;
+      row.focus({ preventScroll: true });
+      row.scrollIntoView({ block: "nearest" });
+    });
+  }, [reveal]);
 
   useEffect(() => {
     if (lastCollapseVersionRef.current === collapseVersion) {
@@ -520,7 +557,7 @@ export default function WorkspaceFileTree({
         }));
       }
       if (searchWorkspace) {
-        void restoreDirectoriesInOrder(visibleBranches(next, path), (branch) => loadDirectory(branch), parentFileTreePath);
+        void restoreDirectoriesInOrder(visibleBranches(next, shortcutTreePaths, path), (branch) => loadDirectory(branch), parentFileTreePath);
       } else if (!cached) {
         void loadDirectory(path);
       }
@@ -666,6 +703,7 @@ export default function WorkspaceFileTree({
     return (
       <Button
         type="button"
+        ref={reveal?.path === node.path ? focusRevealedRow : undefined}
         className={`files-tree-item files-tree-row${isDirectory ? " directory" : ""}${activeFilePath === node.path ? " active" : ""}`}
         {...hint}
         style={{ paddingLeft: `${8 + depth * 14}px` }}

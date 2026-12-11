@@ -1,0 +1,3 @@
+.monaco-editor .boxteam-git-blame {
+	color: var(--vscode-git-blame-editorDecorationForeground);
+}

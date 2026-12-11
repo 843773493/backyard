@@ -16,11 +16,11 @@ from app.agents.tool_invocation_context import (
 from app.agents.tools.debug_redaction import REDACTION_PLACEHOLDER
 from app.agents.tools.debugging import create_debugging_tools
 from app.core.resource_uri import resource_display_uri
+from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
 from app.core.workspace_identity import bind_workspace_id
 from app.schemas.internal_v2.node_debug import (
     NodeDebugBreakpointDTO,
     NodeDebugConfigurationDTO,
-    NodeDebugConfigurationSummaryDTO,
     NodeDebugEvaluationDTO,
     NodeDebugSetBreakpointActionRequest,
     NodeDebugSetBreakpointParams,
@@ -31,11 +31,15 @@ from app.schemas.internal_v2.node_debug import (
 from app.services.infrastructure.node_debug.configuration.configuration_factory import (
     NodeDebugConfigurationFactory,
 )
+from app.services.infrastructure.node_debug.configuration.configuration_registry import (
+    NodeDebugConfigurationNotFound,
+)
 from tests.support.node_debug_dependencies import node_debug_file_paths
 
 _MAIN_THREAD_ID = "thr_00000000700070008000000000000001"
 _CHILD_THREAD_ID = "thr_00000000700070008000000000000002"
 _MISSING_CONFIGURATION_ID = "dbgcfg_" + "b" * 32
+_GATEWAY_ID = "gateway_" + "a" * 32
 
 
 @pytest.fixture
@@ -101,29 +105,12 @@ async def test_debugging_stop_unknown_does_not_report_success(tmp_path: Path, de
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("tool_name", "arguments", "service_method"), [
-    ("create_debug_configuration", {"name": "fixture", "fileFullPath": "fixture.mjs", "workingDirectory": "."}, "create_configuration"),
-    ("activate_debug_configuration", {"debugConfigurationId": _MISSING_CONFIGURATION_ID}, "activate_configuration"),
-    ("start_debugging", {"fileFullPath": "fixture.mjs", "workingDirectory": "."}, "start"),
-    ("restart_debugging", {}, "restart"),
-])
-async def test_attached_run_does_not_implicitly_switch_to_thread(
-    tmp_path: Path, debug_service_factory, tool_name, arguments, service_method,
-) -> None:
+async def test_attached_run_does_not_implicitly_switch_to_temporary_run(tmp_path, debug_service_factory) -> None:
     service = debug_service_factory(tmp_path)
     service.has_debug_run_selection.return_value = True
-    tools = create_debugging_tools(
-        session_id="ses_debug_attached", node_debug_service=service,
-        invocation_context=ToolInvocationContext(thread_binding=ThreadRuntimeBinding(
-            session_id="ses_debug_attached", thread_id=_MAIN_THREAD_ID,
-        )),
-    )
-    payload = json.loads(await next(tool for tool in tools if tool.name == tool_name).ainvoke(arguments))
-    assert payload["ok"] is False
-    assert payload["error"]["code"] == (
-        "DEBUG_ACTION_NOT_SUPPORTED" if tool_name == "restart_debugging" else "DEBUG_THREAD_TARGET_REQUIRED"
-    )
-    getattr(service, service_method).assert_not_called()
+    payload = json.loads(await _debugging_tool_map(service)["start_debugging"].ainvoke({"fileFullPath": "fixture.mjs"}))
+    assert payload["error"]["code"] == "DEBUG_THREAD_TARGET_REQUIRED"
+    service.start.assert_not_called()
     service.select_debug_run.assert_not_called()
 
 
@@ -147,20 +134,6 @@ def _debug_configuration(
     )
 
 
-def _configuration_summary(
-    configuration: NodeDebugConfigurationDTO,
-) -> NodeDebugConfigurationSummaryDTO:
-    return NodeDebugConfigurationSummaryDTO(
-        configuration_id=configuration.configuration_id,
-        name=configuration.name,
-        script_path=configuration.script_path,
-        launch_profile_name=configuration.launch_profile_name,
-        breakpoint_count=len(configuration.breakpoints),
-        revision=configuration.revision,
-        updated_at=configuration.updated_at,
-    )
-
-
 def _service_for_launch(
     *,
     service: MagicMock,
@@ -168,9 +141,14 @@ def _service_for_launch(
     configurations: list[NodeDebugConfigurationDTO] | None = None,
 ) -> MagicMock:
     service.get_state = AsyncMock(return_value=state)
-    service.list_configurations = MagicMock(
-        return_value=list(configurations or []),
-    )
+    by_id = {item.configuration_id: item for item in configurations or []}
+    def get_configuration(configuration_id: str) -> NodeDebugConfigurationDTO:
+        if configuration_id not in by_id:
+            raise NodeDebugConfigurationNotFound(f"工作区调试方案不存在: configuration_id={configuration_id}")
+        return by_id[configuration_id]
+    service.get_workspace_configuration.side_effect = get_configuration
+    service.list_workspace_configurations.return_value = list(by_id.values())
+    service.start_workspace_debug_for_agent = AsyncMock(return_value=state)
     service.start = AsyncMock(return_value=state)
     service.record_tool_action = AsyncMock()
     service.resolve_launch_profile_name = MagicMock(
@@ -205,8 +183,6 @@ def test_debug_tool_names_and_model_schemas_match_debug_mcp_shape() -> None:
         "list_debug_runs",
         "select_debug_run",
         "create_debug_configuration",
-        "activate_debug_configuration",
-        "delete_debug_configuration",
         "start_debugging",
         "stop_debugging",
         "step_over",
@@ -230,6 +206,7 @@ def test_debug_tool_names_and_model_schemas_match_debug_mcp_shape() -> None:
         "testName",
         "configurationName",
         "debugConfigurationId",
+        "breakpoints",
     }
     assert set(by_name["add_breakpoint"].args) == {
         "fileFullPath",
@@ -271,7 +248,7 @@ def test_debug_tool_names_and_model_schemas_match_debug_mcp_shape() -> None:
     start_schema = by_name["start_debugging"].tool_call_schema.model_json_schema()
     path_description = start_schema["properties"]["fileFullPath"]["description"]
     assert "优先使用工作区相对路径" in path_description
-    assert "已有方案时以其保存的入口" in by_name["start_debugging"].description
+    assert "debugConfigurationId" in by_name["start_debugging"].description
     assert "不启动程序" in by_name["create_debug_configuration"].description
     assert "失效断点不会阻止继续" in by_name["continue_execution"].description
     assert "重点查看 relocation_status" in by_name["list_breakpoints"].description
@@ -766,8 +743,7 @@ async def test_start_debugging_reports_missing_explicit_configuration_first(
 
     assert payload["ok"] is False
     assert payload["error"]["code"] == "debug_configuration_not_found"
-    assert payload["error"]["configuration_id"] == _MISSING_CONFIGURATION_ID
-    assert payload["error"]["available_configuration_ids"] == []
+    assert _MISSING_CONFIGURATION_ID in payload["error"]["message"]
     service.start.assert_not_awaited()
 
 
@@ -796,7 +772,7 @@ async def test_start_debugging_reports_missing_id_before_invalid_paths(
 
     assert payload["ok"] is False
     assert payload["error"]["code"] == "debug_configuration_not_found"
-    assert payload["error"]["configuration_id"] == _MISSING_CONFIGURATION_ID
+    assert _MISSING_CONFIGURATION_ID in payload["error"]["message"]
     service.start.assert_not_awaited()
 
 
@@ -814,9 +790,6 @@ async def test_start_debugging_rejects_launch_parameter_conflict_with_fields(
         session_id="ses_debug_launch",
         thread_id=_MAIN_THREAD_ID,
         status="idle",
-        active_configuration_id=configuration.configuration_id,
-        active_configuration_name=configuration.name,
-        configurations=[_configuration_summary(configuration)],
     )
     service = _service_for_launch(service=debug_service_factory(tmp_path), state=state, configurations=[configuration])
     tools = _debugging_tool_map(service)
@@ -824,6 +797,7 @@ async def test_start_debugging_rejects_launch_parameter_conflict_with_fields(
     payload = json.loads(
         await tools["start_debugging"].ainvoke(
             {
+                "debugConfigurationId": configuration.configuration_id,
                 "fileFullPath": "other.mjs",
                 "workingDirectory": ".",
                 "configurationName": "node-default",
@@ -833,11 +807,6 @@ async def test_start_debugging_rejects_launch_parameter_conflict_with_fields(
 
     assert payload["ok"] is False
     assert payload["error"]["code"] == "debug_launch_parameter_conflict"
-    assert payload["error"]["fields"] == [
-        "configurationName",
-        "fileFullPath",
-        "workingDirectory",
-    ]
     assert payload["error"]["conflicts"]["fileFullPath"] == {
         "provided": "other.mjs",
         "expected": "debug-entry.mjs",
@@ -854,7 +823,7 @@ async def test_start_debugging_rejects_launch_parameter_conflict_with_fields(
 
 
 @pytest.mark.asyncio
-async def test_start_debugging_accepts_normalized_paths_matching_active_configuration(
+async def test_start_debugging_accepts_normalized_paths_matching_workspace_configuration(
     tmp_path: Path,
     debug_service_factory,
 ) -> None:
@@ -863,86 +832,27 @@ async def test_start_debugging_accepts_normalized_paths_matching_active_configur
         session_id="ses_debug_launch",
         thread_id=_MAIN_THREAD_ID,
         status="idle",
-        active_configuration_id=configuration.configuration_id,
-        configurations=[_configuration_summary(configuration)],
     )
     service = _service_for_launch(service=debug_service_factory(tmp_path), state=state, configurations=[configuration])
     tools = _debugging_tool_map(service)
 
-    payload = json.loads(
-        await tools["start_debugging"].ainvoke(
-            {
-                # 工作区内绝对路径与 `.` 必须与方案保存的相对形式归一相等。
-                "fileFullPath": str(tmp_path / "debug-fixture.mjs"),
-                "workingDirectory": str(tmp_path),
-                "configurationName": "node-default",
-            }
-        )
-    )
-
+    gateway_token = set_current_gateway_id(_GATEWAY_ID)
+    try:
+        payload = json.loads(await tools["start_debugging"].ainvoke({
+            "fileFullPath": str(tmp_path / "debug-fixture.mjs"), "workingDirectory": str(tmp_path),
+            "configurationName": "node-default", "debugConfigurationId": configuration.configuration_id,
+        }))
+    finally:
+        reset_current_gateway_id(gateway_token)
     assert payload["ok"] is True, payload
-    service.start.assert_awaited_once()
-    start_kwargs = service.start.await_args.kwargs
-    assert start_kwargs["session_id"] == "ses_debug_launch"
-    assert start_kwargs["thread_id"] == _MAIN_THREAD_ID
-    assert start_kwargs["configuration_id"] == configuration.configuration_id
-    assert start_kwargs["path"] == "debug-fixture.mjs"
-    assert start_kwargs["working_directory"] == ""
+    assert service.start_workspace_debug_for_agent.await_args.args == (
+        ("ses_debug_launch", _MAIN_THREAD_ID), _GATEWAY_ID, configuration.configuration_id, configuration.revision,
+    )
+    service.start.assert_not_called()
 
 
 @pytest.mark.asyncio
-async def test_start_debugging_prefers_explicit_id_then_active_configuration(
-    tmp_path: Path,
-    debug_service_factory,
-) -> None:
-    active = _debug_configuration(
-        configuration_id="dbgcfg_" + "a" * 32,
-        name="活动方案",
-    )
-    explicit = _debug_configuration(
-        configuration_id="dbgcfg_" + "c" * 32,
-        name="显式方案",
-    )
-    state = NodeDebugStateDTO(
-        session_id="ses_debug_launch",
-        thread_id=_MAIN_THREAD_ID,
-        status="idle",
-        active_configuration_id=active.configuration_id,
-        configurations=[
-            _configuration_summary(active),
-            _configuration_summary(explicit),
-        ],
-    )
-    service = _service_for_launch(service=debug_service_factory(tmp_path), state=state, configurations=[active, explicit])
-    tools = _debugging_tool_map(service)
-
-    explicit_payload = json.loads(
-        await tools["start_debugging"].ainvoke(
-            {
-                "fileFullPath": "debug-fixture.mjs",
-                "workingDirectory": ".",
-                "debugConfigurationId": explicit.configuration_id,
-            }
-        )
-    )
-    assert explicit_payload["ok"] is True, explicit_payload
-    assert (
-        service.start.await_args.kwargs["configuration_id"]
-        == explicit.configuration_id
-    )
-
-    service.start.reset_mock()
-    active_payload = json.loads(
-        await tools["start_debugging"].ainvoke(
-            {"fileFullPath": "debug-fixture.mjs", "workingDirectory": "."}
-        )
-    )
-    assert active_payload["ok"] is True, active_payload
-    assert service.start.await_args.kwargs["configuration_id"] == active.configuration_id
-
-
-@pytest.mark.asyncio
-async def test_start_debugging_without_configuration_uses_safe_creation_path(
+async def test_start_debugging_without_explicit_configuration_is_temporary(
     tmp_path: Path,
     debug_service_factory,
 ) -> None:
@@ -951,7 +861,7 @@ async def test_start_debugging_without_configuration_uses_safe_creation_path(
         thread_id=_MAIN_THREAD_ID,
         status="idle",
     )
-    service = _service_for_launch(service=debug_service_factory(tmp_path), state=state, configurations=[])
+    service = _service_for_launch(service=debug_service_factory(tmp_path), state=state, configurations=[_debug_configuration()])
     tools = _debugging_tool_map(service)
 
     payload = json.loads(
@@ -962,7 +872,9 @@ async def test_start_debugging_without_configuration_uses_safe_creation_path(
 
     assert payload["ok"] is True, payload
     start_kwargs = service.start.await_args.kwargs
-    assert start_kwargs["configuration_id"] is None
+    service.get_workspace_configuration.assert_not_called()
+    service.create_workspace_configuration.assert_not_called()
+    assert start_kwargs["breakpoints"] == []
     assert start_kwargs["thread_id"] == _MAIN_THREAD_ID
     assert start_kwargs["path"] == "debug-fixture.mjs"
     assert start_kwargs["working_directory"] == ""

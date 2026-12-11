@@ -323,6 +323,45 @@ describe("workspace 文件树目录缓存", () => {
     });
   });
 
+  test("观察恢复会重取正在首次加载的展开目录，不回填旧响应", async () => {
+    const port = 49_607;
+    installWindow(port);
+    const folder = treePath("wide");
+    let reads = 0;
+    let startFirst!: () => void;
+    let releaseFirst!: () => void;
+    const started = new Promise<void>(resolve => { startFirst = resolve; });
+    const first = new Promise<void>(resolve => { releaseFirst = resolve; });
+    globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = requestUrl(input, init);
+      if (url.pathname === "/api/gateway/auth/local-credential") return apiResponse({ token: "token" });
+      const path = url.searchParams.get("path");
+      if (path === folder && ++reads === 1) {
+        startFirst();
+        await first;
+        return apiResponse({ path, items: [fileNode(treePath("wide/old.txt"))] });
+      }
+      return apiResponse({ path, items: [fileNode(treePath("wide/new.txt"))] });
+    }, { preconnect: originalFetch.preconnect });
+
+    const { handle } = mountHarness(port);
+    let pending!: Promise<boolean>;
+    await act(async () => {
+      await handle.loadDirectory(workspaceRootUri);
+      handle.commitExpanded([workspaceRootUri, folder]);
+      pending = handle.loadDirectory(folder);
+      await started;
+      handle.reloadExpandedDirectories([workspaceRootUri]);
+      releaseFirst();
+      expect(await pending).toBe(false);
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+    expect(reads).toBe(2);
+    expect(handle.directoriesRef.current[folder]).toMatchObject({
+      loading: false, items: [{ path: treePath("wide/new.txt") }],
+    });
+  });
+
   test("403 权限失败时目录错误与状态栏都保留后端拒绝原因", async () => {
     const port = 49_612;
     installWindow(port);

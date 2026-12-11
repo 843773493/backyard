@@ -42,13 +42,14 @@ const registerDrop = (element: HTMLElement) => {
 const reportStatus = (message: string) => console.info('工作区文件：', message);
 const keepSearchOpen = () => {};
 
-function BrowseFiles({ browser, visible, activeFile, pick, open, menu }: {
-  browser: IWorkspaceBrowser; visible: boolean; activeFile?: string;
+function BrowseFiles({ browser, visible, decorateGit, activeFile, reveal, pick, open, menu }: {
+  browser: IWorkspaceBrowser; visible: boolean; decorateGit: boolean; activeFile?: string;
+  reveal?: { path: string; missing: () => void };
   pick: () => void; open: (path: string, pinned: boolean) => void;
   menu: (path: string, anchor: { x: number; y: number }) => void;
 }) {
   const { target, selectedKey, selectionError, status, gitError } = browser.state;
-  const decorations = useMemo(() => status && gitFileTreeDecorations(status.changes), [status]);
+  const decorations = useMemo(() => decorateGit && status ? gitFileTreeDecorations(status) : undefined, [decorateGit, status]);
   const control = <>
     <TooltipButton type="button" className="button-with-icon files-workspace-select" aria-haspopup="listbox"
       tooltip={target ? `${target.name} · ${target.gateway_id}` : t('workbench.files.selectWorkspace')}
@@ -58,7 +59,7 @@ function BrowseFiles({ browser, visible, activeFile, pick, open, menu }: {
       <span className="codicon codicon-chevron-down" aria-hidden="true" />
     </TooltipButton>
     {gitError ? <div className="files-workspace-status" role="status">{gitError}
-      <button type="button" className="button-with-icon" onClick={() => browser.refresh()}>{t('fileTree.retry')}</button>
+      <button type="button" className="button-with-icon" onClick={() => browser.retry(selectedKey)}>{t('fileTree.retry')}</button>
     </div> : null}
   </>;
   if (!target || !selectedKey || selectionError) return <div className="browse-workspace-files">{control}
@@ -67,7 +68,7 @@ function BrowseFiles({ browser, visible, activeFile, pick, open, menu }: {
     </div>
   </div>;
   return <div className="browse-workspace-files"><WorkspaceFileTree key={JSON.stringify([selectedKey, target.backend_generation])} active={visible} apiPort={0}
-    workspaceId={selectedKey} workspaceName={target.name} activeFilePath={activeFile ?? null} searchOpen
+    workspaceId={selectedKey} workspaceName={target.name} activeFilePath={reveal?.path ?? activeFile ?? null} reveal={reveal} searchOpen
     collapseVersion={0} expandedPaths={browser.expanded(selectedKey)}
     onExpandedPathsChange={paths => browser.storeExpanded(selectedKey, paths)}
     workspaceControls={control} searchWorkspace decorations={decorations} onCloseSearch={keepSearchOpen}
@@ -79,11 +80,12 @@ function BrowseFiles({ browser, visible, activeFile, pick, open, menu }: {
 export class WorkspaceFilesView extends ViewPane {
   private surface?: ReactSurface;
   private readonly observation = this._register(new MutableDisposable());
+  private reveal?: { ownerKey: string; path: string; missing: () => void };
 
   constructor(options: IViewPaneOptions,
     @IKeybindingService keybindings: IKeybindingService,
     @IContextMenuService private readonly menus: IContextMenuService,
-    @IConfigurationService configuration: IConfigurationService,
+    @IConfigurationService private readonly workbenchConfiguration: IConfigurationService,
     @IContextKeyService contexts: IContextKeyService,
     @IViewDescriptorService views: IViewDescriptorService,
     @IInstantiationService private readonly services: IInstantiationService,
@@ -97,10 +99,22 @@ export class WorkspaceFilesView extends ViewPane {
     @INotificationService private readonly notifications: INotificationService,
     @ICommandService private readonly commands: ICommandService,
   ) {
-    super({ ...options, minimumBodySize: 220 }, keybindings, menus, configuration, contexts, views, services, opener, theme, hover);
+    super({ ...options, minimumBodySize: 220 }, keybindings, menus, workbenchConfiguration, contexts, views, services, opener, theme, hover);
     this._register(this.onDidChangeBodyVisibility(visible => this.observe(visible)));
     this._register(browser.onDidChange(() => this.renderTree()));
-    this._register(editors.onDidActiveEditorChange(() => { if (this.isBodyVisible()) this.renderTree(); }));
+    this._register(workbenchConfiguration.onDidChangeConfiguration(event => {
+      if (event.affectsConfiguration('git.decorations.enabled')) this.renderTree();
+    }));
+    this._register(editors.onDidActiveEditorChange(() => {
+      this.reveal = undefined;
+      if (this.isBodyVisible()) this.renderTree();
+    }));
+  }
+
+  revealFile(ownerKey: string, path: string): void {
+    if (ownerKey !== this.browser.state.selectedKey) throw new Error(t('workbench.managementTarget.accessChanged'));
+    this.reveal = { ownerKey, path, missing: () => this.notifications.warn(t('workbench.files.revealMissing', path)) };
+    this.renderTree();
   }
 
   protected override renderBody(container: HTMLElement): void {
@@ -117,12 +131,15 @@ export class WorkspaceFilesView extends ViewPane {
 
   private renderTree(): void {
     const target = this.browser.state.target;
+    if (this.reveal?.ownerKey !== this.browser.state.selectedKey) this.reveal = undefined;
     const owner = target && gatewayWorkspaceOwner(target);
     const editor = this.editors.activeEditor?.resource;
     const current = editor?.scheme === 'boxteam-file' && workspaceFileSource(editor);
     this.surface?.render(createElement(BrowseFiles, {
       browser: this.browser, visible: this.isBodyVisible(),
+      decorateGit: this.workbenchConfiguration.getValue<boolean>('git.decorations.enabled') !== false,
       activeFile: current && current.gatewayId === owner?.gatewayId && current.workspaceId === owner?.workspaceId ? current.path : undefined,
+      reveal: this.reveal,
       pick: () => void this.commands.executeCommand(selectBrowseWorkspace).catch(error => this.notifications.error(error)),
       open: (path, pinned) => {
         const root = resourceFileRootUri(path);

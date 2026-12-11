@@ -36,6 +36,7 @@ import type { Scope } from '../../settings/sources/pluginConfiguration.js';
 import { gateway } from '../../workspace/agentApi.js';
 import { workspaceContext } from '../../workspace/workspaceContext.js';
 import { PluginScope, pluginActions, pluginStateLabel, pluginIcon, pluginDescription } from './pluginScope.js';
+import { pluginDisplayVersion } from './pluginInventory.js';
 import { observePluginService } from './pluginObservation.js';
 import '../../../upstream/src/vs/workbench/contrib/extensions/browser/media/extensionEditor.css';
 import '../../../upstream/src/vs/workbench/contrib/extensions/browser/media/extensionsWidgets.css';
@@ -135,7 +136,7 @@ class PluginEditorPane extends AbstractEditorWithViewState<PluginEditorViewState
       const title = append(details, $('.title'));
       append(title, $('span.name', { role: 'heading', 'aria-level': 1 })).textContent = plugin.name;
       const version = append(title, $('span.version'));
-      version.textContent = input.version; version.title = input.version;
+      version.textContent = pluginDisplayVersion(input.version);
       const subtitle = append(details, $('.subtitle'));
       append(subtitle, $('.subtitle-entry')).textContent = manifest.name;
       const owner = append(subtitle, $('.subtitle-entry.last-non-empty'));
@@ -180,6 +181,7 @@ class PluginEditorPane extends AbstractEditorWithViewState<PluginEditorViewState
       diagnostics.open = viewState?.diagnosticsOpen ?? false;
       append(diagnostics, $('summary')).textContent = t('plugins.diagnosticDetails');
       const technicalIdentity = append(diagnostics, $('p.service-plugin-owner'));
+      append(diagnostics, $('p')).textContent = `${input.packageId}/${input.pluginId}@${input.version}`;
       const failureDetail = append(diagnostics, $('pre'));
       const handoff = append(diagnostics, $('p'));
       handoff.setAttribute('aria-label', t('plugins.workspaceHandoffAria'));
@@ -242,7 +244,7 @@ class PluginEditorPane extends AbstractEditorWithViewState<PluginEditorViewState
           : `${t('plugins.configurationPrefix', state.configurationLabel(input.packageId, input.pluginId))}${state.actualLabel(status, Boolean(plugin.runtime))}`;
         versions.title = themeIds ? state.summary(input.packageId, input.pluginId, false, themeIds) : failureSummary(fullStatus);
         versions.textContent = !themeIds && binding && binding.package_version !== input.version
-          ? t('plugins.otherVersion', binding.package_version) : state.summary(input.packageId, input.pluginId, Boolean(plugin.runtime), themeIds);
+          ? t('plugins.otherVersion', pluginDisplayVersion(binding.package_version)) : state.summary(input.packageId, input.pluginId, Boolean(plugin.runtime), themeIds);
         failure.hidden = !(status?.error || state.error);
         failure.textContent = status?.error || state.error ? errorSummary(status?.error ?? state.error) : '';
         failureDetail.hidden = failure.hidden;
@@ -251,7 +253,8 @@ class PluginEditorPane extends AbstractEditorWithViewState<PluginEditorViewState
         const handoffState = state.runtime?.workspace_configurations.find(item => item.workspace_id === input.workspace?.workspace_id);
         handoff.textContent = input.workspace ? failureSummary(t('plugins.workspaceHandoff', input.workspace.workspace_id,
           handoffState ? pluginStateLabel(handoffState.state) : t('plugins.notReceived'), handoffState?.error ? ` · ${handoffState.error}` : '')) : '';
-        const key = JSON.stringify([state.themes(input.packageId, input.pluginId).map(({ theme }) => theme.id), binding?.enabled, binding?.package_version, status?.revision, status?.error,
+        const bundled = state.inventory?.packages.find(item => item.bundled_state === 'current' && item.manifest?.package_id === input.packageId)?.manifest;
+        const key = JSON.stringify([state.themes(input.packageId, input.pluginId).map(({ theme }) => theme.id), binding?.enabled, binding?.package_version, binding?.pinned, bundled?.version, status?.revision, status?.error,
           state.error === undefined ? undefined : errorMessage(state.error)]);
         if (key !== actionKey) {
           actionKey = key; actions.clear(); actionLifetime.clear();

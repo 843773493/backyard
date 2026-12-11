@@ -15,9 +15,6 @@ from app.services.infrastructure.events.event_channel_service import (
     EventChannelSpec,
     channel_name,
 )
-from app.services.infrastructure.node_debug.configuration.configuration_registry import (
-    NodeDebugConfigurationRegistry,
-)
 from app.services.infrastructure.node_debug.runtime_state import NodeDebugRuntime
 from app.services.infrastructure.node_debug.session.session_store import (
     NodeDebugSessionStore,
@@ -33,12 +30,11 @@ from app.services.infrastructure.node_debug.session.thread_owner import (
 
 
 class NodeDebugSessionState:
-    """维护 Thread 调试动作历史与状态通知；断点定义只存在配置中。"""
+    """维护 Thread 调试动作历史与状态通知。"""
 
     def __init__(
         self,
         *,
-        configuration_registry: NodeDebugConfigurationRegistry,
         runtimes: Mapping[NodeDebugOwner, NodeDebugRuntime],
         store: NodeDebugSessionStore | None = None,
     ) -> None:
@@ -46,7 +42,7 @@ class NodeDebugSessionState:
             name=channel_name("resource.observe", "node-debug"), overflow_policy="gap", max_queue_size=1,
         ))
         self._loop: asyncio.AbstractEventLoop | None = None
-        self._configuration_registry = configuration_registry
+        self._loaded: set[NodeDebugOwner] = set()
         self._runtimes = runtimes
         self._store = store
         self._pending_actions: dict[NodeDebugOwner, list[NodeDebugActionRecordDTO]] = {}
@@ -69,16 +65,16 @@ class NodeDebugSessionState:
             if not self._events.subscriber_ids:
                 self._loop = None
 
-    def ensure_loaded(
-        self, session_id: str, thread_id: str
-    ) -> NodeDebugSessionManifestDTO | None:
-        manifest = self._configuration_registry.ensure_loaded(session_id, thread_id)
+    def ensure_loaded(self, session_id: str, thread_id: str) -> None:
+        owner = normalize_node_debug_owner(session_id, thread_id)
+        if owner in self._loaded:
+            return
+        manifest = self._store.read_manifest(*owner) if self._store is not None else None
+        self._loaded.add(owner)
         if manifest is not None:
             self.set_pending_actions(
-                normalize_node_debug_owner(session_id, thread_id),
-                manifest.actions,
+                owner, manifest.actions,
             )
-        return manifest
 
     def pending_actions(self, owner: NodeDebugOwner) -> list[NodeDebugActionRecordDTO]:
         pending_actions = self._pending_actions.get(owner)
@@ -121,7 +117,7 @@ class NodeDebugSessionState:
         extension_catalog_binding: ExtensionCatalogBindingAuditDTO | None = None,
         result: Literal["success", "error"] = "success",
     ) -> None:
-        # 冷恢复也会追加结算动作；必须先加载原 manifest，避免覆盖方案选择及历史。
+        # 冷恢复也会追加结算动作；必须先加载原 manifest，避免覆盖操作历史。
         self.ensure_loaded(session_id, thread_id)
         owner = normalize_node_debug_owner(session_id, thread_id)
         actions = self._pending_actions.get(owner)
@@ -158,9 +154,6 @@ class NodeDebugSessionState:
             NodeDebugSessionManifestDTO(
                 session_id=session_id,
                 thread_id=thread_id,
-                active_configuration_id=self._configuration_registry.active_id(
-                    session_id, thread_id
-                ),
                 actions=(
                     [item for item in runtime.actions if isinstance(item, NodeDebugActionRecordDTO)]
                     if runtime is not None else self.pending_actions(owner)

@@ -15,10 +15,10 @@ import type { DebugModel } from '../../upstream/src/vs/workbench/contrib/debug/c
 import type { INotificationService } from '../../upstream/src/vs/platform/notification/common/notification.js';
 import { gateway } from '../workspace/agentApi.js';
 import { workspaceFileSource, workspaceFileUri } from '../workspace/workspaceFiles.js';
-import type { DebugSelection } from './adapter.js';
+import type { DebugSelection, DebugTarget } from './adapter.js';
 
 interface SelectedConfiguration {
-  readonly target: DebugSelection;
+  readonly target: DebugTarget;
   readonly id: string;
   readonly name: string;
   readonly lifetime: AbortController;
@@ -40,17 +40,10 @@ type Changes = Partial<Pick<NodeDebugBreakpointPatchRequest, 'add' | 'remove'>> 
 let selected: SelectedConfiguration | undefined;
 const selectionChanged = new Emitter<void>();
 export const onBreakpointSelectionChanged = selectionChanged.event;
-export function workspaceBreakpointConfiguration(workspaceKey: string | undefined): NodeDebugConfigurationDTO | undefined {
-  if (selected?.target.source === 'workspace' && selected.target.workspaceKey === workspaceKey && selected.connected) {
-    return selected.snapshot;
-  }
-}
-
 export function breakpointSelectionLabel() {
   if (!selected) return undefined;
   return {
     name: selected.snapshot?.name ?? selected.name,
-    scope: selected.target.source,
     owner: selected.target.title,
     ready: selected.connected && !!selected.snapshot,
   };
@@ -63,10 +56,7 @@ export function unavailableBreakpointMessage(): string {
 }
 
 function isDisplayedBreakpointConfiguration(owner: DebugSelection, configurationId: string): boolean {
-  if (selected?.id !== configurationId || selected.target.workspaceKey !== owner.workspaceKey) return false;
-  const target = selected.target;
-  return owner.source === 'thread' ? target.source === 'thread' && target.sessionId === owner.sessionId && target.threadId === owner.threadId
-    : target.source === 'workspace';
+  return selected?.id === configurationId && selected.target.workspaceKey === owner.workspaceKey;
 }
 
 const breakpointProjectionPrefix = (snapshot: NodeDebugConfigurationDTO) =>
@@ -93,11 +83,10 @@ export function captureBreakpointDraft(uri?: URI): (() => boolean) | undefined {
   return () => !!snapshot && selected === selection && selection?.connected === true && selection.snapshot === snapshot;
 }
 export const fromScope = (target: DebugSelection) => new URLSearchParams(target.source === 'thread'
-  ? { session_id: target.sessionId, thread_id: target.threadId } : undefined);
+  ? { session_id: target.sessionId, thread_id: target.threadId } : { configuration_id: target.configurationId });
 
 function configResource(selection: SelectedConfiguration): string {
-  const prefix = selection.target.source === 'workspace' ? '/workspace' : '';
-  return `/api/v1/debug/node${prefix}/configurations/${encodeURIComponent(selection.id)}?${fromScope(selection.target)}`;
+  return `/api/v1/debug/node/workspace/configurations/${encodeURIComponent(selection.id)}`;
 }
 
 function publish(selection: SelectedConfiguration, value: NodeDebugConfigurationDTO | undefined): void {
@@ -122,7 +111,7 @@ function publish(selection: SelectedConfiguration, value: NodeDebugConfiguration
 }
 
 export async function selectBreakpointConfiguration(
-  debug: IDebugService, notification: INotificationService, target: DebugSelection, configurationId: string,
+  debug: IDebugService, notification: INotificationService, target: DebugTarget, configurationId: string,
   name: string, preloadedRoots?: WorkspaceFileRootsDTO,
 ): Promise<boolean> {
   if (selected) {
@@ -138,8 +127,7 @@ export async function selectBreakpointConfiguration(
   const roots = preloadedRoots ?? await gateway.request<WorkspaceFileRootsDTO>('/api/v1/workspace/files/roots', { signal }, target.workspaceKey);
   if (selected !== selection) return false;
   selection.root = roots.workspace_uri;
-  const query = fromScope(target);
-  query.set('configuration_id', configurationId);
+  const query = new URLSearchParams({ configuration_id: configurationId });
   const ready = new DeferredPromise<void>();
   signal.addEventListener('abort', () => void ready.complete(), { once: true });
   const stream = consumeRealtimeSubscription(0, () => ({
@@ -205,7 +193,7 @@ async function patch(state: SelectedConfiguration, changes: Changes, digest?: st
   state.busy = true;
   try {
     const response = await gateway.request<NodeDebugConfigurationDTO>(
-      `/api/v1/debug/node/configurations/${encodeURIComponent(state.id)}/breakpoints?${fromScope(state.target)}`,
+      `${configResource(state)}/breakpoints`,
       { method: 'PATCH', body: JSON.stringify({ expected_revision: revision, source_digest: digest, ...changes }) },
       state.target.workspaceKey);
     if (state.connected) publish(state, response);

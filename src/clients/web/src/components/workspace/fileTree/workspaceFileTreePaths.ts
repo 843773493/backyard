@@ -9,10 +9,15 @@ export function parentFileTreePath(uri: string): string {
   return uri.slice(0, uri.lastIndexOf("/"));
 }
 
-/** 记住子目录的展开状态，但祖先折叠时不读取该分支。 */
-export function isExpandedBranch(path: string, expanded: ReadonlySet<string>): boolean {
+/** 记住子目录的展开状态，书签可作为独立显示根。 */
+export function isExpandedBranch(
+  path: string,
+  expanded: ReadonlySet<string>,
+  shortcutRoots: ReadonlySet<string>,
+): boolean {
   for (let child = path; child;) {
     if (!expanded.has(child)) return false;
+    if (shortcutRoots.has(child)) return true;
     const parent = parentFileTreePath(child);
     if (parent === child) break;
     child = parent;

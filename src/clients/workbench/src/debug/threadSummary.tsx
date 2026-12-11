@@ -12,6 +12,8 @@ export function ThreadDebugSummary({ owner, commands }: { owner: ThreadOwner; co
   const [state, setState] = useState<NodeDebugThreadSummaryDTO>();
   const [error, setError] = useState<string>();
   useEffect(() => {
+    setState(undefined);
+    setError(undefined);
     const controller = new AbortController();
     void observeNodeDebugSummary(0, workspaceKey, sessionId, threadId, controller.signal, setState,
       () => setState(undefined)).catch((cause: unknown) => {
@@ -28,9 +30,12 @@ export function ThreadDebugSummary({ owner, commands }: { owner: ThreadOwner; co
   const open = async () => {
     setError(undefined);
     try {
-      await commands.executeCommand('workbench.view.debug');
-      await commands.executeCommand(canAttach ? 'boxteam.debug.attach' : 'boxteam.debug.threadConfiguration',
-        owner, canAttach);
+      if (canAttach) {
+        await commands.executeCommand('workbench.view.debug');
+        await commands.executeCommand('boxteam.debug.attach', owner, canAttach, state?.configuration_id);
+      } else {
+        await commands.executeCommand('boxteam.debug.workspace', owner, state?.configuration_id);
+      }
     } catch (cause) { setError(errorMessage(cause)); }
   };
 

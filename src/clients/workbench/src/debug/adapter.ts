@@ -23,7 +23,6 @@ export type PluginDebugLaunch = {
   debugger: Readonly<NodeDebugBindingSnapshotDTO>;
   rootUris: readonly string[];
   runId: string;
-  configurationId: string;
 };
 
 export type PluginDebugConfiguration = IConfig & { pluginDebug: PluginDebugLaunch };
@@ -59,7 +58,9 @@ export class PluginDebugAdapter extends AbstractDebugAdapter {
   }
 
   private projectBreakpoints(): void {
-    const data = scopedBreakpointSessionData(this.context.owner, this.context.configurationId, this.breakpointProjection);
+    const { owner } = this.context;
+    if (owner.source !== 'workspace') return;
+    const data = scopedBreakpointSessionData(owner, owner.configurationId, this.breakpointProjection);
     if (data) this.model.setBreakpointSessionData(this.session.getId(), this.session.capabilities, data);
   }
 

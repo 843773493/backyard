@@ -42,6 +42,7 @@ from app.schemas.internal_v2.message_stream import (
 )
 from app.schemas.internal_v2.node_debug import (
     NodeDebugConfigurationDTO,
+    NodeDebugConfigurationsSnapshotDTO,
     NodeDebugStateDTO,
     NodeDebugThreadSummaryDTO,
 )
@@ -75,6 +76,7 @@ SSE_EVENT_MODELS: dict[str, type[BaseModel]] = {
         ChannelSnapshotDTO,
         GatewayConfigEventDTO,
         NodeDebugConfigurationDTO,
+        NodeDebugConfigurationsSnapshotDTO,
         NodeDebugStateDTO,
         NodeDebugThreadSummaryDTO,
         GatewayDiagnosticLogDTO,

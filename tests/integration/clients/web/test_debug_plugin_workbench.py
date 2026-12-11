@@ -69,7 +69,7 @@ def _native_collaboration_interactions() -> dict[str, list[dict[str, object]]]:
         "thread": _model_interactions([
             ("search_tools", {"tool_ids": ["start_debugging"], "limit": 10}),
             _extension_call("start_debugging", fileFullPath="debug-ui.mjs", workingDirectory=".",
-                debugConfigurationId="THREAD_CONFIGURATION_REFERENCE"),
+                breakpoints=[{"path": "debug-ui.mjs", "line": 2}]),
         ], prefix="debug-native-thread"),
         "afterStop": _model_interactions([], prefix="debug-native-after-stop"),
         "unchanged": _model_interactions([], prefix="debug-native-unchanged"),
@@ -198,6 +198,8 @@ def test_workbench_debug_ui_and_agent_share_plugin_run(
                     "BOXTEAM_DEBUG_UI_INPUT": json.dumps({"baseUrl": base_url, "artifacts": str(context.artifacts_dir),
                         "modelInteractions": _model_interactions(), "upgradedPackage": str(upgraded_archive),
                         "scenario": scenario,
+                        "cdpPort": integration_ports_for_file(Path(request.node.path)).port(21)
+                        if scenario == "native-ux" else None,
                         "collaborationInteractions": _native_collaboration_interactions(),
                         "installedVersion": prepared_developer_tools_package.name,
                         "siblingWorkspace": str(sibling_workspace)})})
@@ -213,6 +215,7 @@ def test_workbench_debug_ui_and_agent_share_plugin_run(
             stopped = next(stage for stage in stages if stage["step"] == "显式停止后核对终态")
             assert any(stage["step"] == "删除后禁止写入，显式重新选择恢复" for stage in stages)
             assert stages[-1]["step"] == "配置切换后旧条件断点草稿不得改写新配置"
+            assert receipt["ux"]["largeList"]["pinAfterReload"]
             claim = json.loads((workspace / ".boxteam/debug/node/launch-claims"
                 / f"{stopped['configurationId']}.json").read_text(encoding="utf-8"))
             assert claim["run_id"] == stopped["runId"] and claim["phase"] == "settled"

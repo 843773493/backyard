@@ -117,13 +117,6 @@ from app.domain.session_catalog import (
 from app.prompting.factory import PromptSection, internal_message_factory
 from app.schemas.gateway.federation_targets import ForkGrantTarget
 from app.schemas.internal_v2.message import AttachmentRef, MessageCreateRequest
-from app.schemas.internal_v2.node_debug import (
-    NodeDebugActionRecordDTO,
-    NodeDebugConfigurationBreakpointDTO,
-    NodeDebugConfigurationDTO,
-    NodeDebugLaunchClaimDTO,
-    NodeDebugSessionManifestDTO,
-)
 from app.schemas.internal_v2.session import (
     SessionCreateRequest,
     SessionDTO,
@@ -155,10 +148,6 @@ from app.services.infrastructure.attachment_blob_catalog.store import (
 )
 from app.services.infrastructure.attachment_content_service import (
     AttachmentContentService,
-)
-from app.services.infrastructure.node_debug.session.fork import (
-    NodeDebugTargetValidationError,
-    debug_configuration_resource_uri,
 )
 from app.services.infrastructure.resource_platform.derivation.types import (
     ResourceSnapshot,
@@ -200,7 +189,6 @@ from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
 from app.services.infrastructure.rollout_context.fork import (
-    node_debug_materialization,
     retention_release,
     snapshot_copy,
 )
@@ -259,7 +247,6 @@ from tests.support.fork_deadline import (
     ForkDeadlineRegistry,
     ForkOperationDeadline,
 )
-from tests.support.node_debug_dependencies import node_debug_binding_snapshot
 from tests.support.rollout.compaction_application import (
     generate_and_adopt_compaction_candidate,
 )
@@ -1409,82 +1396,6 @@ async def _seed_source(context: ForkIntegrationContext, fork_provider_prepare, *
     fork_provider_prepare(context, source.session_id, second_admission.execution_id,
                           manager, "seed-turn-2", attempt=1, outcome=tail_outcome)
     return source
-
-
-def _seed_debug_configurations(
-    context: ForkIntegrationContext, source_session_id: str
-) -> tuple[str, str]:
-    script = context.workspace / "app.mjs"
-    script.write_text("const value = 1;\nconsole.log(value);\n", encoding="utf-8")
-    created_at = datetime(2026, 8, 15, tzinfo=UTC)
-    source_thread_id = context.sessions.path_resolver.main_thread_id(source_session_id)
-    active_id = "dbgcfg_11111111111111111111111111111111"
-    saved_id = "dbgcfg_22222222222222222222222222222222"
-    for configuration_id, name in (
-        (active_id, "活动方案"),
-        (saved_id, "保存方案"),
-    ):
-        context.saver._node_debug_store.write_configuration(
-            source_session_id,
-            NodeDebugConfigurationDTO(
-                configuration_id=configuration_id,
-                name=name,
-                script_path="app.mjs",
-                working_directory="",
-                launch_profile_name="node-default",
-                breakpoints=[
-                    NodeDebugConfigurationBreakpointDTO(
-                        breakpoint_id=f"bp_{configuration_id[-4:]}",
-                        path="app.mjs",
-                        line=1,
-                        created_at=created_at,
-                    )
-                ],
-                created_at=created_at,
-                updated_at=created_at,
-            ),
-            source_thread_id,
-        )
-    context.saver._node_debug_store.write_manifest(
-        NodeDebugSessionManifestDTO(
-            session_id=source_session_id,
-            thread_id=source_thread_id,
-            active_configuration_id=active_id,
-            actions=[
-                NodeDebugActionRecordDTO(
-                    action_id="act_source_only",
-                    session_id=source_session_id,
-                    thread_id=source_thread_id,
-                    action="continue",
-                    message="source runtime only",
-                    result="success",
-                    created_at=created_at,
-                )
-            ],
-            updated_at=created_at,
-        )
-    )
-    context.saver._node_debug_store.write_launch_claim(
-        NodeDebugLaunchClaimDTO(
-            session_id=source_session_id,
-            thread_id=source_thread_id,
-            run_id="run_source",
-            process_instance_id="node-debug-proc_source",
-            phase="running",
-            configuration_id=active_id,
-            debugger_binding=node_debug_binding_snapshot(),
-            script_path="entry.mjs",
-            args=[],
-            node_executable="node",
-            working_directory="",
-            launch_profile_name=None,
-            breakpoints=[],
-            pid=4242,
-            created_at=created_at,
-            updated_at=created_at,
-        )
-    )
-    return active_id, saved_id
 
 
 def _main_thread_id(context: ForkIntegrationContext, session_id: str) -> str:
@@ -2789,190 +2700,6 @@ async def test_prefix_selected_required_detail_rejects_corruption_before_publica
     assert _retention_refs(fork_context, source.session_id) == []
     assert not tuple(fork_context.sessions.path_resolver.sessions_root.rglob(".fork-staging-*"))
     assert (source_root / "rollout/rollout.jsonl").read_bytes() == source_jsonl
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["last_completed_turn_fork", "view_prefix_fork", "full_rollout_copy"])
-@pytest.mark.parametrize("creation_kind", ["new_session_main", "new_child_thread"])
-async def test_public_fork_modes_copy_only_explicit_portable_debug_configurations(
-    fork_provider_prepare, fork_context: ForkIntegrationContext,
-    mode: SessionForkMode, creation_kind: SessionForkCreationKind,
-) -> None:
-    source = await _seed_source(fork_context, fork_provider_prepare)
-    active_id, saved_id = _seed_debug_configurations(fork_context, source.session_id)
-    request = await _fork_request(fork_context, source.session_id, creation_kind=creation_kind, mode=mode)
-    point = await fork_context.forks.source_point(session_id=source.session_id, mode=mode)
-    debug = {resource.name: resource for resource in point.resources if "/debug/node/configurations/" in resource.resource_uri}
-    assert set(debug) == {"活动方案", "保存方案"}
-    assert all(resource.availability == "available" and not resource.required_for_context for resource in debug.values())
-    default = await fork_context.forks.fork(request)
-    store = fork_context.saver._node_debug_store
-    assert default.resources == []
-    assert store.read_manifest(default.session.session_id, default.thread_id) is None
-    assert store.list_configurations(default.session.session_id, default.thread_id) == []
-    selected = request.model_copy(update={
-        "idempotency_key": f"fork-{uuid4().hex}",
-        "resources": [
-            SessionForkResourceChoice(resource_uri=debug["保存方案"].resource_uri, action="copy_snapshot"),
-            SessionForkResourceChoice(resource_uri=debug["活动方案"].resource_uri, action="omit"),
-        ],
-    })
-    result = await fork_context.forks.fork(selected)
-    target_session, target_thread = result.session.session_id, result.thread_id
-    manifest = store.read_manifest(target_session, target_thread)
-    assert manifest is not None
-    assert (manifest.session_id, manifest.thread_id) == (target_session, target_thread)
-    assert manifest.active_configuration_id is None and manifest.actions == []
-    configurations = store.list_configurations(target_session, target_thread)
-    assert len(configurations) == 1
-    configuration = configurations[0]
-    original = store.read_configuration(source.session_id, saved_id, _main_thread_id(fork_context, source.session_id))
-    assert original is not None
-    assert configuration.configuration_id not in {active_id, saved_id}
-    assert configuration.model_copy(update={"configuration_id": saved_id}) == original
-    assert manifest.configuration_ids == (configuration.configuration_id,)
-    assert store.read_launch_claim(target_session, target_thread) is None
-    copied, omitted = result.resources
-    assert (copied.action, copied.availability, copied.target_uri) == (
-        "copy_snapshot", "available",
-        debug_configuration_resource_uri(result.thread_uri, configuration.configuration_id),
-    )
-    assert (omitted.action, omitted.availability, omitted.target_uri) == ("omit", "unavailable", None)
-    with fork_context.saver._storage.storage.read_connection(target_session, target_thread, "") as connection:
-        journal, = connection.execute("SELECT state,proof_json FROM fork_debug_snapshots").fetchall()
-        proof = json.loads(journal[1])
-        assert journal[0] == "published"
-        assert proof["target_configuration_id_map"] == [[saved_id, configuration.configuration_id]]
-        assert [item["configuration_id"] for item in proof["snapshot"]["configuration_artifacts"]] == [saved_id]
-    claim = store.read_launch_claim(source.session_id, _main_thread_id(fork_context, source.session_id))
-    assert claim is not None and (claim.pid, claim.run_id, claim.phase) == (4242, "run_source", "running")
-    assert claim.debugger_binding == node_debug_binding_snapshot()
-
-
-@pytest.mark.asyncio
-async def test_debug_config_drift_aborts_entire_public_fork(
-    fork_provider_prepare, fork_context: ForkIntegrationContext,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    source = await _seed_source(fork_context, fork_provider_prepare)
-    _, saved_id = _seed_debug_configurations(fork_context, source.session_id)
-    request = await _fork_request(fork_context, source.session_id, creation_kind="new_session_main")
-    request = request.model_copy(update={"resources": [SessionForkResourceChoice(
-        resource_uri=debug_configuration_resource_uri(request.source_uri, saved_id), action="copy_snapshot",
-    )]})
-    provider = fork_context.saver.forks.source.node_debug_workspace_config
-    assert provider is not None
-    stable = provider()
-    drifted = replace(stable, revision="f" * 64, content_hash=f"sha256:{'f' * 64}")
-    calls = 0
-
-    def drifting_provider():
-        nonlocal calls
-        calls += 1
-        return stable if calls == 1 else drifted
-
-    monkeypatch.setattr(fork_context.saver.forks.source, "node_debug_workspace_config", drifting_provider)
-    before = {item.session_id for item in (await fork_context.sessions.list()).items}
-    with pytest.raises(NodeDebugTargetValidationError, match="配置 revision 已漂移"):
-        await fork_context.forks.fork(request)
-    assert {item.session_id for item in (await fork_context.sessions.list()).items} == before
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("fault", ["mkdir", "rename", "materialization_commit"])
-async def test_debug_frozen_operation_recovers_publication_without_live_source(
-    fork_execution_source: SessionDTO, production_fork_container: AppContainer,
-    monkeypatch: pytest.MonkeyPatch, fork_deadlines, fault: str,
-) -> None:
-    context = _production_fork_context(production_fork_container)
-    source = fork_execution_source
-    _, saved_id = _seed_debug_configurations(context, source.session_id)
-    request = await _fork_request(context, source.session_id, creation_kind="new_session_main", mode="full_rollout_copy")
-    target = await context.sessions.create(SessionCreateRequest(title="debug crash target"))
-    target_thread = _main_thread_id(context, target.session_id)
-    target_node = _main_thread_node(context, target.session_id)
-    storage = context.saver._storage
-    operation_id, materialization_id = uuid4().hex, uuid4().hex
-    deadline_target = f"{context.sessions.workspace_id}/{target.session_id}"
-    deadline = fork_deadlines.for_operation(target=deadline_target, operation_key=operation_id)
-    arguments = {
-        "source_session_id": source.session_id, "target_session_id": target.session_id,
-        "source_uri": request.source_uri,
-        "source_owner": MutationIntentOwner(source.session_id, _main_thread_id(context, source.session_id)),
-        "target_owner": MutationIntentOwner(target.session_id, target_thread),
-        "mode": request.mode, "source_view_id": request.source_view_id,
-        "source_view_revision": request.source_view_revision,
-        "fork_id": operation_id, "materialization_id": materialization_id,
-        "resource_choices": [{"resource_uri": debug_configuration_resource_uri(request.source_uri, saved_id), "action": "copy_snapshot"}],
-    }
-    original_rename = Path.rename
-    original_publish = node_debug_materialization.publish_target_snapshot
-    original_commit = storage.forks.commit_fork_materialization
-
-    def crash_rename(path, target_path):
-        if Path(target_path) == target_node / "debug/node":
-            assert path.is_dir() and Path(target_path).parent.is_dir()
-            assert not any(Path(target_path).parent.iterdir())
-            raise RuntimeError("injected debug mkdir crash")
-        return original_rename(path, target_path)
-
-    def crash_published(*args, **kwargs):
-        original_publish(*args, **kwargs)
-        raise RuntimeError("injected debug rename crash")
-
-    def crash_commit(*args, **kwargs):
-        raise RuntimeError("injected debug materialization commit crash")
-
-    if fault == "mkdir":
-        monkeypatch.setattr(Path, "rename", crash_rename)
-    elif fault == "rename":
-        monkeypatch.setattr(node_debug_materialization, "publish_target_snapshot", crash_published)
-    else:
-        monkeypatch.setattr(storage.forks, "commit_fork_materialization", crash_commit)
-    with pytest.raises(RuntimeError, match="injected debug"):
-        await deadline.wait(
-            context.saver.forks.afork(**arguments),
-            "RolloutCheckpointSaver.forks.afork.initial",
-        )
-    assert not deadline._completed
-    capture = context.sessions.path_resolver.catalog_store.get_fork_source_capture(copy_operation_id=operation_id)
-    assert capture is not None and capture.state == "source_captured"
-    frozen, _ = read_captured_snapshot(storage.storage.sessions_dir, capture)
-    assert frozen.node_debug is not None
-    with sqlite3.connect(target_node / "rollout/index.sqlite") as connection:
-        assert connection.execute("SELECT state FROM fork_debug_snapshots").fetchone() == (
-            "published" if fault == "materialization_commit" else "ready",
-        )
-    monkeypatch.setattr(Path, "rename", original_rename)
-    monkeypatch.setattr(node_debug_materialization, "publish_target_snapshot", original_publish)
-    monkeypatch.setattr(storage.forks, "commit_fork_materialization", original_commit)
-    await context.sessions.path_resolver.delete_subtree(
-        idempotency_key=f"fork-delete-{source.session_id}", root_node_id=source.session_id,
-    )
-
-    def forbid_live_configuration():
-        raise AssertionError("ready/published 恢复不得读取当前 debug 配置")
-
-    with RolloutCheckpointSaver(storage.storage.sessions_dir, node_debug_workspace_config=forbid_live_configuration) as restarted:
-        recovery_deadline = fork_deadlines.for_operation(target=deadline_target, operation_key=operation_id)
-        assert recovery_deadline is deadline and not recovery_deadline._completed
-        recovered = await recovery_deadline.wait(
-            restarted.forks.afork(**arguments),
-            "RolloutCheckpointSaver.forks.afork.recovery",
-        )
-        assert recovered.journal_state == "committed"
-        fork_deadlines.complete(recovery_deadline)
-        manifest = restarted._node_debug_store.read_manifest(target.session_id, target_thread)
-        assert manifest is not None and manifest.active_configuration_id is None and manifest.actions == []
-        configurations = restarted._node_debug_store.list_configurations(target.session_id, target_thread)
-        assert len(configurations) == 1 and configurations[0].name == "保存方案"
-        assert restarted._node_debug_store.read_launch_claim(target.session_id, target_thread) is None
-        with restarted._storage.storage.read_connection(target.session_id, target_thread, "") as connection:
-            assert connection.execute("SELECT state FROM fork_debug_snapshots").fetchone() == ("published",)
-            assert connection.execute("SELECT status FROM fork_materializations").fetchone() == ("committed",)
-        assert not (target_node / "rollout/.fork-debug-staging").exists()
-
-
 
 
 @pytest.mark.asyncio

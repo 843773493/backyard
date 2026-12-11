@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 from typing import TYPE_CHECKING
 
@@ -13,9 +12,6 @@ from app.domain.session_catalog import ForkCapturedPoint
 from app.services.infrastructure.rollout_context.checkpoint.fork_source import (
     CheckpointForkSource,
     RolloutForkResult,
-)
-from app.services.infrastructure.rollout_context.fork.node_debug_materialization import (
-    materialize_node_debug_fork,
 )
 from app.services.infrastructure.rollout_context.fork.snapshot_copy import (
     install_captured_rollout,
@@ -111,12 +107,6 @@ class CheckpointForkCopy:
             await self._source.attachment_store.reserve_copy_attachments(
                 capture_record, creation_record, source_snapshot.attachments,
             )
-        await asyncio.to_thread(
-            materialize_node_debug_fork, self._storage, source_snapshot.node_debug,
-            self._source.node_debug_workspace_config, materialization_id=materialization_id,
-            fork_id=fork_id, target_session_id=target_session_id,
-            target_thread_id=target_owner.thread_id, checkpoint_ns=checkpoint_ns,
-        )
         with storage._connect(target_owner.thread_id, checkpoint_ns,
                               session_id=target_session_id, read_only=True) as connection:
             status = connection.execute(

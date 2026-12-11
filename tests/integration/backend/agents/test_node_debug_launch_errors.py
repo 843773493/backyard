@@ -1,4 +1,4 @@
-"""真实 Gateway 启动失败、持久动作冷读与同一配置重试。"""
+"""真实 Gateway 临时启动失败、持久动作冷读与原请求重试。"""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ import commentjson
 import httpx
 import pytest
 
+from app.core.atomic_fs import native_io_path
 from app.core.path_utils import get_session_path_resolver
 from app.services.infrastructure.node_debug.session.session_store import (
     NodeDebugSessionStore,
@@ -110,7 +111,6 @@ async def test_missing_node_executable_preserves_safe_history_and_retries_after_
         "name": "默认方案", "primary": {"provider_id": "primary", "model_id": "default"}, "fallbacks": [],
     }}
     source["$schema"] = "./workspace_schema.jsonc"
-    source["config_version"] = 5
     dummy_config = json.dumps(source, ensure_ascii=False, indent=2) + "\n"
     config_path.write_text(dummy_config, encoding="utf-8")
     Path(integration_workspace_config_path).write_text(dummy_config, encoding="utf-8")
@@ -127,6 +127,7 @@ async def test_missing_node_executable_preserves_safe_history_and_retries_after_
     gateway = start_gateway_process(
         workspace_root=gateway_root, default_backend_url=None, port=ports.port(1),
         boxteam_home=boxteam_home, artifacts_dir=context.artifacts_dir,
+        extra_env={"LITELLM_LOCAL_MODEL_COST_MAP": "true"},
     )
     try:
         async with httpx.AsyncClient(
@@ -168,12 +169,7 @@ async def test_missing_node_executable_preserves_safe_history_and_retries_after_
             main = await client.get(f"/api/v1/sessions/{session_id}/main-thread")
             assert main.status_code == 200, main.text
             owner = {"session_id": session_id, "thread_id": main.json()["data"]["thread_id"]}
-            configured = await client.post("/api/v1/debug/node/configurations", json={
-                **owner, "name": "失败后重试原方案", "script_path": "entry.mjs",
-            })
-            assert configured.status_code == 200, configured.text
-            configuration_id = configured.json()["data"]["active_configuration_id"]
-            payload = {**owner, "path": "entry.mjs", "configuration_id": configuration_id,
+            payload = {**owner, "path": "entry.mjs",
                        "debugger_registration_id": registration_id}
             failed = await client.post("/api/v1/debug/node/start", json=payload)
             assert failed.status_code == 409, failed.text
@@ -187,31 +183,43 @@ async def test_missing_node_executable_preserves_safe_history_and_retries_after_
             failures = [action for action in state["actions"] if action["action"] == "start_failed"]
             assert len(failures) == 1 and failures[0]["result"] == "error"
             assert failures[0]["message"] == failed.json()["detail"] == state["error_message"]
-            store = NodeDebugSessionStore(get_session_path_resolver(root / ".boxteam/sessions"))
-            manifest_bytes, manifest = store.read_manifest_payload(session_id, owner["thread_id"])
-            assert manifest_bytes is not None and manifest is not None
+            resolver = get_session_path_resolver(root / ".boxteam/sessions")
+            store = NodeDebugSessionStore(resolver)
+            manifest = store.read_manifest(session_id, owner["thread_id"])
+            assert manifest is not None
             assert [action.model_dump(mode="json") for action in manifest.actions if action.action == "start_failed"] == failures
             claim = store.read_launch_claim(session_id, owner["thread_id"])
             assert claim is not None and claim.phase == "settled" and claim.pid is None
             evidence["live"] = state_response.json()
             evidence["manifest"] = manifest.model_dump(mode="json")
-            (context.artifacts_dir / "failed-manifest.json").write_bytes(manifest_bytes)
+            manifest_path = resolver.resolve_thread_node(session_id, owner["thread_id"]) / "debug/node/manifest.json"
+            shutil.copyfile(native_io_path(manifest_path), context.artifacts_dir / "failed-manifest.json")
             executable = shutil.which("node")
             assert executable is not None
             await _set_node_executable(
                 client, gateway_id=gateway_id, workspace_id=workspace_id, executable=executable,
             )
+            workspaces = await client.get("/api/gateway/workspaces")
+            assert workspaces.status_code == 200, workspaces.text
+            target = next(
+                item for item in workspaces.json()["data"]["items"]
+                if item["gateway_id"] == gateway_id and item["workspace_id"] == workspace_id
+            )
             restart = await client.post(
                 f"/api/gateway/workspaces/{workspace_id}/runtime/restart-safe",
-                json=None,
+                json={"expected_backend_generation": target["backend_generation"],
+                      "expected_workspace_ids": target["affected_workspace_ids"]},
                 timeout=150,
             )
             assert restart.status_code == 200, restart.text
+            restarted = restart.json()["data"]
+            assert restarted["status"] == "restarted", restart.text
+            assert restarted["backend_generation"] != target["backend_generation"]
+            evidence["restart"] = restarted
             cold = await client.get("/api/v1/debug/node", params=owner)
             assert cold.status_code == 200, cold.text
             restored = cold.json()["data"]
             assert restored["status"] == "idle" and restored["pid"] is None
-            assert restored["active_configuration_id"] == configuration_id
             assert [action for action in restored["actions"] if action["action"] == "start_failed"] == failures
             evidence["cold"] = cold.json()
             contributions = await client.get(
@@ -228,8 +236,9 @@ async def test_missing_node_executable_preserves_safe_history_and_retries_after_
             )
             assert retried.status_code == 200, retried.text
             assert retried.json()["data"]["status"] == "running"
-            assert retried.json()["data"]["active_configuration_id"] == configuration_id
             assert retried.json()["data"]["pid"] is not None
+            configurations = await client.get("/api/v1/debug/node/workspace/configurations")
+            assert configurations.status_code == 200 and configurations.json()["data"] == [], configurations.text
             evidence["retried"] = retried.json()
             stopped = await client.post("/api/v1/debug/node/action", json={**owner, "action": "stop"})
             assert stopped.status_code == 200, stopped.text

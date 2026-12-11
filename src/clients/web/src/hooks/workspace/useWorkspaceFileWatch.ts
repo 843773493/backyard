@@ -17,7 +17,7 @@ interface UseWorkspaceFileWatchOptions {
   port: number;
   workspaceId: string | null;
   paths: readonly string[];
-  onOverflow: (roots: readonly string[]) => void;
+  onOverflow: (roots: readonly string[], exact?: boolean) => void;
   onStatusChange: (message: string) => void;
 }
 
@@ -37,9 +37,10 @@ export function useWorkspaceFileWatch({
     if (!active || observationState.paused) {
       return;
     }
+    const watchPaths = JSON.parse(pathKey) as string[];
+    if (!watchPaths.length) return;
     const controller = new AbortController();
     const unregisterObservation = registerWorkspaceObservation(workspaceId, controller);
-    const watchPaths = JSON.parse(pathKey) as string[];
     const handleBatch = (batch: WorkspaceFileStreamBatch) => {
       if (batch.overflow) {
         onOverflow(batch.invalidated_roots);
@@ -50,16 +51,16 @@ export function useWorkspaceFileWatch({
       dispatchWorkspaceFileChanges(workspaceId, batch.changes, batch.directories);
     };
 
-    let connected = false;
-    const connect = async (): Promise<void> => {
+    const connect = async (paths: string[]): Promise<void> => {
+      let connected = false;
       if (controller.signal.aborted) return;
       try {
-        await streamWorkspaceFileEvents(port, ["", ...watchPaths], {
+        await streamWorkspaceFileEvents(port, paths, {
           workspaceId,
           signal: controller.signal,
           onBatch: handleBatch,
           onReady: roots => {
-            onOverflow(roots);
+            onOverflow(roots, true);
             if (connected) onStatusChange(t("fileTree.watch.recovered"));
             connected = true;
           },
@@ -75,7 +76,10 @@ export function useWorkspaceFileWatch({
       }
     };
 
-    void connect();
+    // 协议每份订阅最多 100 个路径，按实际展开目录分组，不回落到根目录递归。
+    for (let start = 0; start < watchPaths.length; start += 100) {
+      void connect(watchPaths.slice(start, start + 100));
+    }
     return () => {
       unregisterObservation();
       controller.abort();

@@ -208,16 +208,8 @@ export function deriveToolRowDisplay(
   if (item.toolName === "list_debug_configurations" ||
       invocationInput?.tool_name === "list_debug_configurations") {
     const result = toolResultRecord(item);
-    const state = isRecord(result.state) ? result.state : {};
-    const status = state.status;
-    const statusKey = status === "execution_lost" || status === "reconcile_required"
-      ? "reconcile"
-      : ["idle", "starting", "running", "paused", "stopping", "exited", "failed"].find(value => value === status);
-    const summary = [
-      Array.isArray(state.configurations) ? t("debug.config.count", formatNumber(state.configurations.length)) : "",
-      typeof state.active_configuration_name === "string" ? state.active_configuration_name : "",
-      statusKey ? t(`debug.status.${statusKey}`) : "",
-    ].filter(Boolean).join(" · ");
+    const configurations = result.configurations;
+    const summary = Array.isArray(configurations) ? t("debug.config.count", formatNumber(configurations.length)) : "";
     return {
       toolLabel: t("chat.tool.listDebugConfigurations"),
       previewText: item.outcomeUnknown ? t("chat.tool.unconfirmed")

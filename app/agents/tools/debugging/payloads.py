@@ -28,7 +28,7 @@ _ENDING_DEBUG_TOOLS = frozenset(
 _FINAL_DEBUG_RUNTIME_STATUSES = frozenset({"exited", "failed"})
 _RUN_STATE_TOOLS = _ENDING_DEBUG_TOOLS | {"start_debugging", "pause_execution", "list_breakpoints"}
 _BREAKPOINT_STATE_TOOLS = {
-    "list_debug_configurations", "start_debugging", "restart_debugging",
+    "start_debugging", "restart_debugging",
     "add_breakpoint", "add_logpoint", "remove_breakpoint", "clear_all_breakpoints", "list_breakpoints",
 }
 _MAX_TOOL_OUTPUT_LINES = 8
@@ -83,13 +83,6 @@ def _state_payload(
     })
     payload["scope"] = "thread" if isinstance(state, NodeDebugStateDTO) else "workspace"
     payload["error_message"] = _text_preview(redact_free_text(state.error_message)[0]) if state.error_message else None
-    if tool_name == "list_debug_configurations":
-        payload["configurations"] = [
-            item.model_dump(mode="json", include={
-                "configuration_id", "name", "script_path", "launch_profile_name", "breakpoint_count",
-            })
-            for item in state.configurations
-        ]
     if tool_name in _BREAKPOINT_STATE_TOOLS:
         payload["breakpoints"] = [
             point.model_dump(mode="json", include={
@@ -148,11 +141,6 @@ def _success(
     }
     if _include_invalid_breakpoints(tool_name, state):
         payload["invalid_breakpoints"] = _invalid_breakpoint_payload(state)
-    if tool_name == "create_debug_configuration" and isinstance(state, NodeDebugStateDTO):
-        payload["created_configuration"] = {
-            "scope": "thread", "configuration_id": state.active_configuration_id,
-            "name": state.active_configuration_name,
-        }
     if contains_redaction(payload):
         payload["redaction_notice"] = REDACTION_NOTICE
     return _json_result(payload)

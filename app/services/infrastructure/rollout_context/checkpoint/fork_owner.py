@@ -263,7 +263,6 @@ class CheckpointForkOwner:
             source.scope_id, source_session_id, source_thread_id,
             gateway_authority=source_gateway_id,
         ))
-        debug_segment = "/debug/node/configurations/"
         choices: list[SessionForkResourceChoice] = []
         canonical_uris: set[str] = set()
         for choice in request.resources:
@@ -274,46 +273,15 @@ class CheckpointForkOwner:
                 raise ValueError("静态资源选择缺少 URI")
             if canonical_uri in owner_thread_uris:
                 canonical_uri = source_uri
-            else:
-                for thread_uri in owner_thread_uris:
-                    prefix = thread_uri + debug_segment
-                    if canonical_uri.startswith(prefix):
-                        canonical_uri = source_uri + canonical_uri[len(thread_uri):]
-                        break
             if canonical_uri in canonical_uris:
                 raise ValueError("duplicate_fork_resource_after_owner_normalization")
             canonical_uris.add(canonical_uri)
             choices.append(choice.model_copy(update={"resource_uri": canonical_uri}))
         return choices
 
-    def copy_resource_results(self, capture: ForkSourceCaptureRecord, *, target_thread_uri: str) -> list[dict[str, object]]:
+    def copy_resource_results(self, capture: ForkSourceCaptureRecord) -> list[dict[str, object]]:
         """结果从各资源 owner 的持久发布证据读取，重试不读取来源。"""
         resources = self.source.attachment_store.copy_resource_results(capture) if self.source.attachment_store is not None else []
-        request = json.loads(capture.request_json)
-        journal = self._storage.forks.read_fork_debug_snapshot(
-            capture.materialization_id, target_session_id=capture.target_session_id,
-            target_thread_id=capture.target_thread_id, checkpoint_ns=request["checkpoint_ns"],
-        )
-        mapping = {}
-        if journal is not None:
-            state, proof = journal
-            if state != "published":
-                raise RuntimeError("fork result 的调试方案尚未完整发布")
-            mapping = dict(proof["target_configuration_id_map"])
-        prefix = request["source_uri"] + "/debug/node/configurations/"
-        for choice in request["resources"]:
-            if not choice["resource_uri"].startswith(prefix):
-                continue
-            configuration_id = choice["resource_uri"][len(prefix):]
-            target_id = mapping.get(configuration_id)
-            if choice["action"] == "copy_snapshot" and target_id is None:
-                raise RuntimeError("fork result 缺少显式调试方案的 publication proof")
-            resources.append({
-                "resource_uri": choice["resource_uri"], "action": choice["action"],
-                "availability": "available" if target_id is not None else "unavailable",
-                "target_uri": target_thread_uri + "/debug/node/configurations/" + target_id if target_id is not None else None,
-                "reason": None if target_id is not None else "用户未继承该静态方案",
-            })
         return resources
 
     async def afork(

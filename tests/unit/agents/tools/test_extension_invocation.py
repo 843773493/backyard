@@ -57,8 +57,6 @@ DEBUG_CONFIGURATION_TOOL_NAMES = frozenset(
     {
         "list_debug_configurations",
         "create_debug_configuration",
-        "activate_debug_configuration",
-        "delete_debug_configuration",
     }
 )
 #: 模型绝不能提供的运行时字段：session/thread、Inspector 端口、DAP/VS Code 内部字段。

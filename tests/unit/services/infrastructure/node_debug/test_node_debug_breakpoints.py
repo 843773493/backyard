@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import errno
 import hashlib
-import shutil
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -11,11 +10,8 @@ import pytest
 
 from app.schemas.internal_v2.node_debug import (
     NodeDebugBreakpointDTO,
-    NodeDebugConfigurationCreateRequest,
-    NodeDebugSetBreakpointActionRequest,
-    NodeDebugSetBreakpointParams,
-    NodeDebugUpdateBreakpointActionRequest,
-    NodeDebugUpdateBreakpointParams,
+    NodeDebugBreakpointPatchRequest,
+    NodeDebugConfigurationDraftRequest,
 )
 from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.external_resource_leases import (
@@ -26,9 +22,6 @@ from app.services.infrastructure.node_debug.breakpoint.breakpoints import (
 )
 from app.services.infrastructure.node_debug.runtime_state import NodeDebugRuntime
 from app.services.infrastructure.node_debug.service import NodeDebugService
-from app.services.infrastructure.node_debug.session.session_store import (
-    NodeDebugSessionStore,
-)
 from configs.installer import install_workspace_configuration
 from tests.support.canonical_id_at import thread_id_at
 from tests.support.node_debug_dependencies import (
@@ -253,303 +246,6 @@ async def test_stopping_state_remains_visible_until_process_exits(workspace_root
 
 
 @pytest.mark.asyncio
-async def test_pending_breakpoints_are_restored_from_session_store(
-    tmp_path: Path, workspace_root: Path,
-) -> None:
-    source = workspace_root / "entry.mjs"
-    source.write_text("const answer = 42;\nconsole.log(answer);\n", encoding="utf-8")
-    resolver = _SessionCatalogResolverStub(tmp_path / "sessions")
-    store = NodeDebugSessionStore(resolver)
-    session_id = "session-debug-store"
-
-    first = NodeDebugService(
-        workspace_root=workspace_root,
-        file_paths=node_debug_file_paths(workspace_root),
-        config_service=ConfigService(workspace_root=workspace_root),
-        session_store=store,
-        session_admission=permissive_node_debug_session_admission(),
-        external_resource_leases=ExternalResourceLeaseLedger(),
-    )
-    created = await first.create_configuration(
-        NodeDebugConfigurationCreateRequest(
-            session_id=session_id,
-            thread_id=TEST_THREAD_ID,
-            name="入口调试",
-            script_path="entry.mjs",
-        )
-    )
-    first_state = await first.apply_action(
-        command=NodeDebugSetBreakpointActionRequest(
-            session_id=session_id,
-            thread_id=TEST_THREAD_ID,
-            action="set_breakpoint",
-            params=NodeDebugSetBreakpointParams(
-                path="entry.mjs",
-                line=2,
-                condition="answer > 0",
-                hit_condition=2,
-                log_message="answer={answer}",
-            ),
-        ),
-    )
-    assert first_state.configuration_revision > 0
-    assert first_state.active_configuration_id == created.active_configuration_id
-
-    restored = NodeDebugService(
-        workspace_root=workspace_root,
-        file_paths=node_debug_file_paths(workspace_root),
-        config_service=ConfigService(workspace_root=workspace_root),
-        session_store=store,
-        session_admission=permissive_node_debug_session_admission(),
-        external_resource_leases=ExternalResourceLeaseLedger(),
-    )
-    restored_state = await restored.get_state(session_id, TEST_THREAD_ID)
-    assert restored_state.status == "idle"
-    assert restored_state.breakpoints[0].path == "entry.mjs"
-    assert restored_state.breakpoints[0].line == 2
-    assert restored_state.breakpoints[0].condition == "answer > 0"
-    assert restored_state.breakpoints[0].hit_condition == 2
-    assert restored_state.breakpoints[0].log_message == "answer={answer}"
-    assert restored_state.configuration_revision == first_state.configuration_revision
-
-
-@pytest.mark.asyncio
-async def test_multiple_configurations_are_isolated_and_portable(
-    tmp_path: Path, workspace_root: Path,
-) -> None:
-    (workspace_root / "first.mjs").write_text(
-        "console.log('first');\n", encoding="utf-8"
-    )
-    (workspace_root / "second.mjs").write_text(
-        "console.log('second');\n", encoding="utf-8"
-    )
-    resolver = _SessionCatalogResolverStub(tmp_path / "sessions")
-    store = NodeDebugSessionStore(resolver)
-    service = NodeDebugService(
-        workspace_root=workspace_root,
-        file_paths=node_debug_file_paths(workspace_root),
-        config_service=ConfigService(workspace_root=workspace_root),
-        session_store=store,
-        session_admission=permissive_node_debug_session_admission(),
-        external_resource_leases=ExternalResourceLeaseLedger(),
-    )
-
-    first = await service.create_configuration(
-        NodeDebugConfigurationCreateRequest(
-            session_id="source-session",
-            thread_id=TEST_THREAD_ID,
-            name="第一套",
-            script_path="first.mjs",
-        )
-    )
-    first_id = first.active_configuration_id
-    assert first_id is not None
-    await service.apply_action(
-        command=NodeDebugSetBreakpointActionRequest(
-            session_id="source-session",
-            thread_id=TEST_THREAD_ID,
-            action="set_breakpoint",
-            params=NodeDebugSetBreakpointParams(path="first.mjs", line=1),
-        ),
-    )
-    second = await service.create_configuration(
-        NodeDebugConfigurationCreateRequest(
-            session_id="source-session",
-            thread_id=TEST_THREAD_ID,
-            name="第二套",
-            script_path="second.mjs",
-        )
-    )
-    second_id = second.active_configuration_id
-    assert second_id is not None and second_id != first_id
-    assert second.breakpoints == []
-    assert second.script_path == "second.mjs"
-
-    restored_first = await service.activate_configuration(
-        "source-session",
-        first_id,
-        thread_id=TEST_THREAD_ID,
-    )
-    assert [breakpoint.path for breakpoint in restored_first.breakpoints] == [
-        "first.mjs"
-    ]
-    assert restored_first.script_path == "first.mjs"
-
-    copied = await service.copy_configuration(
-        source_session_id="source-session",
-        target_session_id="target-session",
-        configuration_id=first_id,
-        source_thread_id=TEST_THREAD_ID,
-        target_thread_id=TEST_THREAD_ID,
-        activate=True,
-    )
-    target = await service.get_state("target-session", TEST_THREAD_ID)
-    assert target.active_configuration_id == copied.configuration_id
-    assert target.active_configuration_name == "第一套"
-    assert copied.model_dump().keys().isdisjoint({"session_id", "pid", "actions"})
-    assert (
-        copied.breakpoints[0]
-        .model_dump()
-        .keys()
-        .isdisjoint({"verified", "actual_line", "inspector_id"})
-    )
-    target_thread_node = resolver.resolve_thread_node(
-        "target-session", resolver.main_thread_id("target-session")
-    )
-    copied_path = (
-        target_thread_node
-        / "debug"
-        / "node"
-        / "configurations"
-        / f"{copied.configuration_id}.json"
-    )
-    assert copied_path.is_file()
-
-
-@pytest.mark.asyncio
-async def test_main_and_child_thread_have_independent_debug_state(
-    tmp_path: Path, workspace_root: Path,
-) -> None:
-    (workspace_root / "main.mjs").write_text("console.log('main');\n", encoding="utf-8")
-    (workspace_root / "child.mjs").write_text("console.log('child');\n", encoding="utf-8")
-    resolver = _SessionCatalogResolverStub(tmp_path / "sessions")
-    service = NodeDebugService(
-        workspace_root=workspace_root,
-        file_paths=node_debug_file_paths(workspace_root),
-        config_service=ConfigService(workspace_root=workspace_root),
-        session_store=NodeDebugSessionStore(resolver),
-        session_admission=permissive_node_debug_session_admission(),
-        external_resource_leases=ExternalResourceLeaseLedger(),
-    )
-
-    main = await service.create_configuration(
-        NodeDebugConfigurationCreateRequest(
-            session_id="shared-session",
-            thread_id=TEST_THREAD_ID,
-            name="主线程方案",
-            script_path="main.mjs",
-        )
-    )
-    child = await service.create_configuration(
-        NodeDebugConfigurationCreateRequest(
-            session_id="shared-session",
-            thread_id=_CHILD_THREAD_ID,
-            name="子线程方案",
-            script_path="child.mjs",
-        )
-    )
-
-    assert main.thread_id == TEST_THREAD_ID
-    assert child.thread_id == _CHILD_THREAD_ID
-    assert main.active_configuration_name == "主线程方案"
-    assert child.active_configuration_name == "子线程方案"
-    assert (await service.get_state("shared-session", TEST_THREAD_ID)).script_path == "main.mjs"
-    assert (
-        await service.get_state("shared-session", _CHILD_THREAD_ID)
-    ).script_path == "child.mjs"
-    assert (
-        tmp_path
-        / "sessions"
-        / "shared-session"
-        / "threads"
-        / _CHILD_THREAD_ID
-        / "debug"
-        / "node"
-        / "manifest.json"
-    ).is_file()
-
-
-@pytest.mark.asyncio
-async def test_legacy_single_configuration_file_is_not_loaded(tmp_path: Path, workspace_root: Path) -> None:
-    resolver = _SessionCatalogResolverStub(tmp_path / "sessions")
-    session_node = resolver.resolve_session_node("legacy-session")
-    legacy_file = session_node / "debug" / "node.json"
-    legacy_file.parent.mkdir(parents=True)
-    legacy_file.write_text(
-        '{"session_id":"legacy-session","script_path":"old.mjs"}',
-        encoding="utf-8",
-    )
-
-    service = NodeDebugService(
-        workspace_root=workspace_root,
-        file_paths=node_debug_file_paths(workspace_root),
-        config_service=ConfigService(workspace_root=workspace_root),
-        session_store=NodeDebugSessionStore(resolver),
-        session_admission=permissive_node_debug_session_admission(),
-        external_resource_leases=ExternalResourceLeaseLedger(),
-    )
-    state = await service.get_state("legacy-session", TEST_THREAD_ID)
-    assert state.configurations == []
-    assert state.active_configuration_id is None
-
-
-@pytest.mark.asyncio
-async def test_configuration_file_can_be_copied_directly_into_loaded_session(
-    tmp_path: Path, workspace_root: Path,
-) -> None:
-    (workspace_root / "portable.mjs").write_text(
-        "console.log('portable');\n",
-        encoding="utf-8",
-    )
-    sessions_root = tmp_path / "sessions"
-    resolver = _SessionCatalogResolverStub(sessions_root)
-    store = NodeDebugSessionStore(resolver)
-    service = NodeDebugService(
-        workspace_root=workspace_root,
-        file_paths=node_debug_file_paths(workspace_root),
-        config_service=ConfigService(workspace_root=workspace_root),
-        session_store=store,
-        session_admission=permissive_node_debug_session_admission(),
-        external_resource_leases=ExternalResourceLeaseLedger(),
-    )
-
-    source_state = await service.create_configuration(
-        NodeDebugConfigurationCreateRequest(
-            session_id="source-session",
-            thread_id=TEST_THREAD_ID,
-            name="可复制方案",
-            script_path="portable.mjs",
-        )
-    )
-    configuration_id = source_state.active_configuration_id
-    assert configuration_id is not None
-
-    empty_target = await service.get_state("target-session", TEST_THREAD_ID)
-    assert empty_target.configurations == []
-    source_thread_node = resolver.resolve_thread_node(
-        "source-session", resolver.main_thread_id("source-session")
-    )
-    target_thread_node = resolver.resolve_thread_node(
-        "target-session", resolver.main_thread_id("target-session")
-    )
-    source_file = (
-        source_thread_node
-        / "debug"
-        / "node"
-        / "configurations"
-        / f"{configuration_id}.json"
-    )
-    target_directory = (
-        target_thread_node / "debug" / "node" / "configurations"
-    )
-    target_directory.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(source_file, target_directory / source_file.name)
-
-    discovered = await service.get_state("target-session", TEST_THREAD_ID)
-    assert [item.configuration_id for item in discovered.configurations] == [
-        configuration_id
-    ]
-    assert discovered.active_configuration_id is None
-    activated = await service.activate_configuration(
-        "target-session",
-        configuration_id,
-        thread_id=TEST_THREAD_ID,
-    )
-    assert activated.active_configuration_name == "可复制方案"
-    assert activated.script_path == "portable.mjs"
-
-
-@pytest.mark.asyncio
 async def test_duplicate_breakpoint_is_rejected_for_shared_operators(
     tmp_path: Path, workspace_root: Path,
 ) -> None:
@@ -565,32 +261,18 @@ async def test_duplicate_breakpoint_is_rejected_for_shared_operators(
         external_resource_leases=ExternalResourceLeaseLedger(),
     )
 
-    await service.apply_action(
-        command=NodeDebugSetBreakpointActionRequest(
-            session_id="shared-session",
-            thread_id=TEST_THREAD_ID,
-            action="set_breakpoint",
-            params=NodeDebugSetBreakpointParams(path="shared.mjs", line=2),
-        ),
-        actor="human",
-    )
+    initial = service.create_workspace_configuration(NodeDebugConfigurationDraftRequest(
+        name="共享断点", script_path="shared.mjs", breakpoints=[{"path": "shared.mjs", "line": 2}],
+    ))
+    digest = hashlib.sha256((workspace_root / "shared.mjs").read_bytes()).hexdigest()
     with pytest.raises(ValueError, match="源码断点已存在"):
-        await service.apply_action(
-            command=NodeDebugSetBreakpointActionRequest(
-                session_id="shared-session",
-                thread_id=TEST_THREAD_ID,
-                action="set_breakpoint",
-                params=NodeDebugSetBreakpointParams(
-                    path="shared.mjs",
-                    line=2,
-                    condition="value > 0",
-                ),
+        await service.patch_configuration_breakpoints(
+            initial.configuration_id, NodeDebugBreakpointPatchRequest(
+                expected_revision=initial.revision, source_digest=digest,
+                add=[{"path": "shared.mjs", "line": 2, "condition": "value > 0"}],
             ),
-            actor="ai",
         )
-
-    state = await service.get_state("shared-session", TEST_THREAD_ID)
-    assert [(item.path, item.line) for item in state.breakpoints] == [("shared.mjs", 2)]
+    assert service.get_workspace_configuration(initial.configuration_id) == initial
 
 
 @pytest.mark.asyncio
@@ -609,26 +291,18 @@ async def test_pending_breakpoint_can_be_atomically_changed_to_logpoint(
         external_resource_leases=ExternalResourceLeaseLedger(),
     )
 
-    created = await service.apply_action(
-        command=NodeDebugSetBreakpointActionRequest(
-            session_id="editable-session",
-            thread_id=TEST_THREAD_ID,
-            action="set_breakpoint",
-            params=NodeDebugSetBreakpointParams(path="editable.mjs", line=2),
-        ),
-    )
+    created = service.create_workspace_configuration(NodeDebugConfigurationDraftRequest(
+        name="可编辑断点", script_path="editable.mjs", breakpoints=[{"path": "editable.mjs", "line": 2}],
+    ))
     breakpoint_id = created.breakpoints[0].breakpoint_id
-    updated = await service.apply_action(
-        command=NodeDebugUpdateBreakpointActionRequest(
-            session_id="editable-session",
-            thread_id=TEST_THREAD_ID,
-            action="update_breakpoint",
-            params=NodeDebugUpdateBreakpointParams(
-                breakpoint_id=breakpoint_id,
-                condition="value > 10",
-                hit_condition=3,
-                log_message="value={value}",
-            ),
+    updated = await service.patch_configuration_breakpoints(
+        created.configuration_id, NodeDebugBreakpointPatchRequest(
+            expected_revision=created.revision,
+            source_digest=created.breakpoints[0].source_digest,
+            update=[{
+                "breakpoint_id": breakpoint_id, "condition": "value > 10",
+                "hit_condition": 3, "log_message": "value={value}",
+            }],
         ),
     )
 
@@ -637,4 +311,4 @@ async def test_pending_breakpoint_can_be_atomically_changed_to_logpoint(
     assert updated.breakpoints[0].condition == "value > 10"
     assert updated.breakpoints[0].hit_condition == 3
     assert updated.breakpoints[0].log_message == "value={value}"
-    assert updated.actions[-1].action == "update_breakpoint"
+    assert updated.revision == created.revision + 1

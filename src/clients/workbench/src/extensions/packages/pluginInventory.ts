@@ -7,8 +7,14 @@ export interface InstalledPlugin {
   plugin: ServicePluginManifest;
 }
 
+/** 构建指纹只用于精确定位制品，展示与版本优先级共用发行版本。 */
+export function pluginDisplayVersion(version: string): string {
+  return version.replace(/-dev\.[a-f0-9]{64}(?=\+|$)/, '-dev')
+    .replace(/[+.]bundle\.[a-f0-9]{32}$/, '');
+}
+
 export function comparePluginVersionsNewestFirst(left: string, right: string): number {
-  return compareBuild(right, left);
+  return compareBuild(pluginDisplayVersion(right), pluginDisplayVersion(left));
 }
 
 export function comparePluginUpdateCandidates(left: { version: string; bundledCurrent?: boolean },
@@ -21,11 +27,12 @@ export function comparePluginUpdateCandidates(left: { version: string; bundledCu
 
 /** 库存保留所有版本；用户列表按身份合并，各插件独立选择自己的绑定版本。 */
 export function installedPluginGroups(inventory: PluginInventoryResultDTO, bindings: readonly PluginBinding[], scope: string) {
-  const packages = new Map<string, { manifest: PluginPackageManifest; version: string; bundledCurrent: boolean }[]>();
+  const packages = new Map<string, { manifest: PluginPackageManifest; version: string; bundledCurrent: boolean; historical: boolean }[]>();
   for (const item of inventory.packages) {
     if (!item.manifest) continue;
     const versions = packages.get(item.manifest.package_id) ?? [];
-    versions.push({ manifest: item.manifest, version: item.manifest.version, bundledCurrent: item.bundled_state === 'current' });
+    versions.push({ manifest: item.manifest, version: item.manifest.version,
+      bundledCurrent: item.bundled_state === 'current', historical: item.bundled_state === 'historical' });
     packages.set(item.manifest.package_id, versions);
   }
   return [...packages.values()].map(items => {
@@ -39,7 +46,8 @@ export function installedPluginGroups(inventory: PluginInventoryResultDTO, bindi
       // 缺失的绑定版本由原缺失声明入口展示，不用其它版本冒充。
       if (manifest) plugins.push({ manifest, plugin: manifest.plugins.find(plugin => plugin.id === id && plugin.instance_scope === scope)! });
     }
-    return { manifest: versions[0], versions, plugins };
+    return { manifest: versions[0], versions, plugins, bundledVersion: items.find(item => item.bundledCurrent)?.version,
+      historicalVersions: new Set(items.filter(item => item.historical).map(item => item.version)) };
   });
 }
 

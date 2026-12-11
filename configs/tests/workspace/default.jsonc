@@ -187,7 +187,7 @@
                 "options": {
                   "tool_name": "list_debug_configurations"
                 },
-                "description": "列出当前 Thread 的 BoxTeam 原生调试方案、活动方案和断点，必须通过 invoke_extension_tool 调用。"
+                "description": "按名称或入口搜索当前工作区的共享调试配置，按实际修改时间倒序返回，必须通过 invoke_extension_tool 调用。"
               },
               {
                 "name": "create_debug_configuration",
@@ -195,23 +195,7 @@
                 "options": {
                   "tool_name": "create_debug_configuration"
                 },
-                "description": "保存并激活当前 Thread 的 BoxTeam 原生调试配置，不启动程序，必须通过 invoke_extension_tool 调用。"
-              },
-              {
-                "name": "activate_debug_configuration",
-                "factory": "app.agents.tools.debugging:create_debugging_tool",
-                "options": {
-                  "tool_name": "activate_debug_configuration"
-                },
-                "description": "激活当前 Thread 的调试方案，不启动程序，必须通过 invoke_extension_tool 调用。"
-              },
-              {
-                "name": "delete_debug_configuration",
-                "factory": "app.agents.tools.debugging:create_debugging_tool",
-                "options": {
-                  "tool_name": "delete_debug_configuration"
-                },
-                "description": "删除当前 Thread 不再需要的调试方案，必须通过 invoke_extension_tool 调用。"
+                "description": "保存工作区共享调试配置，不启动程序，必须通过 invoke_extension_tool 调用。"
               },
               {
                 "name": "start_debugging",
@@ -219,7 +203,7 @@
                 "options": {
                   "tool_name": "start_debugging"
                 },
-                "description": "启动当前 Thread 的源码调试；仅保存配置请用 create_debug_configuration，必须通过 invoke_extension_tool 调用。"
+                "description": "按配置 ID 启动共享配置，或指定脚本临时调试；仅保存配置请用 create_debug_configuration，必须通过 invoke_extension_tool 调用。"
               },
               {
                 "name": "stop_debugging",
@@ -275,7 +259,7 @@
                 "options": {
                   "tool_name": "restart_debugging"
                 },
-                "description": "重启当前 Thread 的源码调试，不重启已附加运行，必须通过 invoke_extension_tool 调用。"
+                "description": "重启当前所选的精确调试运行，或当前 Thread 的临时运行，必须通过 invoke_extension_tool 调用。"
               },
               {
                 "name": "add_breakpoint",

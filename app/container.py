@@ -142,9 +142,6 @@ from app.services.infrastructure.mcp import McpCatalogOwner
 from app.services.infrastructure.mcp.connection_service import McpConnectionService
 from app.services.infrastructure.message_stream_store import MessageStreamStore
 from app.services.infrastructure.node_debug.service import NodeDebugService
-from app.services.infrastructure.node_debug.session.fork import (
-    build_workspace_fork_config,
-)
 from app.services.infrastructure.node_debug.session.session_admission import (
     NodeDebugSessionAdmission,
 )
@@ -758,10 +755,6 @@ def _build_app_container(
         sessions_dir=resolved_sessions_root,
         attachment_store=attachment_blob_store,
         tool_outputs=artifact_outputs,
-        node_debug_workspace_config=lambda: build_workspace_fork_config(
-            resolved_workspace_root,
-            config_service.get_debug_runtime_config(),
-        ),
     )
     checkpointer = rollout_checkpoint_runtime.saver
     resource_activation_body = ResourceActivationBodyStore(

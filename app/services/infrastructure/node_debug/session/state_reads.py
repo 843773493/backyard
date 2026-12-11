@@ -65,7 +65,6 @@ class NodeDebugStateReadMixin:
         """读取状态并对账；调用方必须已持有该 Session 准入。"""
         owner = (session_id, thread_id)
         self._session_state.ensure_loaded(session_id, thread_id)
-        self._configuration_registry.refresh_new_files(session_id, thread_id)
         runtime = self._runtimes.get(owner)
         await self._reconcile_run_sources(owner, runtime)
         return await self._snapshot_state(session_id, thread_id)
@@ -84,9 +83,10 @@ class NodeDebugStateReadMixin:
         async for _ in self._session_state.changes(session_id, thread_id):
             # 只消费当前运行投影，不读源码、堆栈详情、变量或动作历史。
             owner = self._resolve_owner(session_id, thread_id)
-            self._session_state.ensure_loaded(*owner)
-            registry = self._configuration_registry
-            runtime = self._runtimes.get(owner)
+            selected = self._agent_run_selections.get(owner)
+            runtime = self._runtimes.get(selected[0]) if selected else None
+            if runtime is None or runtime.run_id != selected[1].run_id:
+                runtime = self._runtimes.get(owner)
             if runtime is None:
                 claim = self._claim_runtime.active_claim(*owner)
                 if claim is not None:
@@ -95,15 +95,18 @@ class NodeDebugStateReadMixin:
                     status = "idle"
                 summary = NodeDebugThreadSummaryDTO(
                     session_id=session_id, thread_id=thread_id, status=status,
-                    configuration_name=registry.active_name(*owner), script_path=registry.selection(*owner).script_path,
+                    script_path=claim.script_path if claim is not None else None,
                     error_message=claim.reconcile_reason if claim is not None else None,
                 )
             else:
                 async with runtime.state_lock:
                     frame = runtime.call_stack[0] if runtime.status == "paused" and runtime.call_stack else None
+                    configuration_id = runtime.configuration_id
+                    configuration = self._configuration_registry.find(configuration_id) if configuration_id else None
                     summary = NodeDebugThreadSummaryDTO(
                         session_id=session_id, thread_id=thread_id, status=runtime.status,
-                        configuration_name=registry.active_name(*owner), script_path=runtime.relative_script_path,
+                        configuration_name=configuration.name if configuration else None,
+                        configuration_id=configuration_id, script_path=runtime.relative_script_path,
                         paused_path=frame.path if frame is not None else None,
                         paused_line=frame.line if frame is not None else None,
                         run_id=runtime.run_id, error_message=runtime.error_message,
@@ -116,7 +119,6 @@ class NodeDebugStateReadMixin:
         owner = session_id, thread_id
         runtime = self._runtimes.get(owner)
         if runtime is None:
-            selection = self._configuration_registry.selection(session_id, thread_id)
             claim = self._claim_runtime.active_claim(session_id, thread_id)
             return NodeDebugStateDTO(
                 session_id=session_id,
@@ -131,33 +133,13 @@ class NodeDebugStateReadMixin:
                     if claim is not None and claim.phase == "execution_lost"
                     else None
                 ),
-                active_configuration_id=self._configuration_registry.active_id(
-                    session_id, thread_id
-                ),
-                active_configuration_name=self._configuration_registry.active_name(
-                    session_id, thread_id
-                ),
-                configurations=self._configuration_registry.summaries(
-                    session_id, thread_id
-                ),
-                script_path=selection.script_path,
-                working_directory=selection.working_directory,
-                launch_profile_name=selection.launch_profile_name,
-                args=list(selection.args),
-                breakpoints=self._configuration_registry.active_breakpoints(*owner),
                 actions=[
                     action.model_copy(deep=True)
                     for action in self._session_state.pending_actions(owner)
                 ],
-                configuration_revision=(
-                    self._configuration_registry.active_revision(session_id, thread_id)
-                ),
             )
         async with runtime.state_lock:
-            return build_node_debug_snapshot(
-                runtime,
-                self._configuration_registry,
-            )
+            return build_node_debug_snapshot(runtime)
 
     async def get_variables(
         self,

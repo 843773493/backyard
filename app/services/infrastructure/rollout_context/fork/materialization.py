@@ -330,7 +330,6 @@ class ForkMaterializationMixin:
             ).fetchone()
             if journal is None or journal[2:] != expected:
                 raise RuntimeError("fork commit 与精确目标冻结 journal 不一致")
-            self._assert_fork_debug_snapshot_published(connection, materialization_id)
             fork_id = required_text(journal[0], field="fork_id")
             if journal[1] == "prepared":
                 target_commit_recorded_at = _now()

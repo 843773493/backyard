@@ -288,14 +288,6 @@
             "protocol": "dap",
             "ui": {
               "tools": {
-                "activate_debug_configuration": {
-                  "activity": {
-                    "running": {
-                      "zh-cn": "正在调试代码",
-                      "en": "Debugging code"
-                    }
-                  }
-                },
                 "add_breakpoint": {
                   "activity": {
                     "running": {
@@ -329,14 +321,6 @@
                   }
                 },
                 "create_debug_configuration": {
-                  "activity": {
-                    "running": {
-                      "zh-cn": "正在调试代码",
-                      "en": "Debugging code"
-                    }
-                  }
-                },
-                "delete_debug_configuration": {
                   "activity": {
                     "running": {
                       "zh-cn": "正在调试代码",
@@ -483,10 +467,6 @@
             "path": "skills/debugging",
             "tool_bindings": [
               {
-                "tool_id": "activate_debug_configuration",
-                "contract_version": 1
-              },
-              {
                 "tool_id": "add_breakpoint",
                 "contract_version": 1
               },
@@ -504,10 +484,6 @@
               },
               {
                 "tool_id": "create_debug_configuration",
-                "contract_version": 1
-              },
-              {
-                "tool_id": "delete_debug_configuration",
                 "contract_version": 1
               },
               {

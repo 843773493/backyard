@@ -18,7 +18,6 @@ import pytest
 from app.container import AppContainer
 from app.core.identifier import create_prefixed_id
 from app.core.session_control_store import SessionControlStore
-from app.schemas.internal_v2.node_debug import NodeDebugConfigurationCreateRequest
 from app.schemas.internal_v2.session import SessionCreateRequest
 from app.services.infrastructure.node_debug.process.launch_claim import (
     claim_with_target_pid,
@@ -67,11 +66,6 @@ async def test_debug_delete_wait_preserves_owner_until_original_io_settles(
     original_manifest = (source / "session.json").read_bytes()
     script = container.workspace_root / "debug-drain.mjs"
     script.write_text("setInterval(() => {}, 1000);\n", encoding="utf-8")
-    configured = await service.create_configuration(NodeDebugConfigurationCreateRequest(
-        session_id=owner[0], thread_id=owner[1], name="删除前实际运行", script_path=script.name,
-    ))
-    configuration_id = configured.active_configuration_id
-    assert configuration_id is not None
     store = service._session_store
     assert store is not None
     binding = node_debug_binding_snapshot().model_copy(
@@ -79,7 +73,7 @@ async def test_debug_delete_wait_preserves_owner_until_original_io_settles(
     )
     claim = new_launch_claim(
         session_id=owner[0], thread_id=owner[1], run_id=create_prefixed_id("op"),
-        configuration_id=configuration_id, debugger_binding=binding,
+        configuration_id=None, debugger_binding=binding,
         script_path=script.name, args=[], node_executable="node", working_directory="",
         launch_profile_name=None, breakpoints=[],
     )
@@ -101,7 +95,7 @@ async def test_debug_delete_wait_preserves_owner_until_original_io_settles(
             return None
 
     runtime = NodeDebugRuntime(
-        session_id=owner[0], thread_id=owner[1], configuration_id=configuration_id,
+        session_id=owner[0], thread_id=owner[1], configuration_id=None,
         debugger_binding=binding, workspace_root=container.workspace_root,
         script_path=script, relative_script_path=script.name, status="running",
     )
@@ -245,7 +239,6 @@ async def test_debug_delete_wait_preserves_owner_until_original_io_settles(
         assert final_claim.phase == "settled" and final_claim.run_id == claim.run_id
         manifest_path, = target.rglob(NodeDebugSessionStore.MANIFEST_FILE_NAME)
         final_manifest = type(manifest).model_validate_json(manifest_path.read_bytes())
-        assert final_manifest.active_configuration_id == manifest.active_configuration_id
         assert final_manifest.actions == manifest.actions
         await service.close()
     finally:

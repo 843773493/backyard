@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { PluginBinding, PluginInventoryResultDTO } from '../../../web/src/types/protocol_generated/boxteam/gateway/v2/service_plugin.js';
-import { comparePluginUpdateCandidates, installedPluginGroups, installedThemes } from '../../src/extensions/packages/pluginInventory.js';
+import { comparePluginUpdateCandidates, installedPluginGroups, installedThemes, pluginDisplayVersion } from '../../src/extensions/packages/pluginInventory.js';
 
 function inventory(versions: string[]) {
   return PluginInventoryResultDTO.fromPartial({ packages: versions.map(version => ({ manifest: {
@@ -51,12 +51,20 @@ test('主题按最新包合并，数字版本及构建编号排序，删除贡�
 });
 
 test('内容指纹不参与内置版本新旧判断，也不替换真正更高的插件版本', () => {
-  const current = '0.2.0+bundle.aa';
-  const previous = '0.2.0+bundle.ff';
-  const source = inventory([previous, current]);
-  source.packages[0].bundled_state = 'historical';
-  source.packages[1].bundled_state = 'current';
-  expect(installedPluginGroups(source, [], 'workspace')[0].manifest.version).toBe(current);
-  expect(comparePluginUpdateCandidates({ version: current, bundledCurrent: true }, { version: previous })).toBeLessThan(0);
-  expect(comparePluginUpdateCandidates({ version: current, bundledCurrent: true }, { version: '0.3.0' })).toBeGreaterThan(0);
+  for (const [prefix, length, label] of [['0.2.0+bundle.', 32, '0.2.0'], ['0.2.0-dev.', 64, '0.2.0-dev']] as const) {
+    const current = prefix + 'a'.repeat(length);
+    const previous = prefix + 'f'.repeat(length);
+    const source = inventory([previous, current]);
+    source.packages[0].bundled_state = 'historical';
+    source.packages[1].bundled_state = 'current';
+    const [group] = installedPluginGroups(source, [binding('terminal', previous)], 'workspace');
+    expect(group.manifest.version).toBe(current);
+    expect(group.bundledVersion).toBe(current);
+    expect(group.historicalVersions.has(previous)).toBe(true);
+    expect(group.plugins.map(item => [item.plugin.id, item.manifest.version])).toEqual([['terminal', previous], ['browser', current]]);
+    expect(pluginDisplayVersion(current)).toBe(label);
+    expect(comparePluginUpdateCandidates({ version: current, bundledCurrent: true }, { version: previous })).toBeLessThan(0);
+    expect(comparePluginUpdateCandidates({ version: current }, { version: previous })).toBe(0);
+    expect(comparePluginUpdateCandidates({ version: current, bundledCurrent: true }, { version: '0.3.0' })).toBeGreaterThan(0);
+  }
 });

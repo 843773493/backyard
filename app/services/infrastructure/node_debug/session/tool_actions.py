@@ -14,10 +14,12 @@ from contextlib import asynccontextmanager
 from itertools import chain
 from typing import Literal
 
+from boxteam_plugin_sdk.request_context import get_current_request_id
+
 from app.schemas.internal_v2.node_debug import (
     ExtensionCatalogBindingAuditDTO,
     NodeDebugActionRequest,
-    NodeDebugBreakpointPatchRequest,
+    NodeDebugBreakpointEdits,
     NodeDebugClearBreakpointActionRequest,
     NodeDebugEvaluateActionRequest,
     NodeDebugRunReferenceDTO,
@@ -41,9 +43,6 @@ from app.services.infrastructure.node_debug.session.thread_owner import (
 )
 
 _TOOL_ACTION_SOURCES: dict[str, frozenset[str]] = {
-    "create_debug_configuration": frozenset({"create_configuration"}),
-    "activate_debug_configuration": frozenset({"activate_configuration"}),
-    "delete_debug_configuration": frozenset({"delete_configuration"}),
     "start_debugging": frozenset({"start", "start_failed"}),
     "stop_debugging": frozenset({"stop"}),
     "restart_debugging": frozenset({"start", "start_failed"}),
@@ -63,13 +62,66 @@ _TOOL_ACTION_SOURCES: dict[str, frozenset[str]] = {
 class NodeDebugToolActionMixin:
     """工具动作记录链路的方法族（由 NodeDebugService 继承）。"""
 
+    async def start_workspace_debug_for_agent(
+        self, caller: NodeDebugOwner, gateway_id: str, configuration_id: str, revision: int, *,
+        tool_call_id: str,
+    ) -> NodeDebugWorkspaceStateDTO:
+        request_id = get_current_request_id()
+        if not request_id:
+            raise RuntimeError("Node Debug 启动缺少当前 request_id")
+        async with self._admit_mutation(*caller) as admitted:
+            reference = await self.start_configuration_run(
+                configuration_id, gateway_id=gateway_id, request_id=request_id,
+                expected_revision=revision, actor="ai", tool_name="start_debugging", tool_call_id=tool_call_id,
+            )
+            key = (None, configuration_id)
+            async with self._owner_lock(key):
+                runtime = self._runtimes[key]
+                if runtime.run_id != reference.run_id:
+                    raise RuntimeError("启动的调试运行已更换")
+                self._agent_run_selections[admitted] = (key, reference)
+                self._session_state.notify(*admitted)
+                return build_workspace_debug_snapshot(runtime, self._configuration_registry)
+
+    async def restart_selected_debug_run(
+        self, caller: NodeDebugOwner, gateway_id: str, *, tool_call_id: str,
+    ) -> NodeDebugStateDTO | NodeDebugWorkspaceStateDTO:
+        async with self._selected_debug_run(caller, gateway_id) as (runtime, seen):
+            owner = runtime.owner
+            revision = (
+                self.get_workspace_configuration(owner[1]).revision if owner[0] is None else None
+            )
+        if owner[0] is not None:
+            state = await self.restart(
+                caller[0], thread_id=caller[1], gateway_id=gateway_id, expected_run_id=seen.run_id,
+                actor="ai", tool_name="restart_debugging", tool_call_id=tool_call_id,
+            )
+            self._agent_run_selections.pop(caller, None)
+            self._session_state.notify(*caller)
+            return state
+        request_id = get_current_request_id()
+        if not request_id or revision is None:
+            raise RuntimeError("Node Debug 重启缺少 request_id 或方案修订")
+        async with self._admit_mutation(*caller):
+            reference = await self.start_configuration_run(
+                owner[1], gateway_id=gateway_id, request_id=request_id, expected_revision=revision,
+                replace_run_id=seen.run_id, actor="ai", tool_name="restart_debugging", tool_call_id=tool_call_id,
+            )
+            async with self._owner_lock(owner):
+                restarted = self._runtimes[owner]
+                if restarted.run_id != reference.run_id:
+                    raise RuntimeError("重启的调试运行已更换")
+                self._agent_run_selections[caller] = (owner, reference)
+                self._session_state.notify(*caller)
+                return build_workspace_debug_snapshot(restarted, self._configuration_registry)
+
     async def list_debug_runs(self, caller: NodeDebugOwner, gateway_id: str) -> list[NodeDebugRunReferenceDTO]:
         """只发现当前 Thread 和同一 Backend 的工作区运行；不读取其它 Thread。"""
         async with self._admit_mutation(*caller):
             return self.list_attachable_runs(gateway_id, thread_owner=caller)
 
     def list_attachable_runs(
-        self, gateway_id: str, *, thread_owner: NodeDebugOwner | None = None,
+        self, gateway_id: str, *, thread_owner: NodeDebugOwner | None = None, limit: int | None = 32,
     ) -> list[NodeDebugRunReferenceDTO]:
         """列出现有活实例；不以配置数发起逐条恢复，也不枚举其它 Thread。"""
         result: list[NodeDebugRunReferenceDTO] = []
@@ -81,7 +133,7 @@ class NodeDebugToolActionMixin:
                     and runtime.status in {"paused", "running"} and runtime.debugger_binding is not None
                     and runtime.debugger_binding.gateway_id == gateway_id):
                 result.append(run_reference(runtime))
-                if len(result) == 32:
+                if len(result) == limit:
                     break
         return result
 
@@ -90,13 +142,19 @@ class NodeDebugToolActionMixin:
     ) -> NodeDebugRunReferenceDTO | None:
         if run_reference_id is None:
             self._agent_run_selections.pop(caller, None)
+            self._session_state.notify(*caller)
             return None
         runs = await self.list_debug_runs(caller, gateway_id)
         reference = next((item for item in runs if item.run_id == run_reference_id), None)
         if reference is None:
             raise ValueError("调试运行引用不存在、已失效或不在当前权限范围")
-        owner: NodeDebugRunOwner = caller if reference.session_id is not None else (None, reference.configuration_id)
+        owner: NodeDebugRunOwner
+        if reference.configuration_id is not None:
+            owner = (None, reference.configuration_id)
+        else:
+            owner = caller
         self._agent_run_selections[caller] = (owner, reference)
+        self._session_state.notify(*caller)
         return reference
 
     def has_debug_run_selection(self, caller: NodeDebugOwner) -> bool:
@@ -128,7 +186,7 @@ class NodeDebugToolActionMixin:
     def _selected_snapshot(self, runtime: NodeDebugRuntime) -> NodeDebugStateDTO | NodeDebugWorkspaceStateDTO:
         if runtime.session_id is None:
             return build_workspace_debug_snapshot(runtime, self._configuration_registry)
-        return build_node_debug_snapshot(runtime, self._configuration_registry)
+        return build_node_debug_snapshot(runtime)
 
     async def read_selected_debug_state(
         self, caller: NodeDebugOwner, gateway_id: str, *,
@@ -171,28 +229,20 @@ class NodeDebugToolActionMixin:
     ) -> NodeDebugStateDTO | NodeDebugWorkspaceStateDTO:
         async with self._selected_debug_run(caller, gateway_id, for_control=True) as (runtime, seen):
             owner = runtime.owner
-            scope = owner if owner[0] is not None else (None, None)
             if isinstance(command, (
                 str, NodeDebugSetBreakpointActionRequest, NodeDebugUpdateBreakpointActionRequest, NodeDebugClearBreakpointActionRequest,
             )):
-                current = self._configuration_registry.get(*scope, runtime.configuration_id)
-                patch = NodeDebugBreakpointPatchRequest(expected_revision=current.revision)
                 if command == "clear_all":
-                    patch.remove = [item.breakpoint_id for item in current.breakpoints]
+                    patch = NodeDebugBreakpointEdits(remove=list(runtime.breakpoints))
                 elif command == "remove_by_location":
-                    point = next((item for item in current.breakpoints if (item.path, item.line) == breakpoint_location), None)
+                    point = next((item for item in runtime.breakpoints.values() if (item.path, item.line) == breakpoint_location), None)
                     if point is None:
                         raise ValueError(f"源码断点不存在: {breakpoint_location}")
-                    patch.remove = [point.breakpoint_id]
-                elif isinstance(command, NodeDebugSetBreakpointActionRequest):
-                    patch.add = [command.params]
-                elif isinstance(command, NodeDebugUpdateBreakpointActionRequest):
-                    patch.update = [command.params]
+                    patch = NodeDebugBreakpointEdits(remove=[point.breakpoint_id])
                 else:
-                    patch.remove = [command.params.breakpoint_id]
-                await self._patch_breakpoints_admitted(
-                    owner, current, patch, require_source_version=False, actor="ai",
-                    tool_name=tool_name, tool_call_id=tool_call_id,
+                    patch = self._breakpoint_action_edits(command)
+                await self._patch_runtime_breakpoints(
+                    runtime, patch, actor="ai", tool_name=tool_name, tool_call_id=tool_call_id,
                 )
             else:
                 needs_pause = command.action in {"step_over", "step_into", "step_out", "continue", "evaluate"}

@@ -81,11 +81,10 @@ export async function verifyDebugProduct(requestJson, { gatewayId, workspaceId, 
   await requestJson(fileUrl, { method: "PUT", headers, body: JSON.stringify({ content: source,
     expected_revision: emptyFile.revision }) });
 
-  const configured = (await requestJson("/api/v1/debug/node/configurations", { method: "POST", headers,
-    body: JSON.stringify({ ...owner, name: "Windows 发行 Debug", script_path: filePath,
-      working_directory: ".", breakpoints: [{ path: filePath, line: 2 }] }) })).data;
-  const startPayload = (await requestJson("/api/v1/debug/node/start", { method: "POST", headers,
-    body: JSON.stringify({ ...owner, path: filePath, configuration_id: configured.active_configuration_id }) })).data;
+  const start = async () => (await requestJson("/api/v1/debug/node/start", { method: "POST", headers,
+    body: JSON.stringify({ ...owner, path: filePath, working_directory: ".",
+      breakpoints: [{ path: filePath, line: 2 }] }) })).data;
+  const startPayload = await start();
   if (startPayload.status !== "paused" || startPayload.call_stack?.[0]?.line !== 2) {
     throw new Error(`发行 Node 未在断点停住: ${JSON.stringify(startPayload)}`);
   }
@@ -126,8 +125,7 @@ export async function verifyDebugProduct(requestJson, { gatewayId, workspaceId, 
   if (restart.state !== "ready" || restart.instance?.instance_id === beforeRestart.instance.instance_id) {
     throw new Error(`发行 Debug 插件显式重启失败: ${JSON.stringify(restart)}`);
   }
-  const secondRun = (await requestJson("/api/v1/debug/node/start", { method: "POST", headers,
-    body: JSON.stringify({ ...owner, path: filePath, configuration_id: configured.active_configuration_id }) })).data;
+  const secondRun = await start();
   if (secondRun.status !== "paused" || secondRun.debugger_binding?.instance_id !== restart.instance.instance_id) {
     throw new Error(`发行 Debug 重启后运行归属错误: ${JSON.stringify(secondRun)}`);
   }

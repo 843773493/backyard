@@ -82,7 +82,7 @@ async def test_original_watcher_stays_registered_until_cleanup_finishes(
     watch_case: WatchCase, release_subscription: bool,
 ) -> None:
     service, native = watch_case.service, watch_case.native
-    key = service._watcher_key(watch_case.roots[0], True, None)
+    key = service._watcher_key(watch_case.roots[0], None)
     original = service._watchers[key].task
     close = asyncio.create_task(
         service._release(watch_case.roots, watch_case.queue) if release_subscription else service.shutdown()
@@ -137,7 +137,7 @@ async def test_new_subscription_waits_for_last_subscriber_cleanup(watch_case: Wa
         native.release.set()
         await asyncio.wait_for(asyncio.gather(close, replacement), 2)
         assert native.starts == 2
-        key = service._watcher_key(watch_case.roots[0], True, None)
+        key = service._watcher_key(watch_case.roots[0], None)
         assert set(service._watchers[key].subscribers) == {replacement_queue}
     finally:
         native.release.set()
@@ -177,7 +177,7 @@ async def test_cancelling_subscription_before_ready_releases_its_registered_watc
         native.release.set()
         with pytest.raises(asyncio.CancelledError, match="取消未就绪订阅"):
             await pending
-        assert set(service._watchers) == {service._watcher_key(watch_case.roots[0], True, None)}
+        assert set(service._watchers) == {service._watcher_key(watch_case.roots[0], None)}
         assert service._watchers[next(iter(service._watchers))].subscribers == {watch_case.queue}
         assert not native.interrupted
     finally:
@@ -224,6 +224,6 @@ async def test_stop_keeps_original_cleanup_failures_visible_on_retry(
             await (service._release(roots, queue) if last_subscriber else service.shutdown())
         errors = caught.value.exceptions if isinstance(caught.value, BaseExceptionGroup) else (caught.value,)
         assert errors == tuple(failures.values())
-        assert set(service._watchers) == {service._watcher_key(directory, True, None) for directory in failures}
+        assert set(service._watchers) == {service._watcher_key(directory, None) for directory in failures}
         assert all(watcher.task.done() for watcher in service._watchers.values())
         assert watch_case.native.starts == starts

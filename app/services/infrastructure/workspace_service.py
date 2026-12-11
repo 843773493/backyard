@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -374,10 +375,15 @@ class WorkspaceService:
         expected_revision: str,
         scope: WorkspaceFileScope = "workspace",
     ) -> WorkspaceFileContentDTO:
-        return await run_sync_shielded(self._update_file_content, path, content, expected_revision, scope)
+        loop = asyncio.get_running_loop()
+
+        def committed(target: Path) -> None:
+            loop.call_soon_threadsafe(self.git.files_changed, (target,))
+
+        return await run_sync_shielded(self._update_file_content, path, content, expected_revision, scope, committed)
 
     def _update_file_content(self, path: str, content: str, expected_revision: str,
-                             scope: WorkspaceFileScope) -> WorkspaceFileContentDTO:
+                             scope: WorkspaceFileScope, committed: Callable[[Path], None]) -> WorkspaceFileContentDTO:
         with self.file_paths.access(path, for_write=True), workspace_file_mutation_lock(self._workspace_root):
             target_path, reference = self.file_paths.resolve(path, scope=scope, allow_empty=False, reject_symlink=True, for_write=True)
             observed = read_file_preimage(target_path, reference=reference,
@@ -393,6 +399,7 @@ class WorkspaceService:
                 raise ValueError(f"文件过大，暂不允许保存: {reference} ({len(encoded)} bytes)")
             if encoded != observed.content:
                 observed = publish_file_content(target_path, encoded, before=observed, reference=reference)
+                committed(target_path)
             return self._file_content_dto(target_path, reference, observed)
 
     async def create_file_entry(self, *, directory_path: str, scope: WorkspaceFileScope,

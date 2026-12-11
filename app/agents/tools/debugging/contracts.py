@@ -4,6 +4,8 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.schemas.internal_v2.node_debug import NodeDebugBreakpointRequest
+
 DebugScope = Literal["local", "global", "all"]
 VariableName = Annotated[str, Field(min_length=1)]
 
@@ -28,11 +30,11 @@ class _NoArgumentInput(_StrictDebugInput):
 
 
 class StartDebuggingInput(_StrictDebugInput):
-    fileFullPath: str = Field(
-        description="要调试的源码路径；优先使用工作区相对路径，工作区内绝对路径会被自动归一化。"
+    fileFullPath: str | None = Field(
+        default=None, description="要调试的源码路径；优先使用工作区相对路径，工作区内绝对路径会被自动归一化。"
     )
-    workingDirectory: str = Field(
-        description="调试目录；优先使用工作区相对路径，用 . 表示 workspace 根目录。"
+    workingDirectory: str | None = Field(
+        default=None, description="调试目录；优先使用工作区相对路径，用 . 表示 workspace 根目录。"
     )
     testName: str | None = Field(
         default=None,
@@ -44,8 +46,16 @@ class StartDebuggingInput(_StrictDebugInput):
     )
     debugConfigurationId: str | None = Field(
         default=None,
-        description="可选的当前会话调试方案 ID；省略时使用活动方案。",
+        pattern=r"^dbgcfg_[0-9a-f]{32}$",
+        description="工作区共享调试方案 ID；省略时从指定源码临时启动。",
     )
+
+    breakpoints: list[NodeDebugBreakpointRequest] = Field(default_factory=list, max_length=50)
+
+
+class ListDebugConfigurationsInput(_StrictDebugInput):
+    query: str = Field(default="", max_length=512, description="名称或入口路径中的关键词。")
+    limit: int = Field(default=20, ge=1, le=50, description="最多返回的方案数。")
 
 
 class CreateDebugConfigurationInput(_StrictDebugInput):
@@ -66,12 +76,7 @@ class CreateDebugConfigurationInput(_StrictDebugInput):
         description="传给目标程序的启动参数。",
     )
 
-
-class DebugConfigurationIdInput(_StrictDebugInput):
-    debugConfigurationId: str = Field(
-        min_length=1,
-        description="当前会话中的调试方案 ID。",
-    )
+    breakpoints: list[NodeDebugBreakpointRequest] = Field(default_factory=list, max_length=50)
 
 
 class BreakpointInput(_StrictDebugInput):

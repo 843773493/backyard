@@ -164,17 +164,9 @@ def test_debug_plugin_runs_from_prepared_offline_package(
                 "title": "离线 SDK Debug 验收",
             }))
             owner = {"session_id": owner["session_id"], "thread_id": owner["thread_id"]}
-            configuration = _data(client.post("/api/v1/debug/node/configurations", headers=headers, json={
-                **owner,
-                "name": "离线 SDK Debug",
-                "script_path": "offline-debug.mjs",
-                "working_directory": ".",
-                "breakpoints": [{"path": "offline-debug.mjs", "line": 2}],
-            }))
             run = _data(client.post("/api/v1/debug/node/start", headers=headers, json={
-                **owner,
-                "path": "offline-debug.mjs",
-                "configuration_id": configuration["active_configuration_id"],
+                **owner, "path": "offline-debug.mjs", "working_directory": ".",
+                "breakpoints": [{"path": "offline-debug.mjs", "line": 2}],
             }))
             assert run["status"] == "paused" and run["call_stack"][0]["line"] == 2, run
             assert run["debugger_binding"]["instance_id"] == plugin["instance"]["instance_id"]
@@ -201,13 +193,21 @@ def test_debug_plugin_runs_from_prepared_offline_package(
                           open_timeout=10, close_timeout=3) as normal,
                   connect(dap_url, additional_headers=socket_headers, compression=None,
                           max_queue=1, open_timeout=10, close_timeout=3) as slow):
-                normal.send(json.dumps({"type": "request", "seq": 1, "command": "continue", "arguments": {"threadId": 1}}))
+                pauses = []
+                for connection in (normal, slow):
+                    for sequence, command in enumerate(("initialize", "attach", "configurationDone"), start=1):
+                        connection.send(json.dumps({"type": "request", "seq": sequence, "command": command}))
+                        _dap_until(connection, response_to=sequence)
+                    pauses.append(_dap_until(connection, event="stopped")["body"]["boxteamPauseGeneration"])
+                assert pauses[0] == pauses[1]
+                normal.send(json.dumps({"type": "request", "seq": 4, "command": "continue",
+                                        "arguments": {"threadId": 1, "boxteamPauseGeneration": pauses[0]}}))
                 deadline = time.monotonic() + 20
                 normal_lines = 0
                 continued = complete = saw_result = saw_truncation = False
                 while (remaining := deadline - time.monotonic()) > 0:
                     frame = json.loads(normal.recv(timeout=remaining))
-                    if frame.get("request_seq") == 1:
+                    if frame.get("request_seq") == 4:
                         assert frame["success"] and frame["body"]["allThreadsContinued"], frame
                         continued = True
                     if frame.get("event") == "output":
@@ -226,9 +226,9 @@ def test_debug_plugin_runs_from_prepared_offline_package(
                     continued, complete, saw_result, saw_truncation, normal_lines)
                 observed = _data(client.get("/api/v1/debug/node", headers=headers, params=owner))
                 assert observed["status"] == "running" and len(observed["output"]) <= 100
-                normal.send(json.dumps({"type": "request", "seq": 2, "command": "terminate", "arguments": {}}))
+                normal.send(json.dumps({"type": "request", "seq": 5, "command": "terminate", "arguments": {}}))
                 normal_events: set[str] = set()
-                _dap_until(normal, response_to=2, events=normal_events)
+                _dap_until(normal, response_to=5, events=normal_events)
                 if "terminated" not in normal_events:
                     _dap_until(normal, event="terminated")
                 slow_gap = False

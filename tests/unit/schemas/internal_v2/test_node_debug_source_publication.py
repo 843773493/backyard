@@ -13,8 +13,7 @@ from app.agents.tools.debugging.payloads import _success
 from app.schemas.internal_v2.node_debug import (
     NodeDebugBreakpointDTO,
     NodeDebugConfigurationDTO,
-    NodeDebugConfigurationImportRequest,
-    NodeDebugConfigurationSummaryDTO,
+    NodeDebugConfigurationInput,
     NodeDebugStackFrameDTO,
     NodeDebugStateDTO,
 )
@@ -42,10 +41,6 @@ def state() -> NodeDebugStateDTO:
             breakpoint_id="bp", path="src/entry.mjs", line=2,
             created_at=datetime(2026, 11, 2, tzinfo=UTC),
         )],
-        configurations=[NodeDebugConfigurationSummaryDTO(
-            configuration_id="cfg", name="方案", script_path="src/entry.mjs",
-            updated_at=datetime(2026, 11, 2, tzinfo=UTC),
-        )],
         call_stack=[frame], last_stopped_frame=frame.model_copy(deep=True),
     )
 
@@ -72,11 +67,9 @@ def test_published_configuration_rejects_native_but_import_keeps_input(
         payload[field] = [{**configuration.breakpoints[0].model_dump(), "path": native}]
     else:
         payload[field] = native
-    imported = NodeDebugConfigurationImportRequest.model_validate({
-        "session_id": "ses_019b9dffc29a779e8564d196f78bb0a6", "configuration": payload,
-    })
-    assert imported.model_dump()["configuration"] == payload
-    assert NodeDebugConfigurationImportRequest.model_validate_json(imported.model_dump_json()) == imported
+    imported = NodeDebugConfigurationInput.model_validate(payload)
+    assert imported.model_dump() == payload
+    assert NodeDebugConfigurationInput.model_validate_json(imported.model_dump_json()) == imported
     with pytest.raises(ValidationError):
         NodeDebugConfigurationDTO.model_validate(payload)
 
@@ -101,7 +94,7 @@ def test_mutated_configuration_refuses_publication(
 
 
 @pytest.mark.parametrize("field", ["script_path", "working_directory", "source_changed_paths",
-                                 "breakpoints", "configurations"])
+                                 "breakpoints"])
 @pytest.mark.parametrize("native", NATIVE)
 def test_state_construction_preserves_native_display_path(
     state: NodeDebugStateDTO, field: str, native: str,
@@ -109,15 +102,13 @@ def test_state_construction_preserves_native_display_path(
     payload = state.model_dump()
     if field == "breakpoints":
         payload[field] = [{**state.breakpoints[0].model_dump(), "path": native}]
-    elif field == "configurations":
-        payload[field] = [{**state.configurations[0].model_dump(), "script_path": native}]
     else:
         payload[field] = [native] if field == "source_changed_paths" else native
     assert NodeDebugStateDTO.model_validate(payload).model_dump() == payload
 
 
 @pytest.mark.parametrize("field", ["script_path", "working_directory", "source_changed_paths",
-                                 "breakpoints", "configurations"])
+                                 "breakpoints"])
 @pytest.mark.parametrize("native", NATIVE)
 @pytest.mark.parametrize("mode", ["python", "json", "json-text", "tool"])
 def test_mutated_state_preserves_native_display_path(
@@ -127,12 +118,10 @@ def test_mutated_state_preserves_native_display_path(
     damaged = state.model_copy(deep=True)
     if field == "breakpoints":
         damaged.breakpoints[0] = damaged.breakpoints[0].model_copy(update={"path": native})
-    elif field == "configurations":
-        damaged.configurations[0] = damaged.configurations[0].model_copy(update={"script_path": native})
     else:
         damaged = damaged.model_copy(update={field: [native] if field == "source_changed_paths" else native})
     if mode == "tool":
-        published = _success("调试状态", damaged)
+        published = _success("调试状态", damaged, tool_name="start_debugging")
         assert native in published or native.replace("\\", "\\\\") in published
     elif mode == "json-text":
         assert NodeDebugStateDTO.model_validate_json(damaged.model_dump_json()) == damaged
@@ -146,7 +135,7 @@ def test_state_relative_paths_keep_wire_and_nullable_root(state: NodeDebugStateD
     payload = state.model_dump(mode="json")
     assert NodeDebugStateDTO.model_validate_json(state.model_dump_json()).model_dump(mode="json") == payload
     assert payload["script_path"] == payload["source_changed_paths"][0] == "src/entry.mjs"
-    assert payload["breakpoints"][0]["path"] == payload["configurations"][0]["script_path"] == "src/entry.mjs"
+    assert payload["breakpoints"][0]["path"] == "src/entry.mjs"
     assert payload["working_directory"] == "src"
     for directory in (None, "", "中文 子目录/100%"):
         copy = state.model_copy(update={"working_directory": directory, "script_path": None})
@@ -184,7 +173,7 @@ def test_mutated_frame_refuses_publication(
             # 工具复用同一 State 序列化入口，不能在模型响应里绕过检查。
             if container == "frame":
                 damaged.call_stack[0] = frame
-            _success("调用栈", damaged)
+            _success("调用栈", damaged.model_copy(update={"status": "exited"}), tool_name="stop_debugging")
         elif mode == "json-text":
             published.model_dump_json()
         else:

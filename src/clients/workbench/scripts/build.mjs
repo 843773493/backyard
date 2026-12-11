@@ -269,7 +269,7 @@ await cp(join(repository, 'LICENSE'), join(dist, 'LICENSE'));
 await cp(join(upstream, 'LICENSE.txt'), join(dist, 'LICENSE.txt'));
 const notices = await Promise.all([
   readFile(join(upstream, 'ThirdPartyNotices.txt'), 'utf8'),
-  ...['webwallgl', 'mediabunny'].map(async packageName => {
+  ...['webwallgl', 'mediabunny', '@joaomoreno/unique-names-generator'].map(async packageName => {
     const licenseRoot = join(root, 'node_modules', packageName);
     const { version } = JSON.parse(await readFile(join(licenseRoot, 'package.json'), 'utf8'));
     return `${packageName}@${version}\n${await readFile(join(licenseRoot, 'LICENSE'), 'utf8')}`;

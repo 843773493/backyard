@@ -22,12 +22,15 @@ class NativeCommandResult:
 
 async def run_native_command(command: list[str], *, workspace: Path, stdin: bytes,
                              timeout_seconds: float, memory_limit_mb: int,
-                             output_limit_bytes: int) -> NativeCommandResult:
+                             output_limit_bytes: int, environment: dict[str, str] | None = None,
+                             cancel_file: Path | None = None) -> NativeCommandResult:
     guard = files("app.runtime").joinpath("windows_job.py" if sys.platform == "win32" else "posix_job.py")
+    cancel_option = ("--cancel-file", str(cancel_file)) if cancel_file is not None else ()
     process = await asyncio.create_subprocess_exec(
         sys.executable, str(guard), "--memory-limit-kb", str(memory_limit_mb * 1024),
-        "--timeout-seconds", str(timeout_seconds), "--", *command,
-        cwd=workspace, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        "--timeout-seconds", str(timeout_seconds), *cancel_option, "--", *command,
+        cwd=workspace, env=environment, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
     )
     total = 0
     exceeded = False

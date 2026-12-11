@@ -301,10 +301,8 @@ def test_relocated_distribution_completes_service_plugin_lifecycle(
             debug_plugin = states(workspace=True).get("debugging")
         assert debug_plugin is not None
         owner = {"session_id": session["session_id"], "thread_id": session["thread_id"]}
-        configured = exchange("POST", "/api/v1/debug/node/configurations", {**owner,
-            "name": "源码外发行 Debug", "script_path": "distribution-debug.mjs", "working_directory": ".",
-            "breakpoints": [{"path": "distribution-debug.mjs", "line": 2}]}).raise_for_status().json()["data"]
-        start = {**owner, "path": "distribution-debug.mjs", "configuration_id": configured["active_configuration_id"]}
+        start = {**owner, "path": "distribution-debug.mjs", "working_directory": ".",
+            "breakpoints": [{"path": "distribution-debug.mjs", "line": 2}]}
         run = exchange("POST", "/api/v1/debug/node/start", start).raise_for_status().json()["data"]
         assert run["status"] == "paused" and run["call_stack"][0]["line"] == 2, run
         assert run["debugger_binding"]["instance_id"] == debug_plugin["instance"]["instance_id"]

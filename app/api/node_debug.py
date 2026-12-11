@@ -40,13 +40,10 @@ from app.schemas.internal_v2.node_debug import (
     NodeDebugActionRequest,
     NodeDebugBreakpointPatchRequest,
     NodeDebugCapabilitiesDTO,
-    NodeDebugConfigurationActivateRequest,
-    NodeDebugConfigurationCopyRequest,
-    NodeDebugConfigurationCreateRequest,
     NodeDebugConfigurationDraftRequest,
     NodeDebugConfigurationDTO,
-    NodeDebugConfigurationImportRequest,
-    NodeDebugConfigurationUpdateRequest,
+    NodeDebugConfigurationInput,
+    NodeDebugConfigurationsSnapshotDTO,
     NodeDebugDebuggerContributionsDTO,
     NodeDebugRunReferenceDTO,
     NodeDebugStartRequest,
@@ -268,8 +265,13 @@ async def list_workspace_debug_configurations(
     _: Annotated[str, Depends(verify_local_token)],
     request_id: Annotated[str, Depends(get_request_id)],
     service: Annotated[NodeDebugService, Depends(get_node_debug_service)],
+    query: Annotated[str, Query(max_length=512)] = "",
 ):
-    return APIResponse(data=service.list_workspace_configurations(), request_id=request_id)
+    try:
+        configurations = service.list_workspace_configurations(query)
+    except _CONFIGURATION_ERRORS as error:
+        raise _configuration_error(error) from error
+    return APIResponse(data=configurations, request_id=request_id)
 
 
 @router.post("/workspace/configurations", response_model=APIResponse[NodeDebugConfigurationDTO])
@@ -281,6 +283,21 @@ async def create_workspace_debug_configuration(
 ):
     try:
         configuration = service.create_workspace_configuration(payload)
+    except _CONFIGURATION_ERRORS as error:
+        raise _configuration_error(error) from error
+    return APIResponse(data=configuration, request_id=request_id)
+
+
+@router.post("/workspace/configurations/import", response_model=APIResponse[NodeDebugConfigurationDTO])
+async def import_workspace_debug_configuration(
+    payload: NodeDebugConfigurationInput,
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    service: Annotated[NodeDebugService, Depends(get_node_debug_service)],
+    name: Annotated[str | None, Query(min_length=1, max_length=80)] = None,
+):
+    try:
+        configuration = service.import_workspace_configuration(payload, name=name)
     except _CONFIGURATION_ERRORS as error:
         raise _configuration_error(error) from error
     return APIResponse(data=configuration, request_id=request_id)
@@ -347,26 +364,23 @@ async def delete_workspace_debug_configuration(
 
 
 @router.get("/configuration-events", response_class=StreamingResponse, responses=event_responses(
-    "Node 调试配置快照和删除通知", {"configuration": NodeDebugConfigurationDTO, "removed": SseErrorDTO},
+    "工作区调试配置快照和删除通知",
+    {"configurations": NodeDebugConfigurationsSnapshotDTO, "configuration": NodeDebugConfigurationDTO, "removed": SseErrorDTO},
 ))
 async def node_debug_configuration_events(
-    configuration_id: str,
     _: Annotated[str, Depends(verify_local_token)],
     service: Annotated[NodeDebugService, Depends(get_node_debug_service)],
-    session_id: CanonicalSessionId | None = None,
-    thread_id: CanonicalThreadId | None = None,
+    configuration_id: str | None = None,
+    query: Annotated[str, Query(max_length=512)] = "",
 ):
-    if (session_id is None) != (thread_id is None):
-        raise HTTPException(422, "Thread 方案必须提供精确 Session／Thread")
-    if session_id is not None and thread_id is not None:
-        try:
-            service.get_configuration(session_id, configuration_id, thread_id)
-        except (*_CONFIGURATION_ERRORS, KeyError) as error:
-            raise _configuration_error(error) from error
+    if configuration_id is None:
+        configurations = service.observe_workspace_configurations(require_current_gateway_id("观察工作区调试"), query)
+    else:
+        configurations = service.observe_configuration(configuration_id)
 
     async def events():
         async with aclosing(stream_events_with_heartbeat(
-            service.observe_configuration(session_id, thread_id, configuration_id),
+            configurations,
             heartbeat_interval_seconds=EVENT_HEARTBEAT_INTERVAL_SECONDS, close_source_on_exit=True,
         )) as source:
             async for configuration in source:
@@ -374,13 +388,15 @@ async def node_debug_configuration_events(
                     yield configuration
                 elif configuration is None:
                     yield encode_event("removed", SseErrorDTO(message="调试方案已删除"))
+                elif isinstance(configuration, NodeDebugConfigurationsSnapshotDTO):
+                    yield encode_event("configurations", configuration)
                 else:
                     yield encode_event("configuration", configuration)
 
     return StreamingResponse(events(), media_type="application/x-ndjson", headers=EVENT_NO_CACHE_HEADERS)
 
 
-@router.patch("/configurations/{configuration_id}/breakpoints",
+@router.patch("/workspace/configurations/{configuration_id}/breakpoints",
               response_model=APIResponse[NodeDebugConfigurationDTO])
 async def patch_debug_configuration_breakpoints(
     configuration_id: str,
@@ -388,20 +404,15 @@ async def patch_debug_configuration_breakpoints(
     _: Annotated[str, Depends(verify_local_token)],
     request_id: Annotated[str, Depends(get_request_id)],
     service: Annotated[NodeDebugService, Depends(get_node_debug_service)],
-    session_id: CanonicalSessionId | None = None,
-    thread_id: CanonicalThreadId | None = None,
 ):
-    if (session_id is None) != (thread_id is None):
-        raise HTTPException(422, "Thread 方案必须提供精确 Session／Thread")
-    owner = (session_id, thread_id) if session_id is not None and thread_id is not None else (None, configuration_id)
     try:
-        configuration = await service.patch_configuration_breakpoints(owner, configuration_id, payload)
+        configuration = await service.patch_configuration_breakpoints(configuration_id, payload)
     except (*_CONFIGURATION_ERRORS, KeyError) as error:
         raise _configuration_error(error) from error
     return APIResponse(data=configuration, request_id=request_id)
 
 
-@router.post("/configurations/{configuration_id}/start",
+@router.post("/workspace/configurations/{configuration_id}/start",
              response_model=APIResponse[NodeDebugRunReferenceDTO])
 async def start_configured_debug_run(
     configuration_id: str,
@@ -409,17 +420,12 @@ async def start_configured_debug_run(
     request_id: Annotated[str, Depends(get_request_id)],
     service: Annotated[NodeDebugService, Depends(get_node_debug_service)],
     expected_revision: Annotated[int, Query(ge=1)],
-    session_id: CanonicalSessionId | None = None,
-    thread_id: CanonicalThreadId | None = None,
     replace_run_id: str | None = None,
     debugger_registration_id: str | None = None,
 ):
-    if (session_id is None) != (thread_id is None):
-        raise HTTPException(422, "Thread 方案必须提供精确 Session／Thread")
-    owner = (session_id, thread_id) if session_id is not None and thread_id is not None else (None, configuration_id)
     try:
         result = await service.start_configuration_run(
-            owner, configuration_id, gateway_id=require_current_gateway_id("启动调试方案"),
+            configuration_id, gateway_id=require_current_gateway_id("启动调试方案"),
             request_id=request_id, expected_revision=expected_revision, replace_run_id=replace_run_id,
             debugger_registration_id=debugger_registration_id,
         )
@@ -435,7 +441,7 @@ async def list_workspace_debug_runs(
     service: Annotated[NodeDebugService, Depends(get_node_debug_service)],
 ):
     """只列当前 Gateway 授权的 Workspace 直属运行；Thread 查询有单独精确入口。"""
-    result = service.list_attachable_runs(require_current_gateway_id("列出工作区调试运行"))
+    result = service.list_attachable_runs(require_current_gateway_id("列出工作区调试运行"), limit=None)
     return APIResponse(data=result, request_id=request_id)
 
 
@@ -463,182 +469,19 @@ async def get_current_debug_run(
     return APIResponse(data=result, request_id=request_id)
 
 
-@router.get(
-    "/configurations",
-    response_model=APIResponse[list[NodeDebugConfigurationDTO]],
-    summary="列出当前会话的源码调试方案",
-)
-async def list_node_debug_configurations(
+@router.post("/runs/restart", response_model=APIResponse[NodeDebugStateDTO])
+async def restart_temporary_debug_run(
+    run_id: str,
     session_id: CanonicalSessionId,
+    thread_id: CanonicalThreadId,
     _: Annotated[str, Depends(verify_local_token)],
     request_id: Annotated[str, Depends(get_request_id)],
-    node_debug_service: Annotated[NodeDebugService, Depends(get_node_debug_service)],
-    thread_id: CanonicalThreadId | None = None,
+    service: Annotated[NodeDebugService, Depends(get_node_debug_service)],
 ):
     try:
-        result = node_debug_service.list_configurations(session_id, thread_id)
-    except KeyError as error:
-        raise _configuration_error(error) from error
-    return APIResponse(data=result, request_id=request_id)
-
-
-@router.get(
-    "/configurations/{configuration_id}",
-    response_model=APIResponse[NodeDebugConfigurationDTO],
-    summary="导出单个可移植源码调试方案",
-)
-async def get_node_debug_configuration(
-    configuration_id: str,
-    session_id: CanonicalSessionId,
-    _: Annotated[str, Depends(verify_local_token)],
-    request_id: Annotated[str, Depends(get_request_id)],
-    node_debug_service: Annotated[NodeDebugService, Depends(get_node_debug_service)],
-    thread_id: CanonicalThreadId | None = None,
-):
-    try:
-        result = node_debug_service.get_configuration(
-            session_id, configuration_id, thread_id
-        )
-    except (*_CONFIGURATION_ERRORS, KeyError) as error:
-        raise _configuration_error(error) from error
-    return APIResponse(data=result, request_id=request_id)
-
-
-@router.post(
-    "/configurations",
-    response_model=APIResponse[NodeDebugStateDTO],
-    summary="创建源码调试方案",
-)
-async def create_node_debug_configuration(
-    payload: NodeDebugConfigurationCreateRequest,
-    _: Annotated[str, Depends(verify_local_token)],
-    request_id: Annotated[str, Depends(get_request_id)],
-    node_debug_service: Annotated[NodeDebugService, Depends(get_node_debug_service)],
-):
-    try:
-        result = await node_debug_service.create_configuration(payload)
-    except _CONFIGURATION_ERRORS as error:
-        raise _configuration_error(error) from error
-    return APIResponse(data=result, request_id=request_id)
-
-
-@router.put(
-    "/configurations/{configuration_id}",
-    response_model=APIResponse[NodeDebugStateDTO],
-    summary="更新源码调试方案",
-)
-async def update_node_debug_configuration(
-    configuration_id: str,
-    payload: NodeDebugConfigurationUpdateRequest,
-    _: Annotated[str, Depends(verify_local_token)],
-    request_id: Annotated[str, Depends(get_request_id)],
-    node_debug_service: Annotated[NodeDebugService, Depends(get_node_debug_service)],
-    expected_revision: Annotated[int | None, Query(ge=1)] = None,
-):
-    try:
-        result = await node_debug_service.update_configuration(
-            configuration_id,
-            payload,
-            expected_revision=expected_revision,
-        )
-    except _CONFIGURATION_ERRORS as error:
-        raise _configuration_error(error) from error
-    return APIResponse(data=result, request_id=request_id)
-
-
-@router.post(
-    "/configurations/{configuration_id}/activate",
-    response_model=APIResponse[NodeDebugStateDTO],
-    summary="激活源码调试方案",
-)
-async def activate_node_debug_configuration(
-    configuration_id: str,
-    payload: NodeDebugConfigurationActivateRequest,
-    _: Annotated[str, Depends(verify_local_token)],
-    request_id: Annotated[str, Depends(get_request_id)],
-    node_debug_service: Annotated[NodeDebugService, Depends(get_node_debug_service)],
-):
-    try:
-        result = await node_debug_service.activate_configuration(
-            payload.session_id,
-            configuration_id,
-            thread_id=payload.thread_id,
-        )
-    except _CONFIGURATION_ERRORS as error:
-        raise _configuration_error(error) from error
-    return APIResponse(data=result, request_id=request_id)
-
-
-@router.delete(
-    "/configurations/{configuration_id}",
-    response_model=APIResponse[NodeDebugStateDTO],
-    summary="删除源码调试方案",
-)
-async def delete_node_debug_configuration(
-    configuration_id: str,
-    session_id: CanonicalSessionId,
-    _: Annotated[str, Depends(verify_local_token)],
-    request_id: Annotated[str, Depends(get_request_id)],
-    node_debug_service: Annotated[NodeDebugService, Depends(get_node_debug_service)],
-    thread_id: CanonicalThreadId | None = None,
-    expected_revision: Annotated[int | None, Query(ge=1)] = None,
-):
-    try:
-        result = await node_debug_service.delete_configuration(
-            session_id,
-            configuration_id,
-            thread_id=thread_id,
-            expected_revision=expected_revision,
-        )
-    except _CONFIGURATION_ERRORS as error:
-        raise _configuration_error(error) from error
-    return APIResponse(data=result, request_id=request_id)
-
-
-@router.post(
-    "/configurations/import",
-    response_model=APIResponse[NodeDebugStateDTO],
-    summary="导入可移植源码调试方案",
-)
-async def import_node_debug_configuration(
-    payload: NodeDebugConfigurationImportRequest,
-    _: Annotated[str, Depends(verify_local_token)],
-    request_id: Annotated[str, Depends(get_request_id)],
-    node_debug_service: Annotated[NodeDebugService, Depends(get_node_debug_service)],
-):
-    try:
-        result = await node_debug_service.import_configuration(
-            payload.session_id,
-            payload.configuration,
-            thread_id=payload.thread_id,
-            activate=payload.activate,
-        )
-    except _CONFIGURATION_ERRORS as error:
-        raise _configuration_error(error) from error
-    return APIResponse(data=result, request_id=request_id)
-
-
-@router.post(
-    "/configurations/{configuration_id}/copy",
-    response_model=APIResponse[NodeDebugConfigurationDTO],
-    summary="把源码调试方案复制到另一会话",
-)
-async def copy_node_debug_configuration(
-    configuration_id: str,
-    payload: NodeDebugConfigurationCopyRequest,
-    _: Annotated[str, Depends(verify_local_token)],
-    request_id: Annotated[str, Depends(get_request_id)],
-    node_debug_service: Annotated[NodeDebugService, Depends(get_node_debug_service)],
-):
-    try:
-        result = await node_debug_service.copy_configuration(
-            source_session_id=payload.source_session_id,
-            source_thread_id=payload.source_thread_id,
-            target_session_id=payload.target_session_id,
-            target_thread_id=payload.target_thread_id,
-            configuration_id=configuration_id,
-            name=payload.name,
-            activate=payload.activate,
+        result = await service.restart(
+            session_id, thread_id=thread_id, expected_run_id=run_id,
+            gateway_id=require_current_gateway_id("重启临时调试"), request_id=request_id,
         )
     except _CONFIGURATION_ERRORS as error:
         raise _configuration_error(error) from error
@@ -656,7 +499,6 @@ async def start_node_debug(
         result = await node_debug_service.start(
             session_id=payload.session_id,
             thread_id=payload.thread_id,
-            configuration_id=payload.configuration_id,
             path=payload.path,
             args=payload.args,
             breakpoints=payload.breakpoints,

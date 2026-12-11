@@ -17,7 +17,7 @@ import { consumeStream } from '../../upstream/src/vs/base/common/stream.js';
 import { createHash } from 'node:crypto';
 import '../../../web/node_modules/fake-indexeddb/auto/index.js';
 import { openWorkspaceFileIntentStore } from '../../../web/src/state/workspaceFiles/intentStore.js';
-import { dispatchWorkspaceFileIntent, waitForWorkspaceFileOperation } from '../../../web/src/state/workspaceFiles/dispatcher.js';
+import { waitForWorkspaceFileOperation } from '../../../web/src/state/workspaceFiles/dispatcher.js';
 import { gatewayWorkspaceKey } from '../../../web/src/api/workspaceIdentity.js';
 import type { WorkspaceFileList, WorkspaceFileOperationReceipt } from '../../../web/src/types/backend.js';
 import { invalidateGatewayToken } from '../../../web/src/api/http.js';
@@ -532,32 +532,6 @@ describe('后端文件目录根和稳定投影', () => {
     }
   });
 
-  test('文件树受理入口返回 queued，不进入终态轮询或等待其依赖', async () => {
-    const store = await openWorkspaceFileIntentStore();
-    const scope = { ...owner, workspaceRoot: root, actor: 'local' as const };
-    const input = { scope, directoryPath: root,
-      directoryKey: { workspace_id: owner.workspaceId, scope: 'workspace' as const, root, path: root }, directoryRevision: 1 };
-    const previous = await store.insert({ ...input, command: { kind: 'create', name: 'accepted-parent', entryKind: 'directory' } });
-    const record = await store.insert({ ...input, command: { kind: 'create', name: 'accepted-child.txt', entryKind: 'file' } });
-    expect(record.intent.depends_on).toEqual([previous.intent.client_operation_id]);
-    const queued: WorkspaceFileOperationReceipt = { operation_id: record.intent.client_operation_id,
-      client_sequence: record.intent.client_sequence, queue_seq: 2, kind: 'create', state: 'queued', receipt_revision: 1,
-      effect: 'none', items: [], directories: [], snapshots: [], created_path: `${root}/accepted-child.txt` };
-    const status = spyOn(fileApi, 'getWorkspaceFileOperations').mockImplementation(async (_port, ids) => {
-      expect(ids).toEqual([record.intent.client_operation_id]);
-      throw new GatewayRequestError(404, 'Not Found', '原 operation 未受理', '/operations', 'accept-only-missing');
-    });
-    const create = spyOn(fileApi, 'createWorkspaceFileEntry').mockResolvedValue(queued);
-    try {
-      expect(await dispatchWorkspaceFileIntent(0, record)).toEqual(queued);
-      expect(status).toHaveBeenCalledTimes(1);
-      expect(create.mock.calls).toEqual([[0, root, { name: 'accepted-child.txt', kind: 'file', intent: record.intent }, ownerKey]]);
-      expect((await store.load(scope)).map(value => value.intent.client_operation_id)).toEqual([
-        previous.intent.client_operation_id, record.intent.client_operation_id,
-      ]);
-    } finally { await store.remove(record); await store.remove(previous); create.mockRestore(); status.mockRestore(); }
-  });
-
   test('非 UTF-8 新文件在任何文件请求与创建 intent 前拒绝', async () => {
     const files = fileService();
     const resource = workspaceFileUri(owner, root + '/unsupported.bin', root);
@@ -765,48 +739,48 @@ describe('后端文件目录根和稳定投影', () => {
     });
   }
 
-  test('同根多个文件及重复 watch 共用原 SSE，变化通知不读正文，最后解除才取消', async () => {
-    const files = fileService(), first = workspaceFileUri(owner, root + '/dir/a.txt', root);
-    const second = workspaceFileUri(owner, root + '/b.txt', root);
+  test('不同文件只订阅各自路径，同一文件共用订阅，变化通知不读正文', async () => {
+    const firstPath = root + '/dir/a.txt';
+    const secondPath = root + '/b.txt';
+    const files = fileService(), first = workspaceFileUri(owner, firstPath, root);
+    const second = workspaceFileUri(owner, secondPath, root);
     const provider = files.getProvider(first.scheme)!;
     const changes: IFileChange[][] = [];
     const listener = provider.onDidChangeFile(batch => changes.push([...batch]));
-    const started = Promise.withResolvers<NonNullable<Parameters<typeof fileEvents.streamWorkspaceFileEvents>[2]>>();
     const request = spyOn(gateway, 'request');
     const stream = spyOn(fileEvents, 'streamWorkspaceFileEvents').mockImplementation(async (_port, _paths, options) => {
       if (!options?.signal) throw new Error('监听缺少生命周期');
-      started.resolve(options);
       await new Promise<void>(done => options.signal!.addEventListener('abort', () => done(), { once: true }));
     });
     const handles = [first, second, first].map(resource => provider.watch(resource, { recursive: false, excludes: [] }));
     try {
-      const options = await started.promise;
-      expect(stream.mock.calls).toHaveLength(1);
-      expect(stream.mock.calls[0].slice(0, 2)).toEqual([0, [root]]);
-      expect(options.workspaceId).toBe(ownerKey);
-      options.onConnected?.();
+      expect(stream.mock.calls.map(call => call.slice(0, 2))).toEqual([[0, [firstPath]], [0, [secondPath]]]);
+      const firstOptions = stream.mock.calls[0][2]!;
+      const secondOptions = stream.mock.calls[1][2]!;
+      expect(firstOptions.workspaceId).toBe(ownerKey);
+      expect(secondOptions.workspaceId).toBe(ownerKey);
+      firstOptions.onReady?.([]);
+      secondOptions.onReady?.([]);
       expect(changes).toEqual([]);
-      options.onConnected?.();
-      expect(changes.pop()?.map(change => change.resource.toString())).toEqual([first.toString(), second.toString()]);
-      options.onBatch?.({ changes: [{ kind: 'edit', path: root + '/dir/a.txt' },
-        { kind: 'edit', path: root + '/not-open.txt' }, { kind: 'edit', path: root.replace('workspace-a', 'workspace-b') + '/b.txt' }],
-        overflow: false, directories: [], event_id: 1, invalidated_roots: [], snapshots: [] });
+      firstOptions.onReady?.([]);
+      expect(changes.pop()?.map(change => change.resource.toString())).toEqual([first.toString()]);
+      const emptyBatch = { overflow: false, directories: [], event_id: 1, invalidated_roots: [], snapshots: [], operation_ids: [] };
+      firstOptions.onBatch?.({ ...emptyBatch, changes: [
+        { kind: 'edit', path: firstPath }, { kind: 'edit', path: secondPath },
+      ] });
       expect(changes.pop()?.map(change => [change.resource.toString(), change.type])).toEqual([[first.toString(), FileChangeType.UPDATED]]);
-      options.onBatch?.({ changes: [{ kind: 'delete', path: root + '/dir' }], overflow: false,
-        directories: [], event_id: 2, invalidated_roots: [], snapshots: [] });
-      expect(changes.pop()?.map(change => [change.resource.toString(), change.type])).toEqual([
-        [workspaceFileUri(owner, root + '/dir', root).toString(), FileChangeType.DELETED],
-      ]);
-      options.onBatch?.({ changes: [], overflow: true, directories: [], event_id: 3, invalidated_roots: [root], snapshots: [] });
-      expect(changes.pop()?.map(change => change.resource.toString())).toEqual([first.toString(), second.toString()]);
+      firstOptions.onBatch?.({ ...emptyBatch, changes: [], invalidated_roots: [firstPath] });
+      expect(changes.pop()?.map(change => change.resource.toString())).toEqual([first.toString()]);
       expect(request.mock.calls).toEqual([]);
-      handles[0].dispose(); handles[2].dispose();
-      expect(options.signal?.aborted).toBe(false);
-      handles[1].dispose();
-      expect(options.signal?.aborted).toBe(true);
-      options.onBatch?.({ changes: [{ kind: 'edit', path: root + '/b.txt' }], overflow: false,
-        directories: [], event_id: 4, invalidated_roots: [], snapshots: [] });
+      handles[0].dispose();
+      expect(firstOptions.signal?.aborted).toBe(false);
+      handles[2].dispose();
+      expect(firstOptions.signal?.aborted).toBe(true);
+      expect(secondOptions.signal?.aborted).toBe(false);
+      firstOptions.onBatch?.({ ...emptyBatch, changes: [{ kind: 'edit', path: firstPath }] });
       expect(changes).toEqual([]);
+      handles[1].dispose();
+      expect(secondOptions.signal?.aborted).toBe(true);
     } finally {
       for (const handle of handles) handle.dispose();
       listener.dispose(); stream.mockRestore(); request.mockRestore(); files.dispose();

@@ -85,15 +85,18 @@ class NodeDebugClearBreakpointParams(BaseModel):
     breakpoint_id: str = Field(min_length=1)
 
 
-class NodeDebugBreakpointPatchRequest(BaseModel):
+class NodeDebugBreakpointEdits(BaseModel):
     """原生显式操作；添加／移动绑定客户端实际看到的源码，删除按稳定 ID。"""
 
     model_config = ConfigDict(extra="forbid")
-    expected_revision: int = Field(ge=1)
     source_digest: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     add: list[NodeDebugSetBreakpointParams] = Field(default_factory=list, max_length=100)
     update: list[NodeDebugUpdateBreakpointParams] = Field(default_factory=list, max_length=100)
     remove: list[str] = Field(default_factory=list, max_length=100)
+
+
+class NodeDebugBreakpointPatchRequest(NodeDebugBreakpointEdits):
+    expected_revision: int = Field(ge=1)
 
 
 class NodeDebugEvaluateParams(BaseModel):
@@ -159,9 +162,10 @@ class NodeDebugBreakpointRequest(NodeDebugSetBreakpointParams):
 
 
 class NodeDebugStartRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     session_id: str = Field(min_length=1)
     thread_id: CanonicalThreadId | None = None
-    configuration_id: str | None = Field(default=None, min_length=1)
     path: str = Field(min_length=1)
     working_directory: str | None = None
     launch_profile_name: str | None = Field(default=None, min_length=1)
@@ -444,7 +448,6 @@ class _NodeDebugStateFields(BaseModel):
     status: NodeDebugStatus
     active_configuration_id: str | None = None
     active_configuration_name: str | None = None
-    configurations: list[NodeDebugConfigurationSummaryDTO] = Field(default_factory=list)
     script_path: str | None = None
     working_directory: str | None = None
     launch_profile_name: str | None = None
@@ -480,6 +483,7 @@ class NodeDebugThreadSummaryDTO(BaseModel):
     thread_id: CanonicalThreadId
     status: NodeDebugStatus
     configuration_name: str | None = None
+    configuration_id: str | None = None
     script_path: str | None = None
     paused_path: str | None = None
     paused_line: int | None = None
@@ -489,7 +493,7 @@ class NodeDebugThreadSummaryDTO(BaseModel):
 
 class NodeDebugRunReferenceDTO(BaseModel):
     run_id: str
-    configuration_id: str
+    configuration_id: str | None = None
     session_id: str | None = None
     thread_id: CanonicalThreadId | None = None
     debugger_binding: NodeDebugBindingSnapshotDTO
@@ -497,6 +501,11 @@ class NodeDebugRunReferenceDTO(BaseModel):
     status: NodeDebugStatus
     pause_generation: int | None = None
     error_message: str | None = None
+
+
+class NodeDebugConfigurationsSnapshotDTO(BaseModel):
+    configurations: list[NodeDebugConfigurationDTO]
+    runs: list[NodeDebugRunReferenceDTO]
 
 
 class NodeDebugSessionManifestDTO(BaseModel):
@@ -508,10 +517,6 @@ class NodeDebugSessionManifestDTO(BaseModel):
     session_id: str
     #: manifest 必须显式记录实际 SessionThread owner，不提供隐式默认值。
     thread_id: CanonicalThreadId
-    active_configuration_id: str | None = None
-    # 方案文件由 owner manifest 显式登记。fork source capture 只读取这份清单，
-    # 不得通过扫描 configurations/ 目录猜测未登记文件。
-    configuration_ids: tuple[str, ...] = Field(default_factory=tuple)
     actions: list[NodeDebugActionRecordDTO] = Field(default_factory=list)
     updated_at: datetime
 
@@ -534,7 +539,6 @@ class _NodeDebugRunClaimFields(BaseModel):
     run_id: str = Field(min_length=1)
     process_instance_id: str = Field(min_length=1)
     phase: NodeDebugLaunchPhase
-    configuration_id: str = Field(min_length=1)
     debugger_binding: NodeDebugBindingSnapshotDTO
     script_path: str = Field(min_length=1)
     args: list[str] = Field(default_factory=list)
@@ -554,14 +558,14 @@ class NodeDebugLaunchClaimDTO(_NodeDebugRunClaimFields):
 
 
 class NodeDebugWorkspaceLaunchClaimDTO(_NodeDebugRunClaimFields):
-    pass
+    configuration_id: str = Field(min_length=1)
 
 
 NodeDebugRunClaim = NodeDebugLaunchClaimDTO | NodeDebugWorkspaceLaunchClaimDTO
 
 
 class NodeDebugConfigurationDraftRequest(BaseModel):
-    """工作区与 Thread 方案共用的业务内容，归属不是方案正文。"""
+    """工作区调试方案的可编辑内容。"""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -574,37 +578,3 @@ class NodeDebugConfigurationDraftRequest(BaseModel):
         default_factory=list,
         max_length=50,
     )
-class NodeDebugConfigurationCreateRequest(NodeDebugConfigurationDraftRequest):
-    model_config = ConfigDict(extra="ignore")
-
-    session_id: str = Field(min_length=1)
-    thread_id: CanonicalThreadId | None = None
-    activate: bool = True
-
-
-class NodeDebugConfigurationUpdateRequest(NodeDebugConfigurationDraftRequest):
-    model_config = ConfigDict(extra="ignore")
-
-    session_id: str = Field(min_length=1)
-    thread_id: CanonicalThreadId | None = None
-
-
-class NodeDebugConfigurationActivateRequest(BaseModel):
-    session_id: str = Field(min_length=1)
-    thread_id: CanonicalThreadId | None = None
-
-
-class NodeDebugConfigurationImportRequest(BaseModel):
-    session_id: str = Field(min_length=1)
-    thread_id: CanonicalThreadId | None = None
-    configuration: NodeDebugConfigurationInput
-    activate: bool = False
-
-
-class NodeDebugConfigurationCopyRequest(BaseModel):
-    source_session_id: str = Field(min_length=1)
-    source_thread_id: CanonicalThreadId | None = None
-    target_session_id: str = Field(min_length=1)
-    target_thread_id: CanonicalThreadId | None = None
-    name: str | None = Field(default=None, min_length=1, max_length=80)
-    activate: bool = False

@@ -125,7 +125,7 @@ class NodeDebugRuntime:
 
     session_id: str | None
     thread_id: str | None
-    configuration_id: str
+    configuration_id: str | None
     workspace_root: Path
     script_path: Path
     relative_script_path: str
@@ -169,7 +169,7 @@ class NodeDebugRuntime:
 
     @property
     def owner(self) -> tuple[str, str] | tuple[None, str]:
-        if self.session_id is None and self.thread_id is None:
+        if self.session_id is None and self.thread_id is None and self.configuration_id is not None:
             return (None, self.configuration_id)
         if self.session_id is None or self.thread_id is None:
             raise RuntimeError("调试运行缺少完整的 Thread 归属")

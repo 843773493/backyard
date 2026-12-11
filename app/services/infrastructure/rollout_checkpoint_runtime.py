@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -13,12 +12,6 @@ from app.core.session_lifecycle_gate import SessionLifecycleGate
 from app.core.shielded_cleanup import run_sync_shielded
 from app.services.infrastructure.attachment_blob_catalog.store import (
     AttachmentBlobStore,
-)
-from app.services.infrastructure.node_debug.session.fork import (
-    NodeDebugWorkspaceForkConfig,
-)
-from app.services.infrastructure.node_debug.session.session_store import (
-    NodeDebugSessionStore,
 )
 from app.services.infrastructure.rollout_context.checkpoint.message_codec import (
     LangChainMessageCodec,
@@ -56,8 +49,6 @@ class RolloutCheckpointRuntime:
         sessions_dir: str | Path,
         *,
         serde: JsonPlusSerializer | None = None,
-        node_debug_workspace_config: Callable[[], NodeDebugWorkspaceForkConfig]
-        | None = None,
         attachment_store: AttachmentBlobStore | None = None,
         tool_outputs: ToolOutputStore | None = None,
     ) -> None:
@@ -89,8 +80,6 @@ class RolloutCheckpointRuntime:
             context_reader=self.context_reader,
             history_reader=self.history_reader,
             detail_store=self.context_plan_detail_store,
-            node_debug_store=NodeDebugSessionStore(self._path_resolver),
-            node_debug_workspace_config=node_debug_workspace_config,
             attachment_store=attachment_store,
         )
 

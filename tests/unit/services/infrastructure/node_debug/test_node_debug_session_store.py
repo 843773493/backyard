@@ -5,9 +5,7 @@ from __future__ import annotations
 import errno
 import json
 import os
-import sqlite3
 from collections.abc import AsyncIterator, Callable
-from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -16,8 +14,6 @@ from typing import Literal
 import pytest
 
 from app.core.atomic_fs import native_io_path
-from app.core.session_control_primitives import CONTROL_DATABASE_NAME
-from app.core.session_control_store import SessionControlStore
 from app.schemas.internal_v2.node_debug import (
     NodeDebugConfigurationDTO,
     NodeDebugLaunchClaimDTO,
@@ -31,8 +27,8 @@ from tests.unit.core.catalog_workspace_helper import build_catalog_workspace
 
 _CONFIGURATION_ID = "dbgcfg_" + "1" * 32
 _OTHER_CONFIGURATION_ID = "dbgcfg_" + "2" * 32
-_READERS = ("manifest", "claim", "configuration", "registered", "listed")
-ReaderKind = Literal["manifest", "claim", "configuration", "registered", "listed"]
+_READERS = ("manifest", "claim", "listed")
+ReaderKind = Literal["manifest", "claim", "listed"]
 
 
 @dataclass(frozen=True)
@@ -41,19 +37,16 @@ class DebugStore:
     session_id: str
     thread_id: str
     directory: Path
+    workspace_debug: Path
 
     def reader(self, kind: ReaderKind) -> tuple[Path, Callable[[], object]]:
         owner = (self.session_id, self.thread_id)
         if kind == "manifest":
-            return self.directory / "manifest.json", lambda: self.store.read_manifest_payload(*owner)
+            return self.directory / "manifest.json", lambda: self.store.read_manifest(*owner)
         if kind == "claim":
             return self.directory / "launch-claim.json", lambda: self.store.read_launch_claim(*owner)
-        path = self.directory / "configurations" / f"{_CONFIGURATION_ID}.json"
-        if kind == "configuration":
-            return path, lambda: self.store.read_configuration(self.session_id, _CONFIGURATION_ID, self.thread_id)
-        if kind == "registered":
-            return path, lambda: self.store.read_registered_configuration_payloads(*owner, (_CONFIGURATION_ID,))
-        return path, lambda: self.store.list_configurations(*owner)
+        path = self.workspace_debug / "configurations" / f"{_CONFIGURATION_ID}.json"
+        return path, self.store.list_configurations
 
 
 @pytest.fixture
@@ -61,75 +54,51 @@ async def debug_store(tmp_path: Path) -> AsyncIterator[DebugStore]:
     with build_catalog_workspace(tmp_path) as workspace:
         session_id = await workspace.create_session("调试存储诊断")
         thread_id = workspace.resolver.main_thread_id(session_id)
-        store = NodeDebugSessionStore(workspace.resolver)
+        workspace_debug = workspace.workspace_root / ".boxteam/debug/node"
+        store = NodeDebugSessionStore(workspace.resolver, workspace_debug_directory=workspace_debug)
         now = datetime.now(UTC)
-        store.write_configuration(session_id, NodeDebugConfigurationDTO(
+        store.write_configuration(NodeDebugConfigurationDTO(
             configuration_id=_CONFIGURATION_ID, name="主方案", created_at=now, updated_at=now,
-        ), thread_id)
+        ))
         store.write_manifest(NodeDebugSessionManifestDTO(
             session_id=session_id, thread_id=thread_id, updated_at=now,
         ))
         store.write_launch_claim(NodeDebugLaunchClaimDTO(
             session_id=session_id, thread_id=thread_id, process_instance_id="process-1",
-            run_id="run_test", phase="settled", configuration_id=_CONFIGURATION_ID,
+            run_id="run_test", phase="settled",
             debugger_binding=node_debug_binding_snapshot(), script_path="entry.mjs",
             args=[], node_executable="node", working_directory="", launch_profile_name=None,
             breakpoints=[],
             created_at=now, updated_at=now,
         ))
         directory = native_io_path(workspace.resolver.resolve_thread_node(session_id, thread_id) / "debug/node")
-        yield DebugStore(store, session_id, thread_id, directory)
+        yield DebugStore(store, session_id, thread_id, directory, workspace_debug)
 
 
-@pytest.mark.parametrize("corruption", ["empty", "wrong-version"])
-def test_drain_catalog_rejects_invalid_schema_without_initializing_it(
-    debug_store: DebugStore, corruption: str,
-) -> None:
-    session_node = debug_store.store.path_resolver.resolve_session_node(debug_store.session_id)
-    catalog = session_node / CONTROL_DATABASE_NAME
-    if corruption == "empty":
-        catalog.write_bytes(b"")
-    else:
-        with closing(sqlite3.connect(catalog)) as connection:
-            connection.execute(f"PRAGMA user_version={SessionControlStore.SCHEMA_VERSION + 1}")
-            connection.commit()
-    original = catalog.read_bytes()
-    with pytest.raises((RuntimeError, KeyError)):
-        debug_store.store.session_thread_owners(debug_store.session_id)
-    assert catalog.read_bytes() == original
 
-
-def test_cold_store_reads_updates_and_deletes_with_long_configuration_path(debug_store: DebugStore) -> None:
+def test_cold_store_reads_updates_and_deletes_workspace_configuration(debug_store: DebugStore) -> None:
     owner = (debug_store.session_id, debug_store.thread_id)
-    configuration_path = debug_store.directory / "configurations" / f"{_CONFIGURATION_ID}.json"
-    assert len(str(configuration_path)) > 260
-    cold = NodeDebugSessionStore(debug_store.store.path_resolver)
-    manifest_bytes, manifest = cold.read_manifest_payload(*owner)
-    assert manifest is not None and manifest_bytes is not None
-    assert manifest.configuration_ids == (_CONFIGURATION_ID,)
+    configuration_path, _ = debug_store.reader("listed")
+    cold = NodeDebugSessionStore(debug_store.store.path_resolver, workspace_debug_directory=debug_store.workspace_debug)
+    assert cold.read_manifest(*owner) == debug_store.store.read_manifest(*owner)
     assert cold.read_launch_claim(*owner) == debug_store.store.read_launch_claim(*owner)
-    registered = cold.read_registered_configuration_payloads(*owner, manifest.configuration_ids)
-    configuration, payload = registered[_CONFIGURATION_ID]
-    assert cold.list_configurations(*owner) == [configuration]
-    assert cold.read_configuration(owner[0], _CONFIGURATION_ID, owner[1]) == configuration
-    assert payload == configuration_path.read_bytes()
-
-    updated = cold.write_configuration(owner[0], configuration.model_copy(update={"name": "更新方案"}), owner[1])
-    reopened = NodeDebugSessionStore(cold.path_resolver)
-    assert reopened.read_configuration(owner[0], _CONFIGURATION_ID, owner[1]) == updated
-    reopened.delete_configuration(owner[0], _CONFIGURATION_ID, owner[1])
-    assert reopened.read_configuration(owner[0], _CONFIGURATION_ID, owner[1]) is None
-    assert reopened.list_configurations(*owner) == []
-    reopened.write_manifest(manifest)
-    empty = NodeDebugSessionStore(reopened.path_resolver).read_manifest(*owner)
-    assert empty is not None and empty.configuration_ids == ()
-    assert not list((debug_store.directory / "configurations").iterdir())
+    configuration, = cold.list_configurations()
+    assert configuration == NodeDebugConfigurationDTO.model_validate_json(configuration_path.read_bytes())
+    updated = configuration.model_copy(update={"name": "更新方案"})
+    cold.write_configuration(updated)
+    reopened = NodeDebugSessionStore(cold.path_resolver, workspace_debug_directory=debug_store.workspace_debug)
+    assert reopened.list_configurations() == [updated]
+    reopened.delete_configuration(_CONFIGURATION_ID)
+    assert reopened.list_configurations() == []
+    assert not configuration_path.exists()
 
 
 def _assert_private_failure(error: Exception, fixture: DebugStore, original: bytes, path: Path) -> None:
     message = str(error)
-    assert fixture.session_id in message
-    assert fixture.thread_id in message
+    if path.parent.name == "configurations":
+        assert _CONFIGURATION_ID in message
+    else:
+        assert fixture.session_id in message and fixture.thread_id in message
     assert str(fixture.directory) not in message
     assert str(path) not in message
     assert path.read_bytes() == original, "诊断不能覆写或修复损坏原件"
@@ -197,7 +166,7 @@ def test_symbolic_file_is_rejected_without_reading_or_publishing_native_target(
     path.symlink_to(target)
     with pytest.raises(RuntimeError) as caught:
         read()
-    assert debug_store.session_id in str(caught.value) and debug_store.thread_id in str(caught.value)
+    assert (_CONFIGURATION_ID if kind == "listed" else debug_store.thread_id) in str(caught.value)
     assert str(debug_store.directory) not in str(caught.value)
     assert path.is_symlink()
     assert target.exists() is not dangling
@@ -221,16 +190,6 @@ def test_owner_or_configuration_mismatch_keeps_identity_without_file_location(
     _assert_private_failure(caught.value, debug_store, original, path)
 
 
-def test_registered_missing_configuration_keeps_owner_without_recreating_file(debug_store: DebugStore) -> None:
-    path, read = debug_store.reader("registered")
-    path.unlink()
-    with pytest.raises(RuntimeError) as caught:
-        read()
-    assert debug_store.session_id in str(caught.value) and debug_store.thread_id in str(caught.value)
-    assert _CONFIGURATION_ID in str(caught.value)
-    assert str(debug_store.directory) not in str(caught.value)
-    assert not path.exists()
-
 
 @pytest.mark.parametrize("kind", _READERS)
 def test_directory_in_place_of_file_fails_without_native_location(
@@ -241,19 +200,18 @@ def test_directory_in_place_of_file_fails_without_native_location(
     path.mkdir()
     with pytest.raises(RuntimeError) as caught:
         read()
-    assert debug_store.session_id in str(caught.value)
-    assert debug_store.thread_id in str(caught.value)
+    assert (_CONFIGURATION_ID if kind == "listed" else debug_store.thread_id) in str(caught.value)
     assert str(debug_store.directory) not in str(caught.value)
     assert path.is_dir()
 
 
-@pytest.mark.parametrize("kind", ["manifest", "claim", "configuration", "listed"])
+@pytest.mark.parametrize("kind", ["manifest", "claim", "listed"])
 def test_missing_optional_data_keeps_existing_empty_semantics(
     debug_store: DebugStore, kind: ReaderKind,
 ) -> None:
     path, read = debug_store.reader(kind)
     path.unlink()
-    assert read() == {"manifest": (None, None), "claim": None, "configuration": None, "listed": []}[kind]
+    assert read() == ([] if kind == "listed" else None)
     assert not path.exists()
 
 
@@ -264,7 +222,7 @@ def test_directory_enumeration_error_is_explicit_and_preserves_cause(
     debug_store: DebugStore, monkeypatch: pytest.MonkeyPatch,
     error_type: type[OSError], error_number: int,
 ) -> None:
-    directory = debug_store.directory / "configurations"
+    directory = debug_store.workspace_debug / "configurations"
     iterdir = Path.iterdir
 
     def denied(candidate: Path):
@@ -274,9 +232,8 @@ def test_directory_enumeration_error_is_explicit_and_preserves_cause(
 
     monkeypatch.setattr(Path, "iterdir", denied)
     with pytest.raises(error_type) as caught:
-        debug_store.store.list_configurations(debug_store.session_id, debug_store.thread_id)
-    assert debug_store.session_id in str(caught.value)
-    assert debug_store.thread_id in str(caught.value)
+        debug_store.store.list_configurations()
+    assert "workspace artifact=configurations" in str(caught.value)
     assert "list" in str(caught.value) and f"errno={error_number}" in str(caught.value)
     assert str(directory) not in str(caught.value)
     assert isinstance(caught.value.__cause__, error_type)
@@ -299,25 +256,14 @@ def test_file_disappearing_during_read_preserves_missing_error_without_native_lo
         context.setattr(Path, "read_bytes", disappeared)
         with pytest.raises(FileNotFoundError) as caught:
             read()
-    assert debug_store.session_id in str(caught.value)
-    assert debug_store.thread_id in str(caught.value)
+    assert (_CONFIGURATION_ID if kind == "listed" else debug_store.thread_id) in str(caught.value)
     assert str(debug_store.directory) not in str(caught.value)
     assert isinstance(caught.value.__cause__, FileNotFoundError)
     assert path.read_bytes() == original
 
 
-def test_invalid_registered_id_is_not_echoed_as_a_storage_location(debug_store: DebugStore) -> None:
-    invalid_id = str(debug_store.directory / "private-input")
-    with pytest.raises(ValueError) as caught:
-        debug_store.store.read_registered_configuration_payloads(
-            debug_store.session_id, debug_store.thread_id, (invalid_id,),
-        )
-    assert debug_store.session_id in str(caught.value)
-    assert debug_store.thread_id in str(caught.value)
-    assert invalid_id not in str(caught.value)
 
-
-@pytest.mark.parametrize("kind", ["manifest", "claim", "configuration"])
+@pytest.mark.parametrize("kind", _READERS)
 @pytest.mark.parametrize("stage", ["mkdir", "write", "replace"])
 def test_write_io_failure_preserves_error_type_and_original_without_native_location(
     debug_store: DebugStore, kind: ReaderKind, stage: str, monkeypatch: pytest.MonkeyPatch,
@@ -334,9 +280,8 @@ def test_write_io_failure_preserves_error_type_and_original_without_native_locat
         assert claim is not None
         write = lambda: debug_store.store.write_launch_claim(claim)
     else:
-        configuration = debug_store.store.read_configuration(owner[0], _CONFIGURATION_ID, owner[1])
-        assert configuration is not None
-        write = lambda: debug_store.store.write_configuration(owner[0], configuration, owner[1])
+        configuration, = debug_store.store.list_configurations()
+        write = lambda: debug_store.store.write_configuration(configuration)
 
     def denied(*_args, **_kwargs):
         raise PermissionError(errno.EACCES, "denied", str(path))
@@ -356,7 +301,7 @@ def test_write_io_failure_preserves_error_type_and_original_without_native_locat
 def test_delete_io_failure_preserves_error_type_and_original_without_native_location(
     debug_store: DebugStore, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    path, _read = debug_store.reader("configuration")
+    path, _read = debug_store.reader("listed")
     original = path.read_bytes()
 
     def denied(_path: Path) -> None:
@@ -365,9 +310,7 @@ def test_delete_io_failure_preserves_error_type_and_original_without_native_loca
     with monkeypatch.context() as context:
         context.setattr(Path, "unlink", denied)
         with pytest.raises(PermissionError) as caught:
-            debug_store.store.delete_configuration(
-                debug_store.session_id, _CONFIGURATION_ID, debug_store.thread_id,
-            )
+            debug_store.store.delete_configuration(_CONFIGURATION_ID)
     _assert_private_failure(caught.value, debug_store, original, path)
     assert "delete" in str(caught.value) and "errno=13" in str(caught.value)
     assert isinstance(caught.value.__cause__, PermissionError)
@@ -391,7 +334,11 @@ def test_metadata_failure_is_not_reported_as_missing_or_empty(
         context.setattr(Path, "lstat", denied)
         with pytest.raises(PermissionError) as caught:
             read()
-    _assert_private_failure(caught.value, debug_store, original, path)
+    if kind == "listed":
+        assert "workspace artifact=configurations" in str(caught.value)
+        assert str(metadata_path) not in str(caught.value)
+    else:
+        _assert_private_failure(caught.value, debug_store, original, path)
     assert caught.value.errno == errno.EACCES
     assert isinstance(caught.value.__cause__, PermissionError)
 
@@ -405,13 +352,11 @@ def test_missing_configuration_directory_is_empty_without_recreation(debug_store
 
 
 def test_delete_missing_configuration_preserves_missing_type_and_owner(debug_store: DebugStore) -> None:
-    path, _read = debug_store.reader("configuration")
+    path, _read = debug_store.reader("listed")
     path.unlink()
     with pytest.raises(FileNotFoundError) as caught:
-        debug_store.store.delete_configuration(
-            debug_store.session_id, _CONFIGURATION_ID, debug_store.thread_id,
-        )
+        debug_store.store.delete_configuration(_CONFIGURATION_ID)
     assert caught.value.errno == errno.ENOENT
-    assert debug_store.session_id in str(caught.value) and debug_store.thread_id in str(caught.value)
+    assert _CONFIGURATION_ID in str(caught.value)
     assert str(path) not in str(caught.value)
     assert not path.exists()

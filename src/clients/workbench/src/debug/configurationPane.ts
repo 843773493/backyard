@@ -1,3 +1,4 @@
+import { RunOnceScheduler } from '../../upstream/src/vs/base/common/async.js';
 import { append, $ } from '../../upstream/src/vs/base/browser/dom.js';
 import type { IContextMenuDelegate } from '../../upstream/src/vs/base/browser/contextmenu.js';
 import { getDefaultHoverDelegate } from '../../upstream/src/vs/base/browser/ui/hover/hoverDelegateFactory.js';
@@ -25,20 +26,23 @@ import { ViewPane, ViewPaneShowActions, type IViewPaneOptions } from '../../upst
 import { IViewDescriptorService } from '../../upstream/src/vs/workbench/common/views.js';
 import { t } from '../../../shared/core/i18n/index.js';
 import { gatewayWorkspaceKey, gatewayWorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
-import { browserViewKey, readBrowserView, updateBrowserView } from '../../../web/src/state/browserViewStore.js';
-import type { NodeDebugConfigurationDTO, NodeDebugRunReferenceDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
+import { browserViewKey, readBrowserView, subscribeBrowserViews, updateBrowserView } from '../../../web/src/state/browserViewStore.js';
+import type { NodeDebugConfigurationDTO, NodeDebugConfigurationsSnapshotDTO, NodeDebugRunReferenceDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
+import { workspaceHeader } from '../../../web/src/api/http.js';
+import { consumeRealtimeSubscription } from '../../../web/src/api/stream/realtime.js';
+import { defineRealtimeEvent, RealtimeProtocolError } from '../../../../shared/realtime.js';
+import { validateNodeDebugConfigurationsSnapshotDTO } from '../../../../shared/sseRuntimeValidators.js';
 import { errorMessage } from '../../../web/src/utils/errorMessage.js';
 import { gateway } from '../workspace/agentApi.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
-import { IDebugService } from '../../upstream/src/vs/workbench/contrib/debug/common/debug.js';
-import type { DebugTarget, PluginDebugConfiguration } from './adapter.js';
-import { breakpointSelectionLabel, onBreakpointSelectionChanged, workspaceBreakpointConfiguration } from './breakpoints.js';
+import type { DebugTarget } from './adapter.js';
+import { breakpointSelectionLabel, onBreakpointSelectionChanged } from './breakpoints.js';
 import './configurationPane.css';
 
 export const CONFIGURATION_VIEW_ID = 'boxteam.debug.configurations';
 export const CONFIGURATION_ACTION = 'boxteam.debug.workspaceConfigurationAction';
 export const workspaceConfigurations = '/api/v1/debug/node/workspace/configurations';
-export type ConfigurationAction = 'create' | 'edit' | 'copy' | 'delete' | 'start' | 'attach' | 'restart' | 'breakpoints';
+export type ConfigurationAction = 'import' | 'export' | 'create' | 'edit' | 'copy' | 'delete' | 'start' | 'attach' | 'restart' | 'breakpoints';
 
 interface Row {
   owner: DebugTarget;
@@ -51,8 +55,11 @@ export async function listWorkspaceConfigurations(owner: DebugTarget, signal?: A
     gateway.request<NodeDebugConfigurationDTO[]>(workspaceConfigurations, { signal }, owner.workspaceKey),
     gateway.request<NodeDebugRunReferenceDTO[]>('/api/v1/debug/node/runs', { signal }, owner.workspaceKey),
   ]);
-  return { configurations, runs: new Map(runs.filter(run => run.status === 'paused' || run.status === 'running')
-    .map(run => [run.configuration_id, run])) };
+  return { configurations, runs: workspaceRunsByConfiguration(runs) };
+}
+
+function workspaceRunsByConfiguration(runs: NodeDebugRunReferenceDTO[]) {
+  return new Map(runs.flatMap(run => run.configuration_id ? [[run.configuration_id, run] as const] : []));
 }
 
 export async function pickDebugWorkspace(quick: IQuickInputService, activeKey?: string) {
@@ -67,7 +74,7 @@ export async function pickDebugWorkspace(quick: IQuickInputService, activeKey?: 
   return (await quick.pick(options, { title: t('workbench.debug.chooseWorkspace'), matchOnDescription: true, activeItem }))?.owner;
 }
 
-interface Template { name: HTMLElement; status: HTMLElement; bar: ActionBar; lifetime: DisposableStore }
+interface Template { pin: HTMLElement; name: HTMLElement; status: HTMLElement; bar: ActionBar; lifetime: DisposableStore }
 
 export class DebugConfigurationPane extends ViewPane {
   private owner?: DebugTarget;
@@ -80,6 +87,9 @@ export class DebugConfigurationPane extends ViewPane {
   private breakpointStatus?: HTMLElement;
   private request?: AbortController;
   private pending = false;
+  private pins = new Set<string>();
+  private revealConfiguration?: string;
+  private readonly search = this._register(new RunOnceScheduler(() => void this.refresh(), 180));
   private busy = false;
   private failure = '';
   private listNode?: HTMLElement;
@@ -97,21 +107,22 @@ export class DebugConfigurationPane extends ViewPane {
     @IHoverService private readonly hover: IHoverService,
     @IQuickInputService private readonly quick: IQuickInputService,
     @ICommandService private readonly commands: ICommandService,
-    @IDebugService debug: IDebugService,
   ) {
     super({ ...options, showActions: ViewPaneShowActions.Always }, keybindings, menus, configuration, contexts, views, instantiation, opener, themes, hover);
     this._register(this.onDidChangeBodyVisibility(visible => {
       if (visible) void this.refresh();
-      else { this.request?.abort(); this.request = undefined; }
+      else { this.search.cancel(); this.request?.abort(); this.request = undefined; }
     }));
-    this._register(debug.onDidEndSession(({ session, restart }) => {
-      const run = (session.configuration as Partial<PluginDebugConfiguration>).pluginDebug;
-      if (!restart && !this.busy && run && run.owner.workspaceKey === this.owner?.workspaceKey) void this.refresh();
-    }));
-    this._register(onBreakpointSelectionChanged(() => {
-      this.renderBreakpointStatus();
-      if (this.adoptBreakpointConfiguration()) this.renderRows();
-    }));
+    this._register(onBreakpointSelectionChanged(() => this.renderBreakpointStatus()));
+    this._register({ dispose: subscribeBrowserViews(key => {
+      const owner = this.owner;
+      if (owner && key === this.pinKey(owner)) {
+        void this.readPins(owner).catch(error => {
+          this.failure = errorMessage(error);
+          this.renderStatus();
+        });
+      }
+    }) });
     this._register({ dispose: () => this.request?.abort() });
   }
 
@@ -126,7 +137,13 @@ export class DebugConfigurationPane extends ViewPane {
     this._register(this.workspaceButton.onDidClick(() => void this.changeWorkspace()));
     const searchLabel = t('workbench.debug.searchConfigurations');
     this.filter = this._register(new InputBox(tools, undefined, { inputBoxStyles: defaultInputBoxStyles, placeholder: searchLabel, ariaLabel: searchLabel }));
-    this._register(this.filter.onDidChange(() => this.renderRows(false)));
+    this._register(this.filter.onDidChange(() => {
+      this.request?.abort();
+      this.pending = true;
+      this.renderStatus();
+      if (this.list) this.list.scrollTop = 0;
+      this.search.schedule();
+    }));
     this.status = append(container, $('.debug-config-status'));
     this.status.setAttribute('role', 'status');
     const listNode = this.listNode = append(container, $('.debug-config-list'));
@@ -136,7 +153,8 @@ export class DebugConfigurationPane extends ViewPane {
       { getHeight: () => 26, getTemplateId: () => 'configuration' }, [this.renderer()], {
         identityProvider: { getId: row => row.configuration.configuration_id },
         accessibilityProvider: { getWidgetAriaLabel: () => t('workbench.debug.workspace'),
-          getAriaLabel: row => [row.configuration.name, row.configuration.script_path, this.runLabel(row)].filter(Boolean).join(', ') },
+          getAriaLabel: row => [row.configuration.name, this.pins.has(row.configuration.configuration_id) ? t('workbench.debug.configurationPinned') : '',
+            row.configuration.script_path, this.runLabel(row)].filter(Boolean).join(', ') },
         keyboardNavigationLabelProvider: { getKeyboardNavigationLabel: row => row.configuration.name },
         multipleSelectionSupport: false,
       }));
@@ -175,36 +193,100 @@ export class DebugConfigurationPane extends ViewPane {
       const key = this.owner?.workspaceKey ?? stored ?? activeId;
       const target = workspaces.find(item => gatewayWorkspaceKey(item) === key)
         ?? (!this.owner && !stored ? workspaces[0] : undefined);
-      if (!target) { this.owner = undefined; this.rows = []; return; }
+      if (!target) { this.owner = undefined; this.rows = []; this.pending = false; this.renderRows(); return; }
       const owner = this.owner = { ...gatewayWorkspaceOwner(target), workspaceKey: gatewayWorkspaceKey(target), title: target.name };
-      const { configurations, runs } = await listWorkspaceConfigurations(owner, request.signal);
+      await this.readPins(owner);
       if (request.signal.aborted) return;
-      this.rows = configurations.map(configuration => ({ configuration, owner, run: runs.get(configuration.configuration_id) }));
-      this.adoptBreakpointConfiguration();
+      const query = new URLSearchParams({ query: this.filter?.value.trim() ?? '' });
+      void consumeRealtimeSubscription(0, () => ({
+        path: `/api/v1/debug/node/configuration-events?${query}`,
+        headers: workspaceHeader(owner.workspaceKey),
+      }), {
+        signal: request.signal,
+        onDisconnected: () => {
+          if (request.signal.aborted) return;
+          this.pending = true;
+          this.renderStatus();
+        },
+        events: { configurations: defineRealtimeEvent(data => {
+          if (!validateNodeDebugConfigurationsSnapshotDTO(data)) throw new RealtimeProtocolError('工作区调试方案快照格式无效');
+          return data as NodeDebugConfigurationsSnapshotDTO;
+        }, snapshot => {
+          if (request.signal.aborted) return;
+          const runs = workspaceRunsByConfiguration(snapshot.runs);
+          this.rows = snapshot.configurations.map(configuration => ({ configuration, owner, run: runs.get(configuration.configuration_id) }));
+          this.pending = false;
+          this.renderRows();
+        }) },
+      }).catch(error => this.refreshFailed(request, error));
     } catch (error) {
-      if (!request.signal.aborted) { this.failure = errorMessage(error); this.rows = []; }
-    } finally {
-      if (!request.signal.aborted) { this.pending = false; this.renderRows(); }
+      this.refreshFailed(request, error);
     }
   }
 
+  private refreshFailed(request: AbortController, error: unknown): void {
+    if (request.signal.aborted) return;
+    this.failure = errorMessage(error);
+    this.rows = [];
+    this.pending = false;
+    this.renderRows();
+  }
+
   async create(): Promise<void> { await this.perform('create'); }
+  async import(): Promise<void> { await this.perform('import'); }
+
+  async showWorkspace(owner: DebugTarget, configurationId?: string): Promise<void> {
+    const gatewayId = workspaceContext.getSnapshot().gatewayId;
+    if (gatewayId) await updateBrowserView<string>(browserViewKey(gatewayId, 'debug.workspace'), () => owner.workspaceKey);
+    const changed = this.owner?.workspaceKey !== owner.workspaceKey;
+    this.revealConfiguration = configurationId;
+    this.owner = owner;
+    if (changed) {
+      this.rows = [];
+      this.pins.clear();
+    }
+    if (this.filter && (changed || configurationId)) this.filter.value = '';
+    this.search.cancel();
+    this.renderRows();
+    await this.refresh();
+  }
 
   private async changeWorkspace(): Promise<void> {
     try {
       const owner = await pickDebugWorkspace(this.quick, this.owner?.workspaceKey);
-      if (!owner) return;
-      const gatewayId = workspaceContext.getSnapshot().gatewayId;
-      // 先提交浏览器展示偏好，避免用户切换后立即刷新时回到默认工作区。
-      if (gatewayId) await updateBrowserView<string>(browserViewKey(gatewayId, 'debug.workspace'), () => owner.workspaceKey);
-      if (owner.workspaceKey === this.owner?.workspaceKey) return;
-      this.owner = owner;
-      this.rows = [];
-      this.renderRows();
-      await this.refresh();
+      if (owner && owner.workspaceKey !== this.owner?.workspaceKey) await this.showWorkspace(owner);
     } catch (error) {
       this.failure = errorMessage(error);
-      this.renderRows();
+      this.renderStatus();
+    }
+  }
+
+  private pinKey(owner: DebugTarget): string {
+    return browserViewKey(owner.gatewayId, 'debug.configurationPins', owner.workspaceId);
+  }
+
+  private async readPins(owner: DebugTarget): Promise<void> {
+    const pins = await readBrowserView<string[]>(this.pinKey(owner));
+    if (this.owner?.workspaceKey !== owner.workspaceKey) return;
+    this.pins = new Set(pins);
+    this.renderRows();
+  }
+
+  private async togglePin(row: Row): Promise<void> {
+    const { owner, configuration } = row;
+    if (this.owner?.workspaceKey !== owner.workspaceKey) return;
+    const id = configuration.configuration_id;
+    try {
+      const pinned = !this.pins.has(id);
+      await updateBrowserView<string[]>(this.pinKey(owner), current => {
+        const pins = new Set(current);
+        if (pinned) pins.add(id);
+        else pins.delete(id);
+        return pins.size ? [...pins] : undefined;
+      });
+    } catch (error) {
+      this.failure = errorMessage(error);
+      this.renderStatus();
     }
   }
 
@@ -215,11 +297,10 @@ export class DebugConfigurationPane extends ViewPane {
     this.failure = '';
     this.renderStatus();
     try {
-      const changed = await this.commands.executeCommand<boolean>(CONFIGURATION_ACTION, action, owner, row?.configuration, row?.run);
-      if (changed && owner.workspaceKey === this.owner?.workspaceKey) await this.refresh();
+      await this.commands.executeCommand<boolean>(CONFIGURATION_ACTION, action, owner, row?.configuration, row?.run);
     } catch (error) {
       if (owner.workspaceKey === this.owner?.workspaceKey) {
-        await this.refresh();
+        void this.refresh();
         this.failure = errorMessage(error);
       }
     } finally {
@@ -242,9 +323,11 @@ export class DebugConfigurationPane extends ViewPane {
       action(row.run ? 'attach' : 'start', row.run ? 'workbench.debug.attachExisting' : 'workbench.debug.launchOrAttach'),
       ...(row.run ? [action('restart', 'workbench.debug.restartRun')] : [action('attach', 'workbench.debug.attachExisting')]),
       action('breakpoints', 'workbench.debug.chooseBreakpoints'),
+      toAction({ id: 'pin', label: t(this.pins.has(row.configuration.configuration_id)
+        ? 'workbench.debug.unpinConfiguration' : 'workbench.debug.pinConfiguration'), run: () => this.togglePin(row) }),
       new Separator(),
       action('edit', 'workbench.debug.editConfiguration'), action('copy', 'workbench.debug.copyConfiguration'),
-      action('delete', 'workbench.debug.deleteConfiguration'),
+      action('export', 'debug.config.exportJson'), action('delete', 'workbench.debug.deleteConfiguration'),
     ] });
   }
 
@@ -253,11 +336,13 @@ export class DebugConfigurationPane extends ViewPane {
       templateId: 'configuration',
       renderTemplate: container => {
         const item = append(container, $('.debug-config-row'));
-        return { name: append(item, $('.debug-config-name')), status: append(item, $('.debug-config-run')),
+        return { pin: append(item, $('span.codicon.codicon-pinned')), name: append(item, $('.debug-config-name')), status: append(item, $('.debug-config-run')),
           bar: new ActionBar(append(item, $('.debug-config-actions'))), lifetime: new DisposableStore() };
       },
       renderElement: (row, _index, item) => {
         item.lifetime.clear();
+        item.pin.hidden = !this.pins.has(row.configuration.configuration_id);
+        item.pin.setAttribute('aria-hidden', 'true');
         item.name.textContent = row.configuration.name;
         item.status.textContent = this.runLabel(row);
         item.lifetime.add(this.hover.setupManagedHover(getDefaultHoverDelegate('mouse'), item.name,
@@ -275,20 +360,24 @@ export class DebugConfigurationPane extends ViewPane {
     };
   }
 
-  private renderRows(keepPosition = true): void {
+  private renderRows(): void {
     const { list } = this;
     if (!list) return;
-    const query = this.filter?.value.trim().toLocaleLowerCase() ?? '';
-    const rows = this.rows.filter(({ configuration }) => !query
-      || [configuration.name, configuration.script_path].some(value => value?.toLocaleLowerCase().includes(query)));
+    const isPinned = (row: Row) => this.pins.has(row.configuration.configuration_id);
+    const rows = [...this.rows.filter(isPinned), ...this.rows.filter(row => !isPinned(row))];
     const focused = list.getFocusedElements()[0]?.configuration.configuration_id;
     const selected = list.getSelectedElements()[0]?.configuration.configuration_id;
-    const scroll = keepPosition ? list.scrollTop : 0;
-    list.splice(0, list.length, rows);
+    const scroll = list.scrollTop;
     const index = (id?: string) => rows.flatMap((row, i) => row.configuration.configuration_id === id ? [i] : []);
-    list.setFocus(index(focused));
-    list.setSelection(index(selected));
+    const reveal = index(this.revealConfiguration);
+    list.splice(0, list.length, rows);
+    list.setFocus(reveal.length ? reveal : index(focused));
+    list.setSelection(reveal.length ? reveal : index(selected));
     list.scrollTop = scroll;
+    if (reveal.length) {
+      list.reveal(reveal[0]);
+      this.revealConfiguration = undefined;
+    }
     this.renderStatus(rows.length);
   }
 
@@ -305,16 +394,6 @@ export class DebugConfigurationPane extends ViewPane {
     status.classList.toggle('debug-config-error', Boolean(this.failure));
     status.hidden = !status.textContent;
     this.layoutList();
-  }
-
-  private adoptBreakpointConfiguration(): boolean {
-    const snapshot = workspaceBreakpointConfiguration(this.owner?.workspaceKey);
-    if (!snapshot) return false;
-    const index = this.rows.findIndex(row => row.configuration.configuration_id === snapshot.configuration_id
-      && (row.configuration.revision ?? 0) < (snapshot.revision ?? 0));
-    if (index < 0) return false;
-    this.rows[index] = { ...this.rows[index], configuration: snapshot };
-    return true;
   }
 
   private renderBreakpointStatus(): void {

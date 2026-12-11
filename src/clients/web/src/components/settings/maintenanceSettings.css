@@ -1,0 +1,94 @@
+.maintenance-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px 16px;
+  color: var(--bt-input-foreground, inherit);
+}
+
+.maintenance-settings header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.maintenance-settings h2 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.maintenance-settings table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.maintenance-settings th,
+.maintenance-settings td {
+  padding: 6px 8px;
+  text-align: left;
+  border-bottom: 1px solid var(--bt-border, rgba(128, 128, 128, 0.3));
+  vertical-align: top;
+}
+
+.maintenance-settings th {
+  font-weight: 600;
+  color: var(--bt-input-foreground, inherit);
+}
+
+.maintenance-settings td.maintenance-error {
+  color: var(--bt-error-foreground, #d13438);
+  word-break: break-word;
+}
+
+.maintenance-settings .maintenance-state {
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.maintenance-settings .maintenance-state-pending {
+  color: var(--bt-accent, inherit);
+}
+
+.maintenance-settings .maintenance-state-error,
+.maintenance-settings .maintenance-state-unavailable {
+  color: var(--bt-error-foreground, #d13438);
+}
+
+.maintenance-settings .maintenance-state-current {
+  color: var(--bt-input-foreground, inherit);
+  opacity: 0.75;
+}
+
+.maintenance-settings .maintenance-blocked {
+  margin-top: 2px;
+  font-weight: 400;
+  color: var(--bt-input-foreground, inherit);
+  opacity: 0.8;
+}
+
+.maintenance-settings .maintenance-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.maintenance-settings .maintenance-actions button,
+.maintenance-settings td button {
+  font: inherit;
+  padding: 2px 8px;
+  color: var(--bt-button-secondary-foreground, inherit);
+  background: var(--bt-button-secondary-background, transparent);
+  border: 1px solid var(--bt-button-secondary-border, var(--bt-border, transparent));
+  border-radius: var(--bt-control-radius-small, 4px);
+  cursor: pointer;
+}
+
+.maintenance-settings .maintenance-state-paused {
+  color: var(--bt-accent, inherit);
+}
+
+.maintenance-settings td button {
+  margin-top: 4px;
+}

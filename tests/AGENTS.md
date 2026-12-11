@@ -40,6 +40,7 @@ tests/
 - 新增 E2E 来自用户主动说明的完整业务流程；在用例说明中写明入口、关键步骤和可观察的最终结果即可，不另建审批或来源登记系统。客户端流程经过实际客户端、Gateway 和 Workspace；后端系统流程按声明的公开入口验收，不冒充客户端覆盖。
 - E2E 可使用真实模型、上游录制重放或手工 SSE；共用现有 transport、fixture 和驱动，不复制场景主体或另起模型服务。同一文件切换模型参数不改变目录及 pytest 层级标记，产物注明实际模式、响应资产来源及被替换边界；实时录制仍属于真实调用，重放和手工 SSE 不证明真实 Provider 可用。
 - 现有归属不明确的测试暂留原目录，后续触及时再按验证目标判断，不因新语义批量迁移或复制；unit、contracts 和原套件入口保持现有归属。
+- 升级/维护相关用例分两层：`tests/unit/gateway/server/` 用纯 `SimpleNamespace` 状态投影验证协调器与保留策略（不启动真实进程、不写真实 Home）；`tests/integration/gateway/test_maintenance_status.py` 用真实 Gateway＋工作区后端验证状态汇总与面板契约投影。新增 `migrations/` 目录必须登记升级单元，由 `tests/unit/core/test_update_units_owner_guard.py` 守卫。
 - 正式产物路径镜像测试文件路径写入 `out/tests/`；临时诊断写入 `out/tests/temp/YYYY/MM/DD/<task_name>/`。
 - 性能排查先使用现有矩阵和默认收据，不临时复制观察器；核心排查命令、报告查询与比较见 `tests/harness/performance/AGENTS.md`。SQL/内部调用次数是诊断数据，不自动变成业务断言。
 - 正式测试内部的临时目录和 `BOXTEAM_HOME` 也必须位于对应 `out/tests/.../runtime/`，并按运行与节点隔离。

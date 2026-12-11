@@ -19,7 +19,7 @@ export const settingsCategories = [
   { id: 'runtime', label: 'settings.category.runtime', scopes: ['backend', 'workspace', 'gateway'], groups: ['runtime', 'context', 'ui', 'features', 'permissions'] },
 ] as const;
 export type SettingsCategory = typeof settingsCategories[number]['id'];
-export type ManagementPage = GatewaySettingsPage;
+export type ManagementPage = GatewaySettingsPage | 'maintenance';
 
 export interface SettingsCategoryOptions {
   settingsCategory?: SettingsCategory;

@@ -75,7 +75,6 @@ class BundledPackageRetention:
     def __init__(self, state: State, current: dict[str, str]) -> None:
         self._state = state
         self._current = current
-        self._scheduled = asyncio.Event()
 
     def bundled_state(self, package: InstalledPluginPackage) -> str | None:
         package_id, version = _key(package)
@@ -83,27 +82,18 @@ class BundledPackageRetention:
             return "current"
         return "historical" if package.bundled_at_ns is not None else None
 
-    def schedule(self) -> None:
-        if self._current:
-            self._scheduled.set()
-
-    async def run(self) -> None:
-        while True:
-            await self._scheduled.wait()
-            # 整批更新中的多个配置提交合并为一次检查。
-            await asyncio.sleep(1)
-            self._scheduled.clear()
-            try:
-                entries = await self.collect(automatic=True)
-            except _CHECK_ERRORS:
-                logger.exception("内置插件清理未完成")
-            else:
-                for entry in entries:
-                    if entry.state == "removed":
-                        logger.info("已清理旧内置插件 %s@%s", entry.package_id, entry.package_version)
-                    elif self._reference_incomplete(entry):
-                        logger.warning("跳过内置插件清理 %s@%s: %s",
-                                       entry.package_id, entry.package_version, "; ".join(entry.reasons))
+    async def run_once(self) -> str:
+        """执行一次清理；由统一维护调度决定何时触发，失败向上抛出等待显式重试。"""
+        entries = await self.collect(automatic=True)
+        removed = 0
+        for entry in entries:
+            if entry.state == "removed":
+                removed += 1
+                logger.info("已清理旧内置插件 %s@%s", entry.package_id, entry.package_version)
+            elif self._reference_incomplete(entry):
+                logger.warning("跳过内置插件清理 %s@%s: %s",
+                               entry.package_id, entry.package_version, "; ".join(entry.reasons))
+        return f"removed {removed} of {len(entries)}"
 
     @staticmethod
     def _reference_incomplete(entry: PluginCleanupEntry) -> bool:

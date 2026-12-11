@@ -8,7 +8,7 @@ import logging
 import sqlite3
 import time
 from collections.abc import Callable, Iterator
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from threading import RLock
@@ -41,6 +41,16 @@ logger = logging.getLogger(__name__)
 WORKSPACE_FILES_SCHEMA_VERSION: Annotated[
     int, "boxteam.version:workspace.files.sqlite", "boxteam.contract-files:migrations/*.sql",
 ] = 5
+def preview_schema_version(workspace: Path) -> int | None:
+    """只读预检：库缺失返回 None；不创建、不迁移、不建表。"""
+    path = workspace.expanduser() / ".boxteam" / "navigation" / "workspace-files.sqlite"
+    if not path.is_file():
+        return None
+    with closing(sqlite3.connect(sqlite_file_uri(path) + "?mode=ro", uri=True)) as connection:
+        connection.execute("BEGIN")
+        return int(connection.execute("PRAGMA user_version").fetchone()[0])
+
+
 _TRANSFER_ITEM_BYTES = 128 * 1024
 _TRANSFER_PAGE_BYTES = 2 * 1024 * 1024
 _TRANSFER_INDEXES = ("file_transfers_recent.sql", "file_transfers_actor_recent.sql")

@@ -46,6 +46,20 @@ def retire_empty_legacy_ledger(workspace_root: Path, *, preview: bool = False) -
         return True
 
 
+RESOURCE_LEDGER_SCHEMA_VERSION = 1
+
+
+def preview_schema_version(workspace_root: Path) -> int | str | None:
+    """只读预检：返回账本版本、`legacy`（旧 JSON 待显式处理）或 None（库缺失）。"""
+    root = workspace_root.expanduser().resolve() / ".boxteam"
+    if (root / "resources.json").exists():
+        return "legacy"
+    return SQLiteStateDatabase.preview_upgrade(
+        root / "resources.sqlite",
+        (load_sql(__package__, "migrations/001.sql"),),
+    )
+
+
 class LeaseDatabase:
     def __init__(self, path: Path) -> None:
         self.path = path

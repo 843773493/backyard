@@ -38,13 +38,16 @@ import { auxiliaryWindowSettings } from './auxiliaryWindowSettings.js';
 import { networkSettings } from './networkSettings.js';
 import { selectPluginTheme } from '../../extensions/packages/pluginThemes.js';
 import { t } from '../../../../shared/core/i18n/index.js';
+import { getGatewayMaintenanceStatus, retryGatewayMaintenanceUnit, setGatewayMaintenancePaused } from '../../../../web/src/gatewayApi.js';
+import { MaintenanceSettings } from '../../../../web/src/components/settings/MaintenanceSettings.js';
 import styles from './management.css?text';
 import './management.css';
 
-const pageCategory = { connections: 'connections', credentials: 'connections', appearance: 'client', channels: 'plugins', network: 'network', auxiliaryWindows: 'auxiliaryWindows' } as const;
+const pageCategory = { connections: 'connections', credentials: 'connections', appearance: 'client', channels: 'plugins', network: 'network', auxiliaryWindows: 'auxiliaryWindows', maintenance: 'runtime' } as const;
 const pageTitle = { connections: 'gateway.control.connections', credentials: 'gateway.control.connectionsAndCredentials',
   appearance: 'settings.client.appearance',
-  channels: 'channels.title', network: 'settings.category.network', auxiliaryWindows: 'workbench.auxiliaryWindows.title' } as const;
+  channels: 'channels.title', network: 'settings.category.network', auxiliaryWindows: 'workbench.auxiliaryWindows.title',
+  maintenance: 'settings.maintenance.title' } as const;
 
 export interface ManagementViewState {
   page: keyof typeof pageCategory | null;
@@ -201,9 +204,10 @@ export class SettingsManagementView extends Disposable {
       this.page = page; this.dialog = undefined; this.updateActions(); this.render();
     };
     const pages: ManagementPage[] = this.category === 'connections' ? ['connections', 'credentials']
-      : this.category === 'plugins' && (this.channelsAvailable || this.page === 'channels') ? ['channels'] : [];
+      : this.category === 'plugins' && (this.channelsAvailable || this.page === 'channels') ? ['channels']
+      : this.category === 'runtime' ? ['maintenance'] : [];
     const pageActions = pages.map(page => action('settings.management.' + page, t(pageTitle[page]),
-      page === 'credentials' ? 'shield' : 'plug', () => openPage(page)));
+      page === 'credentials' ? 'shield' : page === 'maintenance' ? 'tools' : 'plug', () => openPage(page)));
     const actions = this.page ? [] : pageActions;
     const secondary: IAction[] = this.page ? pageActions : [];
     if (this.page === 'connections' || this.page === 'credentials') actions.push(action('settings.management.add',
@@ -312,6 +316,10 @@ export class SettingsManagementView extends Disposable {
       this.renderAppearance();
       return;
     }
+    if (this.page === 'maintenance') {
+      this.renderMaintenance();
+      return;
+    }
     const snapshot = workspaceContext.getSnapshot();
     this.surface.render(<WarmConfirmProvider><GatewaySettingsContent key={JSON.stringify([this.page, location?.gateway_id, location?.workspace_id])}
       page={this.page} entryGatewayId={this.lifetime.entryGatewayId} workspaces={snapshot.workspaces} revision={this.revision}
@@ -340,6 +348,17 @@ export class SettingsManagementView extends Disposable {
           sessionId: target.session_id, threadId: target.thread_id, title: session.title }), { pinned: true });
       }}
     /></WarmConfirmProvider>);
+  }
+
+  private renderMaintenance(): void {
+    const location = this.source?.location;
+    const entryGateway = location === undefined || location.gateway_id === this.lifetime.entryGatewayId;
+    this.surface.render(<MaintenanceSettings
+      load={signal => entryGateway
+        ? getGatewayMaintenanceStatus(0, { signal })
+        : Promise.reject(new Error(t('settings.maintenance.entryOnly')))}
+      pause={entryGateway ? async paused => { await setGatewayMaintenancePaused(0, paused); } : undefined}
+      retry={entryGateway ? async ownerId => { await retryGatewayMaintenanceUnit(0, ownerId); } : undefined} />);
   }
 
   private renderAppearance(): void {

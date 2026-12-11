@@ -10,7 +10,7 @@ import json
 import logging
 import sqlite3
 from pathlib import Path
-from typing import Annotated, Self
+from typing import Annotated, Final, Self
 
 from app.core.config_sources import config_revision
 from app.core.sqlite_state import (
@@ -170,6 +170,16 @@ _WORKSPACE_MIGRATIONS: Annotated[
     load_sql(__package__, "migrations/v27_sqlite_to_v28_sqlite.sql"),
     migrate_task_session_associations,
 )
+
+WORKSPACE_SCHEMA_VERSION: Final = len(_WORKSPACE_MIGRATIONS)
+
+
+def preview_schema_version(workspace_root: Path) -> int | None:
+    """只读预检：库缺失返回 None；不创建、不迁移、不加锁。"""
+    return SQLiteStateDatabase.preview_upgrade(
+        workspace_root.expanduser() / ".boxteam" / "state" / "workspace.sqlite",
+        _WORKSPACE_MIGRATIONS,
+    )
 
 
 class WorkspaceStateStore(

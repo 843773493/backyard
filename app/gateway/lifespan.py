@@ -10,6 +10,7 @@ import os
 import sys
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager
+from functools import partial
 from typing import cast
 
 import httpx
@@ -110,6 +111,11 @@ from app.gateway.server.bootstrap import (
     _restore_managed_local_runtimes,
     create_registry,
 )
+from app.gateway.server.gateway_update_units import build_gateway_update_registry
+from app.gateway.server.maintenance_coordinator import (
+    MaintenanceCoordinator,
+    MaintenanceTask,
+)
 from app.gateway.server.plugin_package_retention import BundledPackageRetention
 from app.schemas.gateway.channels import ChannelNetworkProxy
 from app.schemas.gateway.workspaces import GatewayWorkspaceListDTO
@@ -196,6 +202,7 @@ async def _lifespan_owned(
     gateway_id = load_or_create_gateway_id(_gateway_root() / "identity.json")
     app.state.gateway_state = gateway_state
     app.state.gateway_id = gateway_id
+    app.state.update_registry = build_gateway_update_registry(gateway_state=gateway_state)
     app.state.secret_vault = SecretVault(_gateway_root() / "credentials" / "secrets")
     startup_generation = (
         os.environ.get("BOXTEAM_CONFIG_GENERATION") or f"gateway_runtime_{os.getpid()}"
@@ -270,7 +277,7 @@ async def _lifespan_owned(
         await app.state.runtime_observation.apply(settings, config.revision)
         await app.state.gateway_instance_resources.apply(settings.statistics)
         await app.state.service_plugins.apply(config.payload, config.revision)
-        app.state.plugin_package_retention.schedule()
+        app.state.maintenance_coordinator.schedule("bundled_plugin_retention")
 
     def apply_source_config(candidate: GatewayConfig, previous: GatewayConfig) -> None:
         if app.state.gateway_config is not previous:
@@ -416,7 +423,13 @@ async def _lifespan_owned(
         app.state.workspace_plugin_bindings = workspace_plugin_bindings
         retention = BundledPackageRetention(app.state, load_bundled_plugin_versions())
         app.state.plugin_package_retention = retention
-        workspace_plugin_bindings.on_references_changed = retention.schedule
+        maintenance = MaintenanceCoordinator()
+        # 无内置清单时 collect(automatic=True) 立即返回空结果，保留唯一调度路径。
+        maintenance.register(MaintenanceTask("bundled_plugin_retention", retention.run_once))
+        app.state.maintenance_coordinator = maintenance
+        workspace_plugin_bindings.on_references_changed = partial(
+            maintenance.schedule, "bundled_plugin_retention",
+        )
         app.state.workspace_navigation_store = WorkspaceNavigationStore(
             storage_path=_gateway_root() / "navigation" / "workspace-tree.json"
         )
@@ -780,8 +793,8 @@ async def _lifespan_owned(
                     if not startup_ready.done():
                         startup_ready.set_result(None)
                     # 工作区按实际交接另行触发；不可达的 Backend 不阻塞 Gateway 作用域回收。
-                    retention.schedule()
-                    listener_scope.start_task(retention.run, label="bundled-plugin-retention")
+                    maintenance.schedule("bundled_plugin_retention")
+                    listener_scope.start_task(maintenance.run, label="maintenance-coordinator")
                 finally:
                     startup_callback_task = None
 

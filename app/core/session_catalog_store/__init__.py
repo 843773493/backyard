@@ -27,7 +27,7 @@ import asyncio
 import sqlite3
 import threading
 from collections.abc import AsyncIterator, Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Annotated
 
@@ -111,10 +111,33 @@ __all__ = [
     "SubtreeDeleteMarkRejectedError",
     "SubtreeDeleteRecord",
     "SubtreeFrozenNode",
+    "catalog_database_path",
+    "preview_schema_version",
     "uuid7_embedded_utc_date",
     "validate_path_budget",
     "validate_storage_relative_locator",
 ]
+
+
+def catalog_database_path(sessions_root: Path) -> Path:
+    """catalog 数据库的唯一位置规则；只计算路径，不创建目录。"""
+    root = sessions_root.expanduser().resolve()
+    navigation_root = (
+        root.parent / "navigation"
+        if root.name == "sessions"
+        else root.parent / f".{root.name}-session-navigation"
+    )
+    return navigation_root / "session-catalog.sqlite"
+
+
+def preview_schema_version(database_path: Path) -> int | None:
+    """只读预检：库缺失返回 None；只读账本，不创建、不迁移、不建表。"""
+    path = database_path.expanduser()
+    if not path.is_file():
+        return None
+    with closing(sqlite3.connect(sqlite_file_uri(path) + "?mode=ro", uri=True)) as connection:
+        connection.execute("BEGIN")
+        return int(connection.execute("PRAGMA user_version").fetchone()[0])
 
 
 class SessionCatalogStore(

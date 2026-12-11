@@ -6,7 +6,7 @@ from pathlib import Path
 
 from app.core.path_utils import SessionCatalogComponents
 from app.core.session_catalog_resolver import SessionCatalogPathResolver
-from app.core.session_catalog_store import SessionCatalogStore
+from app.core.session_catalog_store import SessionCatalogStore, catalog_database_path
 from app.core.session_creation import SessionCreationService
 from app.core.session_subtree_delete import SessionSubtreeDeleteService
 from app.core.workspace_identity import (
@@ -42,7 +42,6 @@ def build_session_catalog_components(
     """
     sessions_root = sessions_root.expanduser().resolve()
     if sessions_root.name == "sessions":
-        navigation_root = sessions_root.parent / "navigation"
         if sessions_root.parent.name == ".boxteam":
             workspace_root = sessions_root.parent.parent
         else:
@@ -52,12 +51,10 @@ def build_session_catalog_components(
     else:
         # TODO: 测试与嵌入式调用仍允许传入任意 sessions 根目录；统一工作区
         # 根目录约定后删除该分支。
-        navigation_root = (
-            sessions_root.parent / f".{sessions_root.name}-session-navigation"
-        )
         workspace_root = sessions_root.parent
 
-    database_path = navigation_root / "session-catalog.sqlite"
+    database_path = catalog_database_path(sessions_root)
+    navigation_root = database_path.parent
     legacy_index_path = navigation_root / "session-catalog-index.json"
     if not database_path.is_file() and legacy_index_path.is_file():
         raise RuntimeError(

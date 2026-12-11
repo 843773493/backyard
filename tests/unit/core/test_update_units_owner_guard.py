@@ -1,0 +1,63 @@
+"""升级单元注册表的 owner 守卫：新增迁移目录必须先决定是否接入注册表。"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from app.gateway.control.gateway_state import GatewayStateStore
+from app.gateway.server.gateway_update_units import build_gateway_update_registry
+from app.services.infrastructure.update_status import build_workspace_update_registry
+
+# 已接入统一升级状态的 owner；新增登记时同步更新这两个集合。
+UNIFIED_OWNERS = {
+    "app/core/session_catalog_store/migrations",
+    "app/gateway/control/gateway_state/migrations",
+    "app/services/infrastructure/attachment_blob_catalog/migrations",
+    "app/services/infrastructure/compaction_policy/migrations",
+    "app/services/infrastructure/external_resource_leases/migrations",
+    "app/services/infrastructure/workspace_files/migrations",
+    "app/services/infrastructure/workspace_state_store/migrations",
+}
+PENDING_UNIFICATION = {
+    "app/core/session_control_communication_ledger/migrations",
+    "app/core/session_control_operation_lease/migrations",
+    "app/core/session_control_store/migrations",
+    "app/core/session_control_thread_catalog/migrations",
+    "app/core/session_control_thread_owner_binding/migrations",
+    "app/services/infrastructure/config/migrations",
+    "app/services/infrastructure/rollout_context/activation/migrations",
+    "app/services/infrastructure/rollout_context/fork/migrations",
+    "app/services/infrastructure/rollout_context/migrations",
+    "app/services/infrastructure/rollout_context/storage/migrations",
+    "app/services/infrastructure/session_trace/migrations",
+}
+
+
+def test_every_migration_owner_is_declared() -> None:
+    discovered = {path.as_posix() for path in Path("app").rglob("migrations") if path.is_dir()}
+    declared = UNIFIED_OWNERS | PENDING_UNIFICATION
+    assert discovered == declared, (
+        "新增或移除了迁移目录，必须同步决定是否接入统一升级状态；"
+        f"未登记={sorted(discovered - declared)}，已失效={sorted(declared - discovered)}"
+    )
+
+
+def test_declared_owners_are_actually_registered(tmp_path: Path) -> None:
+    gateway_state = GatewayStateStore(path=tmp_path / "gateway.sqlite")
+    try:
+        gateway_registry = build_gateway_update_registry(gateway_state=gateway_state)
+        gateway_owners = {unit.owner_id for unit in gateway_registry.units()}
+        gateway_status = gateway_registry.statuses()[0]
+        # 预检无需升级时按目标版本投影，避免状态面出现空版本。
+        assert gateway_status.state == "current"
+        assert gateway_status.current == gateway_status.target
+    finally:
+        gateway_state.close()
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / ".boxteam" / "sessions").mkdir(parents=True)
+    workspace_owners = {unit.owner_id for unit in build_workspace_update_registry(
+        workspace_root=workspace, sessions_root=workspace / ".boxteam" / "sessions",
+    ).units()}
+    assert gateway_owners == {"gateway_state"}
+    assert workspace_owners == {"workspace_config", "workspace_files", "compaction_policy", "resource_leases", "attachment_catalog", "session_catalog", "workspace_state"}

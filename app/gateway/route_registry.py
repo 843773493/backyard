@@ -15,6 +15,7 @@ from app.gateway.routes import (
     diagnostic_logs,
     federation,
     health_config,
+    maintenance,
     native_directories,
     remote_connections,
     resource_addresses,
@@ -61,6 +62,7 @@ ROUTE_MODULES = (
     diagnostic_logs,
     secrets,
     channels,
+    maintenance,
 )
 
 

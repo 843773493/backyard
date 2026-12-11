@@ -51,6 +51,7 @@ from app.api.session_navigation import (
 from app.api.session_turns import router as session_turns_router
 from app.api.sessions import router as sessions_router
 from app.api.tools import router as tools_router
+from app.api.update_status import router as update_status_router
 from app.api.user_questions import router as user_questions_router
 from app.api.workspace import router as workspace_router
 from app.api.workspace_file_transfers import router as workspace_file_transfers_router
@@ -226,6 +227,7 @@ app.add_exception_handler(RequestValidationError, request_validation_error_respo
 
 app.include_router(runtime_control_router)
 app.include_router(service_plugins_router)
+app.include_router(update_status_router)
 app.include_router(runtime_logging_router(
     prefix="/api/v1/internal/runtime-logging", verify_token=verify_runtime_control_token,
 ))

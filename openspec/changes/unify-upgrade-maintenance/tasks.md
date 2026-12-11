@@ -75,3 +75,15 @@
 - `tests/unit/services/infrastructure/attachment_blob_catalog`＋`compaction_policy`＋`external_resource_leases`＋`tests/unit/core/session_catalog_store`＋`test_session_catalog_store.py`：`68 failed, 442 passed, 10 errors`。
 
 基线核对：把已提交 HEAD（`351b2024e948694a2ee2469af3a5e0ce8e1efdbe`）用 `git archive` 解到 `out/tests/temp/2026/12/11/upgrade-panel-verify/head-baseline/`，用同一解释器运行同一批目录，结果 `70 failed, 320 passed, 10 errors`（`artifacts/91-head-baseline.log`）——同样大面积红。结论：这些失败在本次改动前已存在，不是本变更引入。
+
+## 8. Windows 实机（hyf_win）验收
+
+| 步骤 | 命令/产物 | 结果 |
+|---|---|---|
+| 源同步 | `git diff 1a04eab91..a31a546cc` 的 452 个文件打成 tar，解到 `%USERPROFILE%\.boxteams-dev\targets\openspec-takeover\repository` 并提交快照 `d4ea4d511` | 版本 0.0.63 |
+| 构建 | `bun run package:desktop --platform windows-x64 --development`（本机构建，需 `C:\msys64\mingw64\bin` 提供 `windres`） | `boxteam-desktop-windows-x64-0.0.63-setup.exe`（838,251,576 B，sha256 `2d2ee0e1…7554`） |
+| 安装 | 计划任务以 SYSTEM 执行 `/S` 静默安装（`RequestExecutionLevel admin`，SSH 会话非提权） | 注册表 `DisplayVersion=0.0.63`，退出码 0 |
+| 旧数据清理 | `.boxteam-updates` 残留暂存目录、`state/windows-update-*.json`、过期安装暂存、陈旧 `launcher.lock` 等移入 `%USERPROFILE%\.boxteams\backups\pre-0.0.63-20261211T1944` | 可回滚 |
+| 终端账本清理 | 备份后删除 `resource_records`/`resource_leases` 的 `term_*` 行、清空 `terminal-resources.json`、删除旧 `terminal-manager/terminals.sqlite` | 启动期 `Node 运行清单身份拒绝: kind=terminal, reason=unregistered_identity`（此前 574 次循环）消失 |
+| 内置包清理 | 启动日志 `plugin_package_retention 已清理旧内置插件 boxteam.developer-tools@0.1.1+bundle.5325aea…` | 新协调器在 Windows 生效 |
+| UI 验收 | 经 SSH 隧道接入口 Gateway（8014）用 Playwright 打开主页、3 个真实会话与「升级/维护」面板 | 会话正文/附件渲染正常、9 个单元全部 `current`、0 控制台错误、0 个 ≥400 的 API 响应 |

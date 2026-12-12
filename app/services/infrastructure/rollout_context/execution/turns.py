@@ -12,6 +12,15 @@ from collections.abc import Mapping
 from contextlib import nullcontext
 
 from app.core.identifier import create_uuid_hex
+from app.domain.persistent_task_storage import (
+    STORED_TASK_TRIGGER,
+    TASK_APPLICATION_TYPE,
+)
+
+
+def _stored_task_trigger(trigger: object) -> object:
+    """task_trigger 的存储 CHECK 仍是历史取值集合，写入时沿用旧值。"""
+    return STORED_TASK_TRIGGER if trigger == TASK_APPLICATION_TYPE else trigger
 from app.core.sqlite_state import utc_now_text as _now
 from app.domain.itemized.enums import (
     CanonicalItemStatus,
@@ -643,7 +652,7 @@ class RolloutTurnsMixin:
                     source_acceptance_idempotency_key,
                     identity_origin,
                     timestamp,
-                    payload["trigger"] if semantic == SemanticKind.TASK_INPUT else None,
+                    _stored_task_trigger(payload["trigger"]) if semantic == SemanticKind.TASK_INPUT else None,
                 ),
             )
             connection.execute(

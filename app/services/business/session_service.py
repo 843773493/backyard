@@ -68,7 +68,6 @@ from app.core.trace_middleware import (
 from app.core.workspace_identity import validate_workspace_id
 from app.domain.itemized.hashing import sha256_jcs
 from app.domain.session_catalog import (
-    SessionGenerationOriginDTO,
     SessionKind,
 )
 from app.schemas.internal_v2.common import CursorPage
@@ -226,7 +225,7 @@ class SessionService:
                 control.require_thread_archive_open(session_id, thread_id)
 
     @asynccontextmanager
-    async def automation_admission(
+    async def persistent_task_admission(
         self, targets: set[tuple[str, str]],
     ) -> AsyncIterator[None]:
         async with self._navigation_topology_gate.shared():
@@ -474,7 +473,6 @@ class SessionService:
             thread_id=node.main_thread_id,
             kind=node.session_kind,
             context_source_session_id=node.context_source_session_id,
-            generation_origin=node.generation_origin,
             created_at=node.created_at,
             updated_at=node.updated_at,
         )
@@ -953,7 +951,6 @@ class SessionService:
         agent_id: str,
         parent_session_id: str | None,
         context_source_session_id: str,
-        generation_origin: SessionGenerationOriginDTO | None = None,
         parent_node_id: str | None = None,
         request_intent: dict[str, object] | None = None,
         fork_delivery_request_id: str | None = None,
@@ -966,7 +963,6 @@ class SessionService:
             parent_session_id=parent_session_id,
             context_source_session_id=context_source_session_id,
             kind="context_fork",
-            generation_origin=generation_origin,
             parent_node_id=parent_node_id,
             purpose="context_fork",
             request_intent=request_intent,
@@ -1033,25 +1029,6 @@ class SessionService:
             purpose=purpose
         )
 
-    async def create_generated(
-        self,
-        *,
-        title: str,
-        agent_id: str | None,
-        parent_session_id: str | None,
-        generation_origin: SessionGenerationOriginDTO,
-        parent_node_id: str | None = None,
-    ) -> SessionDTO:
-        return await self._create(
-            title=title,
-            title_source="auto",
-            agent_id=agent_id,
-            parent_session_id=parent_session_id,
-            generation_origin=generation_origin,
-            parent_node_id=parent_node_id,
-            idempotency_key="session-generation:" + sha256_jcs(generation_origin.model_dump(mode="json")),
-        )
-
     async def _create(
         self,
         *,
@@ -1059,7 +1036,6 @@ class SessionService:
         title_source: TitleSource,
         agent_id: str | None,
         parent_session_id: str | None = None,
-        generation_origin: SessionGenerationOriginDTO | None = None,
         parent_node_id: str | None = None,
         idempotency_key: str | None = None,
         request_intent: dict[str, object] | None = None,
@@ -1075,15 +1051,13 @@ class SessionService:
                 frozen_request = json.loads(existing.request_intent_json) if existing.request_intent_json is not None else None
                 if (frozen_request != request_intent or existing.display_name != (title or "新会话")
                         or existing.parent_node_id != (parent_node_id or parent_session_id)
-                        or (agent_id is not None and self._creation_selection(existing).agent_id != agent_id)
-                        or json.loads(existing.session_metadata_json)["generation_origin"] != (
-                            generation_origin.model_dump(mode="json") if generation_origin is not None else None)):
+                        or (agent_id is not None and self._creation_selection(existing).agent_id != agent_id)):
                     raise ClientStateConflictError("同一会话创建操作对应不同请求")
                 record = existing
             else:
                 record = await self._prepare_creation(
                     idempotency_key=idempotency_key, title=title, title_source=title_source,
-                    agent_id=agent_id, parent_session_id=parent_session_id, generation_origin=generation_origin,
+                    agent_id=agent_id, parent_session_id=parent_session_id,
                     parent_node_id=parent_node_id, request_intent=request_intent,
                     first_message_naming=first_message_naming,
                 )
@@ -1117,7 +1091,6 @@ class SessionService:
         parent_session_id: str | None = None,
         context_source_session_id: str | None = None,
         kind: SessionKind = "normal",
-        generation_origin: SessionGenerationOriginDTO | None = None,
         parent_node_id: str | None = None,
         purpose: SessionCreationPurpose = "normal",
         request_intent: dict[str, object] | None = None,
@@ -1175,11 +1148,6 @@ class SessionService:
             session_metadata={
                 "kind": kind,
                 "delegation": None,
-                "generation_origin": (
-                    generation_origin.model_dump(mode="json")
-                    if generation_origin is not None
-                    else None
-                ),
                 "current_agent_id": resolved_agent_id,
                 "current_model_plan_id": model_plan_id,
                 "context_source_session_id": context_source_session_id,

@@ -79,10 +79,6 @@ from app.services.business.session_context_query.gateway import (
 from app.services.business.session_context_query.workspace import (
     SessionContextQueryService,
 )
-from app.services.business.session_generation import (
-    AgentPromptGenerationProvider,
-    SessionGenerationService,
-)
 from app.services.business.session_goal_service import SessionGoalService
 from app.services.business.session_information_service import SessionInformationService
 from app.services.business.session_interrupt_service import SessionInterruptService
@@ -449,7 +445,6 @@ class AppContainer:
     terminal_completion_notification_service: TerminalCompletionNotificationService
     session_catalog_service: SessionCatalogService
     workspace_search_service: WorkspaceSearchService
-    session_generation_service: SessionGenerationService
     session_subagent_service: SessionSubagentService
     team_service: TeamCoordinationService
     team_fanout_service: TeamFanoutService
@@ -1095,17 +1090,13 @@ def _build_app_container(
         runtime_source_dispatcher=runtime_source_dispatcher,
     )
     dependency_provider.set_session_orchestrator(session_orchestrator)
-    session_generation_service = SessionGenerationService(
-        session_service=session_service, session_catalog_service=session_catalog_service,
-        session_context_fork_service=session_context_fork_service, providers=[AgentPromptGenerationProvider()],
-    )
     persistent_task_runtime = PersistentTaskRuntime(
         store=persistent_task_store,
         derived=derived_execution_service,
         orchestrator=session_orchestrator, dispatcher=runtime_source_dispatcher, sessions=session_service,
         events=TaskObservation(job_event_bus.event_channel_service, workspace_id), clock=clock_ports.wall,
         workspace_root=resolved_workspace_root, saver=checkpointer, job_events=job_event_bus,
-        goals=goal_service, jobs=job_service, generation=session_generation_service, messages=message_service, trace=trace_event_store,
+        goals=goal_service, jobs=job_service, messages=message_service, trace=trace_event_store,
         publish_thread_settled=message_stream_store.publish_thread_settled,
     )
     job_service.bind_thread_handoff_observer(persistent_task_runtime.observe_thread_handoff)
@@ -1210,7 +1201,7 @@ def _build_app_container(
         drain_collaboration=drain_session_collaboration, pause_goal=goal_service.pause_for_stop,
         close_runtime=close_session_runtime, holders=stop_holders,
         advancement_changed=persistent_task_runtime.advancement_changed,
-        pause_automations=persistent_task_runtime.pause_for_stop,
+        pause_persistent_tasks=persistent_task_runtime.pause_for_stop,
         resume_execution=runtime_source_dispatcher.resume_execution,
     )
     session_service.bind_archive_stop(session_stop_service.stop_for_archive, checkpointer.forks.abort_prepared_child_fork)
@@ -1342,7 +1333,6 @@ def _build_app_container(
         persistent_task_service=persistent_task_service,
         terminal_completion_notification_service=terminal_completion_notification_service,
         session_catalog_service=session_catalog_service,
-        session_generation_service=session_generation_service,
         workspace_search_service=workspace_search_service,
         session_subagent_service=session_subagent_service,
         team_service=team_service,

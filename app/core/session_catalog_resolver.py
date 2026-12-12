@@ -51,10 +51,7 @@ from app.core.session_subtree_delete import (
     SessionSubtreeDeleteService,
     SubtreeDeleteResult,
 )
-from app.domain.session_catalog import (
-    SessionGenerationOriginDTO,
-    SessionKind,
-)
+from app.domain.session_catalog import SessionKind
 
 __all__ = [
     "SessionCatalogFolderProjection",
@@ -108,7 +105,6 @@ class SessionCatalogSessionProjection:
     main_thread_id: str
     session_kind: SessionKind
     context_source_session_id: str | None
-    generation_origin: SessionGenerationOriginDTO | None
     archived_at: str | None = None
     parent_session_id: str | None = None
     state: Literal["active", "deleting"] = "active"
@@ -260,10 +256,6 @@ class SessionCatalogPathResolver:
             raise RuntimeError(f"session 节点缺少权威业务字段: node_id={node.node_id}")
         if node.session_kind not in ("normal", "context_fork"):
             raise RuntimeError(f"session 节点业务 kind 非法: node_id={node.node_id}, kind={node.session_kind!r}")
-        generation_origin = (
-            SessionGenerationOriginDTO.model_validate_json(node.generation_origin_json)
-            if node.generation_origin_json is not None else None
-        )
         return SessionCatalogSessionProjection(
             node_id=node.node_id,
             kind=node.kind,
@@ -278,7 +270,6 @@ class SessionCatalogPathResolver:
             main_thread_id=node.main_thread_id,
             session_kind=node.session_kind,
             context_source_session_id=node.context_source_session_id,
-            generation_origin=generation_origin,
             archived_at=node.archived_at,
             parent_session_id=parent_session_id,
             state=node.state,

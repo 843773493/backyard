@@ -56,6 +56,8 @@ def _converted_creation(row: sqlite3.Row) -> SessionCreationRecord:
     canonical = lambda value: json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     if canonical(metadata) != record.session_metadata_json or preimage(metadata) != record.preimage_hash:
         raise ValueError("catalog v11 原创建意图 preimage 不一致，保留原件")
+    # 会话生成动作已下线：旧意图里的生成来源不再进入当前创建意图闭集。
+    metadata.pop("generation_origin", None)
     metadata["current_model_json"] = _model(metadata.pop("current_provider_id"))
     converted = replace(record, session_metadata_json=canonical(metadata), preimage_hash=preimage(metadata))
     validate_session_creation_envelope(converted, model_field="current_model_json")

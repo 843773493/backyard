@@ -25,10 +25,10 @@ from app.core.phase_observer import observe_phase
 from app.core.session_thread_context import session_thread_owner_scope
 from app.core.shielded_cleanup import run_sync_shielded
 from app.domain.background_work import (
-    AutomationEvaluationOwner,
     BackgroundTaskDescriptor,
     BackgroundTaskHandle,
     BackgroundTaskStep,
+    PersistentTaskEvaluationOwner,
 )
 from app.domain.itemized.derived_execution import FrozenDerivedInput, NamingAdoption
 from app.domain.itemized.execution_admission import (
@@ -67,7 +67,7 @@ class DerivedExecutionHandler:
                  workspace_root: Path, session_catalog: SessionCatalogComponents,
                  trace_sink: TraceEventSinkProtocol, tool_settings: Callable[[], AgentToolSettingsService],
                  tool_runtime: Callable[[FrozenDerivedInput], tuple[tuple[BaseTool, ...], tuple[AgentMiddleware, ...]]],
-                 authorize_evaluation: Callable[[AutomationEvaluationOwner, str, str], None] | None = None,
+                 authorize_evaluation: Callable[[PersistentTaskEvaluationOwner, str, str], None] | None = None,
                  adopt_title: Callable[[str, str, str, NamingAdoption, tuple[str, ...], bool], Awaitable[None]] | None = None) -> None:
         self._saver = saver
         self._config = config
@@ -86,7 +86,7 @@ class DerivedExecutionHandler:
         if set(payload) - {"evaluation_owner", "naming_adoption", "naming_suggestion_revision"} != {"input_ref", "checkpoint_ns", "deadline"}:
             raise ValueError("派生 descriptor 字段无效")
         if "evaluation_owner" in payload:
-            AutomationEvaluationOwner.model_validate(payload["evaluation_owner"])
+            PersistentTaskEvaluationOwner.model_validate(payload["evaluation_owner"])
         if "naming_adoption" in payload:
             NamingAdoption.model_validate(payload["naming_adoption"])
         if "naming_suggestion_revision" in payload:
@@ -165,7 +165,7 @@ class DerivedExecutionHandler:
         frozen = await run_sync_shielded(self.read_input, handle)
         instruction: str | PreparedInternalMessage = frozen.instruction
         if "evaluation_owner" in handle.descriptor.payload:
-            evaluation = AutomationEvaluationOwner.model_validate(handle.descriptor.payload["evaluation_owner"])
+            evaluation = PersistentTaskEvaluationOwner.model_validate(handle.descriptor.payload["evaluation_owner"])
             if self._authorize_evaluation is None:
                 raise RuntimeError("派生模型判断未安装原 Run 校验")
             await observe_phase(evaluation.run_id, "task.check.before_derived_start", details={

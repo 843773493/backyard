@@ -61,7 +61,6 @@ from app.domain.itemized.hashing import canonical_json_bytes
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.domain.session_catalog import (
     ForkSourceCaptureRecord,
-    SessionGenerationOriginDTO,
 )
 from app.schemas.gateway.federation_targets import ForkGrantTarget
 from app.schemas.internal_v2.session import (
@@ -322,55 +321,7 @@ class SessionContextForkService:
                             for snapshot in await owner.list_resources()],
         )
 
-    async def prepare_generation_request(
-        self, *, source_session_id: str, source_thread_id: str | None,
-        origin: SessionGenerationOriginDTO, title: str, parent_node_id: str | None,
-    ) -> SessionForkRequest:
-        """生成策略只冻结同一公开请求；重试先取原 point，不追随 source latest。"""
-        idempotency_key = "context-fork-generation:" + hashlib.sha256(canonical_json_bytes(origin.model_dump(mode="json"))).hexdigest()
-        gateway_id = get_current_gateway_id()
-        target_uri = (
-            resource_display_uri(
-                scope="workspace", scope_id=self._session_service.workspace_id,
-                kind="folder", tail_segments=(parent_node_id,), gateway_authority=gateway_id,
-            )
-            if parent_node_id is not None
-            else workspace_session_inventory_uri(self._session_service.workspace_id, gateway_authority=gateway_id)
-        )
-        try:
-            existing = self._session_service.path_resolver.catalog_store.get_creation_record(self._creation_key(idempotency_key))
-        except KeyError:
-            existing = None
-        if existing is not None:
-            if existing.purpose != "context_fork" or existing.request_intent_json is None:
-                raise RuntimeError("generation fork key 与创建 owner 冲突")
-            intent = json.loads(existing.request_intent_json)
-            frozen = SessionForkRequest.model_validate(intent["request"])
-            if (intent["source_session_id"] != source_session_id
-                or source_thread_id is not None and intent["source_thread_id"] != source_thread_id
-                or intent["generation_origin"] != origin.model_dump(mode="json")
-                or frozen.title != title or frozen.target_container_uri != target_uri
-                or frozen.creation_kind != "new_session_main" or frozen.mode != "last_completed_turn_fork"):
-                raise RuntimeError("generation fork 同稳定 key 的请求意图冲突")
-            return frozen
-        if source_thread_id is None:
-            source_thread_id = await self._session_service.resolve_main_thread(source_session_id)
-        owner = self._checkpointer.forks.source.resolve_thread_owner(source_session_id, source_thread_id)
-        point = await self._checkpointer.forks.source.preflight_fork(source_session_id=source_session_id, source_owner=owner)
-        if point.source_view_id is None or point.source_view_revision is None:
-            raise RuntimeError("generation fork 缺少已完成 source point")
-        return SessionForkRequest(
-            idempotency_key=idempotency_key,
-            source_uri=thread_resource_uri(self._session_service.workspace_id, source_session_id, source_thread_id,
-                                           gateway_authority=gateway_id),
-            source_view_id=point.source_view_id, source_view_revision=point.source_view_revision,
-            anchor_item_id=point.anchor_item_id, mode="last_completed_turn_fork", target_container_uri=target_uri,
-            creation_kind="new_session_main", title=title,
-        )
-
-    async def fork(
-        self, request: SessionForkRequest, *, generation_origin: SessionGenerationOriginDTO | None = None,
-    ) -> SessionForkResultDTO:
+    async def fork(self, request: SessionForkRequest) -> SessionForkResultDTO:
         gateway_id = get_current_gateway_id()
         source, source_session_id, source_thread_id = parse_session_thread_uri(
             request.source_uri, local_gateway_id=gateway_id,
@@ -381,7 +332,6 @@ class SessionContextForkService:
         if request.naming_intent is not None and (
             source.scope_id != target.scope_id or source.scope_id != self._session_service.workspace_id
             or (source.gateway_authority or gateway_id) != (target.gateway_authority or gateway_id)
-            or generation_origin is not None
         ):
             raise ValueError("Fork 自动命名只针对同一工作区的 Transcript 快捷创建")
         if request.persistent_task_ids and (
@@ -394,8 +344,6 @@ class SessionContextForkService:
             or (source.gateway_authority or gateway_id) != (target.gateway_authority or gateway_id)
         ):
             raise ValueError("fork_live_cross_workspace_unsupported: live Terminal/Browser 身份与实例不可跨工作区复制")
-        if generation_origin is not None and request.creation_kind != "new_session_main":
-            raise ValueError("生成策略必须显式创建新 Session main")
         if target.gateway_authority is not None or target.scope_id != self._session_service.workspace_id:
             if self._transport is None:
                 raise RuntimeError("fork_transport_unavailable: 指定目标未装配资源导入 owner")
@@ -433,7 +381,7 @@ class SessionContextForkService:
             reply = await self._transport.fork_transfer(SessionForkTransferRequest(
                 source_gateway_id=origin,
                 fork_target=ForkGrantTarget(gateway_id=audience, uri=qualified.target_container_uri, fork_role="target"),
-                action="create", request=qualified, generation_origin=generation_origin,
+                action="create", request=qualified,
             ))
             try:
                 if reply.result is None or reply.result.session.workspace_id != target.scope_id:
@@ -490,7 +438,7 @@ class SessionContextForkService:
                 if target_session_id is None:
                     raise ValueError("new_child_thread 必须指定已有 Session/Thread 容器")
                 return await self._fork_child(request, key, target_session_id, source_session_id, source_thread_id)
-            return await self._fork_main(request, key, parent_node_id, source_session_id, source_thread_id, generation_origin)
+            return await self._fork_main(request, key, parent_node_id, source_session_id, source_thread_id)
 
     async def transfer(self, payload: SessionForkTransferRequest) -> SessionForkTransferResultDTO:
         """只消费 federation 已校验的固定 role；任何不匹配都先于业务访问。"""
@@ -503,7 +451,7 @@ class SessionContextForkService:
         if source.gateway_authority is None or destination.gateway_authority is None:
             raise ValueError("fork transfer 必须显式绑定来源和目标 Gateway/Workspace，禁止激活工作区回退")
         if payload.action == "create":
-            result = await self.fork(payload.request, generation_origin=payload.generation_origin)
+            result = await self.fork(payload.request)
             return SessionForkTransferResultDTO(result=result)
         if destination.gateway_authority != payload.source_gateway_id:
             raise ValueError("fork source export 的目标 Gateway 与授权 origin 不一致")
@@ -614,11 +562,8 @@ class SessionContextForkService:
         return session_id, None
 
     @staticmethod
-    def _validate_frozen_request(
-        intent: dict[str, object], request: SessionForkRequest, generation_origin: SessionGenerationOriginDTO | None,
-    ) -> None:
-        origin = generation_origin.model_dump(mode="json") if generation_origin is not None else None
-        if intent["request"] != request.model_dump(mode="json") or intent["generation_origin"] != origin:
+    def _validate_frozen_request(intent: dict[str, object], request: SessionForkRequest) -> None:
+        if intent["request"] != request.model_dump(mode="json"):
             raise ClientStateConflictError("fork request conflict: 同 idempotency_key 不同冻结请求")
 
     @staticmethod
@@ -707,7 +652,6 @@ class SessionContextForkService:
 
     async def _new_intent(
         self, request: SessionForkRequest, source_session_id: str, source_thread_id: str | None,
-        generation_origin: SessionGenerationOriginDTO | None,
     ) -> dict[str, object]:
         await self._preflight_live_choices(request)
         source = parse_resource_uri(request.source_uri, local_gateway_id=get_current_gateway_id())
@@ -734,7 +678,6 @@ class SessionContextForkService:
                 "capture_owner": "local" if same_owner else "source_export",
             }
             intent["target_gateway_id"] = get_current_gateway_id()
-            intent["generation_origin"] = generation_origin.model_dump(mode="json") if generation_origin is not None else None
             return intent
         session = await self._session_service.get(source_session_id)
         if source_thread_id is None:
@@ -767,7 +710,6 @@ class SessionContextForkService:
             )
         return {
             "request": request.model_dump(mode="json"),
-            "generation_origin": generation_origin.model_dump(mode="json") if generation_origin is not None else None,
             "source_uri": source_uri,
             "source_session_id": source_session_id, "source_thread_id": source_thread_id,
             "source_gateway_id": get_current_gateway_id(), "target_gateway_id": get_current_gateway_id(),
@@ -989,7 +931,6 @@ class SessionContextForkService:
     async def _fork_main(
         self, request: SessionForkRequest, key: str, parent_node_id: str | None,
         source_session_id: str, source_thread_id: str | None,
-        generation_origin: SessionGenerationOriginDTO | None,
     ) -> SessionForkResultDTO:
         catalog = self._session_service.path_resolver.catalog_store
         try:
@@ -998,12 +939,12 @@ class SessionContextForkService:
             record = None
         resuming = record is not None
         if record is None:
-            intent = await self._new_intent(request, source_session_id, source_thread_id, generation_origin)
+            intent = await self._new_intent(request, source_session_id, source_thread_id)
             record = await self._session_service.prepare_context_fork(
                 idempotency_key=key, title=intent["display_title"],
                 agent_id=request.target_agent_id or intent["source_agent_id"],
                 parent_session_id=self._session_service.path_resolver.nearest_session_ancestor(parent_node_id),
-                context_source_session_id=source_session_id, generation_origin=generation_origin,
+                context_source_session_id=source_session_id,
                 parent_node_id=parent_node_id, request_intent=intent,
                 fork_delivery_request_id=require_current_request_id("fork creation delivery") if intent["source_remote"] else None,
             )
@@ -1012,7 +953,7 @@ class SessionContextForkService:
             raise RuntimeError("fork key 不属于完整 context fork 创建意图")
         intent = json.loads(record.request_intent_json)
         with self._delivery_context(intent, record.fork_delivery_request_id):
-            self._validate_frozen_request(intent, request, generation_origin)
+            self._validate_frozen_request(intent, request)
             if record.state == "aborted":
                 await self._finish_remote_export(intent, key)
                 raise RuntimeError(f"fork operation 已中止: {record.abort_reason}")
@@ -1342,7 +1283,6 @@ class SessionContextForkService:
         else:
             key, thread_id = record.thread_creation_idempotency_key, record.child_thread_id
         intent = json.loads(record.request_intent_json)
-        origin = intent["generation_origin"] if main else None
         try:
             with self._delivery_context(intent, record.fork_delivery_request_id):
                 if isinstance(record, SessionCreationRecord):
@@ -1355,8 +1295,7 @@ class SessionContextForkService:
                 if isinstance(record, ThreadCreationRecord) and record.purpose == "task":
                     await self._resume_task_child(record, target_session_id)
                 else:
-                    await self.fork(SessionForkRequest.model_validate(intent["request"]),
-                                    generation_origin=SessionGenerationOriginDTO.model_validate(origin) if origin is not None else None)
+                    await self.fork(SessionForkRequest.model_validate(intent["request"]))
         except (IncompleteForkSourceCaptureError, ThreadCreationAbortedError) as error:
             # fork 原 owner 完成中止与清理后，startup 才能继续处理其他 operation。
             catalog = self._session_service.path_resolver.catalog_store

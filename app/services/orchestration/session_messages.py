@@ -156,7 +156,7 @@ class SessionMessageOrchestrator:
         execution_binding: TurnExecutionIdentity,
         selection: ThreadSelection | None = None,
         background: bool = False,
-        automation_source_id: str | None = None,
+        persistent_task_source_id: str | None = None,
         prepare_context: Callable[[], Awaitable[None]] | None = None,
     ) -> MessageRunAccepted:
         """派发已经持久化的消息；重启恢复时保持同一个 message_id。"""
@@ -167,7 +167,7 @@ class SessionMessageOrchestrator:
                 execution_binding=execution_binding,
                 selection=selection,
                 background=background,
-                automation_source_id=automation_source_id,
+                persistent_task_source_id=persistent_task_source_id,
             )
 
         return await self._job_service.run_session_preparation(
@@ -364,7 +364,7 @@ class SessionMessageOrchestrator:
         execution_binding: TurnExecutionIdentity | None = None,
         thread_id: str | None = None,
         background: bool = False,
-        automation_source_id: str | None = None,
+        persistent_task_source_id: str | None = None,
         prepare_context: Callable[[], Awaitable[None]] | None = None,
     ) -> MessageRunAccepted:
         """调度一条已生成稳定 message_id 的用户消息。"""
@@ -396,7 +396,7 @@ class SessionMessageOrchestrator:
                 "boxteam_model_plan_id": selection.model_plan_id,
             }
             job_message_metadata.pop("message_skills", None)
-            if automation_source_id is not None:
+            if persistent_task_source_id is not None:
                 job_message_metadata["internal"] = True
             if execution_binding is None:
                 execution_binding = self._job_service.reserve_user_execution_identity()
@@ -414,7 +414,7 @@ class SessionMessageOrchestrator:
                         request_id=get_current_request_id(), created_at=message.created_at.isoformat(),
                         background=background,
                     ),
-                    automation_source_id=automation_source_id,
+                    persistent_task_source_id=persistent_task_source_id,
                 )
             dispatch = await self._job_service.start_job(
                 session_id,
@@ -432,7 +432,7 @@ class SessionMessageOrchestrator:
             logger.info("[session_orchestrator] start_job returned: session_id=%s job_id=%s", session_id, job_id)
             display_projection = project_message_for_display(
                 message.content,
-                job_message_metadata if automation_source_id is not None else message.metadata,
+                job_message_metadata if persistent_task_source_id is not None else message.metadata,
             )
             await self._job_event_bus.publish(
                 job_id=job_id,

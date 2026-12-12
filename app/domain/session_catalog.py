@@ -12,18 +12,6 @@ from pydantic import BaseModel, ConfigDict, Field
 SessionKind = Literal["normal", "context_fork"]
 
 
-class SessionGenerationOriginDTO(BaseModel):
-    """nodes 与 API 共用的不可变生成来源合同，不依赖业务 schema 聚合出口。"""
-
-    model_config = ConfigDict(extra="forbid")
-
-    generator_id: str
-    run_id: str
-    idempotency_key: str
-    generator_type_id: str
-    generator_type_version: str
-
-
 def fork_source_capture_relative_locator(snapshot_id: str) -> str:
     """私有存储坐标只在本地由冻结快照身份定位，不进入跨 owner 合同。"""
     if len(snapshot_id) != 32 or any(char not in "0123456789abcdef" for char in snapshot_id):

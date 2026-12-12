@@ -8,6 +8,7 @@ from contextlib import closing
 from datetime import datetime
 from typing import TYPE_CHECKING
 
+from app.domain.persistent_task_storage import STORED_TASK_APPLICATION_TYPE
 from app.schemas.internal_v2.task_usage import (
     TaskDispatchDTO,
     TaskExecutionReferenceDTO,
@@ -22,7 +23,7 @@ if TYPE_CHECKING:
 
 
 def task_application(row: sqlite3.Row) -> dict[str, object]:
-    # automation 原本不需要应用状态，SQL NULL 明确表示尚无用量或投递水位。
+    # 持久任务 原本不需要应用状态，SQL NULL 明确表示尚无用量或投递水位。
     return {} if row["application_json"] is None else json.loads(row["application_json"])
 
 
@@ -109,7 +110,7 @@ class TaskProgress:
                           settled: bool, now: datetime, evaluation: TaskExecutionReferenceDTO | None = None) -> bool:
         with self._transaction() as connection:
             row = self._progress_row(connection, task_id)
-            if row["application_type"] != "automation":
+            if row["application_type"] != STORED_TASK_APPLICATION_TYPE:
                 raise ValueError("Goal 结算必须应用原 Goal 状态规则")
             state = TaskUsageStateDTO.model_validate(task_application(row))
             if evaluation is not None:

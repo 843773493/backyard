@@ -17,7 +17,6 @@ _METADATA_CALLER_KEYS = frozenset(
     {
         "kind",
         "delegation",
-        "generation_origin",
         "current_agent_id",
         "current_model_plan_id",
         "context_source_session_id",
@@ -66,7 +65,7 @@ def validate_creation_purpose_metadata(
     else:
         raise ValueError(f"session creation purpose 非法: {purpose!r}")
     if "first_message_naming" in session_metadata:
-        valid = valid and purpose == "normal" and session_metadata["delegation"] is None and session_metadata["generation_origin"] is None
+        valid = valid and purpose == "normal" and session_metadata["delegation"] is None
     if not valid:
         raise ValueError(
             "session creation purpose 与 session_metadata 不匹配: "

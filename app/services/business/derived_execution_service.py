@@ -19,9 +19,9 @@ from app.core.shielded_cleanup import run_sync_shielded
 from app.core.trace_middleware import get_current_gateway_id
 from app.domain.background_work import (
     ACTIVE_BACKGROUND_TASK_STATUSES,
-    AutomationEvaluationOwner,
     BackgroundTaskDescriptor,
     BackgroundTaskHandle,
+    PersistentTaskEvaluationOwner,
 )
 from app.domain.itemized.derived_execution import (
     BoundedDerivedText,
@@ -66,11 +66,11 @@ class DerivedExecutionService:
         self._tool_settings = tool_settings
 
     @staticmethod
-    def _evaluation_key(session_id: str, owner: AutomationEvaluationOwner) -> str:
-        return sha256_jcs({"session_id": session_id, "automation_evaluation": owner.model_dump(mode="json")}).rsplit(":", 1)[1]
+    def _evaluation_key(session_id: str, owner: PersistentTaskEvaluationOwner) -> str:
+        return sha256_jcs({"session_id": session_id, "persistent_task_evaluation": owner.model_dump(mode="json")}).rsplit(":", 1)[1]
 
     async def find_evaluation(
-        self, session_id: str, thread_id: str, owner: AutomationEvaluationOwner,
+        self, session_id: str, thread_id: str, owner: PersistentTaskEvaluationOwner,
     ) -> DerivedExecutionDTO | None:
         task_id = f"derived-{self._evaluation_key(session_id, owner)}"
         async with self._store.admission(session_id):
@@ -103,7 +103,7 @@ class DerivedExecutionService:
         return await self._snapshot(handle)
 
     async def submit(
-        self, request: DerivedExecutionSubmitRequest, *, evaluation: AutomationEvaluationOwner | None = None,
+        self, request: DerivedExecutionSubmitRequest, *, evaluation: PersistentTaskEvaluationOwner | None = None,
         bounded_text: BoundedDerivedText | None = None,
         naming_adoption: NamingAdoption | None = None,
         naming_suggestion_revision: int | None = None,

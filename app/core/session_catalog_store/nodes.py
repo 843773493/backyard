@@ -33,7 +33,6 @@ from app.core.session_catalog_store.workspace_copy import (
     record_copy_publication,
     require_copy_publication,
 )
-from app.domain.session_catalog import SessionGenerationOriginDTO
 
 
 class CatalogNodesMixin:
@@ -93,7 +92,6 @@ class CatalogNodesMixin:
             ),
             session_kind=row["session_kind"],
             context_source_session_id=row["context_source_session_id"],
-            generation_origin_json=row["generation_origin_json"],
             updated_at=row["updated_at"],
             archived_at=row["archived_at"],
         )
@@ -328,7 +326,6 @@ class CatalogNodesMixin:
         *,
         session_kind: str = "normal",
         context_source_session_id: str | None = None,
-        generation_origin_json: str | None = None,
         updated_at: datetime | None = None,
         connection: sqlite3.Connection | None = None,
         workspace_copy: bool = False,
@@ -340,10 +337,7 @@ class CatalogNodesMixin:
         self._validate_title_source(title_source)
         self._validate_locator_budget(storage_relative_locator)
         updated_at = updated_at or created_at
-        self._validate_session_fields(
-            session_kind,
-            context_source_session_id, generation_origin_json, updated_at,
-        )
+        self._validate_session_fields(session_kind, context_source_session_id, updated_at)
         transaction = self.write_transaction() if connection is None else nullcontext(connection)
         with transaction as active:
             self._require_node_id_available(active, node_id)
@@ -367,8 +361,8 @@ class CatalogNodesMixin:
                 "INSERT INTO nodes (node_id, kind, parent_node_id, display_name, "
                 "title_source, state, revision, workspace_id, created_at, "
                 "storage_relative_locator, main_thread_id, session_kind, "
-                "context_source_session_id, generation_origin_json, updated_at, archived_at) "
-                "VALUES (?, 'session', ?, ?, ?, 'active', 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "context_source_session_id, updated_at, archived_at) "
+                "VALUES (?, 'session', ?, ?, ?, 'active', 1, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     node_id,
                     parent_node_id,
@@ -380,7 +374,6 @@ class CatalogNodesMixin:
                     main_thread_id,
                     session_kind,
                     context_source_session_id,
-                    generation_origin_json,
                     updated_at.isoformat(),
                     entry.archived_at if entry is not None else None,
                 ),
@@ -393,7 +386,6 @@ class CatalogNodesMixin:
     def _validate_session_fields(
         session_kind: str,
         context_source_session_id: str | None,
-        generation_origin_json: str | None,
         updated_at: datetime,
     ) -> None:
         if session_kind not in ("normal", "context_fork") or (
@@ -407,11 +399,6 @@ class CatalogNodesMixin:
             )
         if context_source_session_id is not None:
             validate_session_id(context_source_session_id)
-        if generation_origin_json is not None:
-            origin = SessionGenerationOriginDTO.model_validate_json(generation_origin_json)
-            canonical = json.dumps(origin.model_dump(mode="json"), ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-            if canonical != generation_origin_json:
-                raise ValueError("generation_origin_json 必须是 typed canonical JSON")
         if not isinstance(updated_at, datetime) or updated_at.tzinfo is None:
             raise ValueError(f"updated_at 必须是带时区 datetime: {updated_at!r}")
 

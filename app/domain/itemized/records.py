@@ -332,7 +332,7 @@ def task_input_notice(payload: object) -> object:
     if not {"trigger", "source_id", "input"} <= raw.keys():
         raise ItemSchemaError("task_input 缺少 trigger、source_id 或 input")
     trigger = _non_empty_string(raw["trigger"], "task_input.trigger")
-    if trigger not in {"goal", "automation", "seed", "delegation", "communication", "follow_up"}:
+    if trigger not in {"goal", "persistent_task", "seed", "delegation", "communication", "follow_up"}:
         raise ItemSchemaError("task_input.trigger 未登记")
     _non_empty_string(raw["source_id"], "task_input.source_id")
     if "reference" in raw:

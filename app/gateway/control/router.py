@@ -16,7 +16,6 @@ from app.gateway.auth import (
     verify_gateway_access,
     verify_gateway_token,
 )
-from app.gateway.control.generator_import import import_session_generators
 from app.gateway.control.navigation import WorkspaceNavigationStore
 from app.gateway.control.resource_catalog import GatewayResourceCatalogService
 from app.gateway.control.workspace_discovery import (
@@ -400,20 +399,4 @@ async def get_workspace_navigation_breadcrumb(
         result = store.breadcrumb(node_id, registry.targets())
     except KeyError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
-    return APIResponse(data=result, request_id=request_id)
-
-
-@router.post("/migrations/session-generators", response_model=APIResponse[list[dict[str, str]]])
-async def migrate_session_generators(
-    request: Request,
-    _: Annotated[str, Depends(verify_gateway_token)],
-    request_id: Annotated[str, Depends(get_request_id)],
-    registry: Annotated[GatewayWorkspaceRegistry, Depends(get_registry)],
-    api: Annotated[GatewayResourceCatalogService, Depends(_resource_catalog)],
-    preview: Annotated[bool, Query()] = True,
-):
-    result = await import_session_generators(
-        root=get_gateway_root(), registry=registry, api=api, http_client=request.app.state.http_client, gateway_id=request.app.state.gateway_id,
-        request_id=request_id, preview=preview,
-    )
     return APIResponse(data=result, request_id=request_id)

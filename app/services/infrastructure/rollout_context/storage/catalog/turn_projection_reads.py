@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 
 from app.core.sqlite_state import load_sql
 from app.domain.itemized.execution_steering import ExecutionSteerReceipt
+from app.domain.persistent_task_storage import normalize_task_trigger
 from app.services.infrastructure.rollout_context.execution.terminal_helpers import (
     read_terminal_result,
 )
@@ -341,7 +342,8 @@ class TurnProjectionReadMixin:
             projection["status"] = _V2_TO_HISTORY_STATUS[status]
             projection["execution_id"] = last_execution_id
             projection["root_input_item_id"] = root_item_id
-            projection["task_trigger"] = task_trigger
+            # 历史 Turn 以旧应用类型名持久化；对外统一为持久任务语义。
+            projection["task_trigger"] = normalize_task_trigger(task_trigger)
             if model_requests:
                 projection.update(json.loads(model_requests))
             started = _required_datetime(started_at, field="executions.started_at") if started_at is not None else None

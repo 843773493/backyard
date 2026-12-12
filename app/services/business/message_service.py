@@ -250,7 +250,7 @@ class MessageService:
     def accept_user_message(
         self, message: MessageDTO, *, execution_identity: TurnExecutionIdentity,
         queue_input: ExecutionQueueInput,
-        automation_source_id: str | None = None,
+        persistent_task_source_id: str | None = None,
     ) -> ExecutionQueueRecord:
         """在 Job 入队前冻结输入，并原子建立 Turn、根与初始执行。"""
         if message.role != MessageRole.user or message.thread_id is None:
@@ -261,13 +261,13 @@ class MessageService:
         payload, extensions = self._user_input_content(message)
         accepted = accept(
             message.session_id, thread_id=message.thread_id,
-            accepted_ingress_id=message.message_id if automation_source_id is None else None,
+            accepted_ingress_id=message.message_id if persistent_task_source_id is None else None,
             acceptance_idempotency_key=f"message:{message.message_id}",
             job_id=execution_identity.job_id,
             admission_idempotency_key=execution_identity.admission_idempotency_key,
-            payload=payload if automation_source_id is None else
-            {"trigger": "automation", "source_id": automation_source_id, "input": message.content},
-            payload_kind="text" if automation_source_id is None and isinstance(payload, str) else "structured_content",
+            payload=payload if persistent_task_source_id is None else
+            {"trigger": "persistent_task", "source_id": persistent_task_source_id, "input": message.content},
+            payload_kind="text" if persistent_task_source_id is None and isinstance(payload, str) else "structured_content",
             turn_id=execution_identity.turn_id,
             root_item_id=f"item-{message.message_id}",
             extensions=extensions, queue_input=queue_input,

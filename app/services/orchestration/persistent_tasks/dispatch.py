@@ -19,7 +19,7 @@ def pending_task_dispatch_reason(job: PendingJob, *, store: PersistentTaskStore)
 
     task_id = cast(str, metadata["task_id"])
     try:
-        task = store.get_automation(task_id)
+        task = store.get_persistent_task(task_id)
     except KeyError:
         return "持久任务已移除，取消尚未执行的请求"
     revision = cast(int, metadata["task_revision"])

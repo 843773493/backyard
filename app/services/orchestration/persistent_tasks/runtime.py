@@ -39,16 +39,16 @@ from app.core.trace_middleware import (
 )
 from app.domain.background_work import (
     ACTIVE_BACKGROUND_TASK_STATUSES,
-    AutomationEvaluationOwner,
+    PersistentTaskEvaluationOwner,
 )
+from app.domain.persistent_task_storage import STORED_TASK_TRIGGER
 from app.prompting import PromptSection, internal_message_factory
 from app.schemas.event import Event
 from app.schemas.internal_v2.derived_execution import DerivedExecutionSubmitRequest
 from app.schemas.internal_v2.persistent_task import (
-    AutomationTaskDTO,
     PersistentTaskConfigurationDTO,
+    PersistentTaskRecordDTO,
     PersistentTaskRunDTO,
-    SessionGenerationActionDTO,
     TaskDecisionDTO,
     TaskDeliveryDTO,
     TaskEvaluationDTO,
@@ -60,7 +60,6 @@ from app.services.business.derived_execution_service import (
     DerivedExecutionService,
 )
 from app.services.business.message_service import MessageService
-from app.services.business.session_generation import SessionGenerationService
 from app.services.business.session_goal_service import SessionGoalService
 from app.services.business.session_service import SessionService
 from app.services.infrastructure.persistent_tasks.events import (
@@ -79,7 +78,6 @@ from app.services.orchestration.persistent_tasks.conditions import (
     model_decision,
 )
 from app.services.orchestration.persistent_tasks.contexts import action_context
-from app.services.orchestration.persistent_tasks.generation import advance_generation
 from app.services.orchestration.persistent_tasks.goal import (
     GoalWork,
     GoalWorkKind,
@@ -94,17 +92,17 @@ from app.services.orchestration.runtime_source_dispatcher import RuntimeSourceDi
 logger = logging.getLogger(__name__)
 
 
+
 class PersistentTaskRuntime:
     def __init__(self, *, store: PersistentTaskStore, derived: DerivedExecutionService, orchestrator: SessionMessageOrchestratorProtocol,
                  dispatcher: RuntimeSourceDispatcher, sessions: SessionService, events: TaskObservation,
                  clock: Callable[[], datetime], workspace_root: Path, saver: RolloutCheckpointSaver,
                  job_events: JobEventBusProtocol, goals: SessionGoalService, jobs: JobServiceProtocol,
-                 generation: SessionGenerationService, messages: MessageService, trace: TraceEventStore, concurrency: int = 4,
+                 messages: MessageService, trace: TraceEventStore, concurrency: int = 4,
                  publish_thread_settled: Callable[[str, str, str], None] | None = None) -> None:
         if concurrency < 1:
             raise ValueError("持久任务并发数必须为正")
         self.goals = goals
-        self.generation = generation
         self.messages = messages
         self._waiting_actions: set[str] = set()
         self._usage_pending: dict[str, set[str]] = {}
@@ -161,17 +159,11 @@ class PersistentTaskRuntime:
                 self._thread_handoffs.pop(key)
                 publish(*key, job_id)
 
-    def _automation_continuation_thread(self, task: AutomationTaskDTO) -> tuple[str, str] | None:
+    def _persistent_task_continuation_thread(self, task: PersistentTaskRecordDTO) -> tuple[str, str] | None:
         if task.lifecycle != "active":
             return None
         action = task.configuration.action
-        if isinstance(action, SessionGenerationActionDTO):
-            strategy = action.generation.session_strategy
-            target = strategy.target
-            if (strategy.mode == "continue_existing" and target is not None and target.workspace_id == self.store.workspace_id
-                    and target.session_id is not None and target.thread_id is not None):
-                return target.session_id, target.thread_id
-        elif action.delivery_mode == "context_and_run":
+        if action.delivery_mode == "context_and_run":
             resource, session_id, thread_id = parse_session_thread_uri(action.target_uri)
             if thread_id is not None and resource.scope_id == self.store.workspace_id:
                 return session_id, thread_id
@@ -180,8 +172,8 @@ class PersistentTaskRuntime:
     def _ready_runs(self, task_id: str) -> list[PersistentTaskRunDTO]:
         return [run for run in self.store.runs(task_id, pending_only=True) if run.run_id not in self._waiting_actions]
 
-    def _schedule_automations(
-        self, tasks: list[AutomationTaskDTO], paused_tasks: set[str], deciding: set[tuple[str, str]],
+    def _schedule_persistent_tasks(
+        self, tasks: list[PersistentTaskRecordDTO], paused_tasks: set[str], deciding: set[tuple[str, str]],
     ) -> None:
         for task in tasks:
             task_id = task.task_id
@@ -192,7 +184,7 @@ class PersistentTaskRuntime:
             needs_reconcile = task_id in self._recovering or task_id in self._execution_pending
             if not can_start and not self._thread_handoffs:
                 continue
-            target = self._automation_continuation_thread(task) if self._thread_handoffs else None
+            target = self._persistent_task_continuation_thread(task) if self._thread_handoffs else None
             source_work = task.configuration.trigger.source_uri is not None and (
                 needs_reconcile or task_id in self._collecting_sources
             )
@@ -260,7 +252,7 @@ class PersistentTaskRuntime:
         elif event.type in {EventType.AGENT_END, EventType.JOB_FAILED, EventType.JOB_CANCELLED, EventType.JOB_COMPLETED}:
             goal_owner = None
             for task_id, application in self.store.execution_owners(event.job_id):
-                if application == "automation":
+                if application == "persistent_task":
                     self._usage_pending.setdefault(task_id, set()).add(event.job_id)
                     self._execution_pending.add(task_id)
                 else:
@@ -275,7 +267,7 @@ class PersistentTaskRuntime:
                 if terminal:
                     self._queue_goal(GoalWork(job.session_id, job=job, owner_id=goal_owner))
                     if self._accepting:
-                        for task in self.store.list_automations():
+                        for task in self.store.list_persistent_tasks():
                             uri = task.configuration.trigger.source_uri
                             if uri is None or task.lifecycle != "active":
                                 continue
@@ -356,19 +348,8 @@ class PersistentTaskRuntime:
         uris = [configuration.trigger.source_uri] if include_sources else []
         if configuration.condition.model is not None:
             uris.append(configuration.condition.model.thread_uri)
-        action = configuration.action
         targets: set[tuple[str, str]] = set()
-        if isinstance(action, SessionGenerationActionDTO):
-            generation = action.generation
-            references = [generation.session_strategy.target]
-            if include_sources:
-                references.append(generation.context_source)
-            for target in references:
-                if (target is not None and target.workspace_id == self.store.workspace_id
-                        and target.session_id is not None and target.thread_id is not None):
-                    targets.add((target.session_id, target.thread_id))
-        else:
-            uris.append(action.target_uri)
+        uris.append(configuration.action.target_uri)
         targets.update((session_id, thread_id)
                        for uri in uris if uri is not None
                        for resource, session_id, thread_id in [parse_session_thread_uri(uri)]
@@ -380,9 +361,9 @@ class PersistentTaskRuntime:
                    for target in self.configuration_threads(configuration, include_sources=False))
 
     async def pause_for_stop(self, session_id: str, thread_id: str | None) -> None:
-        for task in self.store.list_automations():
+        for task in self.store.list_persistent_tasks():
             async with self.locks.lock_for(task.task_id):
-                current = self.store.get_automation(task.task_id)
+                current = self.store.get_persistent_task(task.task_id)
                 if current.lifecycle == "active" and any(
                     owner_session == session_id and (thread_id is None or owner_thread == thread_id)
                     for owner_session, owner_thread in self.configuration_threads(current.configuration, include_sources=False)
@@ -444,7 +425,7 @@ class PersistentTaskRuntime:
         failure: BaseException | None = None
         try:
             goals = self.goals.list_existing()
-            self._recovering = {task.task_id for task in self.store.list_automations()} | {goal.goal_id for goal in goals}
+            self._recovering = {task.task_id for task in self.store.list_persistent_tasks()} | {goal.goal_id for goal in goals}
             await self._job_events.register_durable_listener(self.on_event)
             self._accepting = True
             self.events.publish(PersistentTaskChanged())
@@ -496,8 +477,8 @@ class PersistentTaskRuntime:
                 paused_tasks: set[str] = set()
                 if dispatch:
                     # 在同一 topology 边界确认写入目标并接收计划运行。
-                    async with self._sessions.automation_admission(set()):
-                        tasks = self.store.list_automations()
+                    async with self._sessions.persistent_task_admission(set()):
+                        tasks = self.store.list_persistent_tasks()
                         paused_tasks = {task.task_id for task in tasks if self._configuration_paused(task.configuration)}
                         for task in tasks:
                             if task.lifecycle != "active":
@@ -510,7 +491,7 @@ class PersistentTaskRuntime:
                         scheduled = self.store.schedule_due(self.clock(), excluded_task_ids=paused_tasks)
                     for task_id, run_id in scheduled:
                         self.notify(task_id, run_id)
-                    self._schedule_automations(tasks, paused_tasks, deciding)
+                    self._schedule_persistent_tasks(tasks, paused_tasks, deciding)
                     if not self._wake.is_set():
                         self._publish_settled_threads(deciding)
                 next_run = self.store.next_schedule_at(excluded_task_ids=paused_tasks) if dispatch else None
@@ -579,7 +560,7 @@ class PersistentTaskRuntime:
 
     async def _collect_execution_completions(self, task_id: str) -> None:
         async with self.locks.lock_for(task_id):
-            task = self.store.get_automation(task_id)
+            task = self.store.get_persistent_task(task_id)
             uri = task.configuration.trigger.source_uri
             if uri is None or task.lifecycle != "active":
                 return
@@ -599,7 +580,7 @@ class PersistentTaskRuntime:
             if page.records:
                 await observe_phase(task_id, "task.execution_source.read_before_accept", details={"task_id": task_id})
             try:
-                async with self._sessions.automation_admission(self.configuration_threads(task.configuration, include_sources=False)):
+                async with self._sessions.persistent_task_admission(self.configuration_threads(task.configuration, include_sources=False)):
                     run_ids = self.store.accept_execution_completions(task_id, expected_revision=task.revision, after_commit_id=cursor,
                                                                      page=page, now=self.clock())
             except SessionArchiveConflictError:
@@ -613,7 +594,7 @@ class PersistentTaskRuntime:
         await observe_phase(run.run_id, "task.run.loaded", details={"task_id": run.task_id})
         configuration = self.store.configuration(run)
         # 旧 revision 必须继续由原判断/投递 owner 抑制或对账，不能因旧目标暂停而反复重排。
-        if (self.store.get_automation(run.task_id).revision == run.task_revision
+        if (self.store.get_persistent_task(run.task_id).revision == run.task_revision
                 and self._configuration_paused(configuration)):
             return
         if run.phase in {"pending", "checking"}:
@@ -621,13 +602,10 @@ class PersistentTaskRuntime:
             if checked is None:
                 return
             run = checked
-        if (self.store.get_automation(run.task_id).revision == run.task_revision
+        if (self.store.get_persistent_task(run.task_id).revision == run.task_revision
                 and self._configuration_paused(configuration)):
             return
         action = configuration.action
-        if isinstance(action, SessionGenerationActionDTO):
-            await advance_generation(self, configuration, run)
-            return
         resource, session_id, thread_id = parse_session_thread_uri(action.target_uri)
         if thread_id is None:
             raise RuntimeError("已验证的持久任务定义缺少 Thread")
@@ -662,7 +640,7 @@ class PersistentTaskRuntime:
                     self.notify(run.task_id, run.run_id)
                     return
             if delivery is None:
-                task = self.store.get_automation(run.task_id)
+                task = self.store.get_persistent_task(run.task_id)
                 if task.revision != run.task_revision or (task.lifecycle != "active" and not run.check_only):
                     self.store.advance(run, phase="suppressed", now=self.clock(), error="任务 revision 或生命周期已变化，未投递动作")
                     self.notify(run.task_id, run.run_id)
@@ -682,7 +660,7 @@ class PersistentTaskRuntime:
                         await self._orchestrator.submit_runtime_event(
                             session_id, message, thread_id=thread_id, source_id=source_id, idempotency_key=run.run_id,
                             queue_dispatch_policy=action.queue_dispatch_policy,
-                            context_mode=context_mode, background=True, task_trigger="automation",
+                            context_mode=context_mode, background=True, task_trigger=STORED_TASK_TRIGGER,
                         )
                         wakeup = self._dispatcher.submitted(session_id, thread_id, idempotency_key=run.run_id)
                         if wakeup is None:
@@ -726,7 +704,7 @@ class PersistentTaskRuntime:
                      configuration: PersistentTaskConfigurationDTO) -> PersistentTaskRunDTO | None:
         launching = run.phase == "pending"
         async with self.locks.lock_for(run.task_id):
-            task = self.store.get_automation(run.task_id)
+            task = self.store.get_persistent_task(run.task_id)
             if run.phase == "checking" and configuration.condition.type_id == "builtin.script":
                 self.store.advance(run, phase="failed", now=self.clock(),
                                    error="脚本检查中断，结果未知；需要人工确认，不自动重跑",
@@ -778,7 +756,7 @@ class PersistentTaskRuntime:
         assert model is not None
         resource, session_id, thread_id = parse_session_thread_uri(model.thread_uri)
         assert thread_id is not None
-        owner = AutomationEvaluationOwner(task_id=run.task_id, run_id=run.run_id)
+        owner = PersistentTaskEvaluationOwner(task_id=run.task_id, run_id=run.run_id)
         stage = "model-check-reconcile"
         try:
             async with self.locks.lock_for(run.task_id):
@@ -787,7 +765,7 @@ class PersistentTaskRuntime:
                     stage = "model-check-admission"
                     if run.phase == "checking":
                         raise TaskCheckError("原模型判断未由现行派生任务受理，结果待对账，禁止自动重发")
-                    task = self.store.get_automation(run.task_id)
+                    task = self.store.get_persistent_task(run.task_id)
                     if task.revision != run.task_revision or (task.lifecycle != "active" and not run.check_only):
                         self.store.advance(run, phase="suppressed", now=self.clock(), error="任务已变化，未接受模型判断")
                         self.notify(run.task_id, run.run_id)
@@ -844,7 +822,7 @@ class PersistentTaskRuntime:
                     self.notify(run.task_id, run.run_id)
             elif receipt.status != "completed":
                 async with self.locks.lock_for(run.task_id):
-                    task = self.store.get_automation(run.task_id)
+                    task = self.store.get_persistent_task(run.task_id)
                     if task.revision != run.task_revision or (task.lifecycle != "active" and not run.check_only):
                         self.store.advance(run, phase="suppressed", now=self.clock(), error="任务已变化，派生模型判断未开始")
                         self.notify(run.task_id, run.run_id)

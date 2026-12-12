@@ -44,7 +44,6 @@
 ├── 会话执行与通信
 │   ├── runtime_reminder.py                     执行提醒的来源构造与提交，不读写 checkpoint
 │   ├── search/                  工作区具名搜索 Provider 与安全结算
-│   ├── session_generation/      生成入口和结果回执
 │   ├── session_navigation/      导航操作及目录状态
 │   ├── communication/           会话间通信
 │   └── job/                     Job状态和执行调度

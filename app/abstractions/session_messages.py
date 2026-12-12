@@ -51,5 +51,5 @@ class SessionMessageOrchestratorProtocol(Protocol):
         execution_binding: TurnExecutionIdentity,
         selection: ThreadSelection | None = None,
         background: bool = False,
-        automation_source_id: str | None = None,
+        persistent_task_source_id: str | None = None,
     ) -> MessageRunAccepted: ...

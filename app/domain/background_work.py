@@ -72,7 +72,7 @@ class BackgroundTaskDescriptor(BaseModel):
     payload: dict[str, JsonValue]
 
 
-class AutomationEvaluationOwner(BaseModel):
+class PersistentTaskEvaluationOwner(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     task_id: str = Field(min_length=1)

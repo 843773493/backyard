@@ -45,7 +45,7 @@ class SessionStopService:
         close_runtime: Callable[[str, str | None], Awaitable[None]],
         holders: tuple[OperationHolderGate, ...],
         advancement_changed: Callable[[], None],
-        pause_automations: Callable[[str, str | None], Awaitable[None]],
+        pause_persistent_tasks: Callable[[str, str | None], Awaitable[None]],
         resume_execution: Callable[[ExecutionQueuePause], Awaitable[str]],
     ) -> None:
         self._sessions = sessions
@@ -59,7 +59,7 @@ class SessionStopService:
         self._close_runtime = close_runtime
         self._holders = holders
         self._advancement_changed = advancement_changed
-        self._pause_automations = pause_automations
+        self._pause_persistent_tasks = pause_persistent_tasks
         self._resume_execution = resume_execution
 
     async def execution_control_snapshot(self, session_id: str, thread_id: str) -> ThreadExecutionControlDTO:
@@ -149,7 +149,7 @@ class SessionStopService:
             await self._check_expected(session_id, expected)
             async with self._sessions.session_write_admission(session_id):
                 self._sessions.assert_stop_scope_open(session_id, target_thread)
-            await self._pause_automations(session_id, target_thread)
+            await self._pause_persistent_tasks(session_id, target_thread)
             await self._settle_work(session_id, target_thread, policy)
             return SessionControlResultDTO(session_id=session_id, action="stop", status="stopped")
 
@@ -159,7 +159,7 @@ class SessionStopService:
         # 目录 owner 管理收尾提示及恢复，等待者超时不能取消正在结算的 Job。
         async def stop() -> None:
             await observe_phase(thread_id or session_id, "archive.stop.admitted", details={"session_id": session_id})
-            await self._pause_automations(session_id, thread_id)
+            await self._pause_persistent_tasks(session_id, thread_id)
             # 归档范围由目录操作指定，全部参与者按这个精确范围结算。
             await self._settle_work(session_id, thread_id, ARCHIVE_SESSION_POLICY, archiving=True)
 

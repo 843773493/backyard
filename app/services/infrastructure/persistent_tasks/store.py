@@ -14,17 +14,18 @@ from app.core.identifier import create_prefixed_id
 from app.core.resource_uri import parse_session_thread_uri, thread_resource_uri
 from app.core.session_catalog_resolver import SessionCatalogPathResolver
 from app.core.time_schedule import evaluate_schedule
-from app.domain.background_work import AutomationEvaluationOwner
+from app.domain.background_work import PersistentTaskEvaluationOwner
 from app.domain.itemized.execution_queue import ExecutionCompletionPage
 from app.domain.itemized.hashing import sha256_jcs
+from app.domain.persistent_task_storage import STORED_TASK_APPLICATION_TYPE
 from app.schemas.internal_v2.goal import goal_public_view
 from app.schemas.internal_v2.persistent_task import (
-    AutomationTaskDTO,
     PersistentTaskCheckRequest,
     PersistentTaskConfigurationDTO,
     PersistentTaskCreateRequest,
     PersistentTaskDTO,
     PersistentTaskNotificationRequest,
+    PersistentTaskRecordDTO,
     PersistentTaskRunDTO,
     PersistentTaskRunListDTO,
     PersistentTaskRunSummaryDTO,
@@ -35,20 +36,17 @@ from app.schemas.internal_v2.persistent_task import (
     TaskLifecycle,
     TaskRunPhase,
 )
-from app.schemas.internal_v2.session_navigation.generation_state import (
-    GENERATION_STATE,
-    GenerationActionState,
-)
 from app.schemas.internal_v2.task_usage import TaskUsageStateDTO
 from app.services.business.persistent_tasks.usage import budget_reached
 from app.services.infrastructure.workspace_state_store import WorkspaceStateStore
 
-from .associations import add_generation_sessions, set_configuration_sessions
+from .associations import set_configuration_sessions
 from .events import PersistentTaskChanged, TaskObservation
 from .goals import TaskGoals
 from .progress import TaskProgress, task_application
 
 logger = logging.getLogger(__name__)
+
 
 _INSERT_RUN = (
     "INSERT INTO persistent_task_runs (run_id,task_id,task_revision,definition_revision,trigger_key,trigger_hash,"
@@ -60,8 +58,7 @@ _INSERT_RUN = (
 _RUN_SUMMARY = (
     "SELECT run_sequence,run_id,task_id,definition_revision,check_only,phase,trigger_type,"
     "scheduled_for,created_at,updated_at,error,delivery_json,evaluation_json,"
-    "json_remove(decision_json,'$.result') AS decision_json,"
-    "json_remove(generation_json,'$.prepared_message') AS generation_json "
+    "json_remove(decision_json,'$.result') AS decision_json "
 )
 # 历史索引也满足排序，显式使用活跃索引防止 SQLite 扫描已结束的运行。
 _PENDING_RUNS = (
@@ -84,7 +81,7 @@ class PersistentTaskStore(TaskGoals, TaskProgress):
             connection.execute("BEGIN IMMEDIATE")
             yield connection
 
-    def _task(self, connection: sqlite3.Connection, task_id: str) -> AutomationTaskDTO:
+    def _task(self, connection: sqlite3.Connection, task_id: str) -> PersistentTaskRecordDTO:
         row = connection.execute(
             "SELECT t.*,d.configuration_json FROM persistent_tasks t LEFT JOIN persistent_task_definitions d "
             "ON d.task_id=t.task_id AND d.definition_revision=t.definition_revision "
@@ -93,13 +90,13 @@ class PersistentTaskStore(TaskGoals, TaskProgress):
         if row is None:
             raise KeyError(f"持久任务不存在: {task_id}")
         # TODO（6.5）：通用 Goal 管理动作接入既有业务规则，禁止直接修改派生 lifecycle。
-        if row["application_type"] != "automation":
+        if row["application_type"] != STORED_TASK_APPLICATION_TYPE:
             raise ValueError("Goal 任务的修改和执行使用会话 Goal 入口")
         if row["configuration_json"] is None:
             raise RuntimeError("自动化当前任务缺少不可变定义")
         schedule = connection.execute("SELECT next_run_at FROM persistent_task_schedules WHERE task_id=?", (task_id,)).fetchone()
         usage = TaskUsageStateDTO.model_validate(task_application(row))
-        return AutomationTaskDTO(
+        return PersistentTaskRecordDTO(
             task_id=row["task_id"], workspace_id=row["workspace_id"], revision=row["revision"],
             definition_revision=row["definition_revision"], lifecycle=row["lifecycle"],
             configuration=PersistentTaskConfigurationDTO.model_validate_json(row["configuration_json"]),
@@ -110,14 +107,14 @@ class PersistentTaskStore(TaskGoals, TaskProgress):
             sync_version=row["revision"] + usage.sync_version,
         )
 
-    def get_automation(self, task_id: str) -> AutomationTaskDTO:
+    def get_persistent_task(self, task_id: str) -> PersistentTaskRecordDTO:
         with closing(self._store.connection()) as connection:
             return self._task(connection, task_id)
 
-    def list_automations(self) -> list[AutomationTaskDTO]:
+    def list_persistent_tasks(self) -> list[PersistentTaskRecordDTO]:
         with closing(self._store.connection()) as connection:
             return [self._task(connection, row[0]) for row in connection.execute(
-                "SELECT task_id FROM persistent_tasks WHERE workspace_id=? AND application_type='automation' ORDER BY created_at,task_id", (self.workspace_id,),
+                "SELECT task_id FROM persistent_tasks WHERE workspace_id=? AND application_type=? ORDER BY created_at,task_id", (self.workspace_id, STORED_TASK_APPLICATION_TYPE),
             ).fetchall()]
 
     def _view(self, connection: sqlite3.Connection, task_id: str) -> PersistentTaskDTO:
@@ -125,7 +122,7 @@ class PersistentTaskStore(TaskGoals, TaskProgress):
                                  (task_id, self.workspace_id)).fetchone()
         if row is None:
             raise KeyError(f"持久任务不存在: {task_id}")
-        if row["application_type"] == "automation":
+        if row["application_type"] == STORED_TASK_APPLICATION_TYPE:
             return self._task(connection, task_id)
         paths = self._goal_paths()
         node = paths.catalog_store.get_node(row["owner_session_id"])
@@ -174,7 +171,7 @@ class PersistentTaskStore(TaskGoals, TaskProgress):
                 catalog = self._goal_paths().catalog_store.read_catalog_nodes(goal_owners, minimum_catalog_revision=0)
                 active = {node.node_id for node in catalog.nodes if node.kind == "session" and node.state == "active"}
             return [self._view(connection, row["task_id"]) for row in rows
-                    if row["application_type"] == "automation" or row["owner_session_id"] in active]
+                    if row["application_type"] == STORED_TASK_APPLICATION_TYPE or row["owner_session_id"] in active]
 
     def thread_activity(self, *, gateway_id: str, session_id: str, thread_id: str, limit: int) -> list[dict[str, object]]:
         """按既有会话关联索引缩小范围，再严格匹配动作而不是触发源。"""
@@ -183,29 +180,20 @@ class PersistentTaskStore(TaskGoals, TaskProgress):
         with closing(self._store.connection()) as connection:
             rows = connection.execute(
                 "SELECT t.task_id,t.lifecycle,t.revision,s.next_run_at,"
-                "json_extract(d.configuration_json,'$.action.delivery_mode') AS delivery_mode,"
-                "json_extract(d.configuration_json,'$.action.generation.session_strategy.mode') AS strategy,"
-                "json_extract(d.configuration_json,'$.action.generation.session_strategy.report_back') AS report_back "
+                "json_extract(d.configuration_json,'$.action.delivery_mode') AS delivery_mode "
                 "FROM persistent_task_sessions p JOIN persistent_tasks t USING(task_id) "
                 "JOIN persistent_task_definitions d ON d.task_id=t.task_id AND d.definition_revision=t.definition_revision "
                 "LEFT JOIN persistent_task_schedules s ON s.task_id=t.task_id "
                 "WHERE p.session_id=? AND p.source='configuration' AND t.workspace_id=? "
-                "AND t.application_type='automation' AND t.retired_at IS NULL "
-                "AND (json_extract(d.configuration_json,'$.action.target_uri') IN (?,?) OR ("
-                "json_extract(d.configuration_json,'$.action.generation.session_strategy.target.workspace_id')=? AND "
-                "json_extract(d.configuration_json,'$.action.generation.session_strategy.target.session_id')=? AND "
-                "json_extract(d.configuration_json,'$.action.generation.session_strategy.target.thread_id')=?)) "
+                "AND t.application_type=? AND t.retired_at IS NULL "
+                "AND json_extract(d.configuration_json,'$.action.target_uri') IN (?,?) "
                 "ORDER BY p.task_id LIMIT ?",
-                (session_id, self.workspace_id, uri, qualified_uri, self.workspace_id, session_id, thread_id, limit),
+                (session_id, self.workspace_id, STORED_TASK_APPLICATION_TYPE, uri, qualified_uri, limit),
             )
             return [
                 {"task_id": row["task_id"], "lifecycle": row["lifecycle"], "revision": row["revision"],
                  "next_run_at": row["next_run_at"],
-                 "delivery": ("wake_thread" if row["delivery_mode"] == "context_and_run"
-                              or row["strategy"] == "continue_existing" else "context_only"
-                              if row["delivery_mode"] == "context_only" else "new_session_and_report"
-                              if row["strategy"] == "fork_new_and_report_back" and row["report_back"] != "none"
-                              else "new_session")}
+                 "delivery": "wake_thread" if row["delivery_mode"] == "context_and_run" else "context_only"}
                 for row in rows
             ]
 
@@ -422,9 +410,6 @@ class PersistentTaskStore(TaskGoals, TaskProgress):
             trigger_type=row["trigger_type"], scheduled_for=row["scheduled_for"],
             trigger_payload=json.loads(row["trigger_payload_json"]) if row["trigger_payload_json"] is not None else None,
             evaluation=TaskEvaluationDTO.model_validate_json(row["evaluation_json"]) if row["evaluation_json"] else None,
-            generation=GENERATION_STATE.validate_json(row["generation_json"]).result(
-                run_id=row["run_id"], workspace_id=self.workspace_id, error=row["error"],
-            ) if row["generation_json"] else None,
             phase=row["phase"], decision=TaskDecisionDTO.model_validate_json(row["decision_json"]) if row["decision_json"] else None,
             delivery=TaskDeliveryDTO.model_validate_json(row["delivery_json"]) if row["delivery_json"] else None,
             error=row["error"], created_at=row["created_at"], updated_at=row["updated_at"],
@@ -446,9 +431,6 @@ class PersistentTaskStore(TaskGoals, TaskProgress):
             decision=TaskDecisionSummaryDTO.model_validate_json(row["decision_json"]) if row["decision_json"] else None,
             delivery=TaskDeliveryDTO.model_validate_json(row["delivery_json"]) if row["delivery_json"] else None,
             evaluation=TaskEvaluationDTO.model_validate_json(row["evaluation_json"]) if row["evaluation_json"] else None,
-            generation=GENERATION_STATE.validate_json(row["generation_json"]).result(
-                run_id=row["run_id"], workspace_id=self.workspace_id, error=row["error"],
-            ) if row["generation_json"] else None,
         )
 
     def run_page(self, task_id: str, *, before: str | None = None, limit: int = 50) -> PersistentTaskRunListDTO:
@@ -501,41 +483,6 @@ class PersistentTaskStore(TaskGoals, TaskProgress):
             if row is None:
                 raise KeyError(f"持久任务运行不存在: {run_id}")
             return self._run(row)
-
-    def generation_state(self, run: PersistentTaskRunDTO) -> GenerationActionState | None:
-        with closing(self._store.connection()) as connection:
-            self._task(connection, run.task_id)
-            row = connection.execute("SELECT generation_json FROM persistent_task_runs WHERE run_id=? AND task_id=?",
-                                     (run.run_id, run.task_id)).fetchone()
-            if row is None:
-                raise KeyError(f"持久任务运行不存在: {run.run_id}")
-            state = GENERATION_STATE.validate_json(row[0]) if row[0] else None
-            if state is not None and not isinstance(state, GenerationActionState):
-                raise RuntimeError("不可推进迁移的历史终态")
-            return state
-
-    def record_generation(self, run: PersistentTaskRunDTO, state: GenerationActionState, now: datetime, *,
-                          phase: TaskRunPhase = "delivering", error: str | None = None,
-                          delivery: TaskDeliveryDTO | None = None, lifecycle: TaskLifecycle | None = None) -> None:
-        with self._transaction() as connection:
-            changed = connection.execute(
-                "UPDATE persistent_task_runs SET generation_json=?,phase=?,error=?,updated_at=?,delivery_json=COALESCE(?,delivery_json) "
-                "WHERE run_id=? AND task_id=? AND phase=?",
-                (state.model_dump_json(), phase, error, now.isoformat(), delivery.model_dump_json() if delivery is not None else None,
-                 run.run_id, run.task_id, run.phase),
-            ).rowcount
-            if changed != 1:
-                raise RuntimeError("会话动作运行阶段发生并发冲突")
-            association_added = state.session_id is not None and add_generation_sessions(
-                connection, run.task_id, (state.session_id,),
-            )
-            if lifecycle is not None:
-                connection.execute("UPDATE persistent_tasks SET lifecycle=?,revision=revision+1,reason=?,updated_at=? "
-                                   "WHERE task_id=? AND revision=? AND lifecycle='active'",
-                                   (lifecycle, error, now.isoformat(), run.task_id, run.task_revision))
-        if association_added and self.observations is not None:
-            assert state.session_id is not None
-            self.observations.publish(PersistentTaskChanged(run.task_id, run.run_id), {state.session_id})
 
     def trigger(self, task_id: str, request: PersistentTaskCheckRequest | PersistentTaskNotificationRequest, now: datetime, *,
                 request_id: str | None) -> PersistentTaskRunDTO:
@@ -605,7 +552,7 @@ class PersistentTaskStore(TaskGoals, TaskProgress):
         return changed
 
     def next_schedule_at(self, *, excluded_task_ids: frozenset[str] | set[str] = frozenset()) -> datetime | None:
-        tasks = [task for task in self.list_automations() if task.task_id not in excluded_task_ids and task.lifecycle == "active"
+        tasks = [task for task in self.list_persistent_tasks() if task.task_id not in excluded_task_ids and task.lifecycle == "active"
                  and task.next_run_at is not None]
         return min((task.next_run_at for task in tasks if task.next_run_at is not None), default=None)
 
@@ -630,9 +577,9 @@ class PersistentTaskStore(TaskGoals, TaskProgress):
             connection.execute("UPDATE persistent_task_runs SET phase='checking',evaluation_json=?,updated_at=? WHERE run_id=?",
                                (evaluation.model_dump_json(exclude_none=True), now.isoformat(), run.run_id))
 
-    def authorize_evaluation(self, owner: AutomationEvaluationOwner, session_id: str, thread_id: str) -> None:
+    def authorize_evaluation(self, owner: PersistentTaskEvaluationOwner, session_id: str, thread_id: str) -> None:
         run = self.run(owner.task_id, owner.run_id)
-        task = self.get_automation(owner.task_id)
+        task = self.get_persistent_task(owner.task_id)
         if (run.phase not in {"pending", "checking"} or task.revision != run.task_revision
                 or (task.lifecycle != "active" and not run.check_only)):
             raise ValueError("任务运行资格已变化，派生模型判断未开始")

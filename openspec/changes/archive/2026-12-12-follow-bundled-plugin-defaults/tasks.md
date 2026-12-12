@@ -21,5 +21,5 @@
 
 ## 4. 收尾
 
-- [ ] 删除为定位旧制品而留在实机的备份文件前，与用户确认（`gateway.jsonc.bak-*`、`workspace.jsonc.bak-*`）。
+- [x] 删除为定位旧制品而留在实机的备份文件（用户已确认清理）：`gateway.jsonc.bak-20261210T1505`、`gateway.jsonc.bak-20261210T1547-pre-bundled`、`workspace.jsonc.bak-20261210T1650-exact`（清理前已被 `pre-0.0.63-20261211T1944` 收拢）已删除，同目录其它回滚材料保留。
 - [x] 同步 `openspec/specs/mcp-installation-management/spec.md` 正文（已整行替换 MODIFIED requirement）。归档动作（把 change 目录移入 `openspec/changes/archive/`）属于仓库级操作，需用户确认后执行。

@@ -15,4 +15,4 @@
 # 规范
 
 - 单元声明只引用 owner 已公开的只读预检（`preview_upgrade`、`preview_schema_version` 等），探测失败必须向上传播，不静默跳过。
-- 新增单元时同步核对 `openspec/changes/unify-upgrade-maintenance/tasks.md` 与注册表守卫测试。
+- 新增单元时同步核对 `openspec/specs/upgrade-maintenance/spec.md` 与注册表守卫测试（`tests/unit/core/test_update_units_owner_guard.py`）。

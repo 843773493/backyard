@@ -23,8 +23,8 @@
 ## 3. Tier 1 保持与依赖声明化
 
 - [x] 配置屏障成为声明的依赖边：新增 `workspace_config` 单元（复用 `require_settled_config_migration`），`workspace_state`/`session_catalog` 声明 `depends_on`；注册表提供环检测与 `blocked_by` 投影；面板显示等待依赖。
-- [x] 试点 owner：`session_catalog`、`workspace_state` 已声明 Tier 1 单元（`depends_on=("workspace_config",)`，行为不变，仅接入注册表）；`tests/unit/services/infrastructure/update_status/test_workspace_update_status.py` 断言 7 个工作区单元与依赖边。
-- [x] 回归：启动、配置未结清拒绝开库、重复启动不重复迁移/备份。配置未结清拒绝开库由 `tests/unit/services/infrastructure/update_status/` 单测覆盖；重复启动在实验实例上停→起复核：9 单元、无重复 owner、全部 `current`、`paused=false`，Gateway 日志无“维护任务重复登记”（request_id `01a263de-…`／`01a263e6-…`）。
+- [x] 试点 owner：`session_catalog`、`workspace_state` 已声明 Tier 1 单元（`depends_on=("workspace_config",)`，行为不变，仅接入注册表）；`tests/unit/services/infrastructure/test_workspace_update_status.py` 断言 7 个工作区单元与依赖边。
+- [x] 回归：启动、配置未结清拒绝开库、重复启动不重复迁移/备份。配置未结清拒绝开库由 `tests/unit/services/infrastructure/test_workspace_update_status.py` 与 `tests/unit/api/test_update_status.py` 覆盖；重复启动在实验实例上停→起复核：9 单元、无重复 owner、全部 `current`、`paused=false`，Gateway 日志无“维护任务重复登记”（request_id `01a263de-…`／`01a263e6-…`）。
 - [x] 真实进程集成：`tests/integration/gateway/test_maintenance_status.py` 启动真实 Gateway + 工作区后端，验证状态汇总（7 个工作区单元 + gateway_state）、pause/resume 与 retry 404、客户端投影形状；05:19 运行完整通过（`runs/run-483622fa2dac`，1 passed）。后续重负载下断言段仍全部通过、仅收尾关闭超时，见第 7 节。
 
 ## 4. Tier 2/3 后台静默执行
@@ -56,7 +56,7 @@
 | 检查 | 命令 | 结果 |
 |---|---|---|
 | 协调器 + 保留策略单测 | `uv run pytest tests/unit/gateway/server/test_maintenance_coordinator.py tests/unit/gateway/server/test_plugin_package_retention.py` | exit 0，`14 passed` |
-| 状态投影/守卫单测 | `uv run pytest tests/unit/core/test_update_units.py tests/unit/core/test_update_units_owner_guard.py tests/unit/gateway/server/test_maintenance_status_route.py tests/unit/services/infrastructure/update_status/` | exit 0 |
+| 状态投影/守卫单测 | `uv run pytest tests/unit/core/test_update_units.py tests/unit/core/test_update_units_owner_guard.py tests/unit/gateway/test_maintenance_status_route.py tests/unit/services/infrastructure/test_workspace_update_status.py tests/unit/api/test_update_status.py` | exit 0；0.0.64 复跑 `36 passed`（16.50s） |
 | 面板组件测试 | `bun test src/clients/web/src/components/settings/MaintenanceSettings.test.tsx` | exit 0，`5 passed` |
 | 前端类型/构建 | `bun run --cwd src/clients/workbench typecheck`；`bun run --cwd src/clients/web build` | 均 exit 0 |
 | 真实进程集成 | `uv run pytest tests/integration/gateway/test_maintenance_status.py` | exit 0，两次 `1 passed`（32.82s／37.63s） |
@@ -87,3 +87,4 @@
 | 终端账本清理 | 备份后删除 `resource_records`/`resource_leases` 的 `term_*` 行、清空 `terminal-resources.json`、删除旧 `terminal-manager/terminals.sqlite` | 启动期 `Node 运行清单身份拒绝: kind=terminal, reason=unregistered_identity`（此前 574 次循环）消失 |
 | 内置包清理 | 启动日志 `plugin_package_retention 已清理旧内置插件 boxteam.developer-tools@0.1.1+bundle.5325aea…` | 新协调器在 Windows 生效 |
 | UI 验收 | 经 SSH 隧道接入口 Gateway（8014）用 Playwright 打开主页、3 个真实会话与「升级/维护」面板 | 会话正文/附件渲染正常、9 个单元全部 `current`、0 控制台错误、0 个 ≥400 的 API 响应 |
+| 旧制品清理 | 用户确认清理后，按原 owner 契约逐个 `POST /api/gateway/service-plugins/uninstall`（`cleanup-bundled` 预览先把全部旧版判为 `unknown-origin`/`rollback`，不自动删） | 22 个旧版全部 `OK`，引用检查未拦；只剩 `boxteam.alpine-lake@1.0.25+bundle.a6d5c7c8…` 与 `boxteam.developer-tools@0.1.1+bundle.73fbc3a8…` |

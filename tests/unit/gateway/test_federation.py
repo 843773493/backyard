@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import subprocess
+import threading
 from dataclasses import dataclass, replace
 from datetime import timedelta
 from pathlib import Path
@@ -220,8 +222,66 @@ def test_pairing_does_not_read_global_docker_command(
     command = captured["command"]
     assert isinstance(command, list)
     assert command[-1].startswith("boxteam gateway issue-federation-token")
+    assert "ClearAllForwardings=yes" in command
     assert "docker-only-command" not in command[-1]
     assert credential.peer_gateway_id == "remote_gateway"
+
+
+@pytest.mark.parametrize(
+    ("exit_code", "stderr", "override", "uses_install_path"),
+    [
+        (127, "bash: line 1: boxteam: command not found", None, True),
+        (127, "签发过程中返回的错误", None, False),
+        (255, "SSH authentication failed", None, False),
+        (127, "sh: 1: boxteam: not found", "boxteam custom-pair", False),
+    ],
+)
+def test_pairing_resolves_install_path_only_when_default_command_is_missing(
+    monkeypatch: pytest.MonkeyPatch,
+    exit_code: int,
+    stderr: str,
+    override: str | None,
+    uses_install_path: bool,
+) -> None:
+    commands: list[str] = []
+
+    def run(command: list[str], *, timeout: float, **_: object) -> subprocess.CompletedProcess[str]:
+        commands.append(command[-1])
+        assert "ClearAllForwardings=yes" in command
+        if len(commands) == 1:
+            return subprocess.CompletedProcess(command, exit_code, "", stderr)
+        assert 0 < timeout < PAIRING_SSH_TIMEOUT_SECONDS
+        return subprocess.CompletedProcess(
+            command, 0,
+            json.dumps({
+                "peer_gateway_id": "remote_gateway",
+                "token": "test-token",
+                "expires_at": "2026-08-05T00:00:00+00:00",
+            }),
+            "",
+        )
+
+    monkeypatch.setattr("app.gateway.federation.subprocess.run", run)
+    params = {
+        "connection_id": "rgw_test",
+        "local_gateway_id": "gateway_local",
+        "host": "remote.example.com",
+        "port": 22,
+        "username": "developer",
+        "private_key_path": None,
+        "ssh_config_host": "developer-server",
+        "remote_pair_command": override,
+    }
+    if uses_install_path:
+        credential = obtain_pairing_credential_over_ssh(**params)
+        assert credential.peer_gateway_id == "remote_gateway"
+        assert commands == [commands[0], commands[0].replace(
+            "boxteam ", '"$HOME/.local/bin/boxteam" ', 1,
+        )]
+    else:
+        with pytest.raises(RuntimeError, match=stderr):
+            obtain_pairing_credential_over_ssh(**params)
+        assert len(commands) == 1
 
 
 def test_pairing_rejects_empty_explicit_command() -> None:
@@ -1485,11 +1545,16 @@ def test_registry_rejects_legacy_source_owner(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("cancel_during_spawn", [False, True])
 async def test_remote_gateway_uses_one_ssh_forward(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    cancel_during_spawn: bool,
 ) -> None:
     captured: dict[str, object] = {}
+    loop = asyncio.get_running_loop()
+    spawn_entered = asyncio.Event()
+    finish_spawn = threading.Event()
 
     class _Tunnel:
         process = object()
@@ -1504,10 +1569,13 @@ async def test_remote_gateway_uses_one_ssh_forward(
 
     def start_tunnel(**kwargs: object) -> _Tunnel:
         captured.update(kwargs)
+        if cancel_during_spawn:
+            loop.call_soon_threadsafe(spawn_entered.set)
+            assert finish_spawn.wait(5)
         return _Tunnel()
 
     async def ready(*_: object, **__: object) -> None:
-        return None
+        captured["checked_health"] = True
 
     monkeypatch.setattr(
         "app.gateway.federation.start_ssh_tunnel_process",
@@ -1528,11 +1596,22 @@ async def test_remote_gateway_uses_one_ssh_forward(
         source_owner="manual",
     )
 
-    runtime = await start_remote_gateway_tunnel(
-        connection=connection,
-        log_dir=tmp_path,
+    startup = asyncio.create_task(
+        start_remote_gateway_tunnel(connection=connection, log_dir=tmp_path),
     )
+    if cancel_during_spawn:
+        try:
+            await asyncio.wait_for(spawn_entered.wait(), timeout=5)
+            startup.cancel()
+        finally:
+            finish_spawn.set()
+        with pytest.raises(asyncio.CancelledError):
+            await startup
+        assert captured["closed"] is True
+        assert "checked_health" not in captured
+        return
 
+    runtime = await startup
     forwards = captured["forwards"]
     assert isinstance(forwards, tuple)
     assert len(forwards) == 1

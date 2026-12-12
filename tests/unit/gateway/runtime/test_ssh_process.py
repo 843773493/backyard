@@ -7,21 +7,30 @@ from app.gateway.runtime.ssh_process import (
     SshPortForwardSpec,
     _effective_forward_config,
     start_ssh_port_forward_process,
+    start_ssh_tunnel_process,
 )
+from app.gateway.service_types import LocalForwardSpec
 
 
-def test_workspace_ssh_port_forward_reuses_alias_and_long_lived_options(
+@pytest.mark.parametrize("federated", [False, True])
+def test_managed_ssh_forward_uses_only_requested_ports(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     managed_process_stub_factory,
+    federated: bool,
 ) -> None:
     commands: list[list[str]] = []
     process = managed_process_stub_factory(timeout_once=False)
+    process.returncode = 0
     monkeypatch.setattr(
         "app.gateway.runtime.ssh_process.subprocess.run",
         lambda *args, **kwargs: SimpleNamespace(
             returncode=0,
-            stdout="hostname server.example.com\nproxyjump bastion\n",
+            stdout=(
+                "hostname server.example.com\nproxyjump bastion\n"
+                "clearallforwardings yes\nlocalforward 3000 localhost:3000\n"
+                "remoteforward 10808 localhost:10808\ndynamicforward 1080\n"
+            ),
             stderr="",
         ),
     )
@@ -35,32 +44,51 @@ def test_workspace_ssh_port_forward_reuses_alias_and_long_lived_options(
         fake_spawn,
     )
 
-    managed, _, _ = start_ssh_port_forward_process(
-        host="server.example.com",
-        port=22,
-        username="developer",
-        private_key_path=None,
-        ssh_config_host="development-alias",
-        forward=SshPortForwardSpec(
-            direction="L",
-            listen_address="127.0.0.1",
-            listen_port=41234,
-            destination_address="127.0.0.1",
-            destination_port=5173,
-        ),
-        log_dir=tmp_path / "logs",
-        forward_id="pf_test",
-    )
-    managed.detach()
+    connection = {
+        "host": "server.example.com",
+        "port": 22,
+        "username": "developer",
+        "private_key_path": None,
+        "ssh_config_host": "development-alias",
+        "log_dir": tmp_path / "logs",
+    }
+    if federated:
+        managed = start_ssh_tunnel_process(
+            **connection,
+            forwards=(LocalForwardSpec("workspace_api", 41234, "127.0.0.1", 5173),),
+        )
+    else:
+        managed, _, _ = start_ssh_port_forward_process(
+            **connection,
+            forward=SshPortForwardSpec(
+                direction="L",
+                listen_address="127.0.0.1",
+                listen_port=41234,
+                destination_address="127.0.0.1",
+                destination_port=5173,
+            ),
+            forward_id="pf_test",
+        )
 
     command = commands[0]
+    configuration_path = Path(command[command.index("-F") + 1])
+    configuration = configuration_path.read_text()
+    assert "proxyjump bastion" in configuration
+    assert all(
+        f"\n{key} " not in configuration for key in ("localforward", "remoteforward", "dynamicforward")
+    )
     assert command[-1] == "development-alias"
     assert "-N" in command
     assert "-T" in command
-    assert "127.0.0.1:41234:127.0.0.1:5173" in command
+    assert [flag for flag in command if flag in {"-L", "-R", "-D"}] == ["-L"]
+    assert command[command.index("-L") + 1] == "127.0.0.1:41234:127.0.0.1:5173"
+    assert "ClearAllForwardings=no" in command
     assert "ExitOnForwardFailure=yes" in command
     assert "ServerAliveInterval=15" in command
     assert "ServerAliveCountMax=3" in command
+    assert ("-v" in command) is not federated
+    assert managed.release_if_exited()
+    assert not configuration_path.exists()
 
 
 def test_ssh_config_isolates_forward_rules_and_keeps_connection_options(monkeypatch: pytest.MonkeyPatch) -> None:

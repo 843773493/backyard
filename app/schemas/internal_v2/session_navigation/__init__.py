@@ -7,11 +7,6 @@ from .models import (
     SessionCatalogSearchResultsDTO,
     SessionCatalogSyncDTO,
     SessionCatalogVersionDTO,
-    SessionGenerationCapabilitiesDTO,
-    SessionGenerationCapabilityDTO,
-    SessionGenerationExecuteRequest,
-    SessionGenerationExecuteResultDTO,
-    SessionGenerationOutputDTO,
 )
 
 __all__ = [
@@ -23,9 +18,4 @@ __all__ = [
     "SessionCatalogSearchResultsDTO",
     "SessionCatalogSyncDTO",
     "SessionCatalogVersionDTO",
-    "SessionGenerationCapabilitiesDTO",
-    "SessionGenerationCapabilityDTO",
-    "SessionGenerationExecuteRequest",
-    "SessionGenerationExecuteResultDTO",
-    "SessionGenerationOutputDTO",
 ]

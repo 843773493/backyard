@@ -6,10 +6,7 @@ from typing import Annotated, Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from app.domain.reasoning_effort import ReasoningEffort
-from app.domain.session_catalog import (
-    SessionGenerationOriginDTO,
-    SessionKind,
-)
+from app.domain.session_catalog import SessionKind
 from app.schemas.canonical_params import CanonicalThreadId
 
 from .agent import ModelPlanId
@@ -303,7 +300,6 @@ class SessionDTO(TimestampedDTO):
     parent_session_id: str | None = Field(default=None, description="catalog 导航父链中最近祖先 Session 的稳定 ID；随导航移动派生，不表示物理父目录。")
     context_source_session_id: str | None = Field(default=None, description="创建 metadata 冻结的 fork 来源 Session 稳定 ID；独立于导航祖先，普通 Session 可为空。")
     kind: SessionKind = "normal"
-    generation_origin: SessionGenerationOriginDTO | None = None
     # 普通 Session 入口显式解析出的 main thread 身份；child thread 只能经
     # 精确 (session_id, thread_id) 定位，这里不回退成 session_id。
     thread_id: str | None = None

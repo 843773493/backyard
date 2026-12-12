@@ -27,7 +27,6 @@ from app.services.business.session_context_fork_service import SessionContextFor
 from app.services.business.session_context_query.workspace import (
     SessionContextQueryService,
 )
-from app.services.business.session_generation import SessionGenerationService
 from app.services.business.session_goal_service import SessionGoalService
 from app.services.business.session_information_service import SessionInformationService
 from app.services.business.session_navigation.service import SessionCatalogService
@@ -136,7 +135,6 @@ class _AppContainerProtocol(Protocol):
     node_debug_service: NodeDebugService
     session_orchestrator: SessionMessageOrchestrator
     session_catalog_service: SessionCatalogService
-    session_generation_service: SessionGenerationService
     session_communication_service: SessionCommunicationService
     team_service: TeamCoordinationService
     mcp_catalog_owner: McpCatalogOwner
@@ -480,10 +478,6 @@ def get_session_catalog_service(request: Request) -> SessionCatalogService:
 
 def get_workspace_search_service(request: Request) -> WorkspaceSearchService:
     return _require_service(request, "workspace_search_service", WorkspaceSearchService, "WorkspaceSearchService 尚未在应用启动阶段初始化")
-
-
-def get_session_generation_service(request: Request) -> SessionGenerationService:
-    return _require_service(request, "session_generation_service", SessionGenerationService, "SessionGenerationService 尚未在应用启动阶段初始化")
 
 
 def get_thread_residency_tracker(request: Request) -> ThreadResidencyTracker:

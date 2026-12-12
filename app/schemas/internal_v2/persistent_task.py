@@ -21,10 +21,6 @@ from app.core.resource_uri import parse_session_thread_uri
 from app.core.time_schedule import MisfirePolicy, TimeSchedule
 from app.schemas.internal_v2.goal import SessionGoalDTO, SessionGoalSnapshotDTO
 from app.schemas.internal_v2.pending_request import QueueDispatchPolicy
-from app.schemas.internal_v2.session_navigation.models import (
-    SessionGenerationActionConfigDTO,
-    SessionGenerationExecuteResultDTO,
-)
 from app.schemas.internal_v2.task_usage import TaskUsageDTO
 
 TaskLifecycle = Literal["active", "paused", "complete", "terminated", "needs_attention"]
@@ -139,12 +135,7 @@ class RuntimeSourceActionDTO(TaskComponentDTO):
     queue_dispatch_policy: QueueDispatchPolicy = "after_execution"
 
 
-class SessionGenerationActionDTO(TaskComponentDTO):
-    type_id: Literal["builtin.session_generation"]
-    generation: SessionGenerationActionConfigDTO
-
-
-TaskActionDTO = Annotated[RuntimeSourceActionDTO | SessionGenerationActionDTO, Field(discriminator="type_id")]
+TaskActionDTO = RuntimeSourceActionDTO
 
 
 class TaskPoliciesDTO(BaseModel):
@@ -168,23 +159,15 @@ class PersistentTaskConfigurationDTO(BaseModel):
 
     @model_validator(mode="after")
     def isolate_model_thread(self) -> PersistentTaskConfigurationDTO:
-        if isinstance(self.action, RuntimeSourceActionDTO) and not self.context.content:
+        if not self.context.content:
             raise ValueError("上下文动作需要非空提示内容")
-        if isinstance(self.action, SessionGenerationActionDTO) and self.context.mode != "event":
-            raise ValueError("会话动作的附加上下文必须是一次事件")
         if self.condition.model is not None:
             def identity(uri: str) -> tuple[str, str, str | None]:
                 resource, session_id, thread_id = parse_session_thread_uri(uri)
                 return resource.scope_id, session_id, thread_id
 
             judge = identity(self.condition.model.thread_uri)
-            action_target = (
-                identity(self.action.target_uri) if isinstance(self.action, RuntimeSourceActionDTO)
-                else (self.action.generation.session_strategy.target.workspace_id,
-                      self.action.generation.session_strategy.target.session_id,
-                      self.action.generation.session_strategy.target.thread_id)
-                if self.action.generation.session_strategy.target is not None else None
-            )
+            action_target = identity(self.action.target_uri)
             if judge == action_target or (self.trigger.source_uri is not None and judge == identity(self.trigger.source_uri)):
                 raise ValueError("判断Thread必须与动作Thread及执行结束来源Thread分离，避免自触发")
         return self
@@ -196,7 +179,7 @@ class PersistentTaskDTO(TaskUsageDTO, frozen=True):
     revision: int
     definition_revision: int
     sync_version: int = 0
-    application_type: Literal["automation", "goal"] = "automation"
+    application_type: Literal["persistent_task", "goal"] = "persistent_task"
     application_version: Literal["1"] = "1"
     configuration: PersistentTaskConfigurationDTO | None = None
     goal: SessionGoalDTO | None = None
@@ -210,18 +193,18 @@ class PersistentTaskDTO(TaskUsageDTO, frozen=True):
 
     @model_validator(mode="after")
     def validate_application(self) -> PersistentTaskDTO:
-        if self.application_type == "automation":
+        if self.application_type == "persistent_task":
             if self.configuration is None or self.goal is not None:
-                raise ValueError("automation 任务必须只有组件配置")
+                raise ValueError("持久任务必须只有组件配置")
         elif self.goal is None or self.configuration is not None or self.goal.goal_id != self.task_id:
             raise ValueError("Goal 任务必须关联同一身份的 Goal 状态，不能配置普通自动化组件")
         return self
 
 
-class AutomationTaskDTO(PersistentTaskDTO, frozen=True):
+class PersistentTaskRecordDTO(PersistentTaskDTO, frozen=True):
     """调度与组件执行的内部类型；公开管理响应统一使用 PersistentTaskDTO。"""
 
-    application_type: Literal["automation"] = "automation"
+    application_type: Literal["persistent_task"] = "persistent_task"
     configuration: PersistentTaskConfigurationDTO = Field()
     goal: None = None
 
@@ -274,7 +257,6 @@ class PersistentTaskRunDTO(BaseModel):
     scheduled_for: datetime | None = None
     trigger_payload: dict[str, JsonValue] | None = None
     evaluation: TaskEvaluationDTO | None = None
-    generation: SessionGenerationExecuteResultDTO | None = None
     check_only: bool
     phase: TaskRunPhase
     decision: TaskDecisionDTO | None = None
@@ -367,7 +349,6 @@ class PersistentTaskRunSummaryDTO(BaseModel):
     decision: TaskDecisionSummaryDTO | None = None
     delivery: TaskDeliveryDTO | None = None
     evaluation: TaskEvaluationDTO | None = None
-    generation: SessionGenerationExecuteResultDTO | None = None
     error: str | None = None
 
 

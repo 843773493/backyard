@@ -599,39 +599,6 @@ class TurnHistoryLoadRequest(BaseModel):
         return self
 
 
-class InternalDisplayProvenanceDTO(BaseModel):
-    """仅包含 canonical display part 已记录的 typed 来源 identity。"""
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    source_session_id: str | None = Field(default=None, min_length=1, max_length=256)
-    source_thread_id: str | None = Field(default=None, min_length=1, max_length=256)
-    delegation_id: str | None = Field(default=None, min_length=1, max_length=256)
-    source_execution_id: str | None = Field(default=None, min_length=1, max_length=256)
-    source_turn_id: str | None = Field(default=None, min_length=1, max_length=256)
-    source_item_id: str | None = Field(default=None, min_length=1, max_length=256)
-
-
-class InternalExecutionDisplayItemDTO(BaseModel):
-    """独立 internal execution 的安全展示文本和 canonical 定位。"""
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    kind: Literal["generated_session_result"]
-    text: str = Field(min_length=1, max_length=4096)
-    item_id: str = Field(min_length=1, max_length=256)
-    item_sequence: int = Field(ge=1)
-    logical_item_ordinal: int = Field(ge=0)
-    created_at: datetime
-    provenance: InternalDisplayProvenanceDTO
-
-    @model_validator(mode="after")
-    def validate_safe_text(self) -> InternalExecutionDisplayItemDTO:
-        if not self.text.strip():
-            raise ValueError("internal display text 不能为空")
-        return self
-
-
 class InternalExecutionHistoryDTO(BaseModel):
     """Turn 之外的 standalone internal execution 历史投影。"""
 
@@ -662,9 +629,6 @@ class InternalExecutionHistoryDTO(BaseModel):
     ] = Field(description="对应 executions.outcome 的独立 internal execution 历史结果，不是 Job 或 Turn 状态。")
     created_at: datetime = Field(description="对应 executions 持久记录不可变的 UTC 创建时刻，接口按 ISO8601 表达，复制保留源值。")
     updated_at: datetime = Field(description="对应 executions.updated_at 的来源更新时刻，接口按 ISO8601 表达；fork 保留全部历史行的原始时间，不用目标安装、发布或取消时间覆盖。")
-    display_items: list[InternalExecutionDisplayItemDTO] = Field(
-        max_length=256,
-    )
     response_items: list[TurnResponseItemDTO] = Field(default_factory=list, max_length=640)
 
     @model_validator(mode="after")
@@ -731,13 +695,6 @@ class TurnHistoryPageDTO(BaseModel):
         execution_ids = [entry.execution_id for entry in self.internal_executions]
         if len(execution_ids) != len(set(execution_ids)):
             raise ValueError("internal_executions 中 execution_id 不能重复")
-        item_ids = [
-            part.item_id
-            for entry in self.internal_executions
-            for part in entry.display_items
-        ]
-        if len(item_ids) != len(set(item_ids)):
-            raise ValueError("internal_executions 中 display item_id 不能重复")
         response_item_ids = [
             part.id
             for entry in self.internal_executions

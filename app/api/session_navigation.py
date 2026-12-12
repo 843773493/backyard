@@ -20,7 +20,6 @@ from app.api.deps import (
     get_rollout_checkpoint_saver,
     get_session_catalog_service,
     get_session_context_fork_service,
-    get_session_generation_service,
     get_session_service,
     get_workspace_search_service,
     verify_local_token,
@@ -56,7 +55,6 @@ from app.schemas.internal_v2.session_navigation import (
     SessionCatalogSearchResultsDTO,
     SessionCatalogSyncDTO,
     SessionCatalogVersionDTO,
-    SessionGenerationCapabilitiesDTO,
 )
 from app.schemas.internal_v2.session_navigation.copy_scope import (
     BeginWorkspaceCopy,
@@ -66,12 +64,6 @@ from app.schemas.internal_v2.session_navigation.copy_scope import (
     WorkspaceCopyNodeRequest,
     WorkspaceCopyProgress,
     WorkspaceCopyStatus,
-)
-from app.schemas.internal_v2.session_navigation.models import (
-    SessionGenerationPreviewDTO,
-    SessionGenerationPreviewRequest,
-    SessionGenerationValidateRequest,
-    SessionGenerationValidationDTO,
 )
 from app.schemas.internal_v2.session_navigation.operations import (
     NavigationEventsPageDTO,
@@ -86,7 +78,6 @@ from app.schemas.internal_v2.session_navigation.thread_search import (
 from app.schemas.internal_v2.sse import event_responses
 from app.services.business.search.service import WorkspaceSearchService
 from app.services.business.session_context_fork_service import SessionContextForkService
-from app.services.business.session_generation import SessionGenerationService
 from app.services.business.session_navigation.catalog_query import CatalogCursorError
 from app.services.business.session_navigation.copy_source import (
     SessionCopySourceBusy,
@@ -249,59 +240,6 @@ async def list_session_catalog_navigation_events(
         raise
     except (ValueError, TypeError) as error:
         raise state_conflict_http_error(error) from error
-    return APIResponse(data=result, request_id=request_id)
-
-
-@router.get(
-    "/session-generations/capabilities",
-    response_model=APIResponse[SessionGenerationCapabilitiesDTO],
-)
-async def list_session_generation_capabilities(
-    request_id: str = Depends(get_request_id),
-    service: SessionGenerationService = Depends(get_session_generation_service),
-):
-    return APIResponse(data=service.list_capabilities(), request_id=request_id)
-
-
-@router.post(
-    "/session-generations/validate-definition",
-    response_model=APIResponse[SessionGenerationValidationDTO],
-)
-async def validate_session_generation_definition(
-    payload: SessionGenerationValidateRequest,
-    _: Annotated[str, Depends(verify_local_token)],
-    request_id: Annotated[str, Depends(get_request_id)],
-    service: Annotated[SessionGenerationService, Depends(get_session_generation_service)],
-):
-    try:
-        result = await service.validate_definition(payload)
-    except KeyError as error:
-        raise not_found_http_error(error) from error
-    except ValidationError:
-        raise
-    except ValueError as error:
-        raise HTTPException(status_code=400, detail=client_error_message(error)) from error
-    return APIResponse(data=result, request_id=request_id)
-
-
-@router.post(
-    "/session-generations/preview-placement",
-    response_model=APIResponse[SessionGenerationPreviewDTO],
-)
-async def preview_session_generation(
-    payload: SessionGenerationPreviewRequest,
-    _: Annotated[str, Depends(verify_local_token)],
-    request_id: Annotated[str, Depends(get_request_id)],
-    service: Annotated[SessionGenerationService, Depends(get_session_generation_service)],
-):
-    try:
-        result = await service.preview(payload)
-    except KeyError as error:
-        raise not_found_http_error(error) from error
-    except ValidationError:
-        raise
-    except ValueError as error:
-        raise HTTPException(status_code=400, detail=client_error_message(error)) from error
     return APIResponse(data=result, request_id=request_id)
 
 

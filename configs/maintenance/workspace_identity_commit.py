@@ -53,7 +53,6 @@ def _checked_preview(root: Path, project_root: Path, verified: WorkspaceIdentity
     current = preview_workspace_identity_migration(gateway_root=root, project_root=project_root)
     if verified is not None:
         if (current.registry_digest != verified.registry_digest or current.references != verified.references
-                or current.generator_imports != verified.generator_imports
                 or tuple(replace(item, verified=False) for item in current.mappings)
                 != tuple(replace(item, verified=False) for item in verified.mappings)):
             raise ValueError("身份预检后原登记、引用或身份已变化，请重新核验")

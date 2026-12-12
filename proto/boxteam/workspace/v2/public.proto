@@ -2386,7 +2386,6 @@ message SessionDTO {
   // 创建 metadata 冻结的 fork 来源 Session 稳定 ID；独立于导航祖先，普通 Session 可为空。
   optional string context_source_session_id = 10;
   optional string kind = 11;
-  optional SessionGenerationOriginDTO generation_origin = 13;
   string resource_identity = 14;
   string uri = 15;
   string scope = 16;
@@ -2419,7 +2418,6 @@ message SessionCreatedDTO {
   // 创建 metadata 冻结的 fork 来源 Session 稳定 ID；独立于导航祖先，普通 Session 可为空。
   optional string context_source_session_id = 10;
   optional string kind = 11;
-  optional SessionGenerationOriginDTO generation_origin = 13;
   string resource_identity = 14;
   string uri = 15;
   string scope = 16;
@@ -2592,14 +2590,6 @@ message SessionForkOriginDTO {
   string mode = 4;
   string anchor_mode = 5;
   repeated string pending_persistent_tasks = 6;
-}
-
-message SessionGenerationOriginDTO {
-  string generator_id = 1;
-  string run_id = 2;
-  string idempotency_key = 3;
-  string generator_type_id = 4;
-  string generator_type_version = 5;
 }
 
 message SessionGoalClearRequest {
@@ -2939,7 +2929,6 @@ message SessionForkTransferRequest {
   optional int64 cursor = 6;
   optional string file_name = 7;
   optional int64 offset = 8;
-  optional SessionGenerationOriginDTO generation_origin = 9;
   optional string release_state = 10;
   reserved 11;
   reserved "blob_id";
@@ -3774,7 +3763,7 @@ message InternalExecutionHistoryDTO {
   google.protobuf.Timestamp created_at = 4;
   reserved 5, 6;
   reserved "display_parts", "response_parts";
-  repeated InternalExecutionDisplayItemDTO display_items = 13;
+  reserved 13;
   repeated TurnResponseItemDTO response_items = 14;
   // 持久 execution/admission 的历史 Session scope；fork 保留原值，可不同于请求目标，仅由目标本地冻结 namespace binding 校验，不用于重新寻址来源。
   string session_id = 7;
@@ -3787,25 +3776,6 @@ message InternalExecutionHistoryDTO {
   optional boxteam.common.v1.Error failure = 11;
   // 原 terminal convergence 的提交；未提交时不根据 Job 或 outcome 推断终态。
   optional int64 terminal_commit_id = 12;
-}
-
-message InternalExecutionDisplayItemDTO {
-  string kind = 1;
-  string text = 2;
-  string item_id = 3;
-  int64 item_sequence = 4;
-  InternalDisplayProvenanceDTO provenance = 5;
-  google.protobuf.Timestamp created_at = 6;
-  int64 logical_item_ordinal = 7;
-}
-
-message InternalDisplayProvenanceDTO {
-  optional string source_session_id = 1;
-  optional string source_thread_id = 2;
-  optional string delegation_id = 3;
-  optional string source_execution_id = 4;
-  optional string source_item_id = 5;
-  optional string source_turn_id = 6;
 }
 
 message TurnJobSummaryDTO {
@@ -4383,7 +4353,7 @@ message TaskActionDTO {
   optional string target_uri = 3;
   optional string delivery_mode = 4;
   optional string queue_dispatch_policy = 5;
-  optional SessionGenerationActionConfigDTO generation = 6;
+  reserved 6;
 }
 
 message TaskPoliciesDTO {
@@ -4416,7 +4386,7 @@ message PersistentTaskDTO {
   google.protobuf.Timestamp created_at = 10;
   google.protobuf.Timestamp updated_at = 11;
   optional google.protobuf.Timestamp next_run_at = 12;
-  // 应用身份与版本；Goal 状态直接投影原 owner，configuration 仅属于 automation。
+  // 应用身份与版本；Goal 状态直接投影原 owner，configuration 仅属于持久任务。
   string application_type = 13;
   string application_version = 14;
   optional SessionGoalDTO goal = 15;
@@ -4466,7 +4436,7 @@ message PersistentTaskRunDTO {
   optional google.protobuf.Timestamp scheduled_for = 15;
   optional google.protobuf.Struct trigger_payload = 16;
   optional TaskEvaluationDTO evaluation = 17;
-  optional SessionGenerationExecuteResultDTO generation = 18;
+  reserved 18;
 }
 
 message TaskThreadTargetDTO {
@@ -4561,7 +4531,7 @@ message PersistentTaskRunSummaryDTO {
   optional TaskDecisionSummaryDTO decision = 11;
   optional TaskDeliveryDTO delivery = 12;
   optional TaskEvaluationDTO evaluation = 13;
-  optional SessionGenerationExecuteResultDTO generation = 14;
+  reserved 14;
   optional string error = 15;
 }
 
@@ -4569,149 +4539,6 @@ message PersistentTaskChangedDTO {
   string task_id = 1;
   optional PersistentTaskDTO task = 2;
   optional PersistentTaskRunSummaryDTO run = 3;
-}
-
-// 生成器预览由目标工作区计算，只返回 catalog 导航与分配状态。
-message SessionGenerationPreviewRequest {
-  string name = 1;
-  string title_template = 2;
-  repeated string path_template = 3;
-  optional string session_title = 4;
-  optional google.protobuf.Timestamp generated_at = 5;
-  optional string placement_kind = 6;
-  optional string placement_node_id = 7;
-  optional string session_strategy = 8;
-  optional string target_session_id = 9;
-}
-
-message SessionGenerationPreviewDTO {
-  string workspace_id = 1;
-  string title = 2;
-  repeated string path_segments = 3;
-  repeated string navigation_path = 4;
-  string physical_location = 5;
-  optional string target_session_id = 6;
-}
-
-// 定义校验与执行使用同一工作区 Provider、catalog 和 Thread owner。
-message SessionGenerationGeneratorTypeDTO {
-  string type_id = 1;
-  string version = 2;
-}
-
-message SessionGenerationPlacementDTO {
-  string kind = 1;
-  string workspace_id = 2;
-  optional string session_id = 3;
-  optional string folder_id = 4;
-}
-
-message SessionGenerationContextSourceDTO {
-  optional string kind = 1;
-  optional string workspace_id = 2;
-  optional string session_id = 3;
-  optional string thread_id = 4;
-  optional string snapshot_id = 5;
-}
-
-message SessionGenerationTargetDTO {
-  string workspace_id = 1;
-  string session_id = 2;
-  string thread_id = 3;
-}
-
-message SessionGenerationStrategyDTO {
-  string mode = 1;
-  optional SessionGenerationTargetDTO target = 2;
-  optional string concurrency = 3;
-  optional string report_back = 4;
-}
-
-message SessionGenerationValidateRequest {
-  SessionGenerationGeneratorTypeDTO generator_type = 1;
-  string name = 2;
-  google.protobuf.Struct config = 3;
-  SessionGenerationPlacementDTO placement = 4;
-  SessionGenerationContextSourceDTO context_source = 5;
-  SessionGenerationStrategyDTO session_strategy = 6;
-  string execution_workspace_id = 7;
-  string title_template = 8;
-  repeated string path_template = 9;
-}
-
-message SessionGenerationValidationDTO {
-  string workspace_id = 1;
-  bool provider_available = 2;
-  optional string reason = 3;
-}
-
-message SessionGenerationUIPolicyDTO {
-  string on_run_started = 1;
-  string on_run_completed = 2;
-}
-
-message SessionGenerationActionConfigDTO {
-  SessionGenerationGeneratorTypeDTO generator_type = 1;
-  google.protobuf.Struct config = 2;
-  SessionGenerationPlacementDTO placement = 3;
-  SessionGenerationContextSourceDTO context_source = 4;
-  SessionGenerationStrategyDTO session_strategy = 5;
-  string title_template = 6;
-  repeated string path_template = 7;
-  optional string created_from_uri = 8;
-  optional string gateway_id = 9;
-  SessionGenerationUIPolicyDTO ui_policy = 10;
-  string mount_missing = 11;
-  string delete_outputs = 12;
-}
-
-message SessionGenerationOutputDTO {
-  string kind = 1;
-  string workspace_id = 2;
-  string session_id = 3;
-  optional string title = 4;
-  repeated string navigation_path = 5;
-}
-
-message SessionGenerationExecuteResultDTO {
-  string run_id = 1;
-  string status = 2;
-  repeated SessionGenerationOutputDTO outputs = 3;
-  optional string message_id = 4;
-  optional string job_id = 5;
-  optional string report_back_job_id = 6;
-  optional string error = 7;
-}
-
-message LegacyGenerationRun {
-  string run_id = 1;
-  string generator_id = 2;
-  string idempotency_key = 3;
-  string status = 4;
-  string trigger_type = 5;
-  google.protobuf.Timestamp scheduled_for = 6;
-  repeated SessionGenerationOutputDTO outputs = 7;
-  optional string execution_workspace_id = 8;
-  optional string message_id = 9;
-  optional string job_id = 10;
-  optional string report_back_job_id = 11;
-  optional string error = 12;
-  optional google.protobuf.Timestamp started_at = 13;
-  optional google.protobuf.Timestamp ended_at = 14;
-}
-
-message SessionGeneratorImportRequest {
-  string task_id = 1;
-  string source_hash = 2;
-  PersistentTaskConfigurationDTO configuration = 3;
-  int64 revision = 4;
-  string lifecycle = 5;
-  optional string reason = 6;
-  google.protobuf.Timestamp created_at = 7;
-  google.protobuf.Timestamp updated_at = 8;
-  optional google.protobuf.Timestamp next_run_at = 9;
-  map<string, string> workspace_ids = 10;
-  repeated LegacyGenerationRun runs = 11;
 }
 
 // 仅描述文件目录项；不读取或校验尚未展开的正文。

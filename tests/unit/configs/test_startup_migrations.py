@@ -15,8 +15,12 @@ from pathlib import Path
 import pytest
 
 from app.core.config_sources import config_revision
+from app.core.session_catalog_components import build_session_catalog_components
 from app.core.session_catalog_store import SessionCatalogStore
-from app.core.session_control_store import SessionControlStore
+from app.core.session_control_store import (
+    SessionControlSchemaVersionError,
+    SessionControlStore,
+)
 from app.core.sqlite_state import SQLiteProcessOwnership
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.gateway.control.gateway_state import (
@@ -33,9 +37,11 @@ from configs.cli import main
 from configs.maintenance import runtime_logging_commit as publisher
 from configs.maintenance.session_history import (
     FORK_INDEX_JOURNAL,
+    PENDING_DELETE_CONTROL_JOURNAL,
     REPLAY_HEADER_INDEX_JOURNAL,
     SESSION_ARCHIVE_JOURNAL,
     SESSION_NAMING_JOURNAL,
+    THREAD_REASONING_EFFORT_JOURNAL,
     TURNLESS_EXECUTION_INDEX_JOURNAL,
     WORKSPACE_COPY_JOURNAL,
     migrate_session_history,
@@ -403,6 +409,66 @@ def test_initialize_upgrades_supported_session_naming_history_and_retains_backup
         assert opened.get_main_thread()["thread_id"] == thread_id
         assert rollout.execute("SELECT schema_version FROM database_meta").fetchone() == (41,)
     assert jsonl.read_bytes() == before[jsonl]
+    main()
+    assert json.loads(capsys.readouterr().out)["upgrades"] == {}
+
+
+async def test_initialize_upgrades_pending_delete_after_previous_upgrade_completed(
+    tmp_path: Path, startup_home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    workspace = tmp_path / "workspace"
+    box = workspace / ".boxteam"
+    sessions = box / "sessions"
+    session_id = session_id_at(datetime(2026, 11, 29, tzinfo=UTC))
+    bundle = seed_catalog_session_bundle(sessions, session_id)
+    workspace_id = bundle.node.workspace_id
+    control = bundle.directory / "session-control.sqlite"
+    key = "pending-delete-control"
+    components = build_session_catalog_components(sessions, workspace_id)
+    with closing(components), RolloutCheckpointSaver(sessions) as saver:
+        async def fail_with_legacy_control(target_session_id: str) -> None:
+            # 删除已提交时旧版留下控制库，新版复用原回收入口会被 schema 拒绝。
+            with closing(sqlite3.connect(control)) as connection, connection:
+                connection.execute("DROP TRIGGER thread_catalog_revision_title")
+                connection.execute("ALTER TABLE thread_catalog DROP COLUMN display_title")
+                connection.execute("ALTER TABLE thread_catalog DROP COLUMN reasoning_effort")
+                connection.execute("PRAGMA user_version=27")
+            await saver.release_fork_retentions(target_session_id)
+
+        components.resolver.bind_fork_retention_release_callback(fail_with_legacy_control)
+        with pytest.raises(SessionControlSchemaVersionError):
+            await components.resolver.delete_subtree(idempotency_key=key, root_node_id=session_id)
+        original_record = components.resolver.catalog_store.get_subtree_delete_record(key)
+        assert original_record.state == "deleting" and original_record.drained_session_ids == ()
+    original = control.read_bytes()
+
+    prior_journals = (box / SESSION_NAMING_JOURNAL, box / THREAD_REASONING_EFFORT_JOURNAL)
+    for path in prior_journals:
+        path.write_text('{"state":"completed"}', encoding="utf-8")
+    journal = box / PENDING_DELETE_CONTROL_JOURNAL
+    argv = ["boxteam", "initialize", "--workspace", str(workspace)]
+    monkeypatch.setattr("sys.argv", [*argv, "--preview"])
+    main()
+    assert json.loads(capsys.readouterr().out)["upgrades"]["pending_delete_control"]["state"] == "migration_required"
+    assert not journal.exists() and not startup_home.exists()
+    assert control.read_bytes() == original
+
+    monkeypatch.setattr("sys.argv", argv)
+    main()
+    assert json.loads(capsys.readouterr().out)["upgrades"]["pending_delete_control"]["state"] == "completed"
+    evidence = json.loads(journal.read_bytes())["assets"]
+    assert [(Path(entry["path"]), Path(entry["before"]).read_bytes()) for entry in evidence] == [(control, original)]
+    assert all(path.read_text(encoding="utf-8") == '{"state":"completed"}' for path in prior_journals)
+
+    components = build_session_catalog_components(sessions, workspace_id)
+    with closing(components), RolloutCheckpointSaver(sessions) as saver:
+        components.resolver.bind_fork_retention_release_callback(saver.release_fork_retentions)
+        assert components.resolver.catalog_store.get_subtree_delete_record(key) == original_record
+        await components.resolver.recover_pending_subtree_deletes()
+        recovered = components.resolver.catalog_store.get_subtree_delete_record(key)
+        assert recovered.state == "completed" and recovered.drained_session_ids == (session_id,)
+        assert recovered.frozen_session_locators == original_record.frozen_session_locators
+    assert not bundle.directory.exists()
     main()
     assert json.loads(capsys.readouterr().out)["upgrades"] == {}
 

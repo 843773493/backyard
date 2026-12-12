@@ -42,7 +42,10 @@ from app.core.session_catalog_store.migrations.v15_sqlite_to_v17_sqlite import (
     upgrade_catalog_v15,
 )
 from app.core.session_catalog_store.schema_validation import require_catalog_schema
-from app.core.session_catalog_store.subtree_delete import read_completed_subtree_deletes
+from app.core.session_catalog_store.subtree_delete import (
+    read_completed_subtree_deletes,
+    read_pending_subtree_deletes,
+)
 from app.core.session_catalog_store.validators import validate_session_storage_identity
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.core.session_control_store import SessionControlStore
@@ -207,6 +210,7 @@ _SESSION_NAMING_SOURCE = "3626846bf8caa858521ef31a11377c2ac6985169"
 SESSION_NAMING_JOURNAL = ".session-naming-history-migration.json"
 _THREAD_REASONING_EFFORT_SOURCE = "9f4d0f0d3a2b4c5d6e7f8091a2b3c4d5e6f70819"
 THREAD_REASONING_EFFORT_JOURNAL = ".session-thread-reasoning-effort-migration.json"
+PENDING_DELETE_CONTROL_JOURNAL = ".session-pending-delete-control-migration.json"
 
 
 @dataclass(frozen=True)
@@ -470,6 +474,57 @@ def preview_thread_reasoning_effort(workspace: Path) -> SessionHistoryPlan | Non
     ) if databases else None
 
 
+def preview_pending_delete_controls(workspace: Path) -> SessionHistoryPlan | None:
+    """升级旧计划漏掉的已提交删除；已完成的历史升级回执保留原件。"""
+    box = workspace / ".boxteam"
+    catalog = box / "navigation/session-catalog.sqlite"
+    if not catalog.exists():
+        return None
+    databases = []
+    with closing(_readonly(catalog)) as source:
+        if source.execute("PRAGMA user_version").fetchone()[0] != SessionCatalogStore.SCHEMA_VERSION:
+            return None
+        for record in read_pending_subtree_deletes(source, read_workspace_id(workspace)):
+            if record.state == "preparing":
+                continue
+            for session_id, locator in record.frozen_session_locators.items():
+                node = source.execute(
+                    "SELECT created_at, storage_relative_locator, main_thread_id FROM nodes "
+                    "WHERE node_id=? AND workspace_id=? AND kind='session' AND state='deleting'",
+                    (session_id, record.workspace_id),
+                ).fetchone()
+                if node is None or node["storage_relative_locator"] != locator:
+                    raise ValueError(f"待收尾删除与会话目录登记不符，保留原件: {session_id}")
+                validate_session_storage_identity(session_id, datetime.fromisoformat(node["created_at"]), locator)
+                original = box / locator
+                isolated = session_delete_isolation_directory(
+                    box / "sessions", record.subtree_delete_idempotency_key, session_id,
+                )
+                # rename 后、记录进度前也可能中断；只按原删除 ID 核对两个权威位置。
+                if session_id in record.drained_session_ids or isolated.exists() or isolated.is_symlink():
+                    if original.exists() or original.is_symlink():
+                        raise ValueError(f"待收尾删除的原目录与隔离状态冲突，保留原件: {session_id}")
+                    control = isolated / CONTROL_DATABASE_NAME
+                else:
+                    control = original / CONTROL_DATABASE_NAME
+                if not control.exists():
+                    # 没有可迁移的库；原删除 owner 仍负责报告与重试该次收尾。
+                    continue
+                if not control.is_file() or control.resolve() != control:
+                    raise ValueError(f"待收尾删除控制库与登记来源不符，保留原件: {control}")
+                with closing(_readonly(control)) as before:
+                    version = before.execute("PRAGMA user_version").fetchone()[0]
+                    if version == SessionControlStore.SCHEMA_VERSION:
+                        continue
+                    if version not in {27, 28}:
+                        raise UnsupportedHistorySchemaError(f"待收尾删除不支持控制库 v{version}，保留原件: {control}")
+                    main = before.execute("SELECT thread_id FROM thread_catalog WHERE kind='main'").fetchall()
+                    if [row[0] for row in main] != [node["main_thread_id"]]:
+                        raise ValueError(f"待收尾删除控制库与主 Thread 不符，保留原件: {session_id}")
+                databases.append((control, upgrade_control_to_v29))
+    return SessionHistoryPlan(workspace, tuple(databases), (), _SESSION_NAMING_SOURCE) if databases else None
+
+
 def _registered_session_controls(workspace: Path) -> Iterator[tuple[str, str, Path]]:
     """仅枚举 catalog 已发布会话（含归档），不扫描隔离目录或恢复中制品。"""
     box = workspace / ".boxteam"
@@ -610,7 +665,7 @@ def preview_queue_dispatch(workspace: Path) -> SessionHistoryPlan | None:
     return SessionHistoryPlan(workspace, tuple(databases), (), _QUEUE_DISPATCH_SOURCE) if databases else None
 
 
-def _prepare(plan: SessionHistoryPlan) -> SessionHistoryJournal:
+def _prepare(plan: SessionHistoryPlan, journal_name: str) -> SessionHistoryJournal:
     root = plan.workspace / ".boxteam"
     backup_root = root / "session-history-migrations" / uuid4().hex
     backup_root.mkdir(parents=True, mode=0o700)
@@ -670,6 +725,8 @@ def _prepare(plan: SessionHistoryPlan) -> SessionHistoryJournal:
         _REPLAY_HEADER_INDEX_SOURCE: "将 rollout SQLite v37 升至 v38 并保留原库，消息正文与提交偏移不变。",
         _TURNLESS_EXECUTION_INDEX_SOURCE: "将 rollout SQLite v38 升至 v39 并保留原库，消息正文与提交偏移不变。",
     }.get(plan.source_commit, "原 catalog 创建意图和 preimage、SQLite 与 Trace JSONL 全部保存在 backup_root；消息及请求正文不重写。")
+    if journal_name == PENDING_DELETE_CONTROL_JOURNAL:
+        format_notice = "备份并升级待收尾删除的 control v27／v28。保留原删除 journal 和历史内容。"
     return {"format_version": 1, "action": "session-history",
             "state": "prepared", "workspaces": [str(plan.workspace)],
             "source_commit": plan.source_commit, "discarded_trace_events": discarded,
@@ -759,6 +816,7 @@ def migrate_session_history(
     task_turns: bool = False, archive: bool = False, fork_indexes: bool = False, request_budget_index: bool = False,
     replay_header_index: bool = False, turnless_execution_index: bool = False, thread_collaboration: bool = False,
     workspace_copy: bool = False, session_naming: bool = False, thread_reasoning_effort: bool = False,
+    pending_delete_control: bool = False,
 ) -> dict[str, object] | None:
     workspace = workspace.expanduser().resolve()
     journal_name = ".session-history-migration.json"
@@ -799,6 +857,9 @@ def migrate_session_history(
     if thread_reasoning_effort:
         journal_name = THREAD_REASONING_EFFORT_JOURNAL
         plan_builder = preview_thread_reasoning_effort
+    if pending_delete_control:
+        journal_name = PENDING_DELETE_CONTROL_JOURNAL
+        plan_builder = preview_pending_delete_controls
     journal_path = workspace / ".boxteam" / journal_name
     with ExitStack() as stack:
         # 与真实 Workspace 启动共用同一进程 ownership；未停写时不创建备份或候选。
@@ -816,7 +877,7 @@ def migrate_session_history(
             plan = plan_builder(workspace)
             if plan is None:
                 return None
-            journal = _prepare(plan)
+            journal = _prepare(plan, journal_name)
             atomic_write(journal_path, _json_bytes(journal), 0o600)
         if restore or journal["state"] != "completed":
             # 发布时也先合入 WAL，再按冻结原件做 CAS，避免遗漏备份之后的已提交页。
@@ -849,10 +910,13 @@ if __name__ == "__main__":
     source.add_argument("--turnless-execution-index", action="store_true", help="核对或恢复启动使用的 v38→v39 无 Turn Item 执行索引升级")
     source.add_argument("--session-naming", action="store_true", help="预检或恢复 0.0.58 会话命名存储升级")
     source.add_argument("--thread-reasoning-effort", action="store_true", help="预检或恢复 Thread 思考强度列升级")
+    source.add_argument("--pending-delete-control", action="store_true", help="预检或恢复待收尾删除的旧会话控制库升级")
     args = parser.parse_args()
     if args.preview:
         workspace = args.workspace.expanduser().resolve(strict=True)
-        if args.thread_reasoning_effort:
+        if args.pending_delete_control:
+            plan = preview_pending_delete_controls(workspace)
+        elif args.thread_reasoning_effort:
             plan = preview_thread_reasoning_effort(workspace)
         elif args.session_naming:
             plan = preview_session_naming(workspace)
@@ -889,5 +953,6 @@ if __name__ == "__main__":
                                          request_budget_index=args.request_budget_index, replay_header_index=args.replay_header_index,
                                          turnless_execution_index=args.turnless_execution_index,
                                          workspace_copy=args.workspace_copy, session_naming=args.session_naming,
-                                         thread_reasoning_effort=args.thread_reasoning_effort)
+                                         thread_reasoning_effort=args.thread_reasoning_effort,
+                                         pending_delete_control=args.pending_delete_control)
     print(json.dumps(result, ensure_ascii=False))

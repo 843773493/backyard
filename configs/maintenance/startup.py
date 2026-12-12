@@ -36,6 +36,7 @@ from configs.maintenance.session_creation_envelope_repair import (
 )
 from configs.maintenance.session_history import (
     FORK_INDEX_JOURNAL,
+    PENDING_DELETE_CONTROL_JOURNAL,
     REPLAY_HEADER_INDEX_JOURNAL,
     REQUEST_BUDGET_INDEX_JOURNAL,
     SESSION_ARCHIVE_JOURNAL,
@@ -46,6 +47,7 @@ from configs.maintenance.session_history import (
     WORKSPACE_COPY_JOURNAL,
     UnsupportedHistorySchemaError,
     migrate_session_history,
+    preview_pending_delete_controls,
     preview_session_archive,
     preview_session_naming,
     preview_thread_reasoning_effort,
@@ -150,12 +152,13 @@ def prepare_startup_migrations(
         "workspace_copy": WORKSPACE_COPY_JOURNAL,
         "session_naming": SESSION_NAMING_JOURNAL,
         "thread_reasoning_effort": THREAD_REASONING_EFFORT_JOURNAL,
+        "pending_delete_control": PENDING_DELETE_CONTROL_JOURNAL,
         "fork_indexes": FORK_INDEX_JOURNAL,
         "replay_header_index": REPLAY_HEADER_INDEX_JOURNAL,
         "turnless_execution_index": TURNLESS_EXECUTION_INDEX_JOURNAL,
     }
     current_history_upgrades: dict[str, list[Path]] = {
-        "workspace_copy": [], "session_naming": [], "thread_reasoning_effort": [],
+        "workspace_copy": [], "session_naming": [], "thread_reasoning_effort": [], "pending_delete_control": [],
     }
     index_recoveries: dict[str, list[Path]] = {key: [] for key in history_journals}
     compatible_roots: list[Path] = []
@@ -186,6 +189,10 @@ def prepare_startup_migrations(
                 index_states["session_naming"] in {None, "completed"}
                 and preview_thread_reasoning_effort(root) is not None
             )
+            delete_control_upgrade = (
+                index_states["pending_delete_control"] in {None, "completed"}
+                and preview_pending_delete_controls(root) is not None
+            )
         except (_StartupSQLiteSchemaError, UnsupportedHistorySchemaError) as error:
             # 显式预检仍报告拒绝；已开始的转换也不能跳过冻结计划。
             if not allow_incompatible_workspaces or preview or state not in {None, "completed"} or any(
@@ -207,7 +214,8 @@ def prepare_startup_migrations(
             if index_state not in {None, "completed"}:
                 index_recoveries[key].append(root)
             elif ((key == "workspace_copy" and copy_upgrade) or (key == "session_naming" and naming_upgrade)
-                  or (key == "thread_reasoning_effort" and reasoning_upgrade)):
+                  or (key == "thread_reasoning_effort" and reasoning_upgrade)
+                  or (key == "pending_delete_control" and delete_control_upgrade)):
                 if index_state == "completed":
                     raise ValueError(f"已完成 {key} 升级的会话目录又变回旧版，须核对原备份: {root}")
                 current_history_upgrades[key].append(root)
@@ -347,17 +355,18 @@ def prepare_startup_migrations(
                 report = migrate_session_history(root, **{key: True})
                 if report is not None:
                     index_reports[key].append(report)
-        # 更早阶段可能刚把控制库升到 v28；在本次启动内接着补齐 Thread 思考强度列。
-        already = {root for roots in current_history_upgrades.values() for root in roots}
-        for root in roots:
-            journal = root / ".boxteam" / THREAD_REASONING_EFFORT_JOURNAL
-            if root in already or journal.exists():
-                continue
-            if preview_thread_reasoning_effort(root) is None:
-                continue
-            report = migrate_session_history(root, thread_reasoning_effort=True)
-            if report is not None:
-                index_reports["thread_reasoning_effort"].append(report)
+        # 前序阶段刚发布新目录时，同次启动仍须补齐运行和删除恢复所需的控制库。
+        for key, plan in (
+            ("thread_reasoning_effort", preview_thread_reasoning_effort),
+            ("pending_delete_control", preview_pending_delete_controls),
+        ):
+            for root in roots:
+                journal = root / ".boxteam" / history_journals[key]
+                if journal.exists() or plan(root) is None:
+                    continue
+                report = migrate_session_history(root, **{key: True})
+                if report is not None:
+                    index_reports[key].append(report)
     for key, migrations in index_reports.items():
         planned = current_history_upgrades.get(key, [])
         if (preview and planned) or migrations:

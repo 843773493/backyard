@@ -585,17 +585,8 @@ class SubtreeDeleteMixin:
         SQLite record 定点继续或 fail-closed 报告，不扫描磁盘、不吸收外部
         改动，也不假回滚 active。
         """
-        _validate_workspace_id(workspace_id)
         with self.read_transaction() as connection:
-            rows = connection.execute(
-                f"SELECT {_SUBTREE_DELETE_RECORD_COLUMNS} "
-                "FROM subtree_delete_records "
-                "WHERE workspace_id = ? "
-                "AND state IN ('preparing', 'deleting', 'draining') "
-                "ORDER BY record_created_at, subtree_delete_idempotency_key",
-                (workspace_id,),
-            ).fetchall()
-            return [self._subtree_delete_record_from_row(row) for row in rows]
+            return read_pending_subtree_deletes(connection, workspace_id)
 
 
     def find_operation_replay_delete(self, workspace_id: str, session_id: str) -> SubtreeDeleteRecord | None:
@@ -660,6 +651,19 @@ class SubtreeDeleteMixin:
                 f"folder_id={folder_id}, child_count={child_count}"
             )
         connection.execute("DELETE FROM nodes WHERE node_id = ?", (folder_id,))
+
+
+def read_pending_subtree_deletes(
+    connection: sqlite3.Connection, workspace_id: str,
+) -> list[SubtreeDeleteRecord]:
+    """运行时恢复与离线升级共用原删除记录。"""
+    _validate_workspace_id(workspace_id)
+    return [SubtreeDeleteMixin._subtree_delete_record_from_row(row) for row in connection.execute(
+        f"SELECT {_SUBTREE_DELETE_RECORD_COLUMNS} FROM subtree_delete_records "
+        "WHERE workspace_id = ? AND state IN ('preparing', 'deleting', 'draining') "
+        "ORDER BY record_created_at, subtree_delete_idempotency_key",
+        (workspace_id,),
+    )]
 
 
 def read_completed_subtree_deletes(

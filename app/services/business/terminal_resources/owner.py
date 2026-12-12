@@ -102,7 +102,7 @@ class TerminalResourceOwner(WorkspaceResourceOwner):
     async def create_terminal(
         self,
         *,
-        session_id: str,
+        session_id: str | None,
         thread_id: str | None = None,
         retention_scope: RetentionScope = "thread",
         title: str = "Terminal",
@@ -161,7 +161,8 @@ class TerminalResourceOwner(WorkspaceResourceOwner):
                             self._leases.acquire_operation(
                                 resource_id=attachment_id, turn_stream_id=record.resource_id,
                                 operation_id=record.resource_id, lease_id=self._directory_lease_id(record.resource_id, uri),
-                                holder_session_id=operation._thread.session_id, holder_thread_id=operation._thread.thread_id,
+                                holder_session_id=record.source_thread.session_id if record.source_thread else None,
+                                holder_thread_id=record.source_thread.thread_id if record.source_thread else None,
                             )
 
                         # 原目录holder与资源锁覆盖排队、写盘和取消结算，不先标为外部已派发。
@@ -195,14 +196,14 @@ class TerminalResourceOwner(WorkspaceResourceOwner):
     async def operation(
         self,
         *,
-        session_id: str,
+        session_id: str | None,
         thread_id: str | None,
         holder_id: str,
         operation_id: str,
         created_by_turn_id: str | None = None,
     ) -> AsyncIterator[TerminalOperations]:
         async with AsyncExitStack() as admission:
-            ref = await admission.enter_async_context(self.admit_thread(session_id, thread_id))
+            ref = await admission.enter_async_context(self.admit_resource_source(session_id, thread_id, created_by_turn_id))
             await self.recover(())
             async with TerminalOperations(
                 self, ref, holder_id, operation_id, created_by_turn_id, admission=admission,

@@ -165,6 +165,18 @@ class WorkspaceResourceOwner:
     async def recover(self, resource_ids: Iterable[str] | None = None) -> None:
         await self._recovery.recover(resource_ids)
 
+    @asynccontextmanager
+    async def admit_resource_source(
+        self, session_id: str | None, thread_id: str | None, created_by_turn_id: str | None,
+    ) -> AsyncIterator[ThreadRef | None]:
+        if session_id is None:
+            if thread_id is not None or created_by_turn_id is not None:
+                raise ValueError("资源的 Thread 或 Turn 来源必须属于明确 Session")
+            yield None
+            return
+        async with self.admit_thread(session_id, thread_id) as source:
+            yield source
+
     def has_session_records(self, session_id: str) -> bool:
         return any(
             any(ref.session_id == session_id for ref in record.thread_associations)

@@ -357,7 +357,7 @@ def create_open_browser_page_tool(context: CustomToolFactoryContext) -> BaseTool
             async with _browser_operation(context) as operations:
                 browser = None if forceNew else next((
                     candidate for candidate in await operations.list_resources()
-                    if candidate["source_thread"] is not None
+                    if candidate["persistent"] is False
                     and candidate["status"] == "running" and candidate["reconciliation_status"] == "verified"
                 ), None)
                 reused = browser is not None

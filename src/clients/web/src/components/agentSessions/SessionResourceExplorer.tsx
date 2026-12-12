@@ -767,10 +767,9 @@ export default function SessionResourceExplorer({
                 className="session-resource-pending-state"
                 data-pending-state={node.pending_state}
                 data-catalog-state={node.state ?? undefined}
-                data-deletion-settlement={node.settlement ?? undefined}
-                title={node.settlement_error ? failureSummary(node.settlement_error) : t('navigation.catalog.changeStatus', node.settlement === "pending" ? t('navigation.catalog.deleteDraining') : node.pending_state === "accepted" ? t('navigation.catalog.acceptedPending') : node.pending_state ?? node.state)}
+                title={t('navigation.catalog.changeStatus', node.pending_state === "accepted" ? t('navigation.catalog.acceptedPending') : node.pending_state ?? node.state)}
               >
-                {node.settlement_error ? t('navigation.catalog.deleteRepair') : node.settlement === "pending" ? t('navigation.catalog.deleteDraining') : node.settlement === "settled" ? t('navigation.catalog.deleteRefreshing') : node.state === "deleting" ? t('navigation.catalog.deleting') : node.pending_state === "committed" ? t('navigation.catalog.committed') : node.pending_state === "accepted" ? t('navigation.catalog.waitingToCommit') : t('navigation.catalog.syncing')}
+                {node.pending_state === "committed" ? t('navigation.catalog.committed') : node.state === "deleting" ? t('navigation.catalog.deleting') : node.pending_state === "accepted" ? t('navigation.catalog.waitingToCommit') : t('navigation.catalog.syncing')}
               </span>
             ) : null}
           </button>

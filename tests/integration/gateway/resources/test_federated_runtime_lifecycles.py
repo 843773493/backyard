@@ -62,12 +62,37 @@ async def test_federated_retained_resources_survive_disconnect(
             return response.json()
 
         assert (await residency("arm"))["clock"] == 0
+        for path in ("/api/v1/resources/browsers", "/api/v1/resources/terminals"):
+            for payload in (
+                {"retention_scope": "thread"},
+                {"retention_scope": "workspace", "thread_id": thread["thread_id"]},
+            ):
+                rejected = await entry.client.post(path, json=payload, headers=headers)
+                assert rejected.status_code == 422, rejected.text
         url = "data:text/html," + quote("<title>ssh:0</title><script>let n=0;setInterval(()=>document.title='ssh:'+ ++n,100)</script>")
-        browser = await call("/api/v1/resources/browsers", {**thread, "url": url, "retention_scope": "workspace"})
-        terminal = await call("/api/v1/resources/terminals", {**thread, "retention_scope": "workspace"})
+        browser = await call("/api/v1/resources/browsers", {"url": url, "retention_scope": "workspace"})
+        terminal = await call("/api/v1/resources/terminals", {"retention_scope": "workspace"})
 
         def resource_path(resource: dict[str, object]) -> str:
             return f"/api/v1/resources/{resource['resource_id']}"
+
+        for resource in (terminal, browser):
+            assert resource["workspace_id"] == target.workspace_id
+            assert resource["source_thread"] is None and resource["thread_associations"] == []
+            assert resource["status"] == "running"
+        assert browser["metadata"]["persistent"] is False
+        catalog = (await entry.client.get("/api/gateway/resources")).raise_for_status().json()["data"]
+        by_id = {item["resource"]["resource_id"]: item for item in catalog["items"]}
+        for resource in (terminal, browser):
+            item = by_id[resource["resource_id"]]
+            assert item["gateway_id"] == target.gateway_id and item["workspace_id"] == target.workspace_id
+            assert item["session_id"] is None and item["session_title"] is None
+        browser = await call(resource_path(browser) + "/attach", {
+            "thread": thread, "expected_revision": browser["owner_revision"],
+        })
+        terminal = await call(resource_path(terminal) + "/attach", {
+            "thread": thread, "expected_revision": terminal["owner_revision"],
+        })
 
         policy = await call(resource_path(browser) + "/browser-operation", {
             "action": "resource-policy", "expected_revision": browser["owner_revision"],

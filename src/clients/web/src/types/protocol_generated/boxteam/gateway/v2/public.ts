@@ -679,8 +679,8 @@ export interface GatewayResourceDTO {
   workspace_id: string;
   workspace_name: string;
   connection_kind: string;
-  session_id: string;
-  session_title: string;
+  session_id?: string | undefined;
+  session_title?: string | undefined;
   resource: { [key: string]: any } | undefined;
   gateway_id: string;
 }
@@ -5501,8 +5501,8 @@ function createBaseGatewayResourceDTO(): GatewayResourceDTO {
     workspace_id: "",
     workspace_name: "",
     connection_kind: "",
-    session_id: "",
-    session_title: "",
+    session_id: undefined,
+    session_title: undefined,
     resource: undefined,
     gateway_id: "",
   };
@@ -5518,8 +5518,8 @@ export const GatewayResourceDTO: MessageFns<GatewayResourceDTO> = {
       workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : "",
       workspace_name: isSet(object.workspace_name) ? globalThis.String(object.workspace_name) : "",
       connection_kind: isSet(object.connection_kind) ? globalThis.String(object.connection_kind) : "",
-      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
-      session_title: isSet(object.session_title) ? globalThis.String(object.session_title) : "",
+      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : undefined,
+      session_title: isSet(object.session_title) ? globalThis.String(object.session_title) : undefined,
       resource: isObject(object.resource) ? object.resource : undefined,
       gateway_id: isSet(object.gateway_id) ? globalThis.String(object.gateway_id) : "",
     };
@@ -5542,10 +5542,10 @@ export const GatewayResourceDTO: MessageFns<GatewayResourceDTO> = {
     if (message.connection_kind !== "") {
       obj.connection_kind = message.connection_kind;
     }
-    if (message.session_id !== "") {
+    if (message.session_id !== undefined) {
       obj.session_id = message.session_id;
     }
-    if (message.session_title !== "") {
+    if (message.session_title !== undefined) {
       obj.session_title = message.session_title;
     }
     if (message.resource !== undefined) {
@@ -5567,8 +5567,8 @@ export const GatewayResourceDTO: MessageFns<GatewayResourceDTO> = {
     message.workspace_id = object.workspace_id ?? "";
     message.workspace_name = object.workspace_name ?? "";
     message.connection_kind = object.connection_kind ?? "";
-    message.session_id = object.session_id ?? "";
-    message.session_title = object.session_title ?? "";
+    message.session_id = object.session_id ?? undefined;
+    message.session_title = object.session_title ?? undefined;
     message.resource = object.resource ?? undefined;
     message.gateway_id = object.gateway_id ?? "";
     return message;

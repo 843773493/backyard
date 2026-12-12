@@ -13682,9 +13682,11 @@ export declare const WorkspaceResourceListDTOSchema: GenMessage<WorkspaceResourc
  */
 export declare type TerminalResourceCreateRequest = Message<"boxteam.workspace.v2.TerminalResourceCreateRequest"> & {
   /**
-   * @generated from field: string session_id = 1;
+   * 工作区级创建可省略来源；临时资源须提供 Session。
+   *
+   * @generated from field: optional string session_id = 1;
    */
-  sessionId: string;
+  sessionId?: string | undefined;
 
   /**
    * @generated from field: optional string thread_id = 2;
@@ -13790,9 +13792,11 @@ export declare const ResourceTransportGrantDTOSchema: GenMessage<ResourceTranspo
  */
 export declare type BrowserResourceCreateRequest = Message<"boxteam.workspace.v2.BrowserResourceCreateRequest"> & {
   /**
-   * @generated from field: string session_id = 1;
+   * 工作区级创建可省略来源；临时资源须提供 Session。
+   *
+   * @generated from field: optional string session_id = 1;
    */
-  sessionId: string;
+  sessionId?: string | undefined;
 
   /**
    * @generated from field: optional string thread_id = 2;

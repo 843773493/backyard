@@ -46,6 +46,7 @@ export function BrowserContent({ controller, workspaceId, currentThread, active,
   const confirm = useWarmConfirm();
   const [notice, setNotice] = useState<string | null>(null);
   const [retention, setRetention] = useState<"thread" | "workspace">("workspace");
+  const createUnavailable = retention === "thread" && !currentThread;
   const selected = controller.items.find(item => item.resource_id === selectedId);
   const activity = selected?.metadata?.recent_activity;
   const thread = selected?.retention_scope === "thread"
@@ -62,7 +63,7 @@ export function BrowserContent({ controller, workspaceId, currentThread, active,
   const control = async (resource: WorkspaceResourceDTO, action: ResourceAction, thread?: ResourceThreadRef) => {
     if (action === "delete" && !await confirm({
       title: t("bottom.browser.deleteTitle"),
-      message: t(resource.source_thread ? "bottom.browser.deleteMessage" : "bottom.browser.deleteProfile", String(resource.metadata?.title ?? resource.resource_id)),
+      message: t(resource.metadata?.persistent === true ? "bottom.browser.deleteProfile" : "bottom.browser.deleteMessage", String(resource.metadata?.title ?? resource.resource_id)),
       confirmText: t("bottom.browser.deleteConfirm"),
       danger: true,
     })) return;
@@ -71,7 +72,7 @@ export function BrowserContent({ controller, workspaceId, currentThread, active,
     catch { /* 控制器已显示原始错误并重读完整资源，保留确认前的 revision 以检测并发。 */ }
   };
   const create = async () => {
-    if (!currentThread) throw new Error(t("bottom.browser.createNeedsThread"));
+    if (createUnavailable) return;
     setNotice(null);
     try { onSelect((await controller.create(currentThread, retention)).resource_id); }
     catch { /* 控制器已显示创建错误并重读清单。 */ }
@@ -86,7 +87,8 @@ export function BrowserContent({ controller, workspaceId, currentThread, active,
   return <section className="workspace-browser-panel native-workspace-panel-product panel-feedback-host" aria-busy={controller.loading} aria-label={t("bottom.browser.region")}>
     {renderToolbar([
       { id: 'create', kind: 'action', primary: true, label: t("bottom.browser.create"), icon: 'add',
-        disabled: !currentThread || controller.mutating, run: create },
+        tooltip: createUnavailable ? t("bottom.browser.createNeedsThread") : undefined,
+        disabled: createUnavailable || controller.mutating, run: create },
       { id: 'persistent', kind: 'action', primary: true, label: t("bottom.browser.openPersistent"), icon: 'browser',
         disabled: controller.mutating, run: openPersistent },
       { id: 'refresh', kind: 'action', primary: true, label: t("bottom.browser.refreshWorkspace"), icon: 'refresh',
@@ -106,7 +108,7 @@ export function BrowserContent({ controller, workspaceId, currentThread, active,
       <div className="resource-tree workspace-browser-list" role="tree" aria-label={t("bottom.browser.list")}>
         {controller.items.map(resource => <ResourceTreeRow key={resource.resource_id} resource={workspaceResourceDisplay(resource)}
           selected={resource.resource_id === selectedId} busy={controller.mutating} previewContext="workspace"
-          lifecycleControl={resource.source_thread ? <>
+          lifecycleControl={resource.metadata?.persistent !== true ? <>
             <span>{browserRuntimeLabel(resource)}</span>
             {resource.available_actions.includes("resource-policy") ? <>
               <button type="button" disabled={controller.mutating} aria-pressed={resource.metadata?.resource_policy === "keep_alive"}
@@ -130,8 +132,9 @@ export function BrowserContent({ controller, workspaceId, currentThread, active,
             && (resource.retention_scope === "workspace" || (resource.source_thread?.session_id === currentThread.session_id && resource.source_thread.thread_id === currentThread.thread_id)))}
           onCopy={id => { void copyTextToClipboard(id).catch(cause => setNotice(errorMessage(cause))); }}
           onOpenBrowser={onSelect} onOpenTerminal={() => { throw new Error(t("bottom.browser.cannotOpenTerminal")); }}
-          onReplaceBrowser={!resource.source_thread && resource.status !== "running" ? openPersistent
-            : resource.source_thread && currentThread ? () => void create() : undefined} />)}
+          onReplaceBrowser={resource.metadata?.persistent === true
+            ? resource.status === "running" ? undefined : openPersistent
+            : !createUnavailable ? create : undefined} />)}
         {selected && !preview && Array.isArray(activity) ? <details className="resource-details" key={selectedId}>
           <summary>{t("bottom.browser.recentActivity", formatNumber(activity.length))}</summary>
           <BrowserActivityList resource={selected} />

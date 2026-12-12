@@ -117,7 +117,7 @@ export function useWorkspaceResources(apiPort: number, workspaceId: string | nul
     if (!result) throw new Error(t("resources.errors.operationCancelled"));
     return result;
   }, [apiPort, dispatchControl, mutate, workspaceId]);
-  const create = useCallback((thread: ResourceThreadRef, retentionScope: "thread" | "workspace") =>
+  const create = useCallback((thread: ResourceThreadRef | null, retentionScope: "thread" | "workspace") =>
     mutate(() => (kind === "terminal" ? createWorkspaceTerminal : createWorkspaceBrowser)(apiPort, workspaceId!, thread, retentionScope)), [apiPort, mutate, workspaceId, kind]);
   const openPersistentBrowser = useCallback(() => mutate(() => openPersistentWorkspaceBrowser(apiPort, workspaceId!)),
     [apiPort, mutate, workspaceId]);

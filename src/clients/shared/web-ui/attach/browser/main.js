@@ -918,7 +918,7 @@ function acceptOwnerResource(resource) {
     throw new Error("Browser owner 完整投影格式错误");
   }
   ownerResource = resource;
-  persistentBrowser = resource.source_thread == null;
+  persistentBrowser = resource.metadata?.persistent === true;
   nativeToggle.hidden = !persistentBrowser;
   browserHostActions.viewActivity.hidden = !persistentBrowser || !canViewActivity;
   const snapshot = { ...resource.metadata, ...resource, browser_id: resource.resource_id };

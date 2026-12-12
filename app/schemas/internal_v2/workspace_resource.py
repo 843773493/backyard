@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Literal, Self
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from app.schemas.canonical_params import CanonicalSessionId, CanonicalThreadId
 from app.schemas.gateway.service_plugin import PluginServiceReference
@@ -55,10 +55,19 @@ class WorkspaceResourceListDTO(BaseModel):
     items: list[WorkspaceResourceDTO]
 
 
-class TerminalResourceCreateRequest(BaseModel):
-    session_id: CanonicalSessionId
+class _ResourceCreateRequest(BaseModel):
+    session_id: CanonicalSessionId | None = None
     thread_id: CanonicalThreadId | None = None
     retention_scope: Literal["thread", "workspace"] = "thread"
+
+    @model_validator(mode="after")
+    def validate_source(self) -> Self:
+        if self.session_id is None and (self.thread_id is not None or self.retention_scope == "thread"):
+            raise ValueError("临时资源或指定 Thread 的创建请求必须提供来源 Session")
+        return self
+
+
+class TerminalResourceCreateRequest(_ResourceCreateRequest):
     title: str = "用户终端"
     cwd_relative: str | None = None
     cols: int = Field(default=100, gt=0)
@@ -79,10 +88,7 @@ class ResourceTransportGrantDTO(BaseModel):
     service: PluginServiceReference | None = None
 
 
-class BrowserResourceCreateRequest(BaseModel):
-    session_id: CanonicalSessionId
-    thread_id: CanonicalThreadId | None = None
-    retention_scope: Literal["thread", "workspace"] = "thread"
+class BrowserResourceCreateRequest(_ResourceCreateRequest):
     title: str = "用户浏览器"
     url: str = "about:blank"
     viewport: dict[str, int] | None = None

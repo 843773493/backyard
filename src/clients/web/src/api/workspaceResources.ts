@@ -1,5 +1,5 @@
 import type { APIResponse } from "../types/backend";
-import type { ResourceThreadRef, WorkspaceResourceDTO, WorkspaceResourceListDTO } from "../types/protocol_generated/boxteam/workspace/v2/public";
+import type { BrowserResourceCreateRequest, ResourceThreadRef, TerminalResourceCreateRequest, WorkspaceResourceDTO, WorkspaceResourceListDTO } from "../types/protocol_generated/boxteam/workspace/v2/public";
 import { requestJson, unwrapApiData, workspaceHeader } from "./http";
 import { consumeRealtimeSubscription } from "./stream/realtime";
 import {  defineRealtimeEvent } from "../../../../shared/realtime.js";
@@ -73,19 +73,19 @@ export async function getWorkspaceResource(port: number, workspaceId: string, re
 }
 
 export async function createWorkspaceTerminal(
-  port: number, workspaceId: string, thread: ResourceThreadRef,
+  port: number, workspaceId: string, thread: ResourceThreadRef | null,
   retentionScope: "thread" | "workspace" = "thread",
 ): Promise<WorkspaceResourceDTO> {
   return unwrapApiData(await requestJson<APIResponse<WorkspaceResourceDTO>>(
     port, "/api/v1/resources/terminals", {
       method: "POST", headers: workspaceHeader(workspaceId),
-      body: JSON.stringify({ session_id: thread.session_id, thread_id: thread.thread_id, retention_scope: retentionScope, title: "用户终端" }),
+      body: JSON.stringify({ ...thread, retention_scope: retentionScope, title: "用户终端" } satisfies TerminalResourceCreateRequest),
     },
   ));
 }
 
 export async function createWorkspaceBrowser(
-  port: number, workspaceId: string, thread: ResourceThreadRef,
+  port: number, workspaceId: string, thread: ResourceThreadRef | null,
   retentionScope: "thread" | "workspace" = "thread",
   viewport?: { width: number; height: number },
 ): Promise<WorkspaceResourceDTO> {
@@ -95,9 +95,8 @@ export async function createWorkspaceBrowser(
       // 原 Browser owner 等待冷启动最多 30 秒，保留返回创建回执的时间。
       timeoutMs: 35_000,
       body: JSON.stringify({
-        session_id: thread.session_id, thread_id: thread.thread_id, retention_scope: retentionScope,
-        title: "用户浏览器", viewport, url: "about:blank",
-      }),
+        ...thread, retention_scope: retentionScope, title: "用户浏览器", viewport, url: "about:blank",
+      } satisfies BrowserResourceCreateRequest),
     },
   ));
 }

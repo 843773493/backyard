@@ -3194,7 +3194,8 @@ export interface WorkspaceResourceListDTO {
 }
 
 export interface TerminalResourceCreateRequest {
-  session_id: string;
+  /** 工作区级创建可省略来源；临时资源须提供 Session。 */
+  session_id?: string | undefined;
   thread_id?: string | undefined;
   retention_scope: string;
   title: string;
@@ -3218,7 +3219,8 @@ export interface ResourceTransportGrantDTO {
 }
 
 export interface BrowserResourceCreateRequest {
-  session_id: string;
+  /** 工作区级创建可省略来源；临时资源须提供 Session。 */
+  session_id?: string | undefined;
   thread_id?: string | undefined;
   retention_scope: string;
   title: string;
@@ -25351,7 +25353,7 @@ export const WorkspaceResourceListDTO: MessageFns<WorkspaceResourceListDTO> = {
 
 function createBaseTerminalResourceCreateRequest(): TerminalResourceCreateRequest {
   return {
-    session_id: "",
+    session_id: undefined,
     thread_id: undefined,
     retention_scope: "",
     title: "",
@@ -25364,7 +25366,7 @@ function createBaseTerminalResourceCreateRequest(): TerminalResourceCreateReques
 export const TerminalResourceCreateRequest: MessageFns<TerminalResourceCreateRequest> = {
   fromJSON(object: any): TerminalResourceCreateRequest {
     return {
-      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
+      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : undefined,
       thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : undefined,
       retention_scope: isSet(object.retention_scope) ? globalThis.String(object.retention_scope) : "",
       title: isSet(object.title) ? globalThis.String(object.title) : "",
@@ -25376,7 +25378,7 @@ export const TerminalResourceCreateRequest: MessageFns<TerminalResourceCreateReq
 
   toJSON(message: TerminalResourceCreateRequest): unknown {
     const obj: any = {};
-    if (message.session_id !== "") {
+    if (message.session_id !== undefined) {
       obj.session_id = message.session_id;
     }
     if (message.thread_id !== undefined) {
@@ -25407,7 +25409,7 @@ export const TerminalResourceCreateRequest: MessageFns<TerminalResourceCreateReq
     object: I,
   ): TerminalResourceCreateRequest {
     const message = createBaseTerminalResourceCreateRequest();
-    message.session_id = object.session_id ?? "";
+    message.session_id = object.session_id ?? undefined;
     message.thread_id = object.thread_id ?? undefined;
     message.retention_scope = object.retention_scope ?? "";
     message.title = object.title ?? "";
@@ -25523,7 +25525,7 @@ export const ResourceTransportGrantDTO: MessageFns<ResourceTransportGrantDTO> = 
 
 function createBaseBrowserResourceCreateRequest(): BrowserResourceCreateRequest {
   return {
-    session_id: "",
+    session_id: undefined,
     thread_id: undefined,
     retention_scope: "",
     title: "",
@@ -25537,7 +25539,7 @@ function createBaseBrowserResourceCreateRequest(): BrowserResourceCreateRequest 
 export const BrowserResourceCreateRequest: MessageFns<BrowserResourceCreateRequest> = {
   fromJSON(object: any): BrowserResourceCreateRequest {
     return {
-      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
+      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : undefined,
       thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : undefined,
       retention_scope: isSet(object.retention_scope) ? globalThis.String(object.retention_scope) : "",
       title: isSet(object.title) ? globalThis.String(object.title) : "",
@@ -25550,7 +25552,7 @@ export const BrowserResourceCreateRequest: MessageFns<BrowserResourceCreateReque
 
   toJSON(message: BrowserResourceCreateRequest): unknown {
     const obj: any = {};
-    if (message.session_id !== "") {
+    if (message.session_id !== undefined) {
       obj.session_id = message.session_id;
     }
     if (message.thread_id !== undefined) {
@@ -25582,7 +25584,7 @@ export const BrowserResourceCreateRequest: MessageFns<BrowserResourceCreateReque
   },
   fromPartial<I extends Exact<DeepPartial<BrowserResourceCreateRequest>, I>>(object: I): BrowserResourceCreateRequest {
     const message = createBaseBrowserResourceCreateRequest();
-    message.session_id = object.session_id ?? "";
+    message.session_id = object.session_id ?? undefined;
     message.thread_id = object.thread_id ?? undefined;
     message.retention_scope = object.retention_scope ?? "";
     message.title = object.title ?? "";

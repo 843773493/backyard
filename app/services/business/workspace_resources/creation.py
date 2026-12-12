@@ -68,6 +68,7 @@ async def create_resource(
     owner: WorkspaceResourceOwner, *, operation: ResourceOperations, retention_scope: RetentionScope, title: str,
     create: Callable[[OwnedResourceRecord], Awaitable[ResourceSnapshot]],
     prepare: Callable[[OwnedResourceRecord], Awaitable[None]] | None = None,
+    persistent_browser: bool = False,
 ) -> ResourceSnapshot:
     operation._assert_open()
     ref = operation._thread
@@ -78,6 +79,7 @@ async def create_resource(
         workspace_id=owner.workspace_id, source_thread=ref,
         retention_scope=retention_scope, title=title,
         created_at=stamp, updated_at=stamp, thread_associations=[] if ref is None else [ref],
+        browser_profile=("persistent" if persistent_browser else "isolated") if owner.kind == "browser" else None,
     )
     lock = asyncio.Lock()
     owner._resource_locks[record.resource_id] = lock

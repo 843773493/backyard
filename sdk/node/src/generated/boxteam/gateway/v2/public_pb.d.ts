@@ -2926,14 +2926,14 @@ export declare type GatewayResourceDTO = Message<"boxteam.gateway.v2.GatewayReso
   connectionKind: string;
 
   /**
-   * @generated from field: string session_id = 6;
+   * @generated from field: optional string session_id = 6;
    */
-  sessionId: string;
+  sessionId?: string | undefined;
 
   /**
-   * @generated from field: string session_title = 7;
+   * @generated from field: optional string session_title = 7;
    */
-  sessionTitle: string;
+  sessionTitle?: string | undefined;
 
   /**
    * @generated from field: google.protobuf.Struct resource = 8;

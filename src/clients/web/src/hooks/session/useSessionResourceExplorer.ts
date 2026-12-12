@@ -189,8 +189,6 @@ function projectConfirmedNode(node: SessionCatalogNode): CatalogProjectedNode {
     pending_state: null,
     pending_operation_id: null,
     client_ref: null,
-    settlement: null,
-    settlement_error: null,
   };
 }
 
@@ -1348,11 +1346,9 @@ export function useSessionResourceExplorer({
       }
       if (terminalError || refreshError) {
         const status = committed
-          ? currentOperation.settlement === "repair_required"
-            ? t('navigation.catalog.deleteRepairStatus', refreshError ? t('navigation.catalog.alsoRefreshFailed') : "")
-            : refreshError
-              ? t('navigation.catalog.committedRefreshFailed')
-              : t('navigation.catalog.committedConfirmationFailed')
+          ? refreshError
+            ? t('navigation.catalog.committedRefreshFailed')
+            : t('navigation.catalog.committedConfirmationFailed')
           : refreshError
             ? t('navigation.catalog.unconfirmedRefreshFailed')
             : t('navigation.catalog.unconfirmed');

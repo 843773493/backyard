@@ -3153,7 +3153,8 @@ message WorkspaceResourceListDTO {
 }
 
 message TerminalResourceCreateRequest {
-  string session_id = 1;
+  // 工作区级创建可省略来源；临时资源须提供 Session。
+  optional string session_id = 1;
   optional string thread_id = 2;
   string retention_scope = 3;
   string title = 4;
@@ -3177,7 +3178,8 @@ message ResourceTransportGrantDTO {
 }
 
 message BrowserResourceCreateRequest {
-  string session_id = 1;
+  // 工作区级创建可省略来源；临时资源须提供 Session。
+  optional string session_id = 1;
   optional string thread_id = 2;
   string retention_scope = 3;
   string title = 4;

@@ -143,7 +143,7 @@ export function TerminalContent({
     }
   };
   const createTerminal = async (scope: "thread" | "workspace") => {
-    if (!currentThread || threadTargetUnavailable) return;
+    if (!workspaceId || threadTargetUnavailable || (scope === "thread" && !currentThread)) return;
     try {
       const result = await controller.create(currentThread, scope);
       if (result.retention_scope === "thread") onShowAll(true);
@@ -209,8 +209,11 @@ export function TerminalContent({
           options: entries.map(entry => ({ value: entry.resource_id, label: `${stripTerminalNamePrefix(String(entry.metadata?.title ?? entry.resource_id))} · ${terminalStatus(entry.status)}` })),
           disabled: entries.length === 0, onChange: onSelectTerminal },
         { id: 'create', kind: 'action', primary: true, label: t("bottom.terminal.create"), icon: 'add',
-          disabled: isMutating || !currentThread || threadTargetUnavailable, run: () => createTerminal('workspace'),
-          alternatives: [{ label: t("bottom.terminal.createThread"), run: () => createTerminal('thread') }] },
+          tooltip: threadTargetUnavailable ? t("bottom.terminal.attach.threadTargetUnavailable") : undefined,
+          disabled: isMutating || !workspaceId || threadTargetUnavailable,
+          run: () => createTerminal('workspace'),
+          alternatives: currentThread && !threadTargetUnavailable
+            ? [{ label: t("bottom.terminal.createThread"), run: () => createTerminal('thread') }] : undefined },
         { id: 'refresh', kind: 'action', label: t("bottom.terminal.refresh"), icon: 'refresh', disabled: loading, run: onRefresh },
         { id: 'terminalScope', kind: 'action', label: t(showAll ? "bottom.terminal.showRetained" : "bottom.terminal.showAll"),
           disabled: isMutating, run: () => onShowAll(!showAll) },

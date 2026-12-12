@@ -685,8 +685,8 @@ message GatewayResourceDTO {
   string workspace_id = 3;
   string workspace_name = 4;
   string connection_kind = 5;
-  string session_id = 6;
-  string session_title = 7;
+  optional string session_id = 6;
+  optional string session_title = 7;
   google.protobuf.Struct resource = 8;
   string gateway_id = 9;
 }

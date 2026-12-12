@@ -86,7 +86,7 @@ class BrowserResourceOwner(WorkspaceResourceOwner):
         async with self._resource_locks.setdefault("persistent-browser", Lock()):
             candidates = tuple(
                 record.resource_id for record in self._store.all()
-                if record.source_thread is None and (
+                if record.uses_persistent_browser_profile and (
                     record.status != "deleted" or record.reconciliation_status != "verified"
                 )
             )
@@ -112,14 +112,15 @@ class BrowserResourceOwner(WorkspaceResourceOwner):
                         return result["browser"]
                     if record.status != "deleted":
                         raise ResourceConflict("持久浏览器前次运行尚未核实停止")
-            await self.recover(())
-            async with AsyncExitStack() as admission, BrowserOperations(
-                self, None, holder_id, operation_id, None, admission=admission,
+            async with self.operation(
+                session_id=None, thread_id=None, holder_id=holder_id, operation_id=operation_id,
             ) as operation:
-                return await operation.create_browser(retention_scope="workspace", title="Chromium", url="about:blank")
+                return await operation.create_browser(
+                    retention_scope="workspace", title="Chromium", url="about:blank", persistent=True,
+                )
 
     async def create_browser(
-        self, *, session_id: str, holder_id: str, operation_id: str,
+        self, *, session_id: str | None, holder_id: str, operation_id: str,
         thread_id: str | None = None, retention_scope: RetentionScope = "thread",
         title: str = "Browser", url: str = "about:blank",
         viewport: dict[str, int] | None = None, device_profile: str | None = None,
@@ -137,26 +138,26 @@ class BrowserResourceOwner(WorkspaceResourceOwner):
     async def _create(
         self, *, operation: BrowserOperations, retention_scope: RetentionScope, title: str, url: str,
         viewport: dict[str, int] | None, device_profile: str | None,
-        device_orientation: str | None,
+        device_orientation: str | None, persistent: bool,
     ) -> ResourceSnapshot:
         return await create_resource(
-            self, operation=operation, retention_scope=retention_scope, title=title,
+            self, operation=operation, retention_scope=retention_scope, title=title, persistent_browser=persistent,
             create=lambda record: self._transport.create_browser(
                 browser_id=record.resource_id, owner_revision=record.owner_revision,
                 title=title, url=url, viewport=viewport, device_profile=device_profile,
                 device_orientation=device_orientation,
-                **({"persistent": True} if record.source_thread is None else {}),
+                **({"persistent": True} if persistent else {}),
             ),
         )
 
     @asynccontextmanager
     async def operation(
-        self, *, session_id: str, thread_id: str | None, holder_id: str,
+        self, *, session_id: str | None, thread_id: str | None, holder_id: str,
         operation_id: str, created_by_turn_id: str | None = None,
         activity_source: dict[str, str] | None = None,
     ) -> AsyncIterator[BrowserOperations]:
         async with AsyncExitStack() as admission:
-            ref = await admission.enter_async_context(self.admit_thread(session_id, thread_id))
+            ref = await admission.enter_async_context(self.admit_resource_source(session_id, thread_id, created_by_turn_id))
             await self.recover(())
             async with BrowserOperations(
                 self, ref, holder_id, operation_id, created_by_turn_id, admission=admission,

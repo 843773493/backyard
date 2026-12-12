@@ -31,14 +31,14 @@ class BrowserOperations(ResourceOperations):
     async def create_browser(
         self, *, retention_scope: RetentionScope = "thread", title: str = "Agent browser",
         url: str, viewport: dict[str, int] | None = None,
-        device_profile: str | None = None, device_orientation: str | None = None,
+        device_profile: str | None = None, device_orientation: str | None = None, persistent: bool = False,
     ) -> ResourceSnapshot:
         self._assert_open()
         if retention_scope not in {"thread", "workspace"}:
             raise ValueError(f"Browser 保留范围无效: {retention_scope}")
         return await self._owner._create(
             operation=self, retention_scope=retention_scope, title=title, url=url,
-            viewport=viewport, device_profile=device_profile, device_orientation=device_orientation,
+            viewport=viewport, device_profile=device_profile, device_orientation=device_orientation, persistent=persistent,
         )
 
     async def list_resources(self) -> list[ResourceSnapshot]:
@@ -53,7 +53,7 @@ class BrowserOperations(ResourceOperations):
     ) -> ResourceSnapshot:
         async with self._resource(browser_id) as record:
             values = payload or {}
-            if record.source_thread is None and self.activity_source is not None:
+            if record.uses_persistent_browser_profile and self.activity_source is not None:
                 values = {**values, "_admitted_browser_activity": self.activity_source}
             return await self.call_locked(
                 self._owner, record, action, values,

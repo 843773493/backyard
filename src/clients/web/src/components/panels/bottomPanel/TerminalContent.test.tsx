@@ -327,6 +327,15 @@ describe("TerminalContent 终端连接兜底", () => {
     if (selector?.kind !== "select") throw new Error("缺少终端选择器");
     act(() => selector.onChange("terminal_first"));
     expect(select).toHaveBeenLastCalledWith("terminal_first");
+    act(() => renderer.update(<TerminalContent {...props} currentThread={null}
+      controller={{ ...props.controller, create: createTerminal }} onSelectTerminal={select}
+      renderToolbar={items => { controls = items; return null; }} />));
+    const workspaceCreate = controls.find(control => control.id === "create");
+    if (workspaceCreate?.kind !== "action") throw new Error("缺少工作区新建终端操作");
+    expect(workspaceCreate.disabled).toBe(false);
+    expect(workspaceCreate.alternatives).toBeUndefined();
+    await act(async () => { await workspaceCreate.run(); });
+    expect(createTerminal).toHaveBeenLastCalledWith(null, "workspace");
     act(() => renderer.unmount());
   });
 

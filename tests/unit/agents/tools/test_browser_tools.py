@@ -40,6 +40,7 @@ from app.domain.itemized.execution_admission import ExecutionAdmission
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.schemas.gateway.service_plugin import PluginBinding
 from app.services.business.workspace_resources import operations as resource_operations
+from app.services.business.workspace_resources.records import ThreadRef
 from app.services.infrastructure.browser_manager_client import BrowserManagerClient
 from app.services.infrastructure.config_service import ConfigService
 from tests.support.resource_owners.browser import (
@@ -179,13 +180,18 @@ async def test_persistent_action_reports_only_its_selected_tab_modal(
     browser_owner_fixture: BrowserOwnerFixture, browser_tool_context: SimpleNamespace,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    browser = await browser_owner_fixture.create()
+    owner = browser_owner_fixture.owner
+    assert owner is not None
+    browser = await owner.open_persistent(holder_id="request:persistent-test", operation_id="persistent-test")
     browser_id = browser["resource_id"]
+    await browser_owner_fixture.command(
+        browser_id, action="attach", expected_revision=browser["owner_revision"], thread=ThreadRef(SESSION_A, THREAD_A),
+    )
     perform = browser_owner_fixture.transport.perform
 
     async def selected_receipt(*args, **kwargs):
         receipt = await perform(*args, **kwargs)
-        receipt["browser"].update(persistent=True, runtime_generation="generation_one")
+        receipt["browser"]["runtime_generation"] = "generation_one"
         receipt["page_observation"] = {
             "page_id": "page_selected", "url": "https://selected.test", "title": "Selected",
             "pending_dialog": {"type": "prompt", "message": "selected only" * 1000, "defaultValue": "value"},

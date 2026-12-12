@@ -33,7 +33,8 @@ function resource(overrides: Partial<WorkspaceResourceDTO> = {}): WorkspaceResou
   };
 }
 
-function mount(item: WorkspaceResourceDTO, thread: ResourceThreadRef | null = currentThread, selectedId: string | null = null) {
+function mount(item: WorkspaceResourceDTO, thread: ResourceThreadRef | null = currentThread, selectedId: string | null = null,
+  createResource: WorkspaceResourcesController["create"] = async () => { throw new Error("本场景不得创建浏览器"); }) {
   const calls: Array<{ resource: WorkspaceResourceDTO; action: ResourceAction; thread?: ResourceThreadRef }> = [];
   const policies: Array<{ resource: WorkspaceResourceDTO; policy: BrowserResourcePolicy }> = [];
   const controller: WorkspaceResourcesController = {
@@ -43,7 +44,7 @@ function mount(item: WorkspaceResourceDTO, thread: ResourceThreadRef | null = cu
       policies.push({ resource: target, policy });
       return target;
     },
-    refresh: async () => {}, create: async () => { throw new Error("本场景不得创建浏览器"); },
+    refresh: async () => {}, create: createResource,
     control: async (target, action, ref) => {
       calls.push({ resource: target, action, thread: ref });
       return target;
@@ -59,6 +60,22 @@ function mount(item: WorkspaceResourceDTO, thread: ResourceThreadRef | null = cu
   act(() => renderer.root.findByProps({ className: "resource-tree-chevron" }).props.onClick());
   return { renderer, calls, policies, attach: () => renderer.root.findAllByProps({ children: "关联当前会话" }) };
 }
+
+test("未打开会话时可以新建工作区 Browser，选择临时范围后须先打开 Thread", async () => {
+  const item = resource({ source_thread: undefined, metadata: { resource_policy: "automatic" }, available_actions: ["resource-policy"] });
+  const creates: Array<[ResourceThreadRef | null, string]> = [];
+  const { renderer } = mount(item, null, null, async (source, scope) => {
+    creates.push([source, scope]);
+    return item;
+  });
+  const createButton = renderer.root.findByProps({ "aria-label": "新建浏览器" });
+  expect(createButton.props.disabled).toBe(false);
+  await act(async () => { createButton.props.onClick(); });
+  expect(creates).toEqual([[null, "workspace"]]);
+  expect(renderer.root.findByProps({ "aria-pressed": false }).props.children).toBe("后台保持运行");
+  act(() => renderer.root.findByType("select").props.onChange({ target: { value: "thread" } }));
+  expect(createButton.props.disabled).toBe(true);
+});
 
 test("后台保活继承 owner 的策略与冷回收事实，按钮只提交原资源和新策略", async () => {
   const item = resource({ available_actions: ["resource-policy"], metadata: { resource_policy: "keep_alive", resource_state: "discarded" } });

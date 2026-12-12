@@ -145,7 +145,7 @@ def public_error(
 
 
 def can_change_browser_policy(record: OwnedResourceRecord) -> bool:
-    return (record.source_thread is not None and record.retention_scope == "workspace"
+    return (not record.uses_persistent_browser_profile and record.retention_scope == "workspace"
             and record.status == "running" and record.reconciliation_status == "verified")
 
 
@@ -157,7 +157,7 @@ def resource_projection(
         "deleted", "deleting", "stopping", "creating",
     }:
         actions = ["attach", "detach", "stop"]
-        if kind == "browser" and record.source_thread is None and record.status in {"closed", "failed"}:
+        if kind == "browser" and record.uses_persistent_browser_profile and record.status in {"closed", "failed"}:
             actions = ["start", "detach"]
         if not record.thread_associations:
             actions.append("delete")
@@ -182,6 +182,7 @@ def resource_projection(
     source = record.source_thread
     return {
         **(runtime or {}), f"{kind}_id": record.resource_id, "resource_id": record.resource_id,
+        **({"persistent": record.uses_persistent_browser_profile} if kind == "browser" else {}),
         "workspace_id": record.workspace_id, "kind": kind,
         "title": runtime["title"] if kind == "browser" and runtime is not None else record.title,
         "session_id": None if source is None else source.session_id,

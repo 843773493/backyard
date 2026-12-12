@@ -204,12 +204,18 @@ function renderSnapshot(display, onRendered) {
   terminal.write(`\x1bc${display}`, onRendered);
 }
 
+function isTerminalVisible() {
+  // 切走工作区时 iframe 可能已失去布局，内页的观察回调尚未送达。
+  return visible && (window.frameElement?.getClientRects().length ?? 1) > 0;
+}
+
 function resizeRemote() {
-  if (!visible || resizeFrame !== null) {
+  if (!isTerminalVisible() || resizeFrame !== null) {
     return;
   }
   resizeFrame = window.requestAnimationFrame(() => {
     resizeFrame = null;
+    if (!isTerminalVisible()) return;
     fitAddon.fit();
     const terminalElement = terminal.element;
     const terminalParent = terminalElement?.parentElement;
@@ -259,7 +265,9 @@ async function ownerRequest(suffix = "", body = undefined) {
 }
 
 function acceptOwnerResource(resource) {
-  if (resource.resource_id !== terminalId || !resource.source_thread || !Number.isInteger(resource.owner_revision)) {
+  if (resource.resource_id !== terminalId || resource.kind !== "terminal"
+    || (!resource.source_thread && resource.retention_scope !== "workspace")
+    || !Number.isInteger(resource.owner_revision)) {
     throw new Error("Terminal owner 完整投影格式错误");
   }
   ownerResource = resource;
@@ -472,7 +480,7 @@ const connection = new TerminalConnection({
   terminalId,
   requestGrant: requestTransportGrant,
   socketUrl: backendWsUrl,
-  isVisible: () => visible,
+  isVisible: isTerminalVisible,
   canReconnect: () => !deleted && currentTerminalStatus === "running",
   getSize() { fitAddon.fit(); return { cols: terminal.cols, rows: terminal.rows }; },
   onMessage: handleTerminalMessage,

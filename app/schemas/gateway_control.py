@@ -4,8 +4,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from app.schemas.gateway.workspaces import GatewayConnectionKind
 from app.schemas.gateway.search import GatewaySearchWorkspaceOwnerDTO
+from app.schemas.gateway.workspaces import GatewayConnectionKind
 from app.schemas.internal_v2.workspace_resource import WorkspaceResourceDTO
 
 WorkspaceNavigationNodeKind = Literal["workspace_folder", "workspace_ref"]
@@ -101,8 +101,8 @@ class GatewayResourceDTO(BaseModel):
     workspace_id: str
     workspace_name: str
     connection_kind: GatewayConnectionKind
-    session_id: str
-    session_title: str
+    session_id: str | None = None
+    session_title: str | None = None
     resource: WorkspaceResourceDTO
 
 

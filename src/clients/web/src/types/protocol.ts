@@ -112,7 +112,7 @@ export type SessionForkOwnerReference = Omit<WorkspaceProtocol.SessionForkOwnerR
   kind: "terminal" | "browser";
 };
 type SessionForkLiveResource = Omit<WorkspaceProtocol.WorkspaceResourceDTO, "source_thread" | "unattached_since" | "reclaim_at" | "error"> & {
-  source_thread: NonNullable<WorkspaceProtocol.WorkspaceResourceDTO["source_thread"]>;
+  source_thread: WorkspaceProtocol.WorkspaceResourceDTO["source_thread"] | null;
   unattached_since?: string | null;
   reclaim_at?: string | null;
   error?: string | null;

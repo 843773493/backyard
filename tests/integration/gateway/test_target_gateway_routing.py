@@ -18,6 +18,7 @@ import pytest
 from app.gateway.control.gateway_registry.snapshot import read_workspace_registry
 from app.gateway.credentials import FederationCredentialStore
 from app.gateway.federation.ports import principal_ref_for_gateway
+from app.gateway.federation_pairing import issue_federation_token
 from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
 from tests.support.target_gateway_network import (
     TargetGatewayNetwork,
@@ -51,9 +52,21 @@ def test_real_gateways_keep_same_uuid_owners_and_target_carrier_distinct(
             session_ids.append(created.json()["data"]["session_id"])
         assert session_ids[0] != session_ids[1]
         topology = json.loads((network.context.artifacts_dir / "topology.json").read_text(encoding="utf-8"))
+        remote_port = topology["ports"][3]
+        remote_credentials = FederationCredentialStore(
+            storage_path=network.gateway_homes[1] / "state/gateway/credentials/federation.json",
+        )
+        with pytest.raises(ValueError, match="Gateway 身份已变更"):
+            issue_federation_token(
+                gateway_port=remote_port,
+                connection_id="wrong-target",
+                peer_gateway_id=gateway_a,
+                expected_gateway_id=gateway_a,
+            )
+        assert remote_credentials.list_all() == ()
         registered = request(local, "POST", "/api/gateway/remote-gateways", "req_target_register", json={
             "name": "真实 Gateway B", "host": "127.0.0.1", "port": 22, "username": "integration",
-            "private_key_path": topology["private_key"], "remote_gateway_port": topology["ports"][3],
+            "private_key_path": topology["private_key"], "remote_gateway_port": remote_port,
         })
         assert registered.status_code == 200, registered.text
         items = registered.json()["data"]["items"]
@@ -61,6 +74,8 @@ def test_real_gateways_keep_same_uuid_owners_and_target_carrier_distinct(
         projection = projected["workspace_id"]
         assert projection == native_a == native_b == network.workspace_id
         assert projected["gateway_id"] == gateway_b
+        first_connection = projected["remote_gateways"][0]["gateway_connection_id"]
+        assert remote_credentials.get(f"{first_connection}:{gateway_a}").peer_gateway_id == gateway_a
         assert "backend_workspace_id" not in projected
         discovery = request(local, "GET", "/api/gateway/search/workspaces", "req_target_discovery")
         assert discovery.status_code == 200, discovery.text
@@ -116,7 +131,6 @@ def test_real_gateways_keep_same_uuid_owners_and_target_carrier_distinct(
             for role in ("gateway-b", "backend-a", "backend-b"):
                 assert read_http_observations(network.observation_paths[role], request_id) == []
 
-        first_connection = projected["remote_gateways"][0]["gateway_connection_id"]
         another = request(local, "POST", "/api/gateway/remote-gateways", "req_target_second_connection", json={
             "name": "Gateway B 的另一条连接", "host": "127.0.0.1", "port": 22,
             "username": "integration-alternate", "private_key_path": topology["private_key"],

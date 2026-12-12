@@ -120,10 +120,7 @@ async def test_gateway_federates_complete_remote_gateway_through_docker(
             username=docker_target.username,
             remote_gateway_port=remote_gateway_port,
             private_key_path=install_gateway_ssh_assets_for_e2e(docker_e2e_paths.artifacts),
-            remote_pair_command=build_remote_pair_command(
-                docker_target,
-                remote_boxteam_home=remote_boxteam_home,
-            ),
+            remote_pair_command=build_remote_pair_command(docker_target),
         )
         gateway = start_gateway_process(
             workspace_root=local_workspace,

@@ -2,16 +2,20 @@
   height: 100%; overflow: auto; padding: 8px 24px 24px; box-sizing: border-box;
   color: var(--bt-text-body); container-type: inline-size;
 }
-:is(.configuration-entity-content,.configuration-test-popover) button {
+:is(.configuration-entity-content,.configuration-test-popover,.configuration-source-inheritance) button {
   color: var(--bt-button-secondary-foreground); background: var(--bt-button-secondary-background);
   border: 1px solid var(--bt-button-secondary-border, transparent); border-radius: 2px;
   padding: 4px 10px; min-height: 26px; cursor: pointer;
 }
-:is(.configuration-entity-content,.configuration-test-popover) button:hover { background: var(--bt-button-secondary-hover-background); }
+:is(.configuration-entity-content,.configuration-test-popover,.configuration-source-inheritance) button:enabled:hover { background: var(--bt-button-secondary-hover-background); }
 :is(.configuration-entity-content,.configuration-test-popover) button:disabled { opacity: .5; cursor: default; }
-:is(.configuration-entity-content,.configuration-test-popover) :is(button,input,textarea,select,summary):focus-visible {
+:is(.configuration-entity-content,.configuration-test-popover,.configuration-source-inheritance) :is(button,input,textarea,select,summary):focus-visible {
   outline: 1px solid var(--bt-focus-border); outline-offset: -1px;
 }
+.configuration-source-inheritance ul { margin-block: 4px; padding-inline-start: 16px; }
+.configuration-source-inheritance button { max-width: 100%; overflow-wrap: anywhere; text-align: start; }
+.configuration-source-inheritance button[aria-current=true] { font-weight: 600; }
+.configuration-source-inheritance button:disabled { opacity: 1; color: var(--bt-text-muted); background: transparent; }
 .configuration-entity-columns { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
 .configuration-definition-selector { display: flex; align-items: start; gap: 8px; flex-wrap: wrap; }
 .configuration-definition-selector > nav { flex: 1 1 240px; }

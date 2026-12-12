@@ -15,7 +15,7 @@ from typing import Literal, cast
 import httpx
 from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
 
-from app.core.identifier import create_prefixed_id
+from app.core.identifier import create_prefixed_id, validate_gateway_id
 from app.core.shielded_cleanup import run_sync_shielded
 from app.gateway.credentials import FederationCredential
 from app.gateway.proxy_upstream import send_upstream_request
@@ -41,8 +41,7 @@ PAIRING_SSH_TIMEOUT_SECONDS = 30.0
 DEFAULT_REMOTE_PAIR_COMMAND = "boxteam gateway issue-federation-token"
 WINDOWS_SOURCE_PAIR_COMMAND = (
     "powershell -NoProfile -Command "
-    "\"$env:BOXTEAM_HOME=Join-Path $env:USERPROFILE '.boxteams-dev'; "
-    "Set-Location (Join-Path $env:LOCALAPPDATA 'boxteam-windows\\source'); "
+    "\"Set-Location (Join-Path $env:LOCALAPPDATA 'boxteam-windows\\source'); "
     "& (Join-Path $env:LOCALAPPDATA "
     "'boxteam-windows\\venv\\Scripts\\python.exe') "
     '-m app.gateway.federation_pairing {pairing_args}"'
@@ -160,10 +159,12 @@ def obtain_pairing_credential_over_ssh(
     local_gateway_id: str,
     host: str,
     port: int,
+    remote_gateway_port: int,
     username: str,
     private_key_path: Path | None,
     ssh_config_host: str | None,
     remote_pair_command: str | None = None,
+    expected_gateway_id: str | None = None,
 ) -> FederationCredential:
     # Windows 源码开发目标未安装发行命令，因此使用其固定 Python 运行时启动配对模块。
     pairing_command = (
@@ -178,9 +179,11 @@ def obtain_pairing_credential_over_ssh(
     if not pairing_command:
         raise ValueError("远端 Gateway 配对命令不能为空")
     pairing_args = (
-        f"--connection-id {connection_id}:{local_gateway_id} "
+        f"--gateway-port {remote_gateway_port} --connection-id {connection_id}:{local_gateway_id} "
         f"--peer-gateway-id {local_gateway_id} --json"
     )
+    if expected_gateway_id is not None:
+        pairing_args += f" --expected-gateway-id {validate_gateway_id(expected_gateway_id)}"
     remote_command = pairing_command.replace("{pairing_args}", pairing_args)
     if remote_command == pairing_command:
         remote_command = f"{pairing_command} {pairing_args}"

@@ -13,6 +13,7 @@ import { ReactSurface } from '../react/surface.js';
 import { ICommandService } from '../../upstream/src/vs/platform/commands/common/commands.js';
 import { ILogService } from '../../upstream/src/vs/platform/log/common/log.js';
 import { errorSummary } from '../../../web/src/utils/errorMessage.js';
+import configurationStyles from '../../../web/src/components/settings/configurationEntities.css?text';
 
 /** 原设置树之外只补充业务来源与保存状态；窗口设置不渲染此区域。 */
 export class SettingsContextHeader extends Disposable {
@@ -50,9 +51,7 @@ export class SettingsContextHeader extends Disposable {
       status.append(summary, this.statusDetail, this.warning);
       const inheritance = document.createElement('div');
       status.append(inheritance);
-      this.inheritance = this._register(new ReactSurface(inheritance, [
-        '.configuration-entity-field{display:flex;flex-direction:column;gap:4px;margin:8px 0;min-width:0} input,select{max-width:100%;box-sizing:border-box} p{overflow-wrap:anywhere}',
-      ], diagnostic => this.log.error(diagnostic)));
+      this.inheritance = this._register(new ReactSurface(inheritance, [configurationStyles], diagnostic => this.log.error(diagnostic)));
       const location = { ...source.location };
       this._register(this.instantiation.createInstance(Link, status, { label: t('settings.editor.sourceLocations'), href: '#' }, {
         opener: () => this.run(async () => {
@@ -111,7 +110,7 @@ export class SettingsContextHeader extends Disposable {
             location: { ...source.location, source_key: node.source_key }, definitionPath: node.definition_path,
           })) }, node.source_key + node.definition_path),
         children.has(node.node_id) ? tree(node.node_id) : null)));
-    this.inheritance?.render(createElement('div', {},
+    this.inheritance?.render(createElement('div', { className: 'configuration-source-inheritance' },
       createElement('details', { onToggle: () => this.layout() }, createElement('summary', {}, t('configuration.node.tree')), tree(undefined)),
       createElement('label', { className: 'configuration-entity-field' }, t('configuration.node.parent'),
         createElement('input', { value: typeof draft.extends === 'string' ? draft.extends : '', disabled: !writable,

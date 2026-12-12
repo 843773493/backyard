@@ -25,6 +25,11 @@ try {
   browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH, headless: true });
   page = await browser.newPage({ viewport: { width: 1100, height: 884 } });
   page.setDefaultTimeout(15000);
+  const subscriptions = [];
+  const observation = observeRealtime(page, { subscribe: request => {
+    const pathname = new URL(request.url).pathname;
+    if (pathname === '/api/v1/resources/events' || pathname === '/api/gateway/service-plugins/status/events') subscriptions.push(pathname);
+  } });
   page.on('pageerror', error => result.pageErrors.push(error.message));
   page.on('console', message => {
     if (message.type() === 'error') result.consoleErrors.push(message.text());
@@ -62,11 +67,7 @@ try {
   }
   const activeWorkspace = result.initialization[1].body.data.active_workspace.workspace_id;
   await checkpoint('terminal-without-plugin-binding');
-  const subscriptions = [];
-  const observation = observeRealtime(page, { subscribe: request => {
-    const pathname = new URL(request.url).pathname;
-    if (pathname === '/api/v1/resources/events' || pathname === '/api/gateway/service-plugins/status/events') subscriptions.push(pathname);
-  } });
+  const beforeTerminal = subscriptions.length;
   const listed = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/resources');
   await command('boxteam.workspace.terminal.focus');
   const resources = await listed;
@@ -74,7 +75,7 @@ try {
   assert.deepEqual((await resources.json()).data.items, []);
   await expect(page.getByTestId('terminal-panel')).toContainText('当前工作区没有已保留的终端');
   await command('workbench.action.closePanel');
-  assert.deepEqual(subscriptions, ['/api/v1/resources/events']);
+  assert.deepEqual(subscriptions.slice(beforeTerminal), ['/api/v1/resources/events']);
   assert.equal(result.resourceRequests.length, 1);
   observation.dispose();
   await checkpoint('extensions-sidebar');

@@ -237,7 +237,7 @@ async def open_communication_triad(
                     "kind": "remote_gateway", "connection_id": "rgw_c3_" + peer, "name": "C3 " + peer,
                     "host": "127.0.0.1", "port": ports.port(60), "username": username, "private_key_path": str(private_key),
                     "remote_gateway_port": ports.port(peer_offset + 1), "activate": False,
-                    "remote_pair_command": f"cd {shlex.quote(str(root))} && BOXTEAM_HOME={shlex.quote(str(gateway_homes[peer]))} {shlex.quote(str(python))} -m app.gateway.federation_pairing",
+                    "remote_pair_command": f"cd {shlex.quote(str(root))} && {shlex.quote(str(python))} -m app.gateway.federation_pairing",
                 } for peer, peer_offset in targets]
                 config_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
             gateway = await asyncio.to_thread(

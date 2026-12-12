@@ -195,6 +195,7 @@ async def _prepare_remote_gateway(
             local_gateway_id=local_gateway_id,
             host=configured.host,
             port=configured.port,
+            remote_gateway_port=configured.remote_gateway_port,
             username=configured.username,
             private_key_path=resolved_private_key_path,
             ssh_config_host=configured.ssh_config_host,
@@ -598,6 +599,7 @@ async def reconnect_remote_gateway(
         local_gateway_id=load_or_create_gateway_id(gateway_root / "identity.json"),
         host=connection.host,
         port=connection.port,
+        remote_gateway_port=connection.remote_gateway_port,
         username=connection.username,
         private_key_path=(
             Path(connection.private_key_path)
@@ -606,6 +608,7 @@ async def reconnect_remote_gateway(
         ),
         ssh_config_host=connection.ssh_config_host,
         remote_pair_command=connection.remote_pair_command,
+        expected_gateway_id=connection.remote_gateway_id,
     )
     runtime = await start_remote_gateway_tunnel(
         connection=connection,

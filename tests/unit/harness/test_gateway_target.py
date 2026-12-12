@@ -48,10 +48,7 @@ def test_posix_target_pair_command_uses_target_repository(
     tmp_path: Path,
     platform: Literal["linux", "macos"],
 ) -> None:
-    command = build_remote_pair_command(
-        _target(tmp_path, platform),
-        remote_boxteam_home="/tmp/boxteams-dev",
-    )
+    command = build_remote_pair_command(_target(tmp_path, platform))
     assert "cd /opt/boxteam-dev/repository" in command
     assert "/opt/boxteam-dev/repository/.venv/bin/python" in command
 
@@ -59,10 +56,7 @@ def test_posix_target_pair_command_uses_target_repository(
 def test_windows_target_pair_command_uses_powershell_and_scripts_python(
     tmp_path: Path,
 ) -> None:
-    command = build_remote_pair_command(
-        _target(tmp_path, "windows"),
-        remote_boxteam_home="C:\\boxteams-dev",
-    )
+    command = build_remote_pair_command(_target(tmp_path, "windows"))
     assert command.startswith("powershell.exe -NoProfile")
     assert "Scripts\\python.exe" in command
     assert "/bin/python" not in command
@@ -71,11 +65,11 @@ def test_windows_target_pair_command_uses_powershell_and_scripts_python(
 
     arguments = shlex.split(
         command.replace(
-            "{pairing_args}", "--connection-id test:peer --peer-gateway-id peer --json"
+            "{pairing_args}", "--gateway-port 8030 --connection-id test:peer --peer-gateway-id peer --json"
         )
     )
     assert arguments[-1].endswith(
-        "--connection-id test:peer --peer-gateway-id peer --json"
+        "--gateway-port 8030 --connection-id test:peer --peer-gateway-id peer --json"
     )
     assert arguments[-2] == "-Command"
 
@@ -87,13 +81,9 @@ def test_windows_target_pair_command_escapes_literal_paths(tmp_path: Path) -> No
         python_environment=r"C:\boxteam dev\O'Neil\repository\.venv",
     )
 
-    command = build_remote_pair_command(
-        target,
-        remote_boxteam_home=r"C:\boxteams dev\O'Neil\.boxteam-home",
-    )
+    command = build_remote_pair_command(target)
 
     assert "Set-Location -LiteralPath 'C:\\boxteam dev\\O''Neil\\repository'" in command
-    assert "$env:BOXTEAM_HOME = 'C:\\boxteams dev\\O''Neil\\.boxteam-home'" in command
     assert "Scripts\\python.exe" in command
 
 

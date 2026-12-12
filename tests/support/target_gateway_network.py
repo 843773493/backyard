@@ -6,7 +6,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import shlex
 import shutil
 import sys
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
@@ -91,22 +90,19 @@ class ObservedHttp:
         await self.app(scope, receive, observe)
 
 
-def _loopback_pairing_command(*, remote_command: str, **_connection: object) -> list[str]:
-    """保留原配对凭据 CLI 与解析，仅把 SSH 的远程执行换成隔离 HOME 本机执行。"""
-    words = shlex.split(remote_command)
-    connection_id = words[words.index("--connection-id") + 1]
-    peer_gateway_id = words[words.index("--peer-gateway-id") + 1]
-    set_home_and_exec = (
-        "import os, sys\n"
-        "os.environ['BOXTEAM_HOME'] = sys.argv[1]\n"
-        "os.environ.pop('BOXTEAM_GATEWAY_ROOT', None)\n"
-        "os.execv(sys.argv[2], sys.argv[2:])\n"
-    )
-    return [
-        sys.executable, "-c", set_home_and_exec, os.environ["BOXTEAM_TEST_TARGET_REMOTE_HOME"],
-        sys.executable, "-m", "app.gateway.federation_pairing",
-        "--connection-id", connection_id, "--peer-gateway-id", peer_gateway_id, "--json",
-    ]
+def _loopback_pairing_command(**_connection: object) -> list[str]:
+    """用本机 Python 执行配对 CLI，传入完整远端参数并继承发起方 Home。"""
+    return [sys.executable, "-c", """
+import runpy
+import shlex
+import sys
+
+command = shlex.split(sys.argv[1])
+if command[:3] != ["boxteam", "gateway", "issue-federation-token"]:
+    raise ValueError(f"非预期的配对命令: {command[:3]}")
+sys.argv[1:] = command[3:]
+runpy.run_module("app.gateway.federation_pairing", run_name="__main__", alter_sys=True)
+"""]
 
 
 async def _loopback_gateway_tunnel(
@@ -135,7 +131,7 @@ def create_gateway_app() -> ASGIApp:
 
         # 仅改变目标进程正式发现端点声明的版本；响应与 DTO 仍由原生产路由生成。
         federation_routes.FEDERATION_PROTOCOL_VERSION = int(advertised_version)
-    if "BOXTEAM_TEST_TARGET_REMOTE_HOME" in os.environ:
+    if os.environ.get("BOXTEAM_TEST_TARGET_LOOPBACK_SSH") == "1":
         app.router.lifespan_context = _loopback_lifespan
     return ObservedHttp(app)
 
@@ -281,7 +277,7 @@ def target_gateway_network(
             stderr_offset = stderr_path.stat().st_size if stderr_path.exists() else 0
             environment = {"BOXTEAM_TEST_TARGET_HTTP_LOG": str(observations[role])}
             if index == 0:
-                environment["BOXTEAM_TEST_TARGET_REMOTE_HOME"] = str(homes[1])
+                environment["BOXTEAM_TEST_TARGET_LOOPBACK_SSH"] = "1"
             environment.update(extra_env)
             gateway_history.append({
                 "action": "starting", "index": index, "port": gateway_ports[index],

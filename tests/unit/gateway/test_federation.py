@@ -214,6 +214,7 @@ def test_pairing_does_not_read_global_docker_command(
         local_gateway_id="gateway_local",
         host="remote.example.com",
         port=22,
+        remote_gateway_port=8030,
         username="developer",
         private_key_path=None,
         ssh_config_host="developer-server",
@@ -222,6 +223,7 @@ def test_pairing_does_not_read_global_docker_command(
     command = captured["command"]
     assert isinstance(command, list)
     assert command[-1].startswith("boxteam gateway issue-federation-token")
+    assert "--gateway-port 8030" in command[-1]
     assert "ClearAllForwardings=yes" in command
     assert "docker-only-command" not in command[-1]
     assert credential.peer_gateway_id == "remote_gateway"
@@ -267,6 +269,7 @@ def test_pairing_resolves_install_path_only_when_default_command_is_missing(
         "local_gateway_id": "gateway_local",
         "host": "remote.example.com",
         "port": 22,
+        "remote_gateway_port": 8030,
         "username": "developer",
         "private_key_path": None,
         "ssh_config_host": "developer-server",
@@ -291,6 +294,7 @@ def test_pairing_rejects_empty_explicit_command() -> None:
             local_gateway_id="gateway_local",
             host="remote.example.com",
             port=22,
+            remote_gateway_port=8030,
             username="developer",
             private_key_path=None,
             ssh_config_host="developer-server",
@@ -325,14 +329,19 @@ def test_windows_ssh_config_uses_source_runtime_pairing_fallback(
         local_gateway_id="gateway_local",
         host="127.0.0.1",
         port=22022,
+        remote_gateway_port=8030,
         username="Administrator",
         private_key_path=None,
         ssh_config_host="a4500-windows-vm",
+        expected_gateway_id=_REMOTE_GATEWAY_ID,
     )
 
     command = captured["command"]
     assert isinstance(command, list)
     assert "powershell -NoProfile" in command[-1]
+    assert "--gateway-port 8030" in command[-1]
+    assert command[-1].endswith(f'--expected-gateway-id {_REMOTE_GATEWAY_ID}"')
+    assert "BOXTEAM_HOME" not in command[-1]
     assert "boxteam-windows\\venv\\Scripts\\python.exe" in command[-1]
     assert "--connection-id rgw_test:gateway_local" in command[-1]
 
@@ -1168,7 +1177,9 @@ async def test_remote_reconnect_refreshes_projection_cursor_and_retires_old_tunn
         ),
     )
 
-    def pairing(**_: object):
+    def pairing(*, remote_gateway_port: int, expected_gateway_id: str, **_: object):
+        assert remote_gateway_port == old_connection.remote_gateway_port
+        assert expected_gateway_id == _REMOTE_GATEWAY_ID
         return credential_store.get("rgw_reconnect")
 
     async def start_tunnel(**_: object):
@@ -1816,6 +1827,7 @@ def test_pairing_ssh_has_bounded_timeout_and_stable_error_code(
             local_gateway_id="gateway_local",
             host="remote.example.com",
             port=22,
+            remote_gateway_port=8030,
             username="developer",
             private_key_path=None,
             ssh_config_host="developer-server",

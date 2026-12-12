@@ -6,7 +6,7 @@
   "bugs": {
     "url": "https://github.com/843773493/vscode-graph-agent-opencode/issues/new"
   },
-  "version": "0.0.64",
+  "version": "0.0.65",
   "type": "module",
   "scripts": {
     "worktree": "bun scripts/launch/worktree.mjs",

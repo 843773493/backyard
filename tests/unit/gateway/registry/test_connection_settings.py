@@ -321,6 +321,7 @@ async def test_new_connection_probe_does_not_pair_or_publish(registry: GatewayWo
     result = await remote_connection_test.test_remote_connection(RemoteGatewayTestRequest(connection=AddRemoteGatewayRequest(
         host='host.invalid', username='developer', private_key_path=str(tmp_path / 'key'))), registry, tmp_path / 'logs', ())
     assert [(stage.stage, stage.status) for stage in result.stages] == [('ssh', 'passed'), ('gateway', 'passed'), ('authorization', 'not_tested')]
+    assert '-n' in remote_connection_test.subprocess.run.call_args.args[0]
     close.assert_called_once()
     assert runtime not in registry._remote_gateway_runtimes.values()
     assert len(registry.remote_gateway_connections()) == 1

@@ -224,6 +224,7 @@ def test_pairing_does_not_read_global_docker_command(
     assert isinstance(command, list)
     assert command[-1].startswith("boxteam gateway issue-federation-token")
     assert "--gateway-port 8030" in command[-1]
+    assert "-n" in command
     assert "ClearAllForwardings=yes" in command
     assert "docker-only-command" not in command[-1]
     assert credential.peer_gateway_id == "remote_gateway"

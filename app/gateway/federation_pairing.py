@@ -91,7 +91,7 @@ def issue_federation_token(
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--gateway-port", required=True, type=int)
+    parser.add_argument("--gateway-port", default=8014, type=int, help="目标 Gateway 端口（默认 8014）")
     parser.add_argument("--connection-id", required=True)
     parser.add_argument("--peer-gateway-id", required=True)
     parser.add_argument("--expected-gateway-id")

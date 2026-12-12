@@ -193,7 +193,7 @@ def obtain_pairing_credential_over_ssh(
         username=username,
         private_key_path=str(private_key_path) if private_key_path is not None else None,
         ssh_config_host=ssh_config_host,
-        extra_arguments=["-o", "ClearAllForwardings=yes"],
+        extra_arguments=["-n", "-o", "ClearAllForwardings=yes"],
     )
     deadline = time.monotonic() + PAIRING_SSH_TIMEOUT_SECONDS
     try:

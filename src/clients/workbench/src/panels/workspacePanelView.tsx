@@ -1,7 +1,7 @@
 import { failureSummary } from "../../../shared/core/failurePresentation";
 import { gatewayWorkspaceKey, type WorkspaceOwner } from "../../../web/src/api/workspaceIdentity.js";
 import { t } from '../../../shared/core/i18n/index.js';
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { GatewayWorkspace } from '../../../web/src/types/backend.js';
 import type { IEditorService } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 import type { INotificationService } from '../../upstream/src/vs/platform/notification/common/notification.js';
@@ -18,10 +18,6 @@ import WarmConfirmProvider from '../../../web/src/components/shell/WarmConfirmPr
 import { useWorkspaceResources } from '../../../web/src/hooks/workspace/useWorkspaceResources.js';
 import type { DispatchWorkspaceResourceAction } from '../../../web/src/hooks/workspace/resourceActions.js';
 import type { WorkspaceResourceDTO } from '../../../web/src/api/workspaceResources.js';
-import { watchPluginRuntimeStatus } from '../../../web/src/api/pluginRuntimeStatus.js';
-import { DEFAULT_API_REQUEST_TIMEOUT_MS } from '../../../web/src/api/http.js';
-import type { PluginRuntimeStatusDTO } from '../../../web/src/types/protocol_generated/boxteam/gateway/v2/service_plugin.js';
-import { pluginStateLabel } from '../extensions/packages/pluginScope.js';
 import { resourceActionCommand } from '../resources/runtimeActions.js';
 import { BROWSE_BROWSER_CAPTURES, CHOOSE_BROWSER_HTML, OPEN_BROWSER_EDITOR } from '../resources/browserEditor.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
@@ -68,50 +64,12 @@ function WorkspaceConnections({ workspace, input, active, kind, commands, notifi
   commands: ICommandService; notifications: INotificationService; reveal?: ResourceReveal;
 }) {
   const menus = useContext(TerminalMenus)!;
-  const connections = workspace.remote_gateways.filter(item => item.gateway_id === workspace.gateway_id);
-  const gatewayConnectionId = connections.length === 1 ? connections[0].gateway_connection_id : undefined;
-  // 同一 owner 的目录刷新或面板显隐不重建正文；仅路由身份变化才淘汰旧快照。
-  const scope = useMemo(() => ({}), [workspace.gateway_id, workspace.workspace_id, workspace.connection_kind, gatewayConnectionId, connections.length, kind]);
-  const [retry, setRetry] = useState(0);
-  const [status, setStatus] = useState<{ scope: typeof scope; snapshot?: PluginRuntimeStatusDTO; error?: string }>();
-  useEffect(() => {
-    if (!active) return;
-    const abort = new AbortController();
-    const timer = window.setTimeout(() => {
-      setStatus(previous => ({ scope, snapshot: previous?.scope === scope ? previous.snapshot : undefined, error: t('plugins.runtimeSnapshotTimeout') }));
-      abort.abort();
-    }, DEFAULT_API_REQUEST_TIMEOUT_MS);
-    if (workspace.connection_kind === 'remote_gateway' && connections.length !== 1) {
-      window.clearTimeout(timer);
-      setStatus({ scope, error: t('workbench.resource.gatewayNotLoaded') });
-      return () => abort.abort();
-    }
-    void watchPluginRuntimeStatus({ gateway_id: workspace.gateway_id,
-      gateway_connection_id: workspace.connection_kind === 'remote_gateway' && connections.length === 1 ? connections[0].gateway_connection_id : undefined,
-    }, abort.signal, snapshot => {
-      window.clearTimeout(timer);
-      if (!abort.signal.aborted) setStatus({ scope, snapshot });
-    }).catch((cause: unknown) => {
-      window.clearTimeout(timer);
-      if (!abort.signal.aborted) setStatus(previous => ({ scope, snapshot: previous?.scope === scope ? previous.snapshot : undefined, error: cause instanceof Error ? cause.message : String(cause) }));
-    });
-    return () => { window.clearTimeout(timer); abort.abort(); };
-  }, [scope, active, retry]);
-  const currentStatus = status?.scope === scope ? status : undefined;
-  const slot = currentStatus?.snapshot?.plugins.find(item => item.binding?.package_id === 'boxteam.developer-tools'
-    && item.binding.plugin_id === kind && item.binding.workspace_id === workspace.workspace_id);
-  const binding = currentStatus?.snapshot?.configured_bindings.find(item => item.package_id === 'boxteam.developer-tools'
-    && item.plugin_id === kind && item.workspace_id === workspace.workspace_id);
-  const configuration = currentStatus?.snapshot?.workspace_configurations.find(item => item.workspace_id === workspace.workspace_id);
-  const pluginError = currentStatus?.error ?? configuration?.error ?? slot?.error;
-  const ready = !configuration?.error && !slot?.error && configuration?.state === 'ready' && binding?.enabled === true
-    && slot?.binding?.enabled === true && slot.binding.package_version === binding.package_version && slot.state === 'ready';
   const dispatch = useCallback<DispatchWorkspaceResourceAction>((action, source, thread) => commands.executeCommand<WorkspaceResourceDTO | undefined>(
     resourceActionCommand(action), { owner: { gatewayId: workspace.gateway_id, workspaceId: workspace.workspace_id }, resource: source.resource, source, thread },
   ).catch((cause: unknown) => { notifications.error(cause instanceof Error ? cause : String(cause)); throw cause; }), [commands, notifications, workspace.gateway_id, workspace.workspace_id]);
   const [terminalList, setTerminalList] = useState({ reveal, all: reveal?.temporary ?? false });
   const showAll = terminalList.reveal === reveal ? terminalList.all : (reveal?.temporary ?? false);
-  const controller = useWorkspaceResources(0, gatewayWorkspaceKey(workspace), kind, active && ready, dispatch,
+  const controller = useWorkspaceResources(0, gatewayWorkspaceKey(workspace), kind, active, dispatch,
     kind === 'terminal' && !showAll ? 'workspace' : undefined);
   const [selection, setSelection] = useState<{ reveal?: ResourceReveal; id: string | null }>({ reveal, id: reveal?.resourceId ?? null });
   // 新的显式定位在本次 render 即生效，不能先短暂连接上次选中或清单首项。
@@ -125,18 +83,7 @@ function WorkspaceConnections({ workspace, input, active, kind, commands, notifi
     }
   }, [active, reveal, selected, found]);
   const currentThread = input ? { session_id: input.owner.sessionId, thread_id: input.owner.threadId } : null;
-  if (!ready) return <div className="native-workspace-panel-product panel-feedback-host" aria-busy={!currentStatus}>
-    {currentStatus ? <div className="panel-feedback" role={pluginError ? 'alert' : 'status'}>
-      {pluginError ? failureSummary(pluginError) : (currentStatus?.snapshot
-        ? `${t(kind === 'terminal' ? 'resources.kind.terminal' : 'resources.kind.browser')} · ${!binding ? t('plugins.unbound')
-          : !binding.enabled ? t('plugins.disabled') : pluginStateLabel(slot?.state ?? 'waiting')}`
-        : t('plugins.loading'))}
-    {currentStatus.error ? <button type="button" className="button-with-icon bt-error-action" onClick={() => setRetry(value => value + 1)}>{t('workbench.panel.retryInitialize')}</button>
-      : <button type="button" onClick={() => void commands.executeCommand('workbench.view.extensions').catch((cause: unknown) => notifications.error(String(cause)))}>{t('workbench.plugins.managePluginPackages')}</button>}
-    </div> : null}
-  </div>;
   return <div ref={container} className="native-workspace-panel-product panel-feedback-host">
-    {currentStatus?.error ? <div className="panel-feedback" role="alert">{failureSummary(currentStatus.error)}<button type="button" className="button-with-icon bt-error-action" onClick={() => setRetry(value => value + 1)}>{t('workbench.panel.retryInitialize')}</button></div> : null}
     {kind === 'browser' ? <WarmConfirmProvider><BrowserContent controller={controller} workspaceId={gatewayWorkspaceKey(workspace)}
       currentThread={currentThread} active={active} selectedId={selected} onSelect={setSelected} renderToolbar={toolbar}
       onOpenEditor={(id, thread) => void commands.executeCommand(OPEN_BROWSER_EDITOR,

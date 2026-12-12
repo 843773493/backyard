@@ -30,6 +30,10 @@ from configs.maintenance.runtime_logging_commit import (
 from configs.maintenance.runtime_logging_migration import (
     preview_runtime_logging_migration,
 )
+from configs.maintenance.session_creation_envelope_repair import (
+    preview_legacy_creation_records,
+    repair_legacy_creation_records,
+)
 from configs.maintenance.session_history import (
     FORK_INDEX_JOURNAL,
     REPLAY_HEADER_INDEX_JOURNAL,
@@ -208,6 +212,23 @@ def prepare_startup_migrations(
                     raise ValueError(f"已完成 {key} 升级的会话目录又变回旧版，须核对原备份: {root}")
                 current_history_upgrades[key].append(root)
     roots = compatible_roots
+    # 旧开发构建冻结的创建意图带已下线功能字段；当前闭集校验会拒绝启动，按数据
+    # owner 的核验口径一次性修复，结果写 journal，重复启动无副作用。
+    envelope_roots = [root for root in roots if preview_legacy_creation_records(root)]
+    if envelope_roots:
+        if preview:
+            reports["session_creation_envelopes"] = {
+                "state": "migration_required",
+                "workspaces": [str(root) for root in envelope_roots],
+            }
+        else:
+            reports["session_creation_envelopes"] = {
+                "state": "completed",
+                "workspaces": [
+                    {"workspace": str(root), **repair_legacy_creation_records(workspace_root=root)}
+                    for root in envelope_roots
+                ],
+            }
     recovering = (*session_recoveries, *(root for paths in index_recoveries.values() for root in paths))
     if preview and recovering:
         # 部分发布的工作区配置由同一个 journal 保护，先恢复原计划。

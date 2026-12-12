@@ -289,8 +289,7 @@ export function createSessionCatalogOutboxRuntime(
     changed ||= catalog.catalog_revision !== runtimeDriver.confirmedCatalogRevision
       || (catalog.projection_revision ?? null) !== runtimeDriver.confirmedProjectionRevision
       || runtimeDriver.driver.current().operations.some((operation) =>
-        operation.state === "committed" && operation.settlement !== "pending"
-        && operation.settlement !== "repair_required");
+        operation.state === "committed");
     if (changed) {
       // 事件只使既有镜像失效；状态与目录仍从同 ID 回执和最新 snapshot 取得。
       await Promise.all([
@@ -316,10 +315,7 @@ export function createSessionCatalogOutboxRuntime(
     if (!isCurrentDriver(runtimeDriver) || error instanceof CatalogReadSupersededError) return;
     const requestIdentity = error instanceof HttpRequestError && error.requestId
       ? ` [request_id=${error.requestId}]` : "";
-    const repairs = runtimeDriver.driver.current().operations
-      .filter((operation) => operation.state === "committed" && operation.settlement === "repair_required")
-      .map((operation) => `会话目录操作 ${operation.client_operation_id} 删除已提交但排空失败，需修复: ${operation.error_detail ?? operation.error_code}`);
-    reportError([...repairs, `${repairs.length ? "终态分支刷新失败" : "对账会话目录操作失败"} (${runtimeDriver.gatewayWorkspaceId}): ${errorMessage(error)}${requestIdentity}`].join("；"));
+    reportError(`对账会话目录操作失败 (${runtimeDriver.gatewayWorkspaceId}): ${errorMessage(error)}${requestIdentity}`);
   };
 
   const scheduleDispatchRetry = (runtimeDriver: RuntimeDriver, outbox: CatalogOutbox): void => {
@@ -451,12 +447,11 @@ export function createSessionCatalogOutboxRuntime(
                 operationKey,
                 operation,
               );
-              if ((operation.state !== "committed"
-                || operation.settlement === "repair_required")
+              if (operation.state !== "committed"
                 && isCurrentDriver(runtimeDriver)
                 && !reportedFailures.has(operationKey)) {
                 reportError(
-                  `会话目录操作 ${operation.client_operation_id}${operation.state === "committed" ? "删除已提交但排空失败" : `未提交 (${operation.state})`}`
+                  `会话目录操作 ${operation.client_operation_id}未提交 (${operation.state})`
                   + `: ${operation.error_detail ?? operation.error_code ?? "后端未提供错误详情"}`,
                 );
                 if (options.onError) reportedFailures.add(operationKey);
@@ -542,7 +537,7 @@ export function createSessionCatalogOutboxRuntime(
           (operation) => operation.client_operation_id === operationId
             && catalogOutboxOperationIsTerminal(operation),
         );
-      if (terminal && terminal.settlement !== "pending") {
+      if (terminal) {
         const TerminalError = reportedFailures.has(terminalKey) ? ReportedError : Error;
         if (terminal.state !== "committed") {
           throw new TerminalError(
@@ -552,9 +547,6 @@ export function createSessionCatalogOutboxRuntime(
         }
         if (terminal.committed_catalog_revision === null) {
           throw new Error(`已提交的会话目录操作缺少 committed_catalog_revision: ${operationId}`);
-        }
-        if (terminal.settlement === "repair_required") {
-          throw new TerminalError(`会话目录操作 ${operationId} 删除已提交但排空失败，需修复: ${terminal.error_detail ?? terminal.error_code}`);
         }
         const minimum = terminal.committed_catalog_revision;
         const catalog = await runtimeDriver.reads.read(`snapshot:${minimum}`, (signal) =>

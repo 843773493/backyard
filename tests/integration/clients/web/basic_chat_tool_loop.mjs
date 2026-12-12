@@ -699,6 +699,9 @@ try {
   await thread.waitFor({ state: "visible", timeout: 30_000 });
   const composer = thread.locator(webSelectors.composer);
   await composer.waitFor({ state: "visible", timeout: 30_000 });
+  const composerToolbar = thread.locator(".sessions-chat-config-toolbar");
+  await expect(composerToolbar.locator(".composer-model-pill")).toBeVisible();
+  await expect(composerToolbar.getByRole("button", { name: /^(思考强度|Reasoning effort)/ })).toHaveCount(0);
   const catalogRow = target => target.getByTestId(`catalog-node-${workspaceSelectionKey(owner)}-${sessionId}`);
   const tabLabel = target => target.locator(`.tabs-container .tab[data-resource-name="${threadId}"] .tab-label`);
   const threadTitle = target => target.locator(`section.boxteam-thread[data-thread-id="${threadId}"] .native-thread-picker .button-label`);

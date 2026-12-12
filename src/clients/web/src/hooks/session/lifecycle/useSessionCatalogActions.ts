@@ -302,11 +302,6 @@ export function useSessionCatalogActions(context: SessionLifecycleContext) {
             t('navigation.catalog.deleteRejected', operation.state, `${operation.error_code ?? "unknown"} ${operation.error_detail ?? ""}`.trim()),
           );
         }
-        if (operation.settlement !== "settled") {
-          throw terminalError ?? new Error(
-            t('navigation.catalog.deleteSettlementIncomplete', operation.settlement ?? t('navigation.catalog.settlementReceiptMissing'), operationId),
-          );
-        }
         if (terminalError && catalogRefreshFailure === null) {
           sessionCatalogOutboxRuntime.reportError(
             t('navigation.catalog.deleteConfirmationError', operationId, errorMessage(terminalError)),

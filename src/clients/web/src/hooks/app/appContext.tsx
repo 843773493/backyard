@@ -91,7 +91,6 @@ export interface AppContextType {
   ) => Promise<void>;
   switchAgent: (agentId: string) => Promise<void>;
   switchModelPlan: (modelPlanId?: string | null) => Promise<void>;
-  switchReasoningEffort: (reasoningEffort: string | null) => Promise<void>;
   selectSession: (sessionId: string) => void;
   selectWorkspaceSession: (
     workspaceId: string,
@@ -190,7 +189,6 @@ type ComposerContextActions = Pick<
   | "clearGoal"
   | "switchAgent"
   | "switchModelPlan"
-  | "switchReasoningEffort"
   | "switchContentView"
   | "createSession"
   | "renameSession"

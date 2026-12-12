@@ -445,7 +445,7 @@ describe("会话生命周期写动作的竞态与失败补偿", () => {
     ]);
   });
 
-  test("需修复删除保留已打开聊天与原回执，不显示已删除成功", async () => {
+  test("已提交删除收敛聊天，物理收尾失败留给后端诊断", async () => {
     const current = raceSession("ses_repair");
     const outbox = createSessionCatalogOutboxTestRuntime({ result: () => ({
       settlement: "repair_required", errorCode: "delete_settlement_repair_required",
@@ -467,21 +467,19 @@ describe("会话生命周期写动作的竞态与失败补偿", () => {
       return undefined;
     });
     const { state: readState, actions } = mountRace(current, [current], undefined, outbox.runtime);
-    await expect(actions.deleteSession(current.session_id, RACE_WORKSPACE)).rejects.toThrow("日期目录隔离失败");
-    expect(readState().currentSession?.session_id).toBe(current.session_id);
-    expect(readState().sessions).toHaveLength(1);
-    expect(readState().status).toContain("排空未完成");
-    expect([...outbox.runtime.getSnapshot().values()][0]?.outbox.operations).toMatchObject([
-      { state: "committed", settlement: "repair_required" },
-    ]);
+    await expect(actions.deleteSession(current.session_id, RACE_WORKSPACE)).resolves.toBeUndefined();
+    expect(readState().currentSession).toBeNull();
+    expect(readState().sessions).toEqual([]);
+    expect(outbox.errors).toEqual([]);
+    expect([...outbox.runtime.getSnapshot().values()][0]?.outbox.operations).toEqual([]);
   });
 
   for (const refreshFails of [false, true]) {
-    test(`Session repair 的${refreshFails ? "双失败保留两个原错误" : "单失败保留原错误对象"}`, async () => {
+    test(`删除确认失败时${refreshFails ? "保留新增的分支刷新错误" : "显示原确认错误并收敛会话"}`, async () => {
       const current = raceSession("ses_repair_errors");
       const operationId = "test_catalog_operation_1";
       const detail = "日期目录隔离失败";
-      const terminalError = new Error(`会话目录操作 ${operationId} 删除已提交但排空失败，需修复: ${detail}`);
+      const terminalError = new Error("权威目录快照读取失败");
       const refreshError = new Error("父分支读取失败");
       const outbox = createSessionCatalogOutboxTestRuntime({ result: () => ({
         settlement: "repair_required", errorCode: "delete_settlement_repair_required", errorDetail: detail,
@@ -508,30 +506,14 @@ describe("会话生命周期写动作的竞态与失败补偿", () => {
       const mounted = mountRace(current, [current], undefined, runtime);
       const failure = await mounted.actions.deleteSession(current.session_id, RACE_WORKSPACE)
         .then(() => null, (error: unknown) => error);
-      if (refreshFails) {
-        expect(failure).toBeInstanceOf(AggregateError);
-        if (!(failure instanceof AggregateError)) throw new Error("双失败没有保留复合错误");
-        expect(failure.errors).toHaveLength(2);
-        expect(failure.errors[0]).toBe(terminalError);
-        expect(failure.errors[1]).toBe(refreshError);
-        expect(failure.message).toContain(terminalError.message);
-        expect(failure.message).toContain(refreshError.message);
-        const report = outbox.errors[outbox.errors.length - 1];
-        expect(report).toContain(operationId);
-        expect(report).toContain("删除已提交但排空失败，需修复");
-        expect(report).toContain(detail);
-        expect(report).toContain(refreshError.message);
-      } else {
-        expect(failure).toBe(terminalError);
-      }
-      expect(mounted.state().status).toContain(terminalError.message);
-      if (refreshFails) expect(mounted.state().status).toContain(refreshError.message);
-      expect(mounted.state().status).not.toContain("已删除会话");
-      expect(mounted.state().currentSession).toBe(current);
-      expect(mounted.state().sessions).toEqual([current]);
-      expect([...runtime.getSnapshot().values()][0]?.outbox.operations).toMatchObject([
+      expect(failure).toBeNull();
+      expect(outbox.errors.join("\n")).toContain(refreshFails ? refreshError.message : terminalError.message);
+      expect(outbox.errors.join("\n")).not.toContain(detail);
+      expect(mounted.state().currentSession).toBeNull();
+      expect(mounted.state().sessions).toEqual([]);
+      expect([...runtime.getSnapshot().values()][0]?.outbox.operations).toMatchObject(refreshFails ? [
         { client_operation_id: operationId, state: "committed", settlement: "repair_required" },
-      ]);
+      ] : []);
     });
   }
 

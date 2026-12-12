@@ -4866,6 +4866,7 @@ async function runNavigationOptimism(surfaces) {
     const deletingHold = await match("navigation.before_commit", { kind: "delete_folder", target_node_id: canonicalRoot }, "subtree-delete");
     const deletion = await localOperation(surface, () => catalogFolderDialog(surface, { deleteName: rootName }), (intent) => intent.kind === "delete_folder" && intent.target_node_id === canonicalRoot, "递归删除真实提交");
     assert.equal((await acknowledge(deletingHold)).operation_id, deletion.operationId);
+    const deletionClosedDocument = await closingDeletionDocument(surface, deletion, [first, second]);
     const catalogDeleting = { operation_id: deletion.operationId, phase: "deletion.catalog_deleting" };
     await testControl({ action: "arm", ...catalogDeleting });
     exactHeld.push(catalogDeleting);
@@ -4875,7 +4876,7 @@ async function runNavigationOptimism(surfaces) {
     assert.equal(pendingReceipt.state, "committed");
     assert.equal(pendingReceipt.settlement, "pending");
     assert.ok(!("pending_settlement" in pendingReceipt));
-    await expect(threadSurface(first).getByTestId("composer-input")).toBeVisible();
+    await expect(threadTab(first)).toHaveCount(0);
     const journal = (await readCatalog(surface, "SELECT * FROM subtree_delete_records WHERE subtree_delete_idempotency_key=?", [deletion.operationId]))[0];
     const frozenIds = JSON.parse(journal.frozen_node_ids).map((node) => node.node_id);
     const deletingNodes = await readCatalog(surface, `SELECT node_id,state FROM nodes WHERE node_id IN (${frozenIds.map(() => "?").join(",")})`, frozenIds);
@@ -4887,7 +4888,7 @@ async function runNavigationOptimism(surfaces) {
     await reopenDeleted();
     await openCatalogWorkspace(surface);
     attachWire(surface.page);
-    const settledReceipt = await navigationTerminal(surface, deletion);
+    const settledReceipt = await navigationTerminal(surface, deletion, "committed", [first, second], [deletionClosedDocument]);
     assert.equal(settledReceipt.settlement, "settled");
     assert.ok(settledReceipt.receipt_revision > pendingReceipt.receipt_revision);
     assert.deepEqual(await readCatalog(surface, `SELECT node_id FROM nodes WHERE node_id IN (${frozenIds.map(() => "?").join(",")})`, frozenIds), []);
@@ -4945,17 +4946,11 @@ async function runNavigationOptimism(surfaces) {
     }
     assert.ok(!repairReceipt.error_detail.includes(dateDirectory), "普通 durable repair 回执不能复制原生目录");
     assert.ok(repairReceipt.receipt_revision > repairPendingReceipt.receipt_revision);
-    const repairStatus = surface.page.locator(".notification-list-item-message:visible")
-      .filter({ hasText: repairDelete.operationId }).filter({ hasText: /删除已提交但排空失败|需修复/ });
-    await expect(repairStatus.first()).toBeVisible({ timeout: 30_000 });
-    const repairMessages = await repairStatus.allTextContents();
-    assert.ok(repairMessages.length > 0);
-    for (const message of repairMessages) assert.match(message, /删除已提交但排空失败|需修复/);
-    const repairDisk = (await browserCatalogOutbox(surface)).find((record) => record.operation.client_operation_id === repairDelete.operationId);
-    assert.equal(repairDisk?.operation.state, "committed");
-    assert.equal(repairDisk?.operation.settlement, "repair_required", "需要修复的原意图必须持久保留");
-    const repairFailureProof = await failureProof(repairDelete, repairReceipt, "排空失败必须保留原操作通知");
-    repairFailureProof.persistedOperation = repairDisk.operation;
+    await expect(threadTab(repairOwner)).toHaveCount(0);
+    await waitUntil(async () => !(await browserCatalogOutbox(surface)).some((record) =>
+      record.operation.client_operation_id === repairDelete.operationId), "目录确认后清除本地 outbox，无需等待物理收尾");
+    await expect(surface.page.locator(".notification-list-item-message:visible")
+      .filter({ hasText: repairDelete.operationId })).toHaveCount(0);
     assert.deepEqual(await readCatalog(surface, "SELECT state FROM nodes WHERE node_id=?", [repairOwner.sessionId]), [{ state: "deleting" }]);
     assert.ok(!(await ownerApi(surface, "/api/v1/session-catalog/export")).data.items.some((node) => node.node_id === repairOwner.sessionId));
     assert.equal(await catalogRow(surface, repairOwner.sessionId).count(), 0, "repair 不能将后代假回滚为可打开的 active 会话");
@@ -4965,9 +4960,6 @@ async function runNavigationOptimism(surfaces) {
     const repairKilled = await testControl({ action: "process", name: surface.name, operation: "kill" });
     const repairRestarted = await testControl({ action: "process", name: surface.name, operation: "start" });
     await repairReopen();
-    // 恢复页可能先读到持久 repair 回执，再取得后端修复后的终态；保留该文档身份。
-    repairFailureProof.restoredDocument = { pageId: surface.page.diagnosticId,
-      documentId: surface.page.diagnosticDocumentId };
     await openCatalogWorkspace(surface);
     attachWire(surface.page);
     const repairedReceipt = await navigationTerminal(surface, repairDelete, "committed", [repairOwner], [repairClosedDocument]);
@@ -4979,10 +4971,7 @@ async function runNavigationOptimism(surfaces) {
     assert.equal((await readCatalog(surface, "SELECT COUNT(*) AS count FROM navigation_mutation_records WHERE operation_id=?", [repairDelete.operationId]))[0].count, 1);
     await waitUntil(async () => !(await browserCatalogOutbox(surface)).some((record) => record.operation.client_operation_id === repairDelete.operationId), "同一删除已修复并确认后清除 outbox");
     const repairDom = await settledDeletionDom(JSON.parse(repairJournal.frozen_node_ids).map((node) => node.node_id), [repairOwner], survivor);
-    facts.repair = { repairDelete, repairJournal, repairPendingReceipt, repairReceipt, repairMessages, repairDisk, repairKilled, repairRestarted, repairedReceipt, repairedJournal, repairDom };
-    repairFailureProof.repairedReceipt = repairedReceipt;
-    repairFailureProof.repairedJournal = repairedJournal;
-    repairFailureProof.verifiedAt = Date.now();
+    facts.repair = { repairDelete, repairJournal, repairPendingReceipt, repairReceipt, repairKilled, repairRestarted, repairedReceipt, repairedJournal, repairDom };
     // 重新核当前文档的已删除节点，覆盖恢复期间迟到的原始 404／409，不复用过早的 DOM 观察。
     await Promise.all(navigationReads);
     await navigationTerminal(surface, deletion);
@@ -11197,10 +11186,7 @@ function classifyNavigationFailureNotifications(errors, proofs) {
   for (const error of errors) {
     if (!URL.canParse(error.url) || !Number.isFinite(error.receivedAt)) continue;
     for (const [proofIndex, proof] of proofs.entries()) {
-      const original = error.pageId === proof.pageId && error.documentId === proof.documentId;
-      const restored = error.pageId === proof.restoredDocument?.pageId
-        && error.documentId === proof.restoredDocument?.documentId;
-      if ((!original && !restored) || new URL(error.url).origin !== proof.origin
+      if (error.pageId !== proof.pageId || error.documentId !== proof.documentId || new URL(error.url).origin !== proof.origin
           || error.receivedAt < proof.startedAt || error.receivedAt > (proof.completedAt ?? proof.verifiedAt)) continue;
       const id = proof.operationId;
       let messages = [];
@@ -11208,25 +11194,13 @@ function classifyNavigationFailureNotifications(errors, proofs) {
       if (receipt?.operation_id === id && proof.receiptRequestId
           && proof.notification?.includes(id) && proof.notification.includes(receipt.error_detail)) {
         const detail = receipt.error_detail;
-        if (["rejected", "dependency_failed"].includes(receipt.state) && original) {
+        if (["rejected", "dependency_failed"].includes(receipt.state)) {
           messages = [
             `会话目录操作 ${id}未提交 (${receipt.state}): ${detail}`,
             `会话目录操作 ${id}未提交或终态未确认: 会话目录操作 ${id} 被 ${receipt.state}：${receipt.error_code} ${detail}`,
           ];
-        } else if (receipt.state === "committed" && receipt.settlement === "repair_required"
-            && receipt.error_code === "delete_settlement_repair_required"
-            && proof.persistedOperation?.client_operation_id === id
-            && proof.persistedOperation.settlement === "repair_required"
-            && proof.repairedReceipt?.operation_id === id && proof.repairedReceipt.settlement === "settled"
-            && proof.repairedReceipt.receipt_revision > receipt.receipt_revision
-            && proof.repairedJournal?.subtree_delete_idempotency_key === id
-            && proof.repairedJournal.state === "completed") {
-          messages = [
-            `会话目录操作 ${id}删除已提交但排空失败: ${detail}`,
-            `会话目录操作 ${id}删除已提交但排空失败，需修复: 会话目录操作 ${id} 删除已提交但排空失败，需修复: ${detail}`,
-          ];
         }
-      } else if (original && proof.localAbort?.operationId === id
+      } else if (proof.localAbort?.operationId === id
           && proof.localAbort.backendEnqueued === false && proof.localAbort.outboxPresent === false
           && proof.localAbort.domPresent === false
           && JSON.stringify(proof.localAbort.stores) === '["operations","partition-sequences"]'
@@ -11269,19 +11243,8 @@ function runNavigationFailureClassifierSelfTest() {
   const repairDetail = "递归删除物理收尾失败: 原操作排空失败";
   const repair = { ...proof, notification: `会话目录操作 ${id}删除已提交但排空失败: ${repairDetail}`,
     receipt: { operation_id: id, state: "committed", settlement: "repair_required",
-      receipt_revision: 2, error_code: "delete_settlement_repair_required", error_detail: repairDetail },
-    persistedOperation: { client_operation_id: id, settlement: "repair_required" },
-    repairedReceipt: { operation_id: id, settlement: "settled", receipt_revision: 3 },
-    repairedJournal: { subtree_delete_idempotency_key: id, state: "completed" },
-    restoredDocument: { pageId: 9, documentId: 1 } };
-  const repairError = { ...error, text: repair.notification, pageId: 9, documentId: 1 };
-  assert.equal(classify([repair], [repairError]).length, 1);
-  assert.equal(classify([repair], [{ ...repairError,
-    text: `会话目录操作 ${id}删除已提交但排空失败，需修复: 会话目录操作 ${id} 删除已提交但排空失败，需修复: ${repairDetail}` }]).length, 1);
-  for (const change of [{ persistedOperation: undefined }, { repairedReceipt: undefined },
-    { repairedReceipt: { ...repair.repairedReceipt, receipt_revision: 2 } },
-    { repairedJournal: { ...repair.repairedJournal, state: "draining" } }, { restoredDocument: undefined },
-  ]) assert.deepEqual(classify([{ ...repair, ...change }], [repairError]), []);
+      error_code: "delete_settlement_repair_required", error_detail: repairDetail } };
+  assert.deepEqual(classify([repair], [{ ...error, text: repair.notification }]), []);
 
   const local = { ...proof, receipt: undefined, dialogError: "原子分配并写入会话目录 outbox失败: abort",
     localAbort: { operationId: id, backendEnqueued: false, outboxPresent: false, domPresent: false,

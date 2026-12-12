@@ -42,11 +42,5 @@ export function useSessionAgentModelActions(context: SessionLifecycleContext) {
   const switchModelPlan = useCallback((planId?: string | null) => change(
     planId === null ? { use_agent_default: true } : planId === undefined ? undefined : { model_plan_id: planId },
   ), [change]);
-  const switchReasoningEffort = useCallback(
-    (reasoningEffort: string | null) => change(
-      reasoningEffort === null ? { clear_reasoning_effort: true } : { reasoning_effort: reasoningEffort },
-    ),
-    [change],
-  );
-  return { switchAgent, switchModelPlan, switchReasoningEffort };
+  return { switchAgent, switchModelPlan };
 }

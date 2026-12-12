@@ -6,7 +6,6 @@ import { ModelPlanDirectory, observePlanSelection, planSelectionStatus, withPlan
 import { errorMessage } from "../../utils/errorMessage";
 import ComposerAgentControl from "./ComposerAgentControl";
 import ComposerModelControl from "./ComposerModelControl";
-import ComposerReasoningControl from "./ComposerReasoningControl";
 
 export function useComposerSelection({
   sessionId, threadId, workspaceId, setError, backendBlocked = false,
@@ -17,11 +16,9 @@ export function useComposerSelection({
   setError: (message: string) => void;
   backendBlocked?: boolean;
 }) {
-  const { state, switchAgent, switchModelPlan, switchReasoningEffort, onPickModel, onManageConfiguration } = useComposerState();
+  const { state, switchAgent, switchModelPlan, onPickModel, onManageConfiguration } = useComposerState();
   const [agentMenuOpen, setAgentMenuOpen] = useState(false);
   const agentMenuRef = useRef<HTMLDivElement>(null);
-  const [reasoningMenuOpen, setReasoningMenuOpen] = useState(false);
-  const reasoningMenuRef = useRef<HTMLDivElement>(null);
   const selectionKey = sessionId ? JSON.stringify([workspaceId, sessionId, threadId]) : null;
   const currentScope = useRef(selectionKey);
   currentScope.current = selectionKey;
@@ -29,14 +26,12 @@ export function useComposerSelection({
   backendBlockedRef.current = backendBlocked;
   useEffect(() => {
     setAgentMenuOpen(false);
-    setReasoningMenuOpen(false);
   }, [selectionKey]);
 
   const selection = (state.currentSessionWorkspaceId ?? state.activeGatewayWorkspaceId) === workspaceId
     && state.threadSelection?.session_id === sessionId && state.threadSelection?.thread_id === threadId
     ? state.threadSelection : null;
   const agentId = selection?.agent_id;
-  const reasoningEffort = selection?.reasoning_effort ?? undefined;
   const agent = state.agents.find(item => item.agent_id === agentId);
   const planId = selection?.model_plan_id ?? null;
   const port = state.apiPort ?? DEFAULT_BACKEND_PORT;
@@ -100,22 +95,6 @@ export function useComposerSelection({
       invalid: planInvalid, pending: !selection || pending === "pending", unconfirmed: pending === "unconfirmed",
       onOpen: openModelPicker,
     },
-    reasoning: {
-      controlRef: reasoningMenuRef,
-      value: reasoningEffort,
-      disabled: backendBlocked || !selection,
-      open: reasoningMenuOpen,
-      onToggle: () => setReasoningMenuOpen(open => !open),
-      onClose: () => setReasoningMenuOpen(false),
-      onSelect: (level?: string) => {
-        setReasoningMenuOpen(false);
-        if (!selectionKey || !selection || backendBlockedRef.current) return;
-        setError("");
-        void withPlanSelection(selectionKey, () => switchReasoningEffort(level ?? null)).catch(error => {
-          if (currentScope.current === selectionKey) setError(t("composer.reasoning.failed", errorMessage(error)));
-        });
-      },
-    },
   };
 }
 
@@ -132,6 +111,5 @@ export default function ComposerSelectionControls({ selection, disabled, agentBu
         selection.agent.onClose();
       }} />
     <ComposerModelControl {...selection.model} disabled={disabled} />
-    <ComposerReasoningControl {...selection.reasoning} disabled={disabled || selection.reasoning.disabled} />
   </>;
 }

@@ -212,7 +212,6 @@ export function useThreadSessionRuntime({ owner, seed, active, onSessionCreated,
     state, currentSessionCacheKey: scopeKey, latestStateRef, setStatus,
     refreshTurnHistory: history.refreshTurnHistory,
     ...actions, ...goal, switchAgent: lifecycle.switchAgent, switchModelPlan: lifecycle.switchModelPlan,
-    switchReasoningEffort: lifecycle.switchReasoningEffort,
     switchContentView: content.switchContentView, createSession: lifecycle.createSession, renameSession: lifecycle.renameSession, updateUiSettings,
   });
   const requireWrite = useCallback(() => { availability.requireAction("write"); }, [availability.requireAction]);

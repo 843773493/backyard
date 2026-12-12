@@ -651,7 +651,7 @@ describe("会话目录 outbox 驱动：持久化先于入队", () => {
     expect(base.writes).toHaveLength(1);
   });
 
-  test("跨 tab 的迟到回执和 reload 都消费较新持久版本，repair 冷恢复后不剪枝", async () => {
+  test("跨 tab 消费较新持久回执，目录确认后剪枝且迟到回执不重建记录", async () => {
     const persistence = recordingPort();
     const operationId = opId("repair");
     const pending = addCatalogOutboxIntent(createCatalogOutbox(PARTITION), operationId, {
@@ -661,7 +661,7 @@ describe("会话目录 outbox 驱动：持久化先于入队", () => {
     const delayedStatus = deferred<SessionCatalogOperationStatusPage>();
     const querying = deferred<void>();
     let delayed = true;
-    let latest = receipt(operationId, { kind: "delete_session", state: "committed",
+    const latest = receipt(operationId, { kind: "delete_session", state: "committed",
       committed_catalog_revision: 12, settlement: "repair_required", receipt_revision: 3,
       error_code: "cleanup_failed", error_detail: "排空需要修复" });
     const page = (item: SessionCatalogOperationReceipt): SessionCatalogOperationStatusPage => ({
@@ -690,21 +690,18 @@ describe("会话目录 outbox 驱动：持久化先于入队", () => {
     expect(stale.current().operations[0]).toEqual(expected);
     expect(reloader.current().operations[0]).toEqual(expected);
     expect((await makeDriver(async () => page(latest)).restore()).operations[0]).toEqual(expected);
-    expect((await stale.prune(12)).operations[0]).toEqual(expected);
     expect(expected).toEqual((await persistence.load(PARTITION_KEY))[0].operation);
     expect(expected).toMatchObject({ client_operation_id: operationId, client_sequence: 1,
       state: "committed", receipt_revision: 3, settlement: "repair_required" });
 
-    latest = { ...latest, receipt_revision: 4, settlement: "settled", error_code: null, error_detail: null };
-    await writer.reconcile();
     await writer.prune(12);
     expect(await persistence.applyReceipts(PARTITION_KEY, [receipt(operationId, {
-      ...latest, receipt_revision: 3, settlement: "repair_required",
+      ...latest, receipt_revision: 4, settlement: "settled", error_code: null, error_detail: null,
     })])).toEqual([]);
     expect(await persistence.load(PARTITION_KEY)).toEqual([]);
-    // repair 镜像的磁盘行已由另一 tab 完成清理，仍需取得 settled 再结束本 tab 的等待。
     await stale.reload();
-    expect(stale.current().operations[0].settlement).toBe("settled");
+    // 另一标签已剪枝；本标签仍须核对自己的分支版本才能清除镜像。
+    expect(stale.current().operations).toEqual([expected]);
     expect((await stale.prune(12)).operations).toEqual([]);
     expect(persistence.writes).toHaveLength(1);
   });

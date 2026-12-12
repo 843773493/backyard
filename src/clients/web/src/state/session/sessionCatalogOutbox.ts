@@ -159,8 +159,7 @@ export function unsettledCatalogOutboxOperations(
   outbox: CatalogOutbox,
 ): CatalogOutboxOperation[] {
   return orderedCatalogOutboxOperations(outbox).filter(
-    (operation) => !catalogOutboxOperationIsTerminal(operation)
-      || operation.settlement === "pending" || operation.settlement === "repair_required",
+    (operation) => !catalogOutboxOperationIsTerminal(operation),
   );
 }
 
@@ -639,7 +638,6 @@ export function pruneReconciledCatalogOutbox(
       return true;
     }
     if (!catalogOutboxOperationIsTerminal(operation)) return true;
-    if (operation.settlement === "pending" || operation.settlement === "repair_required") return true;
     if (operation.committed_catalog_revision === null) {
       return operation.state !== "rejected"
         && operation.state !== "cancelled"

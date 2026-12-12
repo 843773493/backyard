@@ -114,7 +114,7 @@ export async function verifyViewNavigation({ page, command, owner, result }) {
   await view('会话').click();
   await expect(page.getByTestId("workspace-navigation-root-drop-target")).toBeVisible();
   const panels = [
-    ['工作区终端', 'terminal'], ['输出', 'output'], ['任务', 'automation'],
+    ['工作区终端', 'terminal'], ['输出', 'output'], ['任务', 'persistentTasks'],
     ['端口', 'ports'], ['MCP 连接', 'mcp'], ['浏览器', 'browser'],
   ];
   const visited = [];

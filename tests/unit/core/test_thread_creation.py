@@ -169,7 +169,6 @@ async def owner(
         session_metadata={
             "kind": "normal",
             "delegation": None,
-            "generation_origin": None,
             "current_agent_id": "default",
             "current_model_plan_id": "default_provider",
             "context_source_session_id": None,

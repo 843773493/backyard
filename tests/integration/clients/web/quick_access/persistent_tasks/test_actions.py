@@ -33,7 +33,7 @@ from tests.support.workspaces import (
 
 @pytest.fixture(autouse=True)
 def metadata_web_assets(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
-    prepared = os.getenv("BOXTEAM_AUTOMATION_WEB_ASSETS")
+    prepared = os.getenv("BOXTEAM_PERSISTENT_TASKS_WEB_ASSETS")
     assets = source_workbench_assets(request, prepared)
     assert (assets / "version.json").is_file(), assets
     monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(assets))
@@ -47,21 +47,21 @@ async def test_find_manage_and_inspect_persistent_tasks(
     chromium = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
     assert chromium, "持续任务入口验收需要 Chromium"
     other = prepare_default_test_workspace(
-        workspace_root=workspace.with_name("automation-B"),
+        workspace_root=workspace.with_name("persistent-task-B"),
         template_root=context.project_root / "tests/fixtures/workspaces/default_test_workspace",
         fresh_identity=True,
     )
     install_test_workspace_config(workspace_root=other, config_path=workspace / ".boxteam/workspace.jsonc",
                                   schema_path=context.project_root / "configs/workspace_schema.jsonc")
-    result_path = context.artifacts_dir / "automation-actions.json"
+    result_path = context.artifacts_dir / "persistent-task-actions.json"
     supervisor = context.project_root / "app/runtime" / ("windows_job.py" if sys.platform == "win32" else "posix_job.py")
     command = [sys.executable, str(supervisor), "--memory-limit-kb", "4194304", "--timeout-seconds", "150", "--",
-               "node", "tests/integration/clients/web/quick_access/automation/actions.mjs"]
+               "node", "tests/integration/clients/web/quick_access/persistent_tasks/actions.mjs"]
     with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
         completed = await asyncio.to_thread(
             subprocess.run, command, cwd=context.project_root,
             env={**os.environ, **temporary, "BOXTEAM_BROWSER_BASE_URL": str(client.base_url).rstrip("/"),
-                 "BOXTEAM_BROWSER_RESULT_PATH": str(result_path), "BOXTEAM_AUTOMATION_OTHER_WORKSPACE": str(other),
+                 "BOXTEAM_BROWSER_RESULT_PATH": str(result_path), "BOXTEAM_PERSISTENT_TASK_OTHER_WORKSPACE": str(other),
                  "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium},
             capture_output=True, text=True, timeout=165, check=False,
         )

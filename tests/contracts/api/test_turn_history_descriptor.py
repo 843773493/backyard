@@ -84,8 +84,6 @@ def test_history_contract_requires_roots(http_openapi: JsonSchemaValue, model: s
     ("TurnHistoryLoadRequest", "tool_call_ids", {"type": "array", "items": {"type": "integer"}}),
     ("TurnHistoryPageDTO", "internal_executions", {"type": "object"}),
     ("TurnResponseSourceDTO", "logical_item_ordinal", {"type": "string"}),
-    ("InternalExecutionDisplayItemDTO", "item_sequence", {"type": "string"}),
-    ("InternalDisplayProvenanceDTO", "source_thread_id", {"type": "integer"}),
 ])
 def test_history_contract_rejects_nested_shape_drift(
     http_openapi: JsonSchemaValue, model: str, field: str, shape: JsonSchemaValue,
@@ -96,7 +94,7 @@ def test_history_contract_rejects_nested_shape_drift(
     assert "/" + field in str(caught.value)
 
 
-@pytest.mark.parametrize("model", (*_ROOTS, "TurnResponseSourceDTO", "InternalExecutionDisplayItemDTO", "InternalDisplayProvenanceDTO"))
+@pytest.mark.parametrize("model", (*_ROOTS, "TurnResponseSourceDTO"))
 def test_history_contract_checks_candidate_descriptor(
     http_openapi: JsonSchemaValue, http_descriptor_bundle: FileDescriptorSet, model: str,
 ) -> None:
@@ -108,10 +106,10 @@ def test_history_contract_checks_candidate_descriptor(
     assert "new_history_field" in str(caught.value) and model in str(caught.value)
 
 
-@pytest.mark.parametrize("model", ["SessionTurnBootstrapDTO", "InternalDisplayProvenanceDTO"])
 def test_history_export_rejects_drift_before_publishing(
-    tmp_path: Path, http_descriptor_bundle: FileDescriptorSet, model: str,
+    tmp_path: Path, http_descriptor_bundle: FileDescriptorSet,
 ) -> None:
+    model = "SessionTurnBootstrapDTO"
     message = next(message for file in http_descriptor_bundle.file for message in file.message_type if message.name == model)
     message.field.add(name="new_history_field", number=100, type=FieldDescriptorProto.TYPE_STRING)
     descriptor_set = tmp_path / "candidate.binpb"

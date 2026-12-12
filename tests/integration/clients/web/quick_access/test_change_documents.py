@@ -171,7 +171,7 @@ async def test_diff_and_source_models_share_references_and_restore(
         assert [item["mode"] for item in result["readonlyRecovery"]] == ["unknown-version", "broken-json"]
         assert all(item["retainedAcrossReload"] and item["removedOnlyDisplayRecord"] and item["sourceReads"] == 0
                    for item in result["readonlyRecovery"])
-        assert result["existingWorkspaceViews"] == ["terminal", "output", "automation", "ports", "mcp", "browser"]
+        assert result["existingWorkspaceViews"] == ["terminal", "output", "persistentTasks", "ports", "mcp", "browser"]
         assert (workspace / "diff-history.txt").read_text(encoding="utf-8") == after
     finally:
         try:

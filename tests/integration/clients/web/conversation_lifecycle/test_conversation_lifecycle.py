@@ -363,7 +363,6 @@ async def test_conversation_lifecycle_through_real_workbench(
     sources = (
         "tests/integration/clients/web/conversation_lifecycle/test_conversation_lifecycle.py",
         "tests/integration/clients/web/conversation_lifecycle/conversation_lifecycle.mjs",
-        "tests/integration/clients/web/conversation_lifecycle/generated_internal_history_oracle.mjs",
         "tests/integration/clients/web/conversation_lifecycle/fork_history_oracle.mjs",
         "tests/integration/clients/web/conversation_lifecycle/native_shutdown.mjs",
         "tests/integration/clients/web/conversation_lifecycle/diagnostic_response_bodies.mjs",
@@ -682,13 +681,14 @@ async def test_conversation_lifecycle_through_real_workbench(
             (initial,) = child["initialHistory"]["internal_executions"]
             assert initial["session_id"] == child["sessionId"] and initial["thread_id"] == child["threadId"]
             panel = child["panelEvidence"]
-            provenance = panel["reportNotice"]["provenance"]
-            assert provenance["source_session_id"] == child["sessionId"]
-            assert provenance["source_thread_id"] == child["threadId"]
-            assert provenance["source_execution_id"] == initial["execution_id"]
+            notices = panel["reportNotices"]
+            assert len(notices) == 2
+            assert len({notice["noticeId"] for notice in notices}) == 2
+            assert len({notice["executionId"] for notice in notices}) == 2
+            assert all(isinstance(notice["anchorOrdinal"], int) for notice in notices)
             assert panel["sourceReport"]["thread_id"] == child["threadId"]
-            assert [execution["execution_id"] for execution in panel["sourceReport"]["internal_executions"]] == [initial["execution_id"]]
-            assert panel["sourceReport"]["items"] == []
+            assert isinstance(panel["reportTurnId"], str) and panel["reportTurnId"]
+            assert [turn["turn_id"] for turn in panel["sourceReport"]["items"]] == [panel["reportTurnId"]]
             assert panel["selectedSessionId"] == child["sessionId"]
             assert panel["childDraft"] != panel["siblingDraft"]
             assert panel["mainTurnIds"] == [child[name]["sent"]["turnId"] for name in ("creation", "siblingCreation")]
@@ -795,43 +795,6 @@ async def test_conversation_lifecycle_through_real_workbench(
             terminal = recovery["parentTerminal"]
             assert terminal["execution_id"] == parent["execution_id"] and terminal["turn_id"] == parent["turn_id"]
             assert terminal["turn_status"] == "unknown" and terminal["outcome"] == "execution_lost"
-        if "generated_internal_history" in selected:
-            generated = result["section8"]["generated_internal_history"]
-            admission, notice = generated["admission"], generated["canonicalNotice"]
-            assert admission["session_id"] == generated["target"] and admission["execution_origin"] == "internal"
-            assert admission["turn_id"] is None and admission["accepted_ingress_id"] is None
-            assert admission["commit_status"] == "committed" and admission["commit_mode"] == "item_bearing"
-            assert admission["jsonl_record_count"] == 1 and generated["roots"] == [{"turns": 1, "roots": 1}]
-            assert admission["admission_payload_hash"] == sha256_jcs(generated["admissionPreimage"])
-            assert json.loads(admission["metadata_json"]) == generated["admissionMetadata"]
-            assert generated["admissionMetadata"]["request_input"] == {"kind": "runtime_notice", "payload": notice["payload"]}
-            assert notice["content_hash"] == sha256_jcs({"payload_kind": notice["payload_kind"], "payload": notice["payload"]})
-            assert len(generated["notices"]) == 1 and generated["notices"][0]["item_id"] == notice["item_id"]
-            assert notice.get("turn_id") is None and notice["turn_scope"] == "pending_next_turn"
-            internal = generated["internal"]
-            assert internal["execution_id"] == admission["execution_id"] and internal["job_id"] == admission["job_id"]
-            assert internal["session_id"] == admission["session_id"] and internal["thread_id"] == admission["thread_id"]
-            (display,) = internal["display_items"]
-            assert display["item_id"] == notice["item_id"] and display["text"] == notice["payload"]["display_part"]["text"]
-            assert display["kind"] == "generated_session_result" and display["provenance"]["source_session_id"] == generated["generated"]
-            assert len(generated["membership"]) > 256 and len(generated["pages"]) > 1
-            paged_parts = []
-            for page in generated["pages"]:
-                assert page["items"] == []
-                (entry,) = page["internal_executions"]
-                assert entry["execution_id"] == admission["execution_id"] and entry["status"] == "completed"
-                records = {part["item_id"] for part in entry["display_items"]}
-                records.update(part["source"]["item_id"] for part in entry["response_items"])
-                assert len(records) <= 256
-                paged_parts.extend(entry["response_items"])
-            assert len({part["id"] for part in paged_parts}) == len(paged_parts)
-            assert sorted(paged_parts, key=lambda part: part["id"]) == sorted(internal["response_items"], key=lambda part: part["id"])
-            assert generated["snapshot"]["stale"]["status"] == 409
-            assert generated["snapshot"]["stale"]["body"]["detail"]["code"] == "stale_turn_cursor"
-            assert generated["crossOwner"]["status"] == 400
-            assert generated["head"]["zero"]["items"] == []
-            assert len(generated["head"]["zero"]["internal_executions"]) == 1
-            assert generated["head"]["history"]["internal_executions"] == generated["head"]["zero"]["internal_executions"]
         if "background_mailbox" in selected:
             mailbox = result["section8"]["background_mailbox"]
             assert mailbox["mainThreadId"] != mailbox["threadId"]

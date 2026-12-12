@@ -5,9 +5,9 @@ import { build } from '../../../../../support/workbench/build.mjs';
 import { buildSourcePlugin, pinnedUpstreamCommit, sourceTransform } from '../../../../../../src/clients/workbench/scripts/sourceTransform.mjs';
 import { TestRunContext } from '../../../../../harness/js/run-context.mjs';
 
-const run = await TestRunContext.fromTestFile('tests/integration/clients/web/quick_access/automation/actions.test.mjs').prepare();
-const workbench = resolve('src/clients/workbench'), bundle = join(run.artifactsDir, 'automation-actions.mjs');
-await build({ entryPoints: [resolve('tests/integration/clients/web/quick_access/automation/actions.fixture.mjs')],
+const run = await TestRunContext.fromTestFile('tests/integration/clients/web/quick_access/persistent_tasks/actions.test.mjs').prepare();
+const workbench = resolve('src/clients/workbench'), bundle = join(run.artifactsDir, 'persistent-task-actions.mjs');
+await build({ entryPoints: [resolve('tests/integration/clients/web/quick_access/persistent_tasks/actions.fixture.mjs')],
   outfile: bundle, bundle: true, format: 'esm', platform: 'browser', target: 'es2024', tsconfig: join(workbench, 'tsconfig.jsonc'),
   plugins: [buildSourcePlugin(workbench, sourceTransform(workbench, { commit: pinnedUpstreamCommit }, []))], logLevel: 'silent' });
 const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch(request) {
@@ -26,12 +26,12 @@ async function exercise(mode) {
   const errors = []; page.on('pageerror', cause => errors.push(String(cause)));
   try {
     await page.goto(server.url.href);
-    const result = await page.evaluate(mode => import('/automation-actions.mjs').then(module => module.automationContract(mode)), mode);
+    const result = await page.evaluate(mode => import('/persistent-task-actions.mjs').then(module => module.persistentTaskContract(mode)), mode);
     expect(errors).toEqual([]); return result;
   } finally { await page.close(); }
 }
 const writes = result => result.requests.filter(item => item.method !== 'GET');
-test('候选保留跨Gateway同ID，聚焦与取消零写入，Goal不冒用automation控制', async () => {
+test('候选保留跨Gateway同ID，聚焦与取消零写入，Goal不冒用持久任务控制', async () => {
   const result = await exercise('browse');
   expect(result.rows).toHaveLength(2); expect(result.rows[0].id).not.toBe(result.rows[1].id);
   expect(result.requests).toEqual([]); expect(result.goalActions).toEqual(['details', 'history']);
@@ -49,7 +49,7 @@ test('原DTO拒绝不支持的组件版本，保留其它Gateway的合法候选'
   const result = await exercise('unsupported-edit');
   expect(result.rows[0].id).toBe('task-read-failed-0');
   expect(result.rows[0].label).toContain('持久任务快照无效');
-  expect(result.rows[1].label).toBe('Needle 自动化'); expect(writes(result)).toEqual([]);
+  expect(result.rows[1].label).toBe('Needle 持久任务'); expect(writes(result)).toEqual([]);
 });
 for (const action of ['pause', 'resume', 'check', 'checkOnly', 'terminate']) test(`明确${action}只写一次原revision并读回完整权威快照`, async () => {
   const result = await exercise(action), write = writes(result);
@@ -138,5 +138,5 @@ test('任务列表返回前Gateway离开再回到原身份，不展示旧任务�
 for (const action of ['details', 'history', 'edit']) test(`${action}只打开精确任务的原产品宿主`, async () => {
   const result = await exercise(action);
   expect(writes(result)).toEqual([]); expect(result.opened).toHaveLength(1);
-  expect(result.opened[0].options.automationAction).toBe(action); expect(result.opened[0].task.revision).toBe(7);
+  expect(result.opened[0].options.taskAction).toBe(action); expect(result.opened[0].task.revision).toBe(7);
 });

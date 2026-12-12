@@ -3,7 +3,7 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { chromium } from "playwright";
 import { expect } from "playwright/test";
-import { openWorkbench, selectThread, sessionTasks, automation } from "./workbench.mjs";
+import { openWorkbench, selectThread, sessionTasks, persistentTasksPanel } from "./workbench.mjs";
 
 const fixture = JSON.parse(process.env.BOXTEAM_BROWSER_FIXTURE);
 const artifacts = process.env.BOXTEAM_BROWSER_ARTIFACTS;
@@ -42,7 +42,7 @@ try {
     function assertResponse(response) { if (!response.ok) throw new Error(`产品初始化失败：${response.status}`); }
   }, fixture.owner);
   initialization.forEach((item) => { assert(item.requestId); assert.equal(item.requestId, item.bodyRequestId); });
-  let panel = await automation(page);
+  let panel = await persistentTasksPanel(page);
   await panel.getByRole("button", { name: /同一owner的暂停目标/ }).waitFor();
   // 五类入口使用现有Goal视图或同一组件表单；切换模板不创建后台任务。
   await panel.getByRole("button", { name: "新建任务", exact: true }).click();
@@ -90,25 +90,6 @@ try {
     } else assert.equal(await form.getByLabel("启用附加条件", { exact: true }).isChecked(), true);
     await form.getByRole("button", { name: "取消编辑", exact: true }).click();
   }
-  // 从实际底部面板入口预览生成导航；不点击创建，不替产品预写 catalog。
-  await panel.getByRole("button", { name: "新建任务", exact: true }).click();
-  await panel.getByRole("region", { name: "选择任务类型", exact: true }).getByRole("button", { name: "定时执行", exact: true }).click();
-  const generator = panel.getByRole("form", { name: "创建任务" });
-  await generator.getByLabel("任务名称", { exact: true }).fill("导航预览任务");
-  await generator.getByLabel("工作动作", { exact: true }).selectOption("builtin.session_generation");
-  await generator.getByLabel("标题模板", { exact: true }).fill("{generator.name}-输出");
-  await generator.getByLabel("导航路径模板", { exact: true }).fill("自动化/预览");
-  const previewReceipt = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/v1/session-generations/preview-placement");
-  await generator.getByRole("button", { name: "预览生成位置", exact: true }).click();
-  const previewResponse = await previewReceipt;
-  assert.equal(previewResponse.status(), 200);
-  const preview = (await previewResponse.json()).data;
-  assert.deepEqual(preview.navigation_path, ["自动化", "预览", "导航预览任务-输出"]);
-  assert.equal(preview.workspace_id, fixture.workspaceId);
-  assert.equal(preview.physical_location, "unallocated");
-  await generator.getByText("导航预览任务-输出 · 自动化/预览/导航预览任务-输出", { exact: true }).waitFor();
-  await page.screenshot({ path: path.join(artifacts, "generation-navigation-preview.png"), fullPage: true });
-  await generator.getByRole("button", { name: "取消编辑", exact: true }).click();
   await panel.getByRole("button", { name: "新建任务", exact: true }).click();
   await panel.getByRole("region", { name: "选择任务类型", exact: true }).getByRole("button", { name: "定时执行", exact: true }).click();
   let form = panel.getByRole("form", { name: "创建任务" });
@@ -192,7 +173,7 @@ try {
   await expect(panel.getByRole("button", { name: "终止任务", exact: true })).toBeDisabled();
   await page.evaluate(() => globalThis.boxteamWorkbenchLifecycle.prepareToClose());
   await page.reload({ waitUntil: "domcontentloaded" });
-  // 不重新执行打开面板命令，验证原版存储恢复当前工作区的自动化入口。
+  // 不重新执行打开面板命令，验证原版存储恢复当前工作区的持久任务入口。
   panel = page.locator('.native-workspace-panel-content:not([hidden])').getByRole("region", { name: "工作区任务", exact: true });
   await expect(panel).toBeVisible();
   await panel.getByRole("button", { name: /另一客户端修改的任务/ }).click();

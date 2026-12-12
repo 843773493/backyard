@@ -6,8 +6,8 @@ import { IQuickInputService } from '../../../../../../src/clients/workbench/upst
 import { IDialogService } from '../../../../../../src/clients/workbench/upstream/src/vs/platform/dialogs/common/dialogs.js';
 import { INotificationService } from '../../../../../../src/clients/workbench/upstream/src/vs/platform/notification/common/notification.js';
 import { IEditorService } from '../../../../../../src/clients/workbench/upstream/src/vs/workbench/services/editor/common/editorService.js';
-import { AutomationQuickAccess } from '../../../../../../src/clients/workbench/src/automation/quickAccess.js';
-import { taskActionCommand } from '../../../../../../src/clients/workbench/src/automation/actions.js';
+import { PersistentTasksQuickAccess } from '../../../../../../src/clients/workbench/src/persistentTasks/quickAccess.js';
+import { taskActionCommand } from '../../../../../../src/clients/workbench/src/persistentTasks/actions.js';
 import { ThreadInput } from '../../../../../../src/clients/workbench/src/sessions/threadInput.js';
 import { workspaceContext } from '../../../../../../src/clients/workbench/src/workspace/workspaceContext.js';
 import { gatewayWorkspaceKey } from '../../../../../../src/clients/web/src/api/workspaceIdentity.js';
@@ -19,9 +19,9 @@ const owners = ['gateway_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'gateway_bbbbbbbbbbb
   .map(gatewayId => ({ gatewayId, workspaceId: '019a0000-0000-7000-8000-000000000001' }));
 const record = index => ({
   task_id: 'same-task-id', workspace_id: owners[index].workspaceId, revision: 7, definition_revision: 2,
-  application_type: 'automation', application_version: '1', lifecycle: 'active', phase: 'waiting_trigger', recovering: false,
+  application_type: 'persistent_task', application_version: '1', lifecycle: 'active', phase: 'waiting_trigger', recovering: false,
   created_at: '2026-11-01T00:00:00Z', updated_at: '2026-11-01T00:00:00Z',
-  configuration: { name: 'Needle 自动化', trigger: { type_id: 'builtin.manual', version: '1', timezone: 'UTC' },
+  configuration: { name: 'Needle 持久任务', trigger: { type_id: 'builtin.manual', version: '1', timezone: 'UTC' },
     condition: { type_id: 'builtin.always', version: '1' }, context: { type_id: 'builtin.literal', version: '1', content: '仅检查' },
     action: { type_id: 'builtin.runtime_source', version: '1',
       target_uri: `boxteam://workspace/${owners[index].workspaceId}/resources/session/session/threads/thread`, delivery_mode: 'context_only', queue_dispatch_policy: 'after_execution' },
@@ -29,7 +29,7 @@ const record = index => ({
 });
 
 /** 运行真实 Provider、Command 与 API；仅宿主 Picker／Editor／Dialog 和 HTTP 响应为装具。 */
-export async function automationContract(mode) {
+export async function persistentTaskContract(mode) {
   const before = workspaceContext.getSnapshot(), changes = new Emitter(), accepts = new Emitter(), buttons = new Emitter(), hides = new Emitter(), cancellation = new CancellationTokenSource();
   const requests = [], errors = [], choices = [], opened = [], notices = [], confirmations = [], shows = [];
   const emptyOwnerCommand = ['command-owner-gateway-returned', 'command-owner-identity'].includes(mode);
@@ -112,11 +112,11 @@ export async function automationContract(mode) {
     try { return CommandsRegistry.getCommand(id).handler(accessor, ...args); }
     finally { valid = false; }
   } };
-  const picker = { value: 'automation Needle', items: [], activeItems: [], selectedItems: [], buttons: [],
+  const picker = { value: 'persistent-task Needle', items: [], activeItems: [], selectedItems: [], buttons: [],
     keyMods: { alt: false, ctrlCmd: false }, onDidChangeValue: changes.event, onDidAccept: accepts.event, onDidTriggerButton: buttons.event,
     onDidTriggerItemButton: Event.None, onDidTriggerSeparatorButton: Event.None, onDidHide: hides.event,
     hide() { this.hidden = true; hides.fire(); } };
-  const provider = new AutomationQuickAccess(quick, commands, notifications);
+  const provider = new PersistentTasksQuickAccess(quick, commands, notifications);
   const lifetime = provider.provide(picker, cancellation.token, { searchOwners: owners });
   // 原 QuickAccessController 在 onDidHide 同步取消未选择的查询并释放 Provider。
   const releaseHide = Event.once(picker.onDidHide)(() => {

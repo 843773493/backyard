@@ -191,9 +191,9 @@ async def test_unified_management_and_real_http_events_read_the_current_goal_own
 ) -> None:
     case = restart_source_case
     session_id, thread_id, target = await _target(case)
-    automation = await _create(case, _configuration(target))
-    assert automation["application_type"] == "automation" and automation["application_version"] == "1"
-    assert automation["goal"] is None
+    task = await _create(case, _configuration(target))
+    assert task["application_type"] == "persistent_task" and task["application_version"] == "1"
+    assert task["goal"] is None
     response = await case.client.put(f"/api/v1/sessions/{session_id}/goal", json=await goal_control_payload(case.client, session_id, {
         "objective": "统一列表中的目标", "status": "paused", "token_budget": 123,
     }))
@@ -212,7 +212,7 @@ async def test_unified_management_and_real_http_events_read_the_current_goal_own
         assert stream.status_code == 200 and stream.headers["X-Request-ID"]
         lines = stream.aiter_lines()
         initial = await snapshot(lines)
-        assert set(initial) == {automation["task_id"], goal_id}
+        assert set(initial) == {task["task_id"], goal_id}
         assert initial[goal_id]["goal"] == original and initial[goal_id]["configuration"] is None
         assert initial[goal_id]["application_type"] == "goal" and initial[goal_id]["application_version"] == "1"
         response = await case.client.put(f"/api/v1/sessions/{session_id}/goal", json=await goal_control_payload(case.client, session_id, {
@@ -245,7 +245,7 @@ async def test_unified_management_and_real_http_events_read_the_current_goal_own
         latest = await snapshot(lines)
         while goal_id in latest:
             latest = await snapshot(lines)
-        assert set(latest) == {automation["task_id"]}
+        assert set(latest) == {task["task_id"]}
     assert (await case.client.get(f"{ROOT}/{goal_id}")).status_code == 404
     assert await _goal(case, session_id) is None and case.call_count(session_id, thread_id) == 0
     assert case.requests() == []

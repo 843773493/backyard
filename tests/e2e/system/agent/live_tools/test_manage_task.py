@@ -190,9 +190,9 @@ async def test_edit_paused_goal(live_tools: LiveTools, e2e_workspace_root_path: 
     ("每隔 24 小时", {"type_id": "builtin.interval", "interval_seconds": 86400}),
     ("上海时间每天凌晨 4:15", {"type_id": "builtin.cron", "expression": "15 4 * * *", "timezone": "Asia/Shanghai"}),
 ], ids=["interval", "cron"])
-async def test_create_scheduled_automation(live_tools: LiveTools, schedule: str, trigger: dict) -> None:
-    session = await live_tools.new_session("创建定时自动化")
-    async with live_tools.exercise(session, f"新建名为「发布检查提醒」的自动化，{schedule}触发，"
+async def test_create_scheduled_persistent_task(live_tools: LiveTools, schedule: str, trigger: dict) -> None:
+    session = await live_tools.new_session("创建定时持久任务")
+    async with live_tools.exercise(session, f"新建名为「发布检查提醒」的持久任务，{schedule}触发，"
                                    "无需任何条件判断。只向当前 Thread 投递「请检查发布准备。」这段上下文，"
                                    "不要自动开启模型执行，也不要立即运行这项任务。") as run:
         tasks = data(await live_tools.client.get("/api/v1/persistent-tasks",
@@ -205,14 +205,14 @@ async def test_create_scheduled_automation(live_tools: LiveTools, schedule: str,
         assert config["condition"]["type_id"] == "builtin.always"
         assert config["context"]["content"] == "请检查发布准备。"
         assert config["action"]["delivery_mode"] == "context_only"
-        assert run.successful("manage_task", kind="automation", action="create")
-        assert_task_steps(run, "automation", "list", "create")
+        assert run.successful("manage_task", kind="persistent_task", action="create")
+        assert_task_steps(run, "persistent_task", "list", "create")
 
 
-async def test_create_conditional_automation(live_tools: LiveTools) -> None:
-    session = await live_tools.new_session("创建条件自动化")
+async def test_create_conditional_persistent_task(live_tools: LiveTools) -> None:
+    session = await live_tools.new_session("创建条件持久任务")
     async with live_tools.exercise(
-        session, "创建名为「部署通过通知」的自动化。收到外部事件后，只有事件的顶层字段 ready 为 JSON 布尔值 true "
+        session, "创建名为「部署通过通知」的持久任务。收到外部事件后，只有事件的顶层字段 ready 为 JSON 布尔值 true "
         "才向当前 Thread 投递「部署已通过」。只是发布上下文，不要启动模型执行，不要立即触发任务，"
         "也不需要脚本或额外模型判断。",
     ) as run:
@@ -228,5 +228,5 @@ async def test_create_conditional_automation(live_tools: LiveTools) -> None:
         assert rule["pointer"] == "/ready" and rule["expected"] is True
         assert config["context"]["content"] == "部署已通过"
         assert config["action"]["delivery_mode"] == "context_only"
-        assert run.successful("manage_task", kind="automation", action="create")
-        assert_task_steps(run, "automation", "list", "create")
+        assert run.successful("manage_task", kind="persistent_task", action="create")
+        assert_task_steps(run, "persistent_task", "list", "create")

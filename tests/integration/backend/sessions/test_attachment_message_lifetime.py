@@ -244,8 +244,6 @@ async def test_internal_attachment_admission_cold_read_and_provider_request(
         assert history.items == []
         assert private not in history.model_dump_json()
         assert "data:image/" not in history.model_dump_json()
-        if kind == "generated_session_result":
-            assert [part.item_id for execution in history.internal_executions for part in execution.display_items] == [notice.item_id]
         if media_type == "image/png":
             without_vision = project_user_message_content(
                 result["messages"][-1].content, target_format=target_format, image_input=False,

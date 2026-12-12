@@ -216,7 +216,7 @@ async def test_state_and_wakeup_rollback_together_and_retry_does_not_revert_newe
     session_id, thread_id, _target_uri = await _target(case)
     orchestrator = case.container.session_orchestrator
     message = internal_message_factory.build(kind="checkpoint_reminder", control="atomic-state-original-private")
-    arguments = {"thread_id": thread_id, "source_id": "state:rollback", "idempotency_key": "atomic-state", "context_mode": "state", "task_trigger": "automation"}
+    arguments = {"thread_id": thread_id, "source_id": "state:rollback", "idempotency_key": "atomic-state", "context_mode": "state", "task_trigger": "persistent_task"}
     writer = case.container.checkpointer._storage.checkpoints
     original = writer._apply_source_lifecycle_decision_transaction
 

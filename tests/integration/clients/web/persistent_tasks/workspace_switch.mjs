@@ -3,7 +3,7 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { chromium } from "playwright";
 import { expect } from "playwright/test";
-import { openWorkbench, sessionTasks, automation } from "./workbench.mjs";
+import { openWorkbench, sessionTasks, persistentTasksPanel } from "./workbench.mjs";
 
 const fixture = JSON.parse(process.env.BOXTEAM_BROWSER_FIXTURE);
 const secondary = JSON.parse(process.env.BOXTEAM_SECONDARY_WORKSPACE);
@@ -51,8 +51,8 @@ try {
     await expect(row).toHaveAttribute("aria-current", "location");
     if (await row.locator("..").getAttribute("aria-expanded") === "false") await row.locator(".session-resource-expand-toggle").click();
     summary = await sessionTasks(page, owner, 0);
-    const panel = await automation(page);
-    const surface = page.locator('.native-workspace-panel[data-panel-kind="automation"]');
+    const panel = await persistentTasksPanel(page);
+    const surface = page.locator('.native-workspace-panel[data-panel-kind="persistentTasks"]');
     if (await surface.getAttribute("data-workspace-id") !== owner.workspaceId) {
       await page.locator('[data-scope-command="boxteam.panel.selectWorkspace"]').click();
       await page.getByRole("menuitemcheckbox", { name: workspaceName, exact: true }).click();

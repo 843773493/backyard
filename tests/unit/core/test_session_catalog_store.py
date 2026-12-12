@@ -1479,7 +1479,7 @@ def create_record(
     created_at: datetime | None = None,
     preimage_hash: str = "preimage-A",
     purpose: SessionCreationPurpose = "normal",
-    session_metadata_json: str = '{"context_source_session_id":null,"current_agent_id":"default","current_model_plan_id":"default","delegation":null,"generation_origin":null,"kind":"normal"}',
+    session_metadata_json: str = '{"context_source_session_id":null,"current_agent_id":"default","current_model_plan_id":"default","delegation":null,"kind":"normal"}',
     request_intent_json: str | None = None,
 ) -> SessionCreationRecord:
     """测试辅助：create-or-get 一个 creation record。"""
@@ -3550,11 +3550,11 @@ def test_nodes_authority_columns_are_typed_and_complete(store: SessionCatalogSto
     columns = {str(row[1]): row for row in store.connection.execute("PRAGMA table_info(nodes)")}
     assert columns["node_id"][2] == "TEXT"
     assert columns["node_id"][5] == 1
-    assert {"session_kind", "context_source_session_id", "generation_origin_json", "updated_at"} <= columns.keys()
+    assert {"session_kind", "context_source_session_id", "updated_at"} <= columns.keys()
     assert {"current_agent_id", "current_model_plan_id"}.isdisjoint(columns)
     folder = store.create_folder(make_session_id(), WORKSPACE_ID, None, "仅导航")
     assert folder.session_kind is None
-    assert folder.context_source_session_id is folder.generation_origin_json is folder.updated_at is None
+    assert folder.context_source_session_id is folder.updated_at is None
 
 
 def test_session_business_fields_survive_reopen_in_one_catalog_owner(
@@ -3563,16 +3563,12 @@ def test_session_business_fields_survive_reopen_in_one_catalog_owner(
     database = tmp_path / "navigation" / "session-catalog.sqlite"
     store = SessionCatalogStore(database, sessions_root)
     session_id, source_id = make_session_id_at(JUNE_1), make_session_id_at(JUNE_1)
-    origin = json.dumps({
-        "generator_id": "generator", "run_id": "run", "idempotency_key": "key",
-        "generator_type_id": "template", "generator_type_version": "1",
-    }, sort_keys=True, separators=(",", ":"))
     try:
         node = store.create_session_node(
             session_id, WORKSPACE_ID, None, "权威配置", JUNE_1,
             make_locator(session_id, JUNE_1), thread_id_for_name_at("authority", JUNE_1),
             session_kind="context_fork", context_source_session_id=source_id,
-            generation_origin_json=origin, updated_at=JUNE_1 + timedelta(days=1),
+            updated_at=JUNE_1 + timedelta(days=1),
         )
         with pytest.raises(sqlite3.IntegrityError):
             store.connection.execute("UPDATE nodes SET context_source_session_id = NULL WHERE node_id = ?", (session_id,))
@@ -3583,27 +3579,9 @@ def test_session_business_fields_survive_reopen_in_one_catalog_owner(
         assert reopened.get_node(session_id) == node
         assert node.session_kind == "context_fork"
         assert node.context_source_session_id == source_id
-        assert node.generation_origin_json == origin
         assert node.updated_at != node.created_at
     finally:
         reopened.close()
-
-
-def test_session_origin_rejects_untyped_restore_fields(store: SessionCatalogStore) -> None:
-    session_id = make_session_id_at(JUNE_1)
-    origin = json.dumps({
-        "generator_id": "generator", "run_id": "run", "idempotency_key": "key",
-        "generator_type_id": "template", "generator_type_version": "1", "restore_control": "foreign",
-    }, sort_keys=True, separators=(",", ":"))
-    with pytest.raises(ValueError, match="restore_control"):
-        store.create_session_node(
-            session_id, WORKSPACE_ID, None, "拒绝外来控制", JUNE_1,
-            make_locator(session_id, JUNE_1), thread_id_for_name_at("invalid-origin", JUNE_1),
-            generation_origin_json=origin,
-        )
-    with pytest.raises(KeyError):
-        store.get_node(session_id)
-
 
 def test_nodes_primary_key_columns_unchanged(store: SessionCatalogStore) -> None:
     """§5.1：nodes 主键仍为 node_id；列表派生索引不另建成员权威。"""
@@ -4009,7 +3987,7 @@ async def test_workspace_copy_publishes_archived_branch_with_original_receipts(
             idempotency_key=entry.target_node_id, title=entry.display_name,
             parent_node_id=entry.target_parent_id, purpose="workspace_copy", graph_binding=TEST_THREAD_GRAPH_BINDING,
             session_metadata={
-                "kind": "normal", "delegation": None, "generation_origin": None,
+                "kind": "normal", "delegation": None,
                 "current_agent_id": "default", "current_model_plan_id": "default",
                 "context_source_session_id": None,
             },
@@ -4066,7 +4044,7 @@ async def test_workspace_copy_checks_cancel_and_entire_ancestor_chain_at_commit(
         idempotency_key=target.target_node_id, title=target.display_name,
         parent_node_id=target.target_parent_id, purpose="workspace_copy", graph_binding=TEST_THREAD_GRAPH_BINDING,
         session_metadata={
-            "kind": "normal", "delegation": None, "generation_origin": None,
+            "kind": "normal", "delegation": None,
             "current_agent_id": "default", "current_model_plan_id": "default", "context_source_session_id": None,
         },
     )

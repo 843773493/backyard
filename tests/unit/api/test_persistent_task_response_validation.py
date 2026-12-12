@@ -58,17 +58,16 @@ def _configuration(workspace_id: str) -> dict[str, object]:
         "name": "校验测试",
         "trigger": {"type_id": "builtin.manual", "version": "1"},
         "condition": {"type_id": "builtin.always", "version": "1"},
-        "context": {"type_id": "builtin.literal", "version": "1", "content": ""},
+        "context": {"type_id": "builtin.literal", "version": "1", "content": "执行测试任务"},
         "action": {
-            "type_id": "builtin.session_generation",
+            "type_id": "builtin.runtime_source",
             "version": "1",
-            "generation": {
-                "generator_type": {"type_id": "builtin.agent_prompt", "version": "1"},
-                "config": {"prompt": "执行测试任务"},
-                "placement": {"kind": "workspace", "workspace_id": workspace_id},
-                "context_source": {"kind": "fresh"},
-                "session_strategy": {"mode": "new_per_run"},
-            },
+            "target_uri": thread_resource_uri(
+                workspace_id,
+                "ses_019b9dffc29a779e8564d196f78bb0a6",
+                "thr_01a100c4a1897a2d8d40b568d23fcbe6",
+            ),
+            "delivery_mode": "context_only",
         },
     }
 
@@ -111,23 +110,6 @@ ASYNC_CASES = [
         id="notify",
     ),
     pytest.param("GET", "/task/runs/run", None, "inspect", id="inspect"),
-    pytest.param(
-        "POST",
-        "/imports/session-generators",
-        {
-            "task_id": "old-generator",
-            "source_hash": "a" * 64,
-            "configuration": CONFIGURATION,
-            "revision": 1,
-            "lifecycle": "active",
-            "created_at": "2026-10-31T00:00:00Z",
-            "updated_at": "2026-10-31T00:00:00Z",
-            "workspace_ids": {},
-            "runs": [],
-        },
-        "import",
-        id="import",
-    ),
 ]
 CASES = [*ASYNC_CASES, pytest.param("GET", "/task/runs", None, "runs", id="runs")]
 
@@ -181,10 +163,6 @@ def boundary_client(
     application.dependency_overrides[verify_local_token] = lambda: "local"
     application.dependency_overrides[get_persistent_task_service] = lambda: service
 
-    async def fail_import(runtime: object, request: object) -> NoReturn:
-        service._fail("import")
-
-    monkeypatch.setattr(persistent_tasks, "import_generator", fail_import)
     with TestClient(
         application, raise_server_exceptions=False, headers={"X-Request-ID": REQUEST_ID}
     ) as client:
@@ -315,7 +293,6 @@ def test_named_async_business_rejection_keeps_existing_contract(
         ("", {"idempotency_key": "", "configuration": CONFIGURATION}),
         ("/task/control", {"expected_revision": 0, "action": "pause"}),
         ("/task/notifications", {"idempotency_key": "notify", "payload": []}),
-        ("/imports/session-generators", {}),
     ],
 )
 def test_request_validation_precedes_service_access(

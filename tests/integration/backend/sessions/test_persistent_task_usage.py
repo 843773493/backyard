@@ -5,10 +5,6 @@ import json
 
 import pytest
 
-from tests.integration.backend.sessions.test_persistent_task_generations import (
-    generation_configuration,
-    generation_run,
-)
 from tests.integration.backend.sessions.test_persistent_task_models import (
     _answer,
     _begin,
@@ -27,7 +23,6 @@ from tests.integration.backend.sessions.test_runtime_source_pipeline import (
     RestartRuntimeSourceCase,
     RuntimeSourceCase,
     _job,
-    _send,
     _tool_reply,
 )
 from tests.integration.backend.sessions.test_runtime_source_pipeline import (
@@ -134,42 +129,3 @@ async def test_invalid_model_decision_still_accounts_the_completed_call(source_c
     state = await _usage(case, task["task_id"], 10)
     assert actual["delivery"] is None and state["lifecycle"] == "needs_attention"
     assert case.call_count(work_id, work_thread) == 0
-
-
-@pytest.mark.parametrize("token_budget", [10, 20, None])
-async def test_generation_report_obeys_budget_and_preserves_child_result(source_case: RuntimeSourceCase, token_budget: int | None):
-    case = source_case
-    session_id, thread_id, _uri = await _target(case)
-    await case.plan(session_id, [{"content": "建立真实分支源"}])
-    await _job(case, (await _send(case, session_id, "建立分支源上下文"))["job_id"])
-    workspace_id = case.client.headers["X-BoxTeam-Workspace-Id"]
-    configuration = generation_configuration(workspace_id, mode="fork_new_and_report_back", target={
-        "workspace_id": workspace_id, "session_id": session_id, "thread_id": thread_id,
-    })
-    configuration["action"]["generation"]["session_strategy"]["report_back"] = "summary_and_link"
-    configuration["action"]["generation"]["path_template"] = []
-    configuration["token_budget"] = token_budget
-    task = await _create(case, configuration)
-    await case.plan(session_id, [{"content": "已收到分支结果"}], usage=USAGE)
-    barrier = "budget-child"
-    case.control.arm_match(barrier, "thread.runtime.acquired", {"execution_origin": "turn"})
-    try:
-        run = await _check(case, task)
-        await asyncio.to_thread(case.control.acknowledged_match, barrier)
-        accepted = await generation_run(case, task, run, accepted=True)
-        child_id = accepted["generation"]["outputs"][0]["session_id"]
-        await case.plan(child_id, [{"content": "已生成的分支结果必须保留"}], usage=USAGE)
-    finally:
-        _release_match(case, barrier)
-    final = await _run(case, task, run, "suppressed" if token_budget == 10 else "delivered")
-    assert final["generation"]["status"] == "completed"
-    assert final["generation"]["outputs"][0]["session_id"] == child_id
-    state = await _usage(case, task["task_id"], 10 if token_budget == 10 else 20)
-    assert state["lifecycle"] == ("active" if token_budget is None else "needs_attention")
-    if token_budget == 10:
-        assert "未接受回报执行" in final["error"]
-        assert final["generation"]["report_back_job_id"] is None
-        assert case.call_count(session_id, thread_id) == 1
-    else:
-        assert final["generation"]["report_back_job_id"] is not None
-        assert case.call_count(session_id, thread_id) == 2

@@ -185,7 +185,7 @@ def session_stop_factory(background_case):
             resources=SessionResourceProviderRegistry((BackgroundTaskResourceProvider(task_registry=registry),)),
             debug=SimpleNamespace(drain_session=AsyncMock()), policy=policies.__getitem__,
             drain_collaboration=AsyncMock(), pause_goal=AsyncMock(), close_runtime=AsyncMock(), holders=(),
-            advancement_changed=lambda: None, pause_automations=AsyncMock(), resume_execution=AsyncMock())
+            advancement_changed=lambda: None, pause_persistent_tasks=AsyncMock(), resume_execution=AsyncMock())
 
     return build
 

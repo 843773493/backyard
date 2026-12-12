@@ -132,12 +132,12 @@ async def test_message_acceptance_waits_for_rollout_without_blocking_event_loop(
     entered = Event()
     original_accept = context.message_service.accept_user_message
 
-    def accept(message, *, execution_identity, queue_input, automation_source_id=None):
+    def accept(message, *, execution_identity, queue_input, persistent_task_source_id=None):
         entered.set()
         with _RolloutOperationLock(lock_path):
             return original_accept(
                 message, execution_identity=execution_identity, queue_input=queue_input,
-                automation_source_id=automation_source_id,
+                persistent_task_source_id=persistent_task_source_id,
             )
 
     monkeypatch.setattr(context.message_service, "accept_user_message", accept)
@@ -244,7 +244,7 @@ class _FakeMessageService:
         self.created_messages = []
         self.accepted_messages = []
 
-    def accept_user_message(self, message, *, execution_identity, queue_input, automation_source_id=None):
+    def accept_user_message(self, message, *, execution_identity, queue_input, persistent_task_source_id=None):
         assert queue_input.execution_binding == execution_identity
         assert queue_input.message_id == message.message_id
         self.accepted_messages.append((message, execution_identity))

@@ -53,7 +53,7 @@ class _Sessions:
         return session_id
 
     @asynccontextmanager
-    async def automation_admission(self, targets):
+    async def persistent_task_admission(self, targets):
         yield
 
     def assert_new_work(self, session_id, thread_id):
@@ -137,7 +137,7 @@ class _Store:
     def get(self, task_id):
         return SimpleNamespace(application_type="goal")
 
-    def list_automations(self):
+    def list_persistent_tasks(self):
         return []
 
     def schedule_due(self, now, *, excluded_task_ids=frozenset()):
@@ -230,7 +230,7 @@ async def goal_runtime(goal_service, job_service, session_orchestrator):
     runtime = PersistentTaskRuntime(
         store=store, orchestrator=session_orchestrator, dispatcher=Mock(), sessions=_Sessions(),
         events=Mock(), clock=lambda: datetime.now(UTC), workspace_root=Path.cwd(), saver=Mock(),
-        job_events=_Bus(), goals=goal_service, jobs=job_service, generation=Mock(), messages=Mock(), trace=Mock(),
+        job_events=_Bus(), goals=goal_service, jobs=job_service, messages=Mock(), trace=Mock(),
         derived=Mock(),
     )
     runtime._dispatcher.submitted.side_effect = lambda _session, _thread, *, idempotency_key: session_orchestrator.accepted.get(idempotency_key)
@@ -355,7 +355,7 @@ async def test_goal_request_accepts_pause_after_enqueue_and_processes_same_work_
 
 
 @pytest.fixture
-def edited_automation(goal_runtime, job_service, empty_workspace_scope):
+def edited_task(goal_runtime, job_service, empty_workspace_scope):
     workspace_id, root = empty_workspace_scope
     session_id, paused_thread, active_thread = (create_prefixed_id(prefix) for prefix in ("ses", "thr", "thr"))
     configuration = PersistentTaskConfigurationDTO.model_validate({
@@ -376,9 +376,9 @@ def edited_automation(goal_runtime, job_service, empty_workspace_scope):
 
 @pytest.mark.parametrize("phase", ["pending", "checking", "delivering"])
 async def test_worker_suppresses_stale_run_instead_of_requeueing_its_paused_target(
-    goal_runtime, edited_automation, phase,
+    goal_runtime, edited_task, phase,
 ):
-    store, task, active_thread = edited_automation
+    store, task, active_thread = edited_task
     run = store.trigger(task.task_id, PersistentTaskCheckRequest(
         expected_revision=task.revision, idempotency_key="old-run"), goal_runtime.clock(), request_id=None)
     if phase != "pending":

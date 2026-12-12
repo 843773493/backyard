@@ -6,7 +6,7 @@ import { TestRunContext } from '../../../../../harness/js/run-context.mjs';
 
 const required = name => { const value = process.env[name]; if (!value) throw new Error(`缺少 ${name}`); return value; };
 const output = required('BOXTEAM_BROWSER_RESULT_PATH');
-const run = TestRunContext.fromTestFile('tests/integration/clients/web/quick_access/automation/test_actions.py');
+const run = TestRunContext.fromTestFile('tests/integration/clients/web/quick_access/persistent_tasks/test_actions.py');
 const result = { classification: 'Integration', phase: 'initialize', pageErrors: [], writes: [], reads: [], receipts: [], forbiddenWrites: [],
   boundary: '真实Gateway／托管Backend、正式Workbench和原任务Hook；产品API创建任务及并发revision冲突，无响应替身、存储或历史预写；model_stream仅用于启动' };
 const pendingReceipts = [], responseErrors = [];
@@ -15,7 +15,7 @@ let page, failure;
 try {
   const browser = await chromium.launch({ executablePath: required('PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH'),
     headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
-  run.addCleanup('automation-browser', () => browser.close());
+  run.addCleanup('persistent-task-browser', () => browser.close());
   page = await browser.newPage({ viewport: { width: 1600, height: 1150 } });
   page.on('pageerror', cause => result.pageErrors.push(String(cause)));
   page.on('request', request => {
@@ -52,18 +52,18 @@ try {
   expect(a.gateway_id).toBe(health.gateway_id);
   expect((await api('/api/v1/workspace', a)).workspace_id).toBe(a.workspace_id);
   await phase('prepare');
-  const list = await api('/api/gateway/managed-workspaces', undefined, { root_path: required('BOXTEAM_AUTOMATION_OTHER_WORKSPACE'), name: 'Automation B' });
-  const b = list.items.find(item => item.name === 'Automation B');
+  const list = await api('/api/gateway/managed-workspaces', undefined, { root_path: required('BOXTEAM_PERSISTENT_TASK_OTHER_WORKSPACE'), name: 'PersistentTask B' });
+  const b = list.items.find(item => item.name === 'PersistentTask B');
   expect(b?.workspace_id).toBeTruthy();
   const configuration = uri => ({
-    name: 'Needle 自动化', trigger: { type_id: 'builtin.manual', version: '1', timezone: 'UTC' },
+    name: 'Needle 持久任务', trigger: { type_id: 'builtin.manual', version: '1', timezone: 'UTC' },
     condition: { type_id: 'builtin.always', version: '1' }, context: { type_id: 'builtin.literal', version: '1', mode: 'event', content: '仅用于入口验收' },
     action: { type_id: 'builtin.runtime_source', version: '1', target_uri: uri, delivery_mode: 'context_only', queue_dispatch_policy: 'after_execution' },
     policies: { completion: 'continuous', misfire: 'skip', match_mode: 'each_match' },
   });
   const tasks = [];
   for (const owner of [a, b]) {
-    const session = await api('/api/v1/sessions', owner, { title: '自动化目标' });
+    const session = await api('/api/v1/sessions', owner, { title: '持久任务目标' });
     const main = await api(`/api/v1/sessions/${session.session_id}/main-thread`, owner);
     const uri = `boxteam://${owner.gateway_id}/workspace/${owner.workspace_id}/resources/session/${session.session_id}/threads/${main.thread_id}`;
     tasks.push(await api('/api/v1/persistent-tasks', owner, { idempotency_key: crypto.randomUUID(), configuration: configuration(uri), enabled: true }));
@@ -75,21 +75,21 @@ try {
   const writes = value => result.writes.filter(item => item.phase === value);
   const current = async (owner, id) => (await api('/api/v1/persistent-tasks', owner)).items.find(item => item.task_id === id);
   const show = async owner => {
-    await command('workbench.action.quickOpen', 'automation Needle');
-    await expect(input).toHaveValue('automation Needle');
+    await command('workbench.action.quickOpen', 'persistent-task Needle');
+    await expect(input).toHaveValue('persistent-task Needle');
     if (owner) {
       await quick.getByRole('button', { name: '选择任务所属工作区', exact: true }).click();
       await expect(quick).toContainText('选择快速访问搜索范围');
       await quick.locator('.monaco-list-row').filter({ hasText: a.workspace_id }).getByRole('checkbox').uncheck();
       await quick.locator('.monaco-list-row').filter({ hasText: owner.workspace_id }).getByRole('checkbox').check();
       await quick.getByRole('button', { name: '确定', exact: true }).click();
-      await expect(input).toHaveValue('automation Needle');
+      await expect(input).toHaveValue('persistent-task Needle');
     }
-    await expect(quick.locator('.monaco-list-row').filter({ hasText: owner?.workspace_id ?? a.workspace_id }).filter({ hasText: 'Needle 自动化' })).toBeVisible();
+    await expect(quick.locator('.monaco-list-row').filter({ hasText: owner?.workspace_id ?? a.workspace_id }).filter({ hasText: 'Needle 持久任务' })).toBeVisible();
   };
   const choose = async label => {
     await page.keyboard.press('Enter');
-    await expect(quick).toContainText('任务动作 · Needle 自动化');
+    await expect(quick).toContainText('任务动作 · Needle 持久任务');
     await quick.locator('.monaco-list-row').filter({ hasText: label }).click();
   };
 
@@ -98,10 +98,10 @@ try {
   expect(writes(result.phase)).toEqual([]); expect(await current(a, tasks[0].task_id)).toMatchObject({ lifecycle: 'active', revision: tasks[0].revision });
   result.browseOnly = true;
   await phase('cancel'); await show(); await page.keyboard.press('Enter');
-  await expect(input).toHaveAccessibleName(/任务动作 · Needle 自动化/);
+  await expect(input).toHaveAccessibleName(/任务动作 · Needle 持久任务/);
   await expect(input).toBeFocused();
   await input.press('Escape');
-  await expect(input).toHaveValue('automation Needle'); await page.keyboard.press('Escape');
+  await expect(input).toHaveValue('persistent-task Needle'); await page.keyboard.press('Escape');
   expect(writes(result.phase)).toEqual([]); result.cancelOnly = true;
 
   await phase('direct-pause'); await show(); await choose('暂停任务');
@@ -138,7 +138,7 @@ try {
   expect(writes(result.phase)[0].body.expected_revision).toBe(beforeEdit.revision); result.originalEdit = true;
 
   await phase('conflict'); await show(); await page.keyboard.press('Enter');
-  await expect(quick).toContainText('任务动作 · Needle 自动化');
+  await expect(quick).toContainText('任务动作 · Needle 持久任务');
   const before = await current(a, tasks[0].task_id);
   await api(`/api/v1/persistent-tasks/${before.task_id}/control`, a, { expected_revision: before.revision, action: 'pause' });
   await quick.locator('.monaco-list-row').filter({ hasText: '暂停任务' }).click();

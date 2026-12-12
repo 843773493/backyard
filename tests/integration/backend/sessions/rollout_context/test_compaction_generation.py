@@ -502,7 +502,7 @@ async def test_failed_summary_cleanup_after_input_gc_preserves_retry_and_deletio
         interrupt=SimpleNamespace(), resources=SessionResourceProviderRegistry((provider,)),
         debug=SimpleNamespace(drain_session=AsyncMock()), policy=policies.__getitem__,
         drain_collaboration=AsyncMock(), pause_goal=AsyncMock(), close_runtime=AsyncMock(), holders=(),
-        advancement_changed=lambda: None, pause_automations=AsyncMock(), resume_execution=AsyncMock())
+        advancement_changed=lambda: None, pause_persistent_tasks=AsyncMock(), resume_execution=AsyncMock())
     try:
         if entry == "stop":
             result = await service.stop(session)

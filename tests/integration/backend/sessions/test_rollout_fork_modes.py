@@ -110,10 +110,7 @@ from app.domain.itemized.plans.contributions import ContextContribution
 from app.domain.itemized.records import CanonicalItemRecord, user_input_payload
 from app.domain.itemized.resource_activation import ResourceActivationPolicySnapshot
 from app.domain.itemized.serialization import normalize_wire_request
-from app.domain.session_catalog import (
-    ForkSourceCaptureRecord,
-    SessionGenerationOriginDTO,
-)
+from app.domain.session_catalog import ForkSourceCaptureRecord
 from app.prompting.factory import PromptSection, internal_message_factory
 from app.schemas.gateway.federation_targets import ForkGrantTarget
 from app.schemas.internal_v2.message import AttachmentRef, MessageCreateRequest
@@ -450,7 +447,7 @@ def production_fork_container(request: pytest.FixtureRequest,
                         tail_segments=address.tail_segments,
                         gateway_authority=address.gateway_authority or get_current_gateway_id(),
                     )
-                if frozen["request"] != normalized or frozen["generation_origin"] is not None:
+                if frozen["request"] != normalized:
                     return False
                 if record.state == "published" and capture is None:
                     return False
@@ -484,8 +481,6 @@ def production_fork_container(request: pytest.FixtureRequest,
     async def fork_with_deadline(
         service: SessionContextForkService,
         fork_request: SessionForkRequest,
-        *,
-        generation_origin: SessionGenerationOriginDTO | None = None,
     ) -> SessionForkResultDTO:
         deadline = fork_deadlines.for_operation(
             target=_fork_deadline_target(container.workspace_id, fork_request.target_container_uri),
@@ -493,7 +488,7 @@ def production_fork_container(request: pytest.FixtureRequest,
         )
         try:
             result = await deadline.wait(
-                original_fork(service, fork_request, generation_origin=generation_origin),
+                original_fork(service, fork_request),
                 "SessionContextForkService.fork",
             )
         except asyncio.CancelledError:
@@ -8212,65 +8207,6 @@ async def test_detached_fork_uses_frozen_lineage_after_source_deletion(
     assert await _get_tuple(context, child.session_id) is not None
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["last_completed_turn_fork", "view_prefix_fork", "full_rollout_copy"])
-async def test_generation_fork_reuses_one_durable_target_after_source_deletion(
-    fork_provider_prepare,
-    production_fork_container: AppContainer,
-    mode: SessionForkMode,
-) -> None:
-    context = _production_fork_context(production_fork_container)
-    source = await _seed_source(context, fork_provider_prepare)
-    origin = SessionGenerationOriginDTO(
-        generator_id="generator-fork", run_id="run-fork", idempotency_key="generation-key-fork",
-        generator_type_id="context-fork", generator_type_version="1",
-    )
-    request = await context.forks.prepare_generation_request(
-        source_session_id=source.session_id, source_thread_id=None,
-        origin=origin, title="幂等生成副本", parent_node_id=None,
-    )
-    request = SessionForkRequest.model_validate(request.model_dump(mode="json") | {
-        "mode": mode, "anchor_item_id": None if mode == "full_rollout_copy" else request.anchor_item_id,
-    })
-    source_thread = _main_thread_id(context, source.session_id)
-    original_items = {item.item_id: item.to_dict() for item in context.saver._storage.storage.read_items(
-        source.session_id, source_thread,
-    )}
-    results = await asyncio.gather(*(context.forks.fork(request, generation_origin=origin) for _ in range(3)))
-    assert len({result.session.session_id for result in results}) == 1
-    assert len({result.thread_id for result in results}) == 1
-    target = results[0].session
-    assert target.generation_origin == origin
-    catalog = context.sessions.path_resolver.catalog_store
-    with catalog.read_transaction() as connection:
-        assert tuple(connection.execute(
-            "SELECT COUNT(*) FROM session_creation_records WHERE purpose = 'context_fork'"
-        ).fetchone()) == (1,)
-    assert len(_fork_materialization_rows(context, target.session_id)) == 1
-    imported_items = {item.item_id: item.to_dict() for item in context.saver._storage.storage.read_items(
-        target.session_id, results[0].thread_id,
-    )}
-    assert imported_items == {item_id: original_items[item_id] for item_id in imported_items}
-    if mode == "full_rollout_copy":
-        assert set(imported_items) == set(original_items)
-    else:
-        assert set(imported_items) < set(original_items)
-    await context.sessions.path_resolver.delete_subtree(idempotency_key=f"fork-delete-{source.session_id}", root_node_id=source.session_id)
-    with RolloutCheckpointSaver(context.sessions.path_resolver.sessions_root) as restarted:
-        restarted_service = SessionContextForkService(
-            session_service=context.sessions, checkpointer=restarted,
-            thread_creation_factory=context.forks._threads, goal_service=production_fork_container.goal_service,
-            terminal_resource_owner=context.forks._terminal_owner, browser_resource_owner=context.forks._browser_owner,
-        )
-        repeated = await restarted_service.fork(request, generation_origin=origin)
-        assert await _get_tuple(context, repeated.session.session_id, saver=restarted) is not None
-        assert {item.item_id: item.to_dict() for item in restarted._storage.storage.read_items(
-            repeated.session.session_id, repeated.thread_id,
-        )} == imported_items
-    assert repeated.session.session_id == target.session_id
-    assert repeated.thread_id == results[0].thread_id
-    assert len(_fork_materialization_rows(context, target.session_id)) == 1
-    assert (await context.sessions.list(limit=100)).total == 1
 
 
 def _fork_intent_state(context: ForkIntegrationContext) -> tuple[object, ...]:
@@ -8686,122 +8622,6 @@ async def test_http_live_fork_serializes_complete_owner_and_partial_failure_with
         assert external.revisions == revisions and external.creates == 1
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("state", ["published", "preparing"])
-@pytest.mark.parametrize("drift", ["mode", "relationship", "title", "target_container_uri", "source_uri",
-                                 "source_view_id", "source_view_revision", "anchor_item_id", "anchor_mode"])
-async def test_generation_fork_intent_drift_rejects_before_any_side_effect(
-    fork_provider_prepare,
-    production_fork_container: AppContainer, monkeypatch: pytest.MonkeyPatch,
-    fork_gateway_request_context: None,
-    state: str, drift: str,
-) -> None:
-    context = _production_fork_context(production_fork_container)
-    source = await _seed_source(context, fork_provider_prepare)
-    alternate_session = await context.sessions.create(SessionCreateRequest(title="漂移目标 Session"))
-    origin = SessionGenerationOriginDTO(generator_id="generator-intent", run_id="run-intent",
-                                       idempotency_key="key-intent", generator_type_id="context-fork",
-                                       generator_type_version="1")
-    request = await context.forks.prepare_generation_request(
-        source_session_id=source.session_id, source_thread_id=None,
-        origin=origin, title="冻结分叉意图", parent_node_id=None,
-    )
-    alternative_container_uri = alternate_session.uri
-    other_source_id = source.session_id[:-1] + ("0" if source.session_id[-1] != "0" else "1")
-    overrides: dict[str, object] = {
-        "mode": "full_rollout_copy", "relationship": "pinned", "title": "另一标题",
-        "target_container_uri": alternative_container_uri,
-        "source_uri": request.source_uri.replace(source.session_id, other_source_id),
-        "source_view_id": request.source_view_id + "-other", "source_view_revision": request.source_view_revision + 1,
-        "anchor_item_id": "item-u2", "anchor_mode": "before",
-    }
-    changed = request.model_dump(mode="json") | {drift: overrides[drift]}
-    if drift == "mode":
-        changed["anchor_item_id"] = None
-    changed_request = SessionForkRequest.model_validate(changed)
-    entered, release = asyncio.Event(), asyncio.Event()
-    capture = context.saver.forks.source._capture_fork_source_snapshot
-
-    async def wait_before_capture(**kwargs: object):
-        entered.set()
-        await release.wait()
-        return await capture(**kwargs)
-
-    if state == "preparing":
-        monkeypatch.setattr(context.saver.forks.source, "_capture_fork_source_snapshot", wait_before_capture)
-    initial = asyncio.create_task(context.forks.fork(request, generation_origin=origin))
-    if state == "preparing":
-        await asyncio.wait_for(entered.wait(), timeout=10)
-    else:
-        await initial
-        await context.sessions.path_resolver.delete_subtree(idempotency_key=f"fork-delete-{source.session_id}", root_node_id=source.session_id)
-    repeated_service = SessionContextForkService(
-        session_service=context.sessions, checkpointer=context.saver,
-        thread_creation_factory=context.forks._threads, goal_service=production_fork_container.goal_service,
-        terminal_resource_owner=context.forks._terminal_owner, browser_resource_owner=context.forks._browser_owner,
-    )
-    before = _fork_intent_state(context)
-    try:
-        with pytest.raises(RuntimeError, match="^fork request conflict: 同 idempotency_key 不同冻结请求$"):
-            await repeated_service.fork(changed_request, generation_origin=origin)
-        assert _fork_intent_state(context) == before
-    finally:
-        release.set()
-        await initial
-
-
-@pytest.mark.asyncio
-async def test_generation_implicit_latest_fork_replays_frozen_request_after_source_deletion(
-    fork_provider_prepare,
-    production_fork_container: AppContainer,
-    fork_gateway_request_context: None,
-) -> None:
-    context = _production_fork_context(production_fork_container)
-    source = await _seed_source(context, fork_provider_prepare)
-    origin = SessionGenerationOriginDTO(generator_id="generator-latest", run_id="run-latest",
-                                       idempotency_key="key-latest", generator_type_id="context-fork",
-                                       generator_type_version="1")
-    request = await context.forks.prepare_generation_request(
-        source_session_id=source.session_id, source_thread_id=None,
-        origin=origin, title="", parent_node_id=None,
-    )
-    assert request.source_uri == thread_resource_uri(
-        source.workspace_id, source.session_id, _main_thread_id(context, source.session_id),
-        gateway_authority="gateway_6c8b2f9317a5a2c6c4569958b1e23d84",
-    )
-    assert request.target_container_uri == workspace_session_inventory_uri(
-        source.workspace_id, gateway_authority="gateway_6c8b2f9317a5a2c6c4569958b1e23d84",
-    )
-    result = await context.forks.fork(request, generation_origin=origin)
-    target = result.session
-    with context.sessions.path_resolver.catalog_store.read_transaction() as connection:
-        (raw_intent,) = connection.execute(
-            "SELECT request_intent_json FROM session_creation_records WHERE session_id = ?", (target.session_id,)
-        ).fetchone()
-    intent = json.loads(raw_intent)
-    assert intent["request"] == request.model_dump(mode="json")
-    assert intent["source_session_id"] == source.session_id
-    assert intent["source_thread_id"] == _main_thread_id(context, source.session_id)
-    assert request.mode == "last_completed_turn_fork" and request.title == ""
-    assert request.source_view_id and request.source_view_revision >= 0 and request.anchor_item_id is not None
-    assert "request_intent_json" not in json.loads((context.sessions.path_resolver.resolve_session_node(target.session_id)
-                                                   / "session.json").read_text())
-    await context.sessions.path_resolver.delete_subtree(idempotency_key=f"fork-delete-{source.session_id}", root_node_id=source.session_id)
-    repeated_service = SessionContextForkService(
-        session_service=context.sessions, checkpointer=context.saver,
-        thread_creation_factory=context.forks._threads, goal_service=production_fork_container.goal_service,
-        terminal_resource_owner=context.forks._terminal_owner, browser_resource_owner=context.forks._browser_owner,
-    )
-    before = _fork_intent_state(context)
-    frozen = await repeated_service.prepare_generation_request(
-        source_session_id=source.session_id, source_thread_id=None,
-        origin=origin, title="", parent_node_id=None,
-    )
-    assert frozen == request
-    repeated = await repeated_service.fork(frozen, generation_origin=origin)
-    assert repeated.session.session_id == target.session_id
-    assert repeated.thread_id == result.thread_id
-    assert _fork_intent_state(context) == before
 
 
 @pytest.mark.asyncio

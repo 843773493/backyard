@@ -9,10 +9,6 @@ from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
-from app.schemas.internal_v2.session_navigation.models import (
-    SessionGenerationPreviewRequest,
-)
-from app.services.business.session_generation.naming import render_generation_names
 from app.testing.model_stream import (
     StreamFrame,
     chat_completion_frames,
@@ -156,34 +152,6 @@ def generation_target_stub(
                     },
                 )
                 return
-            if self.path == "/api/v1/session-generations/capabilities":
-                _json_response(
-                    self,
-                    {
-                        "data": {
-                            "items": [
-                                {
-                                    "type_id": "builtin.agent_prompt",
-                                    "supported_versions": ["1"],
-                                    "config_schema": {
-                                        "type": "object",
-                                        "properties": {
-                                            "prompt": {
-                                                "type": "string",
-                                                "minLength": 1,
-                                            },
-                                            "session_title": {"type": "string"},
-                                        },
-                                        "required": ["prompt"],
-                                        "additionalProperties": False,
-                                    },
-                                }
-                            ]
-                        },
-                        "request_id": "req_e2e_generation_stub",
-                    },
-                )
-                return
             if self.path.startswith("/api/v1/jobs/"):
                 job_id = self.path.rsplit("/", maxsplit=1)[-1]
                 _json_response(
@@ -202,30 +170,6 @@ def generation_target_stub(
             _json_response(self, {"detail": f"未知路径: {self.path}"}, status=404)
 
         def do_POST(self) -> None:
-            if self.path == "/api/v1/session-generations/validate-definition":
-                if not self.has_expected_workspace_identity():
-                    return
-                payload = _request_json(self)
-                state.requests.append({"method": "POST", "path": self.path, "json": payload})
-                _json_response(self, {"data": {
-                    "workspace_id": workspace_id, "provider_available": True, "reason": None,
-                }})
-                return
-            if self.path == "/api/v1/session-generations/preview-placement":
-                if not self.has_expected_workspace_identity():
-                    return
-                payload = _request_json(self)
-                state.requests.append({"method": "POST", "path": self.path, "json": payload})
-                preview_request = SessionGenerationPreviewRequest.model_validate(payload)
-                title, segments = render_generation_names(preview_request)
-                _json_response(self, {"data": {
-                    "workspace_id": workspace_id,
-                    "title": title, "path_segments": segments,
-                    "navigation_path": [*segments, title],
-                    "physical_location": "unallocated",
-                    "target_session_id": preview_request.target_session_id,
-                }})
-                return
             _json_response(self, {"detail": f"未知路径: {self.path}"}, status=404)
 
     with running_http_server(ThreadingHTTPServer(("127.0.0.1", port), Handler)):

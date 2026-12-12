@@ -288,7 +288,7 @@ async def test_after_delivery_task_runs_accepted_work_after_automatic_completion
     configuration = _configuration(target, "context_and_run")
     configuration["policies"]["completion"] = "after_delivery"
     task = await _create(case, configuration)
-    tool_call_id = "automation-read"
+    tool_call_id = "task-read"
     user_call, task_call, task_result_call, following_call = await case.plan(session_id, [
         {"content": "用户工作完成"},
         _tool_reply("read_file", {"path": "README.md"}, tool_call_id),
@@ -404,9 +404,9 @@ async def test_busy_task_queues_without_fake_user_turn_and_cancels_unstarted_wor
     assert detail["consumption"] is None
     assert detail["execution_outcome"] == "cancelled"
     assert case.call_count(session_id, thread_id) == 1
-    automation_turn, = case.sql(session_id, thread_id, "SELECT turn_id FROM turn_acceptances WHERE task_trigger='automation'")
+    task_turn, = case.sql(session_id, thread_id, "SELECT turn_id FROM turn_acceptances WHERE task_trigger='persistent_task'")
     assert case.sql(session_id, thread_id, "SELECT execution_origin,turn_id FROM executions ORDER BY created_at") == [
-        ("turn", user["turn_id"]), ("turn", automation_turn[0]),
+        ("turn", user["turn_id"]), ("turn", task_turn[0]),
     ]
     notice_id, = case.sql(session_id, thread_id,
         "SELECT item_id FROM item_catalog WHERE execution_id=? AND semantic_kind='task_input'", (delivery["execution_id"],))[0]
@@ -595,7 +595,7 @@ async def test_worker_failures_are_visible_and_shutdown_retrieves_the_failure(
     case = source_case
     runtime = case.container.persistent_task_runtime
     await runtime.stop()
-    original = runtime.store.list_automations
+    original = runtime.store.list_persistent_tasks
 
     def broken_store():
         raise RuntimeError("task-storage-fault")
@@ -603,7 +603,7 @@ async def test_worker_failures_are_visible_and_shutdown_retrieves_the_failure(
     try:
         if stage == "running":
             await runtime.start()
-        monkeypatch.setattr(runtime.store, "list_automations", broken_store)
+        monkeypatch.setattr(runtime.store, "list_persistent_tasks", broken_store)
         if stage == "initialization":
             with pytest.raises(RuntimeError, match="task-storage-fault"):
                 await runtime.start()
@@ -618,7 +618,7 @@ async def test_worker_failures_are_visible_and_shutdown_retrieves_the_failure(
         assert response.status_code == 500, response.text
         assert "后台运行失败（RuntimeError）" in response.text
         assert "task-storage-fault" not in response.text
-        monkeypatch.setattr(runtime.store, "list_automations", original)
+        monkeypatch.setattr(runtime.store, "list_persistent_tasks", original)
         snapshot = (await case.client.get(ROOT)).json()["data"]
         assert snapshot["runtime"]["state"] == "failed"
         assert "原始诊断日志" in snapshot["runtime"]["error"]
@@ -627,7 +627,7 @@ async def test_worker_failures_are_visible_and_shutdown_retrieves_the_failure(
             await runtime.stop()
         assert runtime._worker is None and runtime._inflight == {}
     finally:
-        monkeypatch.setattr(runtime.store, "list_automations", original)
+        monkeypatch.setattr(runtime.store, "list_persistent_tasks", original)
         if runtime._worker is not None:
             with pytest.raises(RuntimeError, match="task-storage-fault"):
                 await runtime.stop()
@@ -974,7 +974,7 @@ async def test_goal_budget_only_closes_the_original_turn(source_case: RuntimeSou
 @pytest.mark.parametrize("source_case", [
     {"model_protocol": "responses", "fallback_protocol": "chat_completions"},
 ], indirect=True)
-async def test_automation_task_root_survives_cross_protocol_fallback(source_case: RuntimeSourceCase) -> None:
+async def test_persistent_task_root_survives_cross_protocol_fallback(source_case: RuntimeSourceCase) -> None:
     case = source_case
     session_id, thread_id, target = await _target(case)
     task = await _create(case, _configuration(target, "context_and_run"))
@@ -1063,31 +1063,31 @@ async def test_model_manages_the_same_goal_as_the_session_api(source_case: Runti
     assert (await case.client.get(path)).json()["data"]["goal"] is None
 
 
-async def test_model_manages_only_automation_targeting_its_thread(source_case: RuntimeSourceCase) -> None:
+async def test_model_manages_only_persistent_task_targeting_its_thread(source_case: RuntimeSourceCase) -> None:
     case = source_case
     session_id, thread_id, target = await _target(case)
     _, _, other_target = await _target(case)
     foreign = await _create(case, _configuration(other_target), "foreign-target")
     task = await _create(case, _configuration(target), "current-target")
-    config = {**_configuration(target), "name": "已更新的自动化"}
+    config = {**_configuration(target), "name": "已更新的持久任务"}
     calls = await case.plan(session_id, [
-        _tool_reply("manage_task", {"kind": "automation", "action": "list"}, "call_task_list"),
+        _tool_reply("manage_task", {"kind": "persistent_task", "action": "list"}, "call_task_list"),
         _tool_reply("manage_task", {
-            "kind": "automation", "action": "delete", "task_id": foreign["task_id"],
+            "kind": "persistent_task", "action": "delete", "task_id": foreign["task_id"],
             "expected_revision": foreign["revision"],
         }, "call_task_foreign"),
         _tool_reply("manage_task", {
-            "kind": "automation", "action": "edit", "task_id": task["task_id"],
+            "kind": "persistent_task", "action": "edit", "task_id": task["task_id"],
             "expected_revision": task["revision"], "configuration": config,
         }, "call_task_edit"),
         _tool_reply("manage_task", {
-            "kind": "automation", "action": "create", "configuration": {
-                **_configuration(target), "name": "由模型创建的自动化",
+            "kind": "persistent_task", "action": "create", "configuration": {
+                **_configuration(target), "name": "由模型创建的持久任务",
             },
         }, "call_task_create"),
-        {"content": "已更新本 Thread 的自动化。"},
+        {"content": "已更新本 Thread 的持久任务。"},
     ], thread_id=thread_id)
-    job = (await _send(case, session_id, "更新本线程的自动化名称。"))["job_id"]
+    job = (await _send(case, session_id, "更新本线程的持久任务名称。"))["job_id"]
     await _job(case, job)
     listed = case.tool_result(f"{calls[0]}:tool-call:call_task_list")
     assert listed["thread_uri"] == target
@@ -1096,11 +1096,11 @@ async def test_model_manages_only_automation_targeting_its_thread(source_case: R
     assert (await case.client.get(f"{ROOT}/{foreign['task_id']}")).json()["data"]["lifecycle"] == "active"
     assert (await case.client.get(f"{ROOT}/{task['task_id']}")).json()["data"]["configuration"]["name"] == config["name"]
     created = case.tool_result(f"{calls[3]}:tool-call:call_task_create")
-    assert (await case.client.get(f"{ROOT}/{created['task_id']}")).json()["data"]["configuration"]["name"] == "由模型创建的自动化"
+    assert (await case.client.get(f"{ROOT}/{created['task_id']}")).json()["data"]["configuration"]["name"] == "由模型创建的持久任务"
 
 
 @pytest.mark.asyncio
-async def test_session_archival_serializes_with_messages_and_automation(restart_source_case: RestartRuntimeSourceCase) -> None:
+async def test_session_archival_serializes_with_messages_and_persistent_task(restart_source_case: RestartRuntimeSourceCase) -> None:
     from uuid import uuid4
 
     from httpx import Request

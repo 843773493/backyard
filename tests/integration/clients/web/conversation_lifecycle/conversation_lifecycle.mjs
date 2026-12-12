@@ -9,7 +9,6 @@ import { expect } from "playwright/test";
 import { beginForkOperationDeadline, beginForkSubmissionDeadline, bindForkOperationDeadline,
   assertForkDeadlineCloseSemanticsForTest, closeForkDeadlineWatchdog, planGoldenLoop, planChatCalls, testControl,
   uuidText, waitForForkOperation } from "../../../../support/e2e_control/browser_client.mjs";
-import { expectedTypedInternalHistoryMembership } from "./generated_internal_history_oracle.mjs";
 import { expectedForkPrefixItems, freezeForkCanonicalItems } from "./fork_history_oracle.mjs";
 import { readDiagnosticResponseBody, runDiagnosticResponseLifetimeSelfTest } from "./diagnostic_response_bodies.mjs";
 import { WORKBENCH_LIFECYCLE_MARKER, classifyNativeShutdownLogs, observeNativeShutdown, originalConsoleLocation,
@@ -75,7 +74,6 @@ function section8ScenarioRegistry(surfaces, facts) {
     navigation_optimism: { default: true, run: () => runNavigationOptimism(surfaces) },
     initial_admission_recovery: { default: true, run: () => runInitialAdmissionRecovery(surfaces) },
     execution_recovery_notice: { default: false, run: () => runExecutionRecoveryNotice(surfaces.a) },
-    generated_internal_history: { default: true, run: () => runGeneratedInternalHistory(surfaces) },
     owner_turns_navigation_smoke: { default: false, run: () => runOwnerTurnsNavigationSmoke(surfaces.a) },
     fork_successor_rewind: { default: false, run: () => runForkSuccessorRewind(surfaces) },
     read_cursor_expiry: { default: true, run: () => runReadCursorExpiry(surfaces, facts.read_recovery) },
@@ -2317,20 +2315,17 @@ function mergeThreadHistoryPages(pages) {
     for (const execution of page.internal_executions) {
       let merged = internals.get(execution.execution_id);
       if (!merged) {
-        merged = { ...execution, display_items: [], response_items: [] };
+        merged = { ...execution, response_items: [] };
         internals.set(execution.execution_id, merged);
       }
       assert.equal(merged.job_id, execution.job_id);
-      for (const [field, identity] of [["display_items", "item_id"], ["response_items", "id"]]) {
-        for (const part of execution[field]) {
-          assert.ok(!merged[field].some((previous) => previous[identity] === part[identity]), "composite 续读不得重影 canonical 成员");
-          merged[field].push(part);
-        }
+      for (const part of execution.response_items) {
+        assert.ok(!merged.response_items.some((previous) => previous.id === part.id), "composite 续读不得重影 canonical 成员");
+        merged.response_items.push(part);
       }
     }
   }
   for (const execution of internals.values()) {
-    execution.display_items.sort((left, right) => left.logical_item_ordinal - right.logical_item_ordinal);
     execution.response_items.sort((left, right) => left.source.logical_item_ordinal - right.source.logical_item_ordinal);
   }
   return { ...pages[0], items: [...turns.values()].sort((left, right) => left.root_logical_item_ordinal - right.root_logical_item_ordinal),
@@ -2442,11 +2437,9 @@ function partCoordinate(part) {
 }
 
 function expectedTranscript(history) {
-  return [
-    ...history.items.map((turn) => ({ kind: "turn", ordinal: turn.root_logical_item_ordinal,
-      turnOrdinal: turn.ordinal, turnId: turn.turn_id })),
-    ...history.internal_executions.flatMap((execution) => execution.display_items.map((part) => ({ kind: "internal", ordinal: part.logical_item_ordinal, text: part.text }))),
-  ].sort((left, right) => left.ordinal - right.ordinal);
+  // 主转写只由 owner Turn 组成；internal execution 的独立展示项已下线。
+  return history.items.map((turn) => ({ kind: "turn", ordinal: turn.root_logical_item_ordinal,
+    turnOrdinal: turn.ordinal, turnId: turn.turn_id }));
 }
 
 async function locateAttachmentCard(owner, history, fileId, name, availability) {
@@ -2510,10 +2503,8 @@ async function assertVisibleTurn(owner, turn, timeoutMs = TRANSCRIPT_NAVIGATION_
 }
 
 function transcriptViewportPosition(transcript, cells, desired) {
-  const matches = (entry, cell) => entry && (entry.kind === "turn"
-    ? cell.turnCount === 1 && cell.internalCount === 0
-      && cell.turnId === entry.turnId && cell.rootOrdinal === String(entry.ordinal)
-    : cell.turnCount === 0 && cell.internalCount === 1 && cell.internalText === entry.text);
+  const matches = (entry, cell) => Boolean(entry) && cell.turnCount === 1 && cell.itemCount === 1
+    && cell.turnId === entry.turnId && cell.rootOrdinal === String(entry.ordinal);
   if (!cells.length || cells.some((cell, index) => !Number.isInteger(cell.index) || cell.index < 0
       || index > 0 && cells[index - 1].index >= cell.index)) return null;
   // data-index 是当前窗口的局部坐标。校准或分页后，只能用同一快照的完整身份序列确认偏移。
@@ -2523,9 +2514,7 @@ function transcriptViewportPosition(transcript, cells, desired) {
   const localIndex = desired - offsets[0];
   const target = cells.find((cell) => cell.index === localIndex);
   if (target?.visible) {
-    const entry = transcript[desired];
-    return { observed: entry.kind === "turn" ? { kind: "turn", turnId: target.turnId }
-      : { kind: "internal", text: target.internalText }, cellIndex: localIndex, direction: 0 };
+    return { observed: { kind: "turn", turnId: target.turnId }, cellIndex: localIndex, direction: 0 };
   }
   const visible = cells.filter((cell) => cell.visible);
   if (!visible.length) return null;
@@ -2537,7 +2526,7 @@ function runTranscriptViewportSelfTest() {
   const transcript = Array.from({ length: 10 }, (_, index) => ({
     kind: "turn", turnId: `turn-${index}`, ordinal: index * 10,
   }));
-  const cells = [7, 8, 9].map((index) => ({ index, turnCount: 1, internalCount: 0,
+  const cells = [7, 8, 9].map((index) => ({ index, turnCount: 1, itemCount: 1,
     turnId: `turn-${index}`, rootOrdinal: String(index * 10), visible: true }));
   assert.deepEqual(transcriptViewportPosition(transcript, cells, 9),
     { observed: { kind: "turn", turnId: "turn-9" }, cellIndex: 9, direction: 0 });
@@ -2547,18 +2536,12 @@ function runTranscriptViewportSelfTest() {
     "校准后的同一Turn必须按实际窗口位置定位");
   assert.deepEqual(transcriptViewportPosition(transcript, tail, 1),
     { observed: null, cellIndex: -4, direction: -1 });
-  for (const patch of [{ turnId: "foreign" }, { rootOrdinal: "999" }, { index: 9 }, { internalCount: 1 }]) {
+  for (const patch of [{ turnId: "foreign" }, { rootOrdinal: "999" }, { index: 9 }, { itemCount: 2 }]) {
     assert.equal(transcriptViewportPosition(transcript, [{ ...tail[0], ...patch }, ...tail.slice(1)], 9), null,
       "未知身份、源坐标错配、乱序或混合节点不能确认窗口偏移");
   }
   assert.equal(transcriptViewportPosition(transcript, [...tail].reverse(), 9), null, "DOM顺序反转不得确认偏移");
   assert.equal(transcriptViewportPosition(transcript, [tail[0], tail[0]], 9), null, "重复局部索引不得确认偏移");
-  const internal = { kind: "internal", text: "安全通知" };
-  const notice = { index: 0, turnCount: 0, internalCount: 1, internalText: internal.text, visible: true };
-  assert.deepEqual(transcriptViewportPosition([internal], [notice], 0),
-    { observed: { kind: "internal", text: internal.text }, cellIndex: 0, direction: 0 });
-  assert.equal(transcriptViewportPosition([internal, internal], [notice], 0), null,
-    "相同安全正文不能作为唯一坐标证明");
   assert.equal(transcriptViewportPosition(transcript, [], 0), null);
 }
 
@@ -2638,12 +2621,10 @@ async function visitTranscriptIndex(owner, transcript, index, timeoutMs = TRANSC
       return {
         cells: [...element.querySelectorAll('[data-testid="virtuoso-item-list"] > [data-index]')].map((cell) => {
           const turns = cell.querySelectorAll(".chat-turn");
-          const displays = cell.querySelectorAll(".chat-internal-execution-display");
           const bounds = cell.getBoundingClientRect();
           return { index: Number(cell.getAttribute("data-index")), turnCount: turns.length,
-            internalCount: displays.length, turnId: turns[0]?.getAttribute("data-turn-id"),
+            itemCount: cell.querySelectorAll(".chat-virtual-item").length, turnId: turns[0]?.getAttribute("data-turn-id"),
             rootOrdinal: turns[0]?.getAttribute("data-root-logical-item-ordinal"),
-            internalText: displays[0]?.querySelector(".chat-internal-execution-text")?.textContent,
             visible: bounds.bottom > viewport.top && bounds.top < viewport.bottom };
         }),
         scrollAmount: Math.max(1, Math.floor(element.clientHeight * 0.7)),
@@ -2660,7 +2641,7 @@ async function visitTranscriptIndex(owner, transcript, index, timeoutMs = TRANSC
     await scrollTranscript(owner, scroller, position.direction * snapshot.scrollAmount);
     return false;
   }, `真实虚拟列表滚动到同一身份的 transcript ${index}`, timeoutMs);
-  if (expected.kind === "turn" && navigationEvidence) navigationEvidence.counts[navigationEvidence.stage] += 1;
+  if (navigationEvidence) navigationEvidence.counts[navigationEvidence.stage] += 1;
   const cell = scroller.locator(`[data-testid="virtuoso-item-list"] > [data-index="${cellIndex}"]`);
   return { cell, observed };
 }
@@ -2678,27 +2659,25 @@ async function assertTranscriptDom(owner, history, stage, { onTurn = null, navig
     const scroller = threadSurface(owner).locator(".chat-stream-shell .chat-virtual-list");
     await scrollTranscript(owner, scroller, -await scroller.evaluate((element) => Math.max(1, element.clientHeight)));
     return false;
-  }, `${stage}: 正常向上滚动加载全部 Turn 与 standalone internal transcript`);
+  }, `${stage}: 正常向上滚动加载全部 owner Turn`);
   const actual = [];
   for (const [index, entry] of expected.entries()) {
     inspectedIndex = index;
     const navigationEvidence = navigationCounts ? { counts: navigationCounts, stage } : null;
-    const locateTarget = entry.kind === "turn" && onTurn && stage === "live"
+    const locateTarget = onTurn && stage === "live"
       && historyTiming?.targetTurnId === entry.turnId ? historyTiming : null;
     const { observed } = await measureHistoryPhase(locateTarget, `transcript.old_turn_virtual_location.${stage}`,
       () => visitTranscriptIndex(owner, expected, index, TRANSCRIPT_NAVIGATION_TIMEOUT_MS, navigationEvidence));
-    assert.deepEqual(observed, entry.kind === "turn" ? { kind: "turn", turnId: entry.turnId } : { kind: "internal", text: entry.text });
+    assert.deepEqual(observed, { kind: "turn", turnId: entry.turnId });
     actual.push(observed);
-    if (entry.kind === "turn") {
-      turnVisitCount += 1;
-      if (onTurn) {
-        const turn = turnsById.get(entry.turnId);
-        assert.ok(turn, `${stage}: transcript Turn 必须属于同一份 owner history`);
-        await onTurn(turn);
-      }
+    turnVisitCount += 1;
+    if (onTurn) {
+      const turn = turnsById.get(entry.turnId);
+      assert.ok(turn, `${stage}: transcript Turn 必须属于同一份 owner history`);
+      await onTurn(turn);
     }
   }
-  assert.deepEqual(actual.filter((entry) => entry.kind === "turn").map((entry) => entry.turnId), history.items.map((turn) => turn.turn_id));
+  assert.deepEqual(actual.map((entry) => entry.turnId), history.items.map((turn) => turn.turn_id));
   if (onTurn) assert.equal(turnVisitCount, history.items.length, `${stage}: 每个 owner Turn 必须只在 transcript 遍历中浏览一次`);
   return { turnVisitCount };
   } catch (error) {
@@ -2709,10 +2688,9 @@ async function assertTranscriptDom(owner, history, stage, { onTurn = null, navig
         workspaceId: owner.workspaceId, sessionId: owner.sessionId, threadId: owner.threadId,
         child: Boolean(owner.child), url: owner.page.url() },
       expectedCount: expected.length, expectedOffset,
-      expected: expected.slice(expectedOffset, expectedOffset + 64).map((entry) => entry.kind === "turn"
-        ? { kind: entry.kind, turnId: entry.turnId, rootLogicalItemOrdinal: entry.ordinal,
-          turnOrdinal: history.items.find((turn) => turn.turn_id === entry.turnId)?.ordinal }
-        : { kind: entry.kind, logicalItemOrdinal: entry.ordinal, text: entry.text?.slice(0, 300) }),
+      expected: expected.slice(expectedOffset, expectedOffset + 64).map((entry) => ({ kind: entry.kind, turnId: entry.turnId,
+        rootLogicalItemOrdinal: entry.ordinal,
+        turnOrdinal: history.items.find((turn) => turn.turn_id === entry.turnId)?.ordinal })),
     };
     try {
       // 只记录同次失败的有界 DOM 坐标；诊断不能改变原断言、滚动或业务事实。
@@ -2733,13 +2711,11 @@ async function assertTranscriptDom(owner, history, stage, { onTurn = null, navig
           renderedCount: cells.length,
           cells: cells.slice(0, 64).map((cell) => {
             const turn = cell.querySelector(".chat-turn");
-            const display = cell.querySelector(".chat-internal-execution-display");
             const bounds = cell.getBoundingClientRect();
             return { index: cell.getAttribute("data-index"), itemIndex: cell.getAttribute("data-item-index"),
               top: bounds.top, bottom: bounds.bottom, ariaCurrent: cell.getAttribute("aria-current"),
               visible: Boolean(viewport && bounds.bottom > viewport.top && bounds.top < viewport.bottom),
-              turnId: turn?.getAttribute("data-turn-id") ?? null, rootLogicalItemOrdinal: turn?.getAttribute("data-root-logical-item-ordinal") ?? null,
-              internalText: display?.querySelector(".chat-internal-execution-text")?.textContent?.slice(0, 300) ?? null };
+              turnId: turn?.getAttribute("data-turn-id") ?? null, rootLogicalItemOrdinal: turn?.getAttribute("data-root-logical-item-ordinal") ?? null };
           }),
           childTurns: [...root.querySelectorAll(".child-thread-conversation .chat-turn")].slice(0, 64)
             .map((turn) => ({ threadId: turn.closest(".child-thread-conversation")?.getAttribute("data-thread-id"),
@@ -3089,7 +3065,7 @@ async function assertInternalHistory(owner, history, stage) {
     if (owner.child) {
       const surface = await openOwnerThreads(owner);
       await surface.locator(`.child-thread-item[data-thread-id="${owner.threadId}"] .child-thread-report-link`).click();
-      const report = surface.locator(`.child-thread-conversation[data-thread-id="${owner.threadId}"] .child-thread-report[data-execution-id="${execution.execution_id}"]`);
+      const report = surface.locator(`.child-thread-conversation[data-thread-id="${owner.threadId}"] .child-thread-conversation-history`);
       await report.waitFor({ state: "visible" });
       for (const part of execution.response_items.filter((entry) => entry.kind === "text" || entry.kind === "final_text")) {
         if (part.text) {
@@ -3098,25 +3074,7 @@ async function assertInternalHistory(owner, history, stage) {
         }
       }
     }
-    facts.push({ executionId: execution.execution_id, jobId: execution.job_id, parts, display: execution.display_items });
-  }
-  {
-    const transcript = expectedTranscript(history);
-    for (const [index, part] of transcript.entries()) {
-      if (part.kind !== "internal") continue;
-      const { cell } = await visitTranscriptIndex(owner, transcript, index);
-      const display = cell.locator(".chat-internal-execution-display");
-      assert.equal(await display.locator(".chat-internal-execution-text").textContent(), part.text);
-      assert.equal(await display.locator(".chat-internal-execution-label").textContent(), "会话生成");
-      const html = await display.evaluate((element) => element.outerHTML);
-      assert.ok(!html.includes("data-turn-id"), "安全 internal notice 不能伪造 Turn");
-      for (const execution of history.internal_executions) {
-        for (const identity of [execution.execution_id, execution.job_id,
-          ...execution.display_items.flatMap((part) => Object.values(part.provenance).filter((value) => typeof value === "string"))]) {
-          assert.ok(!html.includes(identity), "安全 internal notice DOM 不能暴露内部来源 identity");
-        }
-      }
-    }
+    facts.push({ executionId: execution.execution_id, jobId: execution.job_id, parts });
   }
   return facts;
 }
@@ -8957,36 +8915,59 @@ async function runChildFifoAndResidency(surface) {
   assert.equal(graphAdmission(mainGraph, creation.sent.jobId).details.agent_object_id, graphAdmission(mainGraph, siblingCreation.sent.jobId).details.agent_object_id);
   await openOwner(owner);
   const mainHistory = await loadThreadHistory(owner);
-  const reportNotice = mainHistory.internal_executions.flatMap((execution) => execution.display_items)
-    .find((part) => part.provenance.source_thread_id === child.threadId);
-  assert.ok(reportNotice, "main 必须持有真实 child 汇报来源，不能由测试补造");
-  assert.equal(reportNotice.provenance.source_session_id, owner.sessionId);
-  assert.equal(reportNotice.provenance.source_execution_id, initialHistory.internal_executions[0].execution_id);
-  const mainTranscript = expectedTranscript(mainHistory);
-  const reportIndex = mainTranscript.findIndex((entry) => entry.kind === "internal" && entry.ordinal === reportNotice.logical_item_ordinal);
-  assert.ok(reportIndex >= 0, "汇报通知必须位于真实 main transcript");
-  const { cell: reportCell } = await visitTranscriptIndex(owner, mainTranscript, reportIndex);
-  const [sourceReportResponse] = await Promise.all([
-    owner.page.waitForResponse((response) => new URL(response.url()).pathname === `/api/v1/sessions/${child.sessionId}/threads/${child.threadId}/history`
-      && response.request().method() === "POST" && response.request().postDataJSON().execution_id === reportNotice.provenance.source_execution_id,
-    { timeout: 30_000 }),
-    reportCell.getByRole("button", { name: "查看来源报告", exact: true }).click(),
-  ]);
-  assert.equal(sourceReportResponse.status(), 200, await sourceReportResponse.text());
-  const sourceReport = (await sourceReportResponse.json()).data;
-  assert.equal(sourceReport.thread_id, child.threadId);
-  assert.deepEqual(sourceReport.internal_executions.map((execution) => execution.execution_id), [reportNotice.provenance.source_execution_id]);
-  const childPanel = threadSurface(owner).locator(`.child-thread-conversation[data-thread-id="${child.threadId}"]`);
-  await childPanel.locator(`.child-thread-report[data-execution-id="${reportNotice.provenance.source_execution_id}"]`).waitFor({ state: "visible" });
-  assert.equal(await catalogRow(owner, owner.sessionId).getAttribute("aria-current"), "true");
-  assert.equal(await threadSurface(owner).locator("#input").isVisible(), true, "打开来源报告必须保留 main 输入入口");
+  // 子 Agent 结果现在只有 turn 级 context_notice：两个 child 的自动回报都必须以
+  // generated_session_result 出现在 main 的 response_items 中，不能由测试补造。
+  const reportNotices = mainHistory.internal_executions.flatMap((execution) => execution.response_items
+    .filter((part) => part.kind === "context_notice" && part.context_kind === "generated_session_result")
+    .map((part) => ({ part, executionId: execution.execution_id })));
+  assert.equal(reportNotices.length, 2, "每个 child 的自动回报都必须在 main 保留一条 generated_session_result context_notice");
+  assert.equal(new Set(reportNotices.map(({ part }) => part.id)).size, 2, "child 回报通知的身份必须唯一");
+  assert.equal(new Set(reportNotices.map(({ executionId }) => executionId)).size, 2, "两个 child 的回报必须属于不同 report-back execution");
+  for (const { part, executionId } of reportNotices) {
+    assert.equal(part.context_anchor, "before_model_call");
+    assert.ok(Number.isInteger(part.context_anchor_ordinal), "child 回报通知必须携带真实锚点坐标");
+    assert.ok(part.context_content_ref, "child 回报通知必须携带冻结正文引用");
+    assert.equal(part.source.execution_id, executionId);
+  }
+  const mainTranscriptSurface = threadSurface(owner);
+  const mainScroller = mainTranscriptSurface.locator(".chat-stream-shell .chat-virtual-list");
+  for (const { part, executionId } of reportNotices) {
+    const marker = mainTranscriptSurface.locator(`.chat-context-notice[data-context-marker~="${part.id}"]`);
+    await waitUntil(async () => {
+      if (await marker.count() && await marker.first().isVisible()) return true;
+      await scrollTranscript(owner, mainScroller, await mainScroller.evaluate((element) => Math.max(1, element.clientHeight)));
+      return false;
+    }, `main 转写必须显示 child 回报的虚线 context notice ${part.id}`);
+    assert.equal(await marker.locator(".chat-context-rule").count(), 1, "child 回报必须以虚线标记呈现");
+    const node = JSON.parse(await marker.first().locator(".chat-context-marker").getAttribute("data-transcript-node"));
+    assert.equal(node.slot, "marker");
+    assert.equal(node.source_ref.kind, "context");
+    assert.deepEqual(JSON.parse(node.source_ref.id), [part.context_model_call_id, part.context_anchor]);
+    assert.deepEqual(node.source_ref.process, { kind: "execution", id: executionId });
+  }
   for (const threadId of [child.threadId, sibling.threadId]) {
     assert.equal(await owner.page.locator(`button[data-session-id="${threadId}"]`).count(), 0, "child 不得进入左侧 Session 导航");
   }
   const threadNavigation = await openOwnerThreads(owner);
   let childRow = threadNavigation.locator(`.child-thread-item[data-thread-id="${child.threadId}"]`);
   const siblingRow = threadNavigation.locator(`.child-thread-item[data-thread-id="${sibling.threadId}"]`);
-  await waitUntil(async () => !(await childRow.locator(".child-thread-report-link").innerText()).includes("新报告"), "来源报告读取后取消精确 child 未读");
+  assert.ok(summary.report_turn_id, "child 汇总必须给出真实报告 Turn，不能由测试补造");
+  const sourceReportResponse = owner.page.waitForResponse((response) => new URL(response.url()).pathname === `/api/v1/sessions/${child.sessionId}/threads/${child.threadId}/history`
+      && response.request().method() === "POST"
+      && response.request().postDataJSON().turn_ids?.join(",") === summary.report_turn_id,
+    { timeout: 30_000 });
+  await childRow.locator(".child-thread-report-link").click();
+  const reportResponse = await sourceReportResponse;
+  assert.equal(reportResponse.status(), 200, await reportResponse.text());
+  const sourceReport = (await reportResponse.json()).data;
+  assert.equal(sourceReport.thread_id, child.threadId);
+  assert.deepEqual(sourceReport.items.map((turn) => turn.turn_id), [summary.report_turn_id]);
+  const childPanel = threadSurface(owner).locator(`.child-thread-conversation[data-thread-id="${child.threadId}"]`);
+  await childPanel.locator(`.child-thread-conversation-history .child-thread-turn[data-turn-id="${summary.report_turn_id}"]`)
+    .waitFor({ state: "visible" });
+  assert.equal(await catalogRow(owner, owner.sessionId).getAttribute("aria-current"), "true");
+  assert.equal(await threadSurface(owner).locator("#input").isVisible(), true, "读取 child 报告必须保留 main 输入入口");
+  await waitUntil(async () => !(await childRow.locator(".child-thread-report-link").innerText()).includes("新报告"), "读取 child 报告后取消精确未读");
   assert.ok((await siblingRow.locator(".child-thread-report-link").innerText()).includes("新报告"), "读取一个 child 不得确认 sibling 报告");
   await childRow.locator(".child-thread-main").click();
   await (await activateOwnerTab(child)).getByTestId("composer-input").fill("child 独立草稿");
@@ -8998,7 +8979,11 @@ async function runChildFifoAndResidency(surface) {
   // 原版标签切换会重新挂载输入区；等待既有 IndexedDB 异步恢复，仍使用原操作期限。
   await expect((await activateOwnerTab(child)).getByTestId("composer-input")).toHaveValue("child 独立草稿", { timeout: 30_000 });
   await expect((await activateOwnerTab(sibling)).getByTestId("composer-input")).toHaveValue("sibling 独立草稿", { timeout: 30_000 });
-  const panelEvidence = { sourceReport, reportNotice, mainTurnIds: mainHistory.items.map((turn) => turn.turn_id),
+  const panelEvidence = { sourceReport,
+    reportTurnId: summary.report_turn_id,
+    reportNotices: reportNotices.map(({ part, executionId }) => ({ noticeId: part.id, executionId,
+      anchorOrdinal: part.context_anchor_ordinal })),
+    mainTurnIds: mainHistory.items.map((turn) => turn.turn_id),
     selectedSessionId: owner.sessionId, childDraft: "child 独立草稿", siblingDraft: "sibling 独立草稿" };
   const firstPrompt = "FIFO 第一条：读取 README.md，queued 第二条不得进入本轮。";
   const secondPrompt = "FIFO 第二条：独立核对 README.md，保持根消息因果顺序。";
@@ -9099,7 +9084,8 @@ async function runChildFifoAndResidency(surface) {
   assert.equal(released.closed[0].details.generation, reused.acquired[0].details.generation);
   await waitUntil(async () => (await childRow.locator(".child-thread-runtime").innerText()).includes("运行时已释放"), "列表镜像 cold residency");
   await childRow.locator(".child-thread-report-link").click();
-  await threadSurface(child).locator(`.child-thread-report[data-execution-id="${reportNotice.provenance.source_execution_id}"]`).waitFor({ state: "visible" });
+  await threadSurface(child).locator(`.child-thread-conversation[data-thread-id="${child.threadId}"]`
+    + ` .child-thread-conversation-history .child-thread-turn[data-turn-id="${summary.report_turn_id}"]`).waitFor({ state: "visible" });
   assert.equal((await graphLifecycle(child)).compiled.length, 1, "真实点击 cold 报告不得重新建图");
   assert.deepEqual((await loadThreadHistory(owner)).items, mainHistory.items, "child 直接对话不得修改 main Turn 历史");
   const rehydrated = await completeOwnerTurn(child, "cold 后再次读取 README.md。", [
@@ -9989,393 +9975,6 @@ function identityPreimageHash(value) {
   return createHash("sha256").update(JSON.stringify(canonical(value))).digest("hex");
 }
 
-async function createGeneratedReport(target, label, responses) {
-  // 生成分支和回报都通过公开 Gateway API；不预写 notice、Turn 或投影。
-  const prompt = `生成分支 ${label} 的私有任务正文，不允许在主会话 notice DOM 中显示。`;
-  const privateResult = `生成分支 ${label} 的私有结果正文，不允许在主会话 notice DOM 中显示。`;
-  const displayText = "生成分支已结束，主会话正在处理返回结果。";
-  const generatedId = `ses_${await testControl({ action: "next_uuid", namespace: "ses" })}`;
-  const generatedThread = `thr_${await testControl({ action: "next_uuid", namespace: "thr" })}`;
-  const branchCalls = await planChatCalls(generatedId, generatedThread, [finalResponse(`generated-${label}-private-final`, privateResult)]);
-  const reportCalls = await planChatCalls(target.sessionId, target.threadId, responses);
-  const definition = (await ownerApi(target, "/api/v1/persistent-tasks", {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({
-      idempotency_key: `section8-generation-task-${target.sessionId}`, configuration: {
-        name: `固定会话生成 ${label}`, trigger: { type_id: "builtin.manual", version: "1" },
-        condition: { type_id: "builtin.always", version: "1" },
-        context: { type_id: "builtin.literal", version: "1", content: "" },
-        action: { type_id: "builtin.session_generation", version: "1", generation: {
-          generator_type: { type_id: "builtin.agent_prompt", version: "1" },
-          placement: { kind: "workspace", workspace_id: target.workspaceId },
-          context_source: { kind: "fresh" }, title_template: "生成结果验收", path_template: [],
-          session_strategy: { mode: "fork_new_and_report_back", target: { workspace_id: target.workspaceId, session_id: target.sessionId, thread_id: target.threadId }, concurrency: "queue", report_back: "continue_agent" },
-          config: { prompt, session_title: "生成结果验收" }, gateway_id: target.gatewayId,
-        } },
-      },
-    }),
-  })).data;
-  assert.equal(definition.lifecycle, "active");
-  assert.equal(definition.workspace_id, target.workspaceId);
-  const manualKey = `section8-generated-${target.sessionId}`;
-  let run = (await ownerApi(target, `/api/v1/persistent-tasks/${definition.task_id}/checks`, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ idempotency_key: manualKey, expected_revision: definition.revision }),
-  })).data;
-  await waitUntil(async () => {
-    const current = (await ownerApi(target, `/api/v1/persistent-tasks/${definition.task_id}/runs`)).data.items.find((item) => item.run_id === run.run_id);
-    assert.ok(current, "已接受的运行必须存在于同一任务账本");
-    if (["failed", "suppressed"].includes(current.phase)) throw new Error(`生成会话失败: ${JSON.stringify(current)}`);
-    run = current;
-    return run.delivery !== null;
-  }, "会话动作取得原执行接受回执", 180_000);
-  assert.equal(run.generation.outputs.length, 1);
-  assert.equal(run.generation.outputs[0].session_id, generatedId);
-  const generated = { ...target, sessionId: generatedId, threadId: generatedThread, child: false };
-  await sessionCatalogNode(generated);
-  await waitForJobStatus(generated, run.generation.job_id);
-  let terminal;
-  await waitUntil(async () => {
-    terminal = (await ownerApi(target, `/api/v1/persistent-tasks/${definition.task_id}/runs`)).data.items.find((item) => item.run_id === run.run_id);
-    if (terminal?.phase === "failed") throw new Error(`生成会话失败: ${JSON.stringify(terminal)}`);
-    return terminal?.phase === "delivered";
-  }, "真实生成分支与主会话 internal 回报结束", 180_000);
-  assert.equal(terminal.generation.status, "completed");
-  assert.equal(typeof terminal.generation.report_back_job_id, "string");
-  await waitForJobStatus(target, terminal.generation.report_back_job_id);
-  await waitForPlannedExecutions(target, reportCalls);
-  await waitForPlannedExecutions(generated, branchCalls);
-  assert.ok(branchCalls.length > 0, "生成分支必须有真实 Provider 调用");
-  assert.ok(reportCalls.length > 0, "主会话回报必须有真实 Provider 调用");
-  const [branchRequests, reportRequests] = await Promise.all([
-    Promise.all(branchCalls.map(modelRequest)),
-    Promise.all(reportCalls.map(modelRequest)),
-  ]);
-  const generatedFirstInput = JSON.stringify(branchRequests[0].request.messages);
-  const reportFirstInput = JSON.stringify(reportRequests[0].request.messages);
-  const generatedFirstContainsPrompt = generatedFirstInput.includes(prompt);
-  const reportFirstContainsPrivateResult = reportFirstInput.includes(privateResult);
-  const safeDisplayExcludedFromEveryRequest = [...branchRequests, ...reportRequests].every(
-    (entry) => !JSON.stringify(entry.request.messages).includes(displayText),
-  );
-  assert.ok(generatedFirstContainsPrompt, "生成分支首个真实 Provider 请求必须包含生成 prompt");
-  assert.ok(reportFirstContainsPrivateResult, "回报首个真实 Provider 请求必须包含私有生成结果");
-  assert.ok(safeDisplayExcludedFromEveryRequest, "安全展示文案不得进入生成分支或回报 Provider 请求");
-  const providerWireEvidence = {
-    branchCallIds: branchCalls,
-    reportCallIds: reportCalls,
-    generatedFirstContainsPrompt,
-    reportFirstContainsPrivateResult,
-    safeDisplayExcludedFromEveryRequest,
-  };
-  return { prompt, privateResult, displayText, generatedId, generatedThread, branchCalls, reportCalls, providerWireEvidence, definition, manualKey, run, generated, terminal };
-}
-
-async function runGeneratedInternalHistory(surfaces) {
-  const target = await createProductSession(surfaces.c, "会话生成安全展示与 composite cursor");
-  const baseline = await completeOwnerTurn(target, "保留原用户根及活动统计。", [finalResponse("generation-baseline", "原用户轮已完成。")]);
-  const before = (await forkHistoryEvidence(target)).history;
-  const { prompt, privateResult, displayText, generatedId, generatedThread, reportCalls, providerWireEvidence, definition, manualKey, run, generated, terminal }
-    = await createGeneratedReport(target, "composite", [
-      { label: "generated-internal-many", reasoning: "在精确 internal execution 中核对工具。", calls: Array.from({ length: 130 }, (_, index) => ({ id: `generated-read-${index}`, name: "read_file", arguments: { path: "README.md" } })) },
-      finalResponse("generated-internal-final", "主会话已处理生成结果。"),
-    ]);
-  const roots = await readRollout(target, "SELECT (SELECT COUNT(*) FROM turn_records) AS turns,(SELECT COUNT(*) FROM item_catalog WHERE semantic_kind='user_input') AS roots");
-  assert.deepEqual(roots, [{ turns: before.items.length, roots: before.items.length }], "生成回报不能增加用户根或 Turn");
-  const admissions = await readRollout(target,
-    "SELECT e.session_id,e.thread_id,e.execution_id,e.job_id,e.execution_origin,e.turn_id,e.accepted_ingress_id,e.admission_idempotency_key,e.admission_payload_hash,c.commit_id,c.status AS commit_status,c.commit_mode,c.jsonl_record_count,c.metadata_json FROM executions e JOIN storage_commits c ON c.subject_id=e.execution_id AND c.commit_kind='execution_admission' AND c.idempotency_key='internal-admission:'||e.admission_idempotency_key WHERE e.job_id=?",
-    [terminal.generation.report_back_job_id]);
-  assert.equal(admissions.length, 1);
-  const admission = admissions[0];
-  assert.equal(admission.turn_id, null);
-  assert.equal(admission.accepted_ingress_id, null);
-  assert.equal(admission.execution_origin, "internal");
-  assert.deepEqual([admission.session_id, admission.thread_id, admission.job_id],
-    [target.sessionId, target.threadId, terminal.generation.report_back_job_id]);
-  const reportCallRows = await readRollout(target,
-    `SELECT m.model_call_id,m.session_id AS model_session_id,m.thread_id AS model_thread_id,m.execution_id AS model_execution_id,m.outcome AS model_outcome,m.dispatch_state,e.execution_id,e.job_id,e.session_id AS execution_session_id,e.thread_id AS execution_thread_id,e.execution_origin,e.turn_id,e.accepted_ingress_id,e.outcome AS execution_outcome FROM model_calls m JOIN executions e ON e.execution_id=m.execution_id WHERE m.model_call_id IN (${reportCalls.map(() => "?").join(",")}) AND e.job_id=? ORDER BY m.attempt`,
-    [...reportCalls, terminal.generation.report_back_job_id]);
-  assert.deepEqual(reportCallRows.map((row) => row.model_call_id).sort(), [...reportCalls].sort(),
-    "每个计划的 report-back ModelCall 都必须属于唯一 admission 的 job");
-  for (const row of reportCallRows) {
-    assert.deepEqual({
-      model_session_id: row.model_session_id,
-      model_thread_id: row.model_thread_id,
-      model_execution_id: row.model_execution_id,
-      model_outcome: row.model_outcome,
-      dispatch_state: row.dispatch_state,
-      execution_id: row.execution_id,
-      job_id: row.job_id,
-      execution_session_id: row.execution_session_id,
-      execution_thread_id: row.execution_thread_id,
-      execution_origin: row.execution_origin,
-      turn_id: row.turn_id,
-      accepted_ingress_id: row.accepted_ingress_id,
-      execution_outcome: row.execution_outcome,
-    }, {
-      model_session_id: target.sessionId,
-      model_thread_id: target.threadId,
-      model_execution_id: admission.execution_id,
-      model_outcome: "completed",
-      dispatch_state: "completed",
-      execution_id: admission.execution_id,
-      job_id: admission.job_id,
-      execution_session_id: admission.session_id,
-      execution_thread_id: admission.thread_id,
-      execution_origin: "internal",
-      turn_id: null,
-      accepted_ingress_id: null,
-      execution_outcome: "completed",
-    }, "每个 report-back ModelCall 必须沿同一 internal admission 和 owner 完成");
-  }
-  assert.equal(admission.commit_status, "committed");
-  assert.equal(admission.commit_mode, "item_bearing");
-  assert.equal(admission.jsonl_record_count, 1);
-  assert.match(admission.admission_payload_hash, /^sha256:jcs:v1:[0-9a-f]{64}$/);
-  const admissionMetadata = JSON.parse(admission.metadata_json);
-  assert.equal(admissionMetadata.execution_id, admission.execution_id);
-  assert.equal(admissionMetadata.job_id, admission.job_id);
-  assert.equal(admissionMetadata.request_input.kind, "runtime_notice");
-  const notices = await readRollout(target,
-    "SELECT item_id,item_sequence,turn_id,turn_scope,semantic_kind,payload_kind,content_hash,commit_id,jsonl_offset,jsonl_length FROM item_catalog WHERE execution_id=? AND semantic_kind='runtime_notice'",
-    [admission.execution_id]);
-  assert.equal(notices.length, 1);
-  assert.equal(notices[0].turn_id, null);
-  assert.equal(notices[0].turn_scope, "pending_next_turn");
-  assert.equal(notices[0].item_id, admissionMetadata.notice_item_id);
-  assert.equal(notices[0].commit_id, admission.commit_id);
-  const targetCatalog = await sessionCatalogNode(target);
-  const rolloutIndex = await threadRolloutLocator(target, targetCatalog);
-  const jsonlBytes = await readFile(join(target.workspace, rolloutIndex.replace(/index\.sqlite$/, "rollout.jsonl")));
-  const canonicalNotice = JSON.parse(jsonlBytes.subarray(notices[0].jsonl_offset,
-    notices[0].jsonl_offset + notices[0].jsonl_length).toString("utf8"));
-  assert.deepEqual([canonicalNotice.item_id, canonicalNotice.item_sequence, canonicalNotice.semantic_kind,
-    canonicalNotice.turn_scope, canonicalNotice.payload_kind, canonicalNotice.content_hash],
-  [notices[0].item_id, notices[0].item_sequence, "runtime_notice", "pending_next_turn", notices[0].payload_kind, notices[0].content_hash]);
-  assert.equal(canonicalNotice.turn_id ?? null, null);
-  assert.deepEqual(admissionMetadata.request_input, { kind: "runtime_notice", payload: canonicalNotice.payload },
-    "唯一 durable admission 必须冻结实际 canonical runtime_notice 的完整 payload");
-  const admissionPreimage = { session_id: target.sessionId, thread_id: target.threadId,
-    execution_id: admission.execution_id, job_id: admission.job_id,
-    admission_idempotency_key: admission.admission_idempotency_key, input: admissionMetadata.request_input };
-  assert.equal(admission.admission_payload_hash, `sha256:jcs:v1:${identityPreimageHash(admissionPreimage)}`,
-    "RuntimeNotice admission hash 必须逐字覆盖原 owner、execution/job、key 与实际 request_input");
-  assert.equal(canonicalNotice.content_hash,
-    `sha256:jcs:v1:${identityPreimageHash({ payload_kind: canonicalNotice.payload_kind, payload: canonicalNotice.payload })}`);
-  assert.ok(canonicalNotice.payload.prompt.includes(privateResult));
-  const reportInput = (await modelRequest(reportCalls[0])).request.messages;
-  assert.ok(reportInput.some((message) => message.role === "user" && message.content === canonicalNotice.payload.prompt),
-    "真实 report-back 首个 Provider 请求必须消费同一 notice 的私有 prompt");
-  const pages = [];
-  let cursor;
-  const partIds = new Set();
-  const internal = { ...admission, session_id: target.sessionId, thread_id: target.threadId, display_items: [], response_items: [] };
-  do {
-    const page = await loadThreadHistory(target, { turns: undefined, execution_id: admission.execution_id, direction: cursor ? "before" : "tail", cursor });
-    assert.equal(page.items.length, 0, "execution selector 不能返回既有用户 Turn");
-    const entries = page.internal_executions;
-    assert.equal(entries.length, 1);
-    const entry = entries[0];
-    assert.equal(entry.execution_id, admission.execution_id);
-    assert.equal(entry.status, "completed");
-    const pageRecords = new Set([...entry.display_items.map((part) => part.item_id), ...entry.response_items.map((part) => part.source.item_id)]);
-    assert.ok(pageRecords.size <= 256, "每页 internal record 上限为 256");
-    for (const part of entry.response_items) {
-      assert.ok(!partIds.has(part.id), "复合 cursor 不得重复 part");
-      partIds.add(part.id);
-    }
-    internal.display_items.push(...entry.display_items);
-    internal.response_items.push(...entry.response_items);
-    pages.push(page);
-    cursor = page.has_more ? page.next_cursor : null;
-    if (page.has_more) assert.equal(typeof cursor, "string");
-  } while (cursor);
-  assert.ok(pages.length > 1, "真实 internal execution 必须超过单页 256 record");
-  internal.response_items.sort((left, right) => left.source.logical_item_ordinal - right.source.logical_item_ordinal);
-  internal.display_items.sort((left, right) => left.logical_item_ordinal - right.logical_item_ordinal);
-  assert.equal(internal.display_items.length, 1);
-  const safe = internal.display_items[0];
-  assert.deepEqual([safe.item_id, safe.item_sequence, safe.kind, safe.text],
-    [canonicalNotice.item_id, canonicalNotice.item_sequence, canonicalNotice.payload.display_part.kind, canonicalNotice.payload.display_part.text]);
-  assert.deepEqual(Object.fromEntries(Object.entries(safe.provenance).filter(([, value]) => value !== null)),
-    canonicalNotice.payload.display_part.provenance, "后继 history API 的 typed safe display 必须直接对应持久 notice");
-  assert.equal(safe.kind, "generated_session_result");
-  assert.equal(safe.text, displayText);
-  assert.equal(safe.provenance.source_session_id, generatedId);
-  assert.equal(safe.provenance.source_thread_id, generatedThread);
-  for (const field of ["source_execution_id", "source_item_id"]) assert.equal(typeof safe.provenance[field], "string");
-  const full = (await forkHistoryEvidence(target)).history;
-  assert.deepEqual(turnsWithoutHistorySnapshot(full.items), turnsWithoutHistorySnapshot(before.items),
-    "notice 与 internal response 不得改变原 Turn 身份、顺序、状态、正文或活动统计");
-  assert.equal(full.internal_executions.length, 1);
-  assert.equal(full.internal_executions[0].execution_id, admission.execution_id);
-  assert.equal(full.internal_executions[0].status, "completed");
-  assert.deepEqual(full.internal_executions[0].display_items, internal.display_items);
-  assert.deepEqual(full.internal_executions[0].response_items, internal.response_items, "独立 execution 与 composite 双 lane 读取不得静默丢失输出");
-  const membership = await readRollout(target,
-    "SELECT m.item_id,m.logical_item_ordinal,m.visible,m.source_kind,m.context_selected,i.semantic_kind,i.payload_kind,i.projection_manifest_json FROM context_view_items m JOIN item_catalog i USING(item_id) JOIN branches b ON b.head_view_id=m.view_id JOIN database_meta d ON d.active_branch_id=b.branch_id WHERE m.visible=1 AND m.source_kind='display_only' AND i.execution_id=? ORDER BY m.logical_item_ordinal",
-    [admission.execution_id]);
-  assert.ok(membership.length > 256);
-  const typedMembership = expectedTypedInternalHistoryMembership(membership);
-  const finalResponseContent = finalResponse("generated-internal-final", "主会话已处理生成结果。");
-  const finalParts = internal.response_items.filter((part) => part.source.model_call_id === typedMembership.finalCarrier.model_call_id
-    && ["reasoning", "text"].includes(part.kind));
-  assert.deepEqual(finalParts.map((part) => [part.kind, part.text]), [
-    ["reasoning", finalResponseContent.reasoning],
-    ["text", finalResponseContent.text],
-  ], "canonical final 的 reasoning 与 text 必须各保留一次并拥有各自 Item 身份");
-  assert.equal(new Set(finalParts.map(part => part.source.item_id)).size, 2, "思考与输出不能共享复合 Item 身份");
-  const visibleRecords = new Map();
-  const recordVisibleItem = (itemId, ordinal) => {
-    const existingOrdinal = visibleRecords.get(itemId);
-    if (existingOrdinal !== undefined) {
-      assert.equal(existingOrdinal, ordinal, `同一 public item 不得映射到多个逻辑 ordinal: ${itemId}`);
-      return;
-    }
-    visibleRecords.set(itemId, ordinal);
-  };
-  for (const part of internal.display_items) recordVisibleItem(part.item_id, part.logical_item_ordinal);
-  for (const part of internal.response_items) recordVisibleItem(part.source.item_id, part.source.logical_item_ordinal);
-  assert.deepEqual([...visibleRecords].sort((left, right) => left[1] - right[1]),
-    typedMembership.visibleMembership,
-    "public history 必须逐项保留所有非 shadow membership 的 identity 和顺序；shadow 只能来自 final typed refs/replaces");
-  const history = full;
-  await openOwner(target);
-  await assertTranscriptDom(target, history, "generated live");
-  await assertInternalHistory(target, history, "generated live");
-  const html = await threadSurface(target).locator(".chat-internal-execution-display").evaluateAll((elements) => elements.map((element) => element.outerHTML).join(""));
-  for (const hidden of [prompt, privateResult, generatedId, generatedThread, run.run_id, definition.task_id, admission.execution_id, admission.job_id]) assert.ok(!html.includes(hidden), "notice DOM 只允许安全文本和固定标签");
-  const defaultInclude = await loadCompleteThreadHistory(target, { include: undefined });
-  assert.ok(defaultInclude.internal_executions.flatMap((entry) => entry.display_items).some((part) => part.item_id === safe.item_id), "默认 include 必须保留 internal 安全 notice");
-  const assemblies = await readRollout(target, "SELECT session_id,thread_id,execution_id,turn_id,assembly_id,model_call_id,status,outcome FROM context_assemblies WHERE execution_id=?", [admission.execution_id]);
-  assert.equal(assemblies.length, reportCalls.length);
-  assert.deepEqual(assemblies.map((row) => row.model_call_id).sort(), [...reportCalls].sort(),
-    "每个 report-back ModelCall 必须关联唯一 terminal assembly");
-  assert.ok(assemblies.every((row) => row.session_id === target.sessionId && row.thread_id === target.threadId
-    && row.execution_id === admission.execution_id && row.turn_id === null
-    && row.status === "terminal" && row.outcome === "completed"));
-  const crossOwner = await ownerApiResponse(generated, `/api/v1/sessions/${generatedId}/threads/${generatedThread}/history`, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ direction: "before", include: HISTORY_INCLUDE, execution_id: admission.execution_id, cursor: pages[0].next_cursor }),
-  });
-  assert.equal(crossOwner.status, 400);
-  assert.match(JSON.stringify(crossOwner.body), /历史游标不属于当前 rollout/);
-  await openOwner(target);
-  await assertTranscriptDom(target, history, "generated refresh");
-  await assertInternalHistory(target, history, "generated refresh");
-  const duplicate = (await ownerApi(target, `/api/v1/persistent-tasks/${definition.task_id}/checks`, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ idempotency_key: manualKey, expected_revision: definition.revision }),
-  })).data;
-  assert.equal(duplicate.run_id, run.run_id);
-  assert.deepEqual(duplicate.generation, terminal.generation);
-  assert.equal((await readRollout(target, "SELECT COUNT(*) AS count FROM executions WHERE job_id=?", [admission.job_id]))[0].count, 1);
-  // 同一 revision 下按首次上界读完双 lane；Turn lane 先耗尽不能重读 root。
-  const frozenFirst = await loadThreadHistory(target, { direction: "tail", turns: 1 });
-  assert.equal(frozenFirst.has_more, true);
-  assert.deepEqual(frozenFirst.items.map((turn) => turn.turn_id), [baseline.sent.turnId]);
-  const frozenPages = [frozenFirst];
-  while (frozenPages.at(-1).has_more) {
-    const previous = frozenPages.at(-1);
-    assert.equal(typeof previous.next_cursor, "string");
-    const page = await loadThreadHistory(target, { direction: "before", turns: 1, cursor: previous.next_cursor });
-    assert.equal(page.items.length, 0, "已耗尽的 Turn lane 不得重复 root");
-    frozenPages.push(page);
-  }
-  const frozenParts = frozenPages.flatMap((page) => page.internal_executions.flatMap((entry) => entry.response_items));
-  const frozenDisplays = frozenPages.flatMap((page) => page.internal_executions.flatMap((entry) => entry.display_items));
-  assert.equal(new Set(frozenParts.map((part) => part.id)).size, frozenParts.length);
-  assert.equal(new Set(frozenDisplays.map((part) => part.item_id)).size, frozenDisplays.length);
-  assert.deepEqual(frozenParts.map((part) => part.id).sort(), internal.response_items.map((part) => part.id).sort(), "冻结上界下的 internal 输出必须完整且只出现一次");
-  assert.deepEqual(frozenDisplays.map((part) => part.item_id).sort(), internal.display_items.map((part) => part.item_id).sort());
-  for (const page of frozenPages) {
-    const records = new Set(page.internal_executions.flatMap((entry) => [...entry.display_items.map((part) => part.item_id), ...entry.response_items.map((part) => part.source.item_id)]));
-    assert.ok(records.size <= 256);
-  }
-  const appended = await completeOwnerTurn(target, "首读之后追加新用户轮，旧 history cursor 必须明确 stale。", [
-    finalResponse("generated-snapshot-later-turn", "只属于首读之后的新用户轮。"),
-  ]);
-  const invalidDirection = await ownerApiResponse(target, `/api/v1/sessions/${target.sessionId}/threads/${target.threadId}/history`, {
-    method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ direction: "after", turns: 1, include: HISTORY_INCLUDE, cursor: frozenFirst.next_cursor }),
-  });
-  assert.equal(invalidDirection.status, 400);
-  assert.match(JSON.stringify(invalidDirection.body), /direction 与请求不一致/);
-  const stale = await ownerApiResponse(target, `/api/v1/sessions/${target.sessionId}/threads/${target.threadId}/history`, {
-    method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ direction: "before", turns: 1, include: HISTORY_INCLUDE, cursor: frozenFirst.next_cursor }),
-  });
-  assert.equal(stale.status, 409);
-  assert.equal(stale.body.detail.code, "stale_turn_cursor");
-  assert.equal(stale.body.detail.reason, "history_view_revision");
-  assert.ok(stale.body.detail.current_history_view_revision > stale.body.detail.cursor_history_view_revision);
-  const aroundOptions = { direction: "around", anchor_turn_id: baseline.sent.turnId, turns: undefined, before_turns: 0, after_turns: 1 };
-  const aroundPages = [await loadThreadHistory(target, aroundOptions)];
-  assert.equal(aroundPages[0].has_after, true, "密集 internal 窗口必须提供 after_cursor");
-  while (aroundPages.at(-1).has_after) {
-    const previous = aroundPages.at(-1);
-    assert.equal(typeof previous.after_cursor, "string");
-    const page = await loadThreadHistory(target, { direction: "after", turns: undefined, cursor: previous.after_cursor });
-    assert.equal(page.items.length, 0, "around 窗口已返回的 root 不得在 after 续读重影");
-    aroundPages.push(page);
-  }
-  const aroundDense = mergeThreadHistoryPages(aroundPages);
-  assert.deepEqual(aroundDense.items.map((turn) => turn.turn_id), [baseline.sent.turnId, appended.sent.turnId]);
-  assert.deepEqual(aroundDense.internal_executions, full.internal_executions, "两个 root 之间超过 256 个 display-only 成员不能在 around 分页中丢失或重影");
-  await openOwner(target);
-  await assertTranscriptDom(target, aroundDense, "generated dense gap live");
-  await assertInternalHistory(target, aroundDense, "generated dense gap live");
-  await openOwner(target);
-  await assertTranscriptDom(target, aroundDense, "generated dense gap refresh");
-  await assertInternalHistory(target, aroundDense, "generated dense gap refresh");
-  const around = await loadCompleteThreadHistory(target, { direction: "around", anchor_turn_id: baseline.sent.turnId, turns: undefined, before_turns: 0, after_turns: 0 });
-  assert.deepEqual(around.items.map((turn) => turn.turn_id), [baseline.sent.turnId]);
-  const fork = await forkOwner(target);
-  const forkDisplay = fork.targetHistory.internal_executions.flatMap((entry) => entry.display_items);
-  assert.deepEqual(forkDisplay.map((part) => [part.text, part.logical_item_ordinal]), internal.display_items.map((part) => [part.text, part.logical_item_ordinal]), "fork 必须从既有 membership 重映射保真顺序");
-  // 零 Turn 的首部 notice 与随后第一个用户 root 共用 view 坐标，不能制造用户活动。
-  const head = await createProductSession(surfaces.c, "零 Turn 的首部生成 notice");
-  const headReport = await createGeneratedReport(head, "head", [
-    finalResponse("generated-head-internal-final", "首部生成回报已处理。"),
-  ]);
-  const zero = await loadCompleteThreadHistory(head);
-  assert.deepEqual(zero.items, []);
-  assert.equal(zero.internal_executions.length, 1);
-  const headNotice = zero.internal_executions[0].display_items[0];
-  assert.equal(zero.internal_executions[0].display_items.length, 1);
-  assert.equal(headNotice.kind, "generated_session_result");
-  assert.equal(headNotice.text, headReport.displayText);
-  assert.equal(headNotice.provenance.source_session_id, headReport.generatedId);
-  assert.deepEqual(await readRollout(head, "SELECT (SELECT COUNT(*) FROM turn_records) AS turns,(SELECT COUNT(*) FROM item_catalog WHERE semantic_kind='user_input') AS roots"), [{ turns: 0, roots: 0 }]);
-  await openOwner(head);
-  await assertTranscriptDom(head, zero, "generated zero Turn");
-  await assertInternalHistory(head, zero, "generated zero Turn");
-  const headHtml = await threadSurface(head).locator(".chat-internal-execution-display").evaluateAll((elements) => elements.map((element) => element.outerHTML).join(""));
-  for (const hidden of [headReport.prompt, headReport.privateResult, headReport.generatedId, headReport.generatedThread, headReport.run.run_id, headReport.definition.task_id]) assert.ok(!headHtml.includes(hidden));
-  const firstHeadTurn = await completeOwnerTurn(head, "首部 notice 之后的第一条真实用户消息。", [
-    finalResponse("generated-head-first-user", "第一条用户轮独立完成。"),
-  ]);
-  const headHistory = await loadCompleteThreadHistory(head);
-  assert.deepEqual(headHistory.items.map((turn) => turn.turn_id), [firstHeadTurn.sent.turnId]);
-  assert.deepEqual(headHistory.items[0].activity_stats, firstHeadTurn.turn.activity_stats);
-  assert.ok(headNotice.logical_item_ordinal < headHistory.items[0].root_logical_item_ordinal);
-  assert.deepEqual(headHistory.internal_executions, zero.internal_executions);
-  const firstHeadRequest = await modelRequest(firstHeadTurn.calls[0]);
-  const firstHeadInput = JSON.stringify(firstHeadRequest.request.messages);
-  for (const privateText of [headReport.prompt, headReport.privateResult]) assert.ok(!firstHeadInput.includes(privateText), "新用户 execution 不得全局补入已消费的生成私有输入");
-  await openOwner(head);
-  await assertTranscriptDom(head, headHistory, "generated head live");
-  await assertInternalHistory(head, headHistory, "generated head live");
-  await openOwner(head);
-  await assertTranscriptDom(head, headHistory, "generated head refresh");
-  await assertInternalHistory(head, headHistory, "generated head refresh");
-  return { target: target.sessionId, generated: generatedId, definition, run, terminal, providerWireEvidence, baseline, roots,
-    admission, admissionMetadata, admissionPreimage, canonicalNotice, notices, pages, membership, internal, assemblies, crossOwner,
-    snapshot: { appended, invalidDirection, stale, pageSizes: frozenPages.map((page) => ({ turns: page.items.length, records: page.internal_executions.reduce((sum, entry) => sum + entry.display_items.length + entry.response_items.length, 0) })),
-      partIds: frozenParts.map((part) => part.id), displayIds: frozenDisplays.map((part) => part.item_id) },
-    around, aroundPages, aroundDense, head: { sessionId: head.sessionId,
-      report: { generatedId: headReport.generatedId, generatedThread: headReport.generatedThread,
-        definition: headReport.definition, run: headReport.run, terminal: headReport.terminal,
-        providerWireEvidence: headReport.providerWireEvidence },
-      zero, first: firstHeadTurn, history: headHistory },
-    fork: { sessionId: fork.owner.sessionId, history: fork.targetHistory } };
-}
 
 async function runWeeklyReport(surfaces) {
   const git = await createProductSession(surfaces.b, "Git 周报素材");

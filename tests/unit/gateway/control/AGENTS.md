@@ -6,7 +6,7 @@
 
 ## 可修改内容
 
-- Generator 协调器、调度器和控制面 schema 的单元测试。
+- 控制面协调器、调度器和 schema 的单元测试。
 - 测试专用 fake 与 fixture。
 
 ## 不可修改内容

@@ -370,7 +370,6 @@ def test_session_http_routes_check_create_update_list_detail_and_information_roo
     ("SessionCreateRequest", "folder_id", {"type": "integer"}),
     ("ThreadSelectionUpdateRequest", "agent_id", {"type": "integer"}),
     ("SessionDTO", "created_at", {"type": "integer"}),
-    ("SessionGenerationOriginDTO", "generator_id", {"type": "integer"}),
     ("SessionInformationResourceSummaryDTO", "active", {"type": "object"}),
     ("SessionInformationResourceDTO", "updated_at", {"type": "integer"}),
     ("SessionInformationRelationsDTO", "child_ids", {"type": "object"}),
@@ -498,7 +497,7 @@ def test_persistent_task_http_routes_check_definition_control_run_and_import_roo
     roots = _public_roots(http_openapi, pending)
     assert roots == {
         "PersistentTaskCreateRequest", "PersistentTaskUpdateRequest", "PersistentTaskControlRequest",
-        "PersistentTaskCheckRequest", "PersistentTaskNotificationRequest", "SessionGeneratorImportRequest",
+        "PersistentTaskCheckRequest", "PersistentTaskNotificationRequest",
         "PersistentTaskDTO", "PersistentTaskListDTO", "PersistentTaskRunDTO",
         "PersistentTaskRunListDTO", "PersistentTaskRunDetailDTO",
     }
@@ -511,11 +510,9 @@ def test_persistent_task_http_routes_check_definition_control_run_and_import_roo
     ("PersistentTaskDTO", "application_type", {"type": "integer"}),
     ("TaskTriggerDTO", "interval_seconds", {"type": "string"}),
     ("RuntimeSourceActionDTO", "target_uri", {"type": "integer"}),
-    ("SessionGenerationActionDTO", "generation", {"type": "string"}),
     ("TaskInputConsumptionDTO", "request_hash", {"type": "integer"}),
     ("TaskRuntimeStatusDTO", "recovering_tasks", {"type": "string"}),
     ("TaskScriptCheckDTO", "command", {"type": "object"}),
-    ("SessionGeneratorImportRequest", "workspace_ids", {"type": "array", "items": {}}),
 ])
 def test_persistent_task_http_schema_rejects_definition_union_run_and_import_drift(
     http_openapi: JsonSchemaValue, model: str, field: str, shape: JsonSchemaValue,
@@ -743,9 +740,9 @@ def test_context_http_structure_checks_preserve_identity_uri_budget_and_skill_ru
     "SessionForkRequest", "SessionForkResultDTO", "ForkSourceCaptureDTO", "SessionForkOwnerReference",
     "SessionCreateRequest", "SessionCreatedDTO", "SessionDTO", "SessionInformationSnapshotDTO",
     "ThreadSelectionDTO", "ThreadSelectionUpdateRequest",
-    "SessionGenerationOriginDTO", "SessionInformationResourceDTO",
+    "SessionInformationResourceDTO",
     "McpToolDTO", "ToolTestAttemptDTO",
-    "PersistentTaskCreateRequest", "TaskInputConsumptionDTO", "TaskActionDTO", "SessionGeneratorImportRequest",
+    "PersistentTaskCreateRequest", "TaskInputConsumptionDTO", "TaskActionDTO",
     "TextMutationRequest", "CreateText", "EditText", "PatchText",
     "TextMutationTransferDTO", "TextMutationReceiptDTO", "TextMutationFileDTO",
     "SessionContextReadRequest", "SessionContextResourceDTO", "SessionContextProvenanceRefDTO",

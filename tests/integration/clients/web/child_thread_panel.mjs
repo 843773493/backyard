@@ -418,8 +418,6 @@ try {
 
   // 持久化证据：父子两端的 LLM 请求日志与后端 child-threads 列表。
   await selectSession(page, result.sessionId, 1);
-  const parentNotice = parentThread.getByRole("article", { name: "会话生成", exact: true });
-  await expect(parentNotice.getByRole("paragraph")).toHaveText("委派任务已结束，正在处理返回结果。");
   let sessionLogItems;
   await waitUntil(async () => {
     const logs = await api(page, `/api/v1/sessions/${result.sessionId}/llm-request-logs`, { headers: workspaceHeaders });
@@ -468,7 +466,6 @@ try {
   assert.equal(reportLogs[0].upstream.attempts[0].response.choices[0].message.content, reportFinalText);
   // 回报使用安全文案；子线程的私有结果正文不能当作父 Thread 的用户输入显示。
   await expect(parentThread.locator(".chat-user-text").filter({ hasText: childFinalText })).toHaveCount(0);
-  await expect(parentNotice).not.toContainText(childFinalText);
   const historyPath = `/api/v1/sessions/${result.sessionId}/threads/${childThreadId}/history`;
   const isChildHistory = (response) => {
     const request = response.request();
@@ -479,7 +476,8 @@ try {
   assert.ok(childState.report_turn_id);
   const reportRead = page.waitForResponse(response => isChildHistory(response)
     && response.request().postDataJSON().turn_ids?.join(",") === childState.report_turn_id);
-  await parentNotice.getByRole("button", { name: "查看来源报告", exact: true }).click();
+  const reportPanel = await openThreadNavigation();
+  await reportPanel.locator(`.child-thread-item[data-thread-id="${childThreadId}"] .child-thread-report-link`).click();
   const reportResponse = await reportRead, reportPage = await reportResponse.json();
   assert.equal(reportResponse.status(), 200);
   assert.equal(reportPage.request_id, reportResponse.headers()["x-request-id"]);

@@ -161,7 +161,7 @@ try {
   await taskForm.getByLabel("任务名称", { exact: true }).fill("会话侧栏编辑的任务");
   await taskForm.getByRole("button", { name: "保存任务", exact: true }).click();
   await expect(panel.getByRole("heading", { name: "会话侧栏编辑的任务", exact: true })).toBeVisible();
-  await page.evaluate(() => globalThis.workbench.commands.executeCommand("boxteam.automation.focus"));
+  await page.evaluate(() => globalThis.workbench.commands.executeCommand("boxteam.persistentTasks.focus"));
   const workspaceTasks = page.getByRole("region", { name: "工作区任务", exact: true });
   await workspaceTasks.getByRole("button", { name: "会话侧栏编辑的任务", exact: true }).click();
   await expect(workspaceTasks.getByRole("button", { name: "恢复任务", exact: true })).toBeVisible();

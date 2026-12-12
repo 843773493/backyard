@@ -60,7 +60,6 @@ def make_metadata(**overrides: object) -> dict[str, object]:
     metadata: dict[str, object] = {
         "kind": "normal",
         "delegation": None,
-        "generation_origin": None,
         "current_agent_id": "default",
         "current_model_plan_id": "default_provider",
         "context_source_session_id": None,
@@ -668,10 +667,8 @@ async def test_context_fork_cas_failure_preserves_prepared_state_until_abort(
 async def test_create_writes_stripped_session_json(
     service: SessionCreationService, sessions_root: Path
 ) -> None:
-    generation_origin = {"generator_id": "gen-1", "run_id": "run-1", "idempotency_key": "origin-1", "generator_type_id": "test", "generator_type_version": "1"}
     metadata = make_metadata(
         kind="normal",
-        generation_origin=generation_origin,
         current_model_plan_id="provider-x",
     )
     result = await do_create(service, metadata=metadata)
@@ -690,7 +687,6 @@ async def test_create_writes_stripped_session_json(
     assert manifest["created_at"] == result.node.created_at
     assert result.node.updated_at == result.node.created_at
     assert result.node.session_kind == "normal"
-    assert json.loads(result.node.generation_origin_json) == generation_origin
     with closing(SessionControlStore(manifest_path.parent / CONTROL_DATABASE_NAME, read_only=True)) as control:
         selection = control.get_thread_selection(result.main_thread_id)
     assert (selection.agent_id, selection.model_plan_id) == ("default", "provider-x")
@@ -990,7 +986,7 @@ async def test_create_non_dict_metadata_rejected(
 async def test_create_non_serializable_metadata_rejected(
     service: SessionCreationService, store: SessionCatalogStore
 ) -> None:
-    metadata = make_metadata(generation_origin=datetime.now(UTC))
+    metadata = make_metadata(delegation=datetime.now(UTC))
     with pytest.raises(TypeError):
         await do_create(service, metadata=metadata)
     with pytest.raises(KeyError):
@@ -1404,7 +1400,6 @@ def test_preimage_hash_deterministic_and_sensitive() -> None:
         "context_source_session_id": None,
         "kind": "normal",
         "delegation": None,
-        "generation_origin": None,
         "current_agent_id": "default",
     }
     assert compute_session_creation_preimage_hash(

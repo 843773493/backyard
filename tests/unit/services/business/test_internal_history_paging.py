@@ -303,9 +303,9 @@ def test_internal_only_tail_returns_safe_typed_display_and_composite_cursor(
         budget=HistoryProjectionBudget(),
     )
     assert projected[0].status == "completed"
-    assert projected[0].display_items[0].logical_item_ordinal == 20
-    assert projected[0].display_items[0].text == "子会话已生成并返回结果。"
-    assert "prompt" not in str(projected[0].model_dump(mode="json"))
+    # 独立 internal execution 不再投影展示正文；正文只在 Item inspect 中按需读取。
+    assert projected[0].response_items == []
+    assert "只允许内部使用的 prompt 内容" not in str(projected[0].model_dump(mode="json"))
 
 
 def test_internal_projection_keeps_original_historical_owner() -> None:

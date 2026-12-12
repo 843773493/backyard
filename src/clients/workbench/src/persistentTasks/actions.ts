@@ -16,11 +16,11 @@ import { taskName, taskType, taskLabel } from '../../../web/src/components/works
 import { configurationProblem } from '../../../web/src/components/workspace/persistentTasks/TaskEditor.js';
 import { captureSearchOwner } from '../search/target.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
-import { AutomationInput } from './input.js';
-import type { AutomationEditorOptions } from './pane.js';
+import { PersistentTasksInput } from './input.js';
+import type { PersistentTaskEditorOptions } from './pane.js';
 
-export const taskActionCommand = (action: PersistentTaskAction) => `boxteam.automation.${action}`;
-export function automationActions(task: PersistentTaskDTO): PersistentTaskAction[] {
+export const taskActionCommand = (action: PersistentTaskAction) => `boxteam.persistentTasks.${action}`;
+export function persistentTaskActions(task: PersistentTaskDTO): PersistentTaskAction[] {
   return availableTaskActions(task).filter(action => action !== 'edit' || Boolean(task.configuration && !configurationProblem(task.configuration)));
 }
 export interface AutomationCommandTarget {
@@ -43,7 +43,7 @@ async function runTaskAction(accessor: ServicesAccessor, action: PersistentTaskA
     if (workspaceContext.getSnapshot().gatewayId !== initial.gatewayId) invalidated = true;
   });
   const assertAccess = () => {
-    if (invalidated) throw new Error(t('workbench.automation.accessChanged'));
+    if (invalidated) throw new Error(t('workbench.persistentTasks.accessChanged'));
   };
   // 显式参数在任何 await 前复制，保留所选 revision，不用新列表静默替换。
   const explicit = supplied ? { ...supplied, owner: { ...supplied.owner }, task: structuredClone(supplied.task),
@@ -51,13 +51,13 @@ async function runTaskAction(accessor: ServicesAccessor, action: PersistentTaskA
   try {
     let owner = explicit?.owner;
     if (!owner) {
-      if (initial.loading || initial.error) throw new Error(initial.error ?? t('workbench.automation.workspacesNotLoaded'));
+      if (initial.loading || initial.error) throw new Error(initial.error ?? t('workbench.persistentTasks.workspacesNotLoaded'));
       const resource = EditorResourceAccessor.getCanonicalUri(editors.activeEditor, { supportSideBySide: SideBySideEditor.PRIMARY });
       if (resource?.scheme.startsWith('boxteam-') || initial.activeId !== null) owner = { ...captureSearchOwner(editors) };
       else {
         const selected = await quick.pick(initial.workspaces.map(item => ({ label: item.name,
           description: `${item.gateway_id} · ${item.workspace_id}`, owner: gatewayWorkspaceOwner(item) })),
-          { title: t('workbench.automation.chooseWorkspace'), placeHolder: t('workbench.automation.chooseWorkspaceHint') });
+          { title: t('workbench.persistentTasks.chooseWorkspace'), placeHolder: t('workbench.persistentTasks.chooseWorkspaceHint') });
         if (!selected) return false;
         assertAccess();
         owner = selected.owner;
@@ -66,47 +66,47 @@ async function runTaskAction(accessor: ServicesAccessor, action: PersistentTaskA
     const routes = await listGatewayWorkspaces(0, { checkHealth: false });
     assertAccess();
     const target = requireGatewayWorkspaceRequestTarget(routes.items, owner);
-    if (target.status !== 'ready') throw new Error(t('workbench.automation.workspaceUnavailable', target.status));
+    if (target.status !== 'ready') throw new Error(t('workbench.persistentTasks.workspaceUnavailable', target.status));
     let task = explicit?.task;
     if (!task) {
       const tasks = await listPersistentTasks(0, target, controller.signal);
       assertAccess();
       task = (await quick.pick(
-        tasks.items.filter(item => automationActions(item).includes(action)).map(item => ({
-          label: taskName(item), description: t('workbench.automation.taskDescription', taskType(item), taskLabel(item.lifecycle), formatNumber(item.revision)),
+        tasks.items.filter(item => persistentTaskActions(item).includes(action)).map(item => ({
+          label: taskName(item), description: t('workbench.persistentTasks.taskDescription', taskType(item), taskLabel(item.lifecycle), formatNumber(item.revision)),
           detail: item.task_id, task: item,
         })), { title: taskActionLabels[action], placeHolder: `${owner.gatewayId} · ${owner.workspaceId}` }))?.task;
     }
     if (!task) return false;
     assertAccess();
-    if (task.workspace_id !== owner.workspaceId) throw new Error(t('workbench.automation.ownerMismatch'));
-    if (!automationActions(task).includes(action === 'update' ? 'edit' : action)) throw new Error(
+    if (task.workspace_id !== owner.workspaceId) throw new Error(t('workbench.persistentTasks.ownerMismatch'));
+    if (!persistentTaskActions(task).includes(action === 'update' ? 'edit' : action)) throw new Error(
       ((action === 'edit' || action === 'update') && task.configuration && configurationProblem(task.configuration))
-      || t('workbench.automation.actionUnavailable', taskActionLabels[action]));
+      || t('workbench.persistentTasks.actionUnavailable', taskActionLabels[action]));
     if (action === 'terminate') {
-      const result = await dialogs.confirm({ type: 'warning', message: t('workbench.automation.terminateConfirm'),
-        detail: t('workbench.automation.terminateDetail'), primaryButton: t('tasks.action.terminate') });
+      const result = await dialogs.confirm({ type: 'warning', message: t('workbench.persistentTasks.terminateConfirm'),
+        detail: t('workbench.persistentTasks.terminateDetail'), primaryButton: t('tasks.action.terminate') });
       if (!result.confirmed) return false;
       assertAccess();
     }
     if (explicit?.source) {
       const source = explicit.source, sourceOwner = gatewayWorkspaceOwner(source.target);
       if (sourceOwner.gatewayId !== owner.gatewayId || sourceOwner.workspaceId !== owner.workspaceId
-        || source.task.task_id !== task.task_id || source.task.revision !== task.revision) throw new Error(t('workbench.automation.sourceMismatch'));
-      if (action !== 'details' && action !== 'history' && action !== 'edit') pending = notifications.status(t('workbench.automation.actionPending', taskActionLabels[action], taskName(task)));
+        || source.task.task_id !== task.task_id || source.task.revision !== task.revision) throw new Error(t('workbench.persistentTasks.sourceMismatch'));
+      if (action !== 'details' && action !== 'history' && action !== 'edit') pending = notifications.status(t('workbench.persistentTasks.actionPending', taskActionLabels[action], taskName(task)));
       return await source.run(action, explicit.configuration);
     }
     if (action === 'details' || action === 'history' || action === 'edit') {
-      const options: AutomationEditorOptions = { pinned: true, automationAction: action, automationTask: task };
-      await editors.openEditor(new AutomationInput({ ...owner }, task), options);
+      const options: PersistentTaskEditorOptions = { pinned: true, taskAction: action, task };
+      await editors.openEditor(new PersistentTasksInput({ ...owner }, task), options);
       return true;
     }
-    pending = notifications.status(t('workbench.automation.actionPending', taskActionLabels[action], taskName(task)));
+    pending = notifications.status(t('workbench.persistentTasks.actionPending', taskActionLabels[action], taskName(task)));
     const result = await settleTaskOperation(0, target, controller.signal,
       () => { assertAccess(); return requestTaskMutation(0, target, task, action, controller.signal, explicit?.configuration); }, () => {});
     assertAccess();
     if (result.error) throw new Error(result.error);
-    if (result.succeeded) notifications.info(t('workbench.automation.actionConfirmed', taskActionLabels[action], taskName(task)));
+    if (result.succeeded) notifications.info(t('workbench.persistentTasks.actionConfirmed', taskActionLabels[action], taskName(task)));
     return result.succeeded;
   } finally { pending?.close(); release(); releaseContext(); }
 }

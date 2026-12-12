@@ -36,7 +36,7 @@ const selectTargetCommand = 'boxteam.panel.selectTarget';
 const selectWorkspaceCommand = 'boxteam.panel.selectWorkspace';
 // 原生窗口、插件等通道有明确来源，不为它们增加与当前内容无关的范围选择。
 const workspaceScopeWhen = ContextKeyExpr.or(
-  ...['terminal', 'boxteam.browser', 'boxteam.automation', 'boxteam.mcp', gatewayServicePanels.runtime]
+  ...['terminal', 'boxteam.browser', 'boxteam.persistentTasks', 'boxteam.mcp', gatewayServicePanels.runtime]
     .map(id => ContextKeyExpr.equals('activePanel', id)),
   ContextKeyExpr.and(ContextKeyExpr.equals('activePanel', gatewayServicePanels.diagnostics), gatewayDiagnosticsWorkspaceScoped),
   ContextKeyExpr.and(ContextKeyExpr.equals('activePanel', 'workbench.panel.output'),

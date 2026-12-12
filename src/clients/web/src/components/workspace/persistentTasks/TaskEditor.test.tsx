@@ -66,31 +66,6 @@ test("未知组件版本明确不可编辑，不生成替代配置", async () =>
   } finally { act(() => renderer?.unmount()); }
 });
 
-test("会话动作保留两种策略、回报与UI选项，并保存同一完整定义", async () => {
-  const { initialGeneration } = await import("./GenerationActionEditor");
-  const generation = initialGeneration("backend-owner");
-  const original = { ...config, context: { ...config.context!, mode: "event" }, action: { type_id: "builtin.session_generation", version: "1", generation: { ...generation, config: { prompt: "执行任务", session_title: "固定标题" } } } };
-  const saved: PersistentTaskConfigurationDTO[] = [];
-  let renderer!: ReactTestRenderer;
-  try {
-    await act(async () => { renderer = create(<TaskEditor apiPort={8014} target={{ gateway_id: "gateway-test", workspace_id: "backend-owner" }} configuration={original} busy={false} onCancel={() => {}} onSave={async (value) => { saved.push(value); return true; }} />); });
-    const select = (name: string) => renderer.root.findByProps({ "aria-label": name });
-    expect(select("会话策略").findAllByType("option").map((node) => node.props.value)).toEqual(["new_per_run", "continue_existing", "fork_new_and_report_back"]);
-    await act(async () => { select("会话策略").props.onChange({ target: { value: "fork_new_and_report_back" } }); });
-    await act(async () => { select("目标会话 ID").props.onChange({ target: { value: "ses_target" } }); });
-    await act(async () => { select("目标 Thread ID").props.onChange({ target: { value: "thr_target" } }); });
-    await act(async () => { select("回报方式").props.onChange({ target: { value: "summary_and_link" } }); });
-    await act(async () => { select("运行开始时").props.onChange({ target: { value: "open_generated" } }); });
-    await act(async () => { await renderer.root.findByType("form").props.onSubmit({ preventDefault() {} }); });
-    expect(saved).toHaveLength(1);
-    expect(saved[0].action?.generation).toEqual({ ...original.action.generation, session_strategy: { mode: "fork_new_and_report_back", concurrency: "queue", report_back: "summary_and_link", target: { workspace_id: "backend-owner", session_id: "ses_target", thread_id: "thr_target" } }, ui_policy: { on_run_started: "open_generated", on_run_completed: "notify" } });
-    expect(saved[0].trigger).toEqual(config.trigger);
-    expect(saved[0].policies).toEqual(config.policies);
-    expect(saved[0].action).not.toHaveProperty("target_uri");
-    expect(saved[0].action).not.toHaveProperty("delivery_mode");
-  } finally { act(() => renderer?.unmount()); }
-});
-
 test("会话创建预填工作目标，编辑既有任务时保持其原目标", async () => {
   let renderer!: ReactTestRenderer;
   const owner = { gateway_id: "gateway-test", workspace_id: "ws" };

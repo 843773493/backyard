@@ -6,7 +6,6 @@ import type { PersistentTaskDTO, PersistentTaskConfigurationDTO, TaskThreadTarge
 import type { GatewayWorkspaceRequestTarget } from "../../../api/workspaceIdentity";
 import { getSessionMainThread } from "../../../api/session/sessions";
 import { getWorkspace } from "../../../api/workspace";
-import { useGenerationActivity } from "../../../hooks/persistentTasks/useGenerationActivity";
 import { usePersistentTasks } from "../../../hooks/persistentTasks/usePersistentTasks";
 import { availableTaskActions, type DispatchPersistentTaskAction, type PersistentTaskAction, type PersistentTaskActionSource, type TaskMutation } from "../../../hooks/persistentTasks/taskActions";
 import { errorMessage } from "../../../utils/errorMessage";
@@ -19,7 +18,7 @@ import { taskLabel as label, taskName, taskSchedule, taskType } from "./taskPres
 
 const time = (value: string | null | undefined) => value ? formatLocalTimestamp(value) : "—";
 type Editor = { task: PersistentTaskDTO | null; key: string; template: TaskTemplate | "goal" | null; targetUri?: string; goalSessionId?: string; saveFailed?: boolean };
-const automationTemplates = [
+const persistentTaskTemplates = [
   ["scheduled", "calendar", "tasks.template.scheduled", "tasks.template.scheduledHint"],
   ["script", "terminal", "tasks.type.script", "tasks.template.scriptHint"],
   ["model", "sparkle", "tasks.type.model", "tasks.template.modelHint"],
@@ -36,16 +35,14 @@ export default function PersistentTasks({ apiPort, target, sessionId, goalSessio
   onAction: DispatchPersistentTaskAction;
   intent?: TaskViewIntent;
 }) {
-  // 工作区入口负责生成动作的通知策略；会话视图只观察，避免双重通知或导航。
-  const activity = useGenerationActivity(apiPort, target, active && !sessionId && !intent, { onStatusChange, onOpenSession });
-  const state = usePersistentTasks(apiPort, target, sessionId, active, activity.observe);
+  const state = usePersistentTasks(apiPort, target, sessionId, active);
   const [editor, setEditor] = useState<Editor | null>(null);
   const [preparing, setPreparing] = useState(false);
   const [navigationError, setNavigationError] = useState<string | null>(null);
   const historyHeading = useRef<HTMLHeadingElement>(null);
   const focusedHistory = useRef<number>();
   const task = state.selected;
-  const editable = task?.application_type === "automation" && task.configuration;
+  const editable = task?.application_type === "persistent_task" && task.configuration;
   const problem = editable ? configurationProblem(editable) : null;
   const terminal = task?.lifecycle === "terminated" || task?.lifecycle === "complete";
   const detailOpen = Boolean(editor || task);
@@ -123,7 +120,7 @@ export default function PersistentTasks({ apiPort, target, sessionId, goalSessio
         <span className={`codicon codicon-refresh${!state.loaded && !state.error ? " codicon-modifier-spin" : ""}`} aria-hidden="true" />
       </TooltipButton>
     </header>
-    {navigationError || activity.error || state.error || state.history?.error ? <div className="panel-feedback" role="alert">{[navigationError, activity.error, state.error, state.history?.error].filter(Boolean).join("\n")}</div> : null}
+    {navigationError || state.error || state.history?.error ? <div className="panel-feedback" role="alert">{[navigationError, state.error, state.history?.error].filter(Boolean).join("\n")}</div> : null}
     <TaskRuntimeStatus runtime={state.runtime} />
     <div className="persistent-task-layout">
       <div className="persistent-task-list" aria-label={t("tasks.list.aria")} aria-busy={!state.loaded && !state.error}>
@@ -155,7 +152,7 @@ export default function PersistentTasks({ apiPort, target, sessionId, goalSessio
               <span className="codicon codicon-target" aria-hidden="true" />
               <strong>Goal</strong><span>{t(goalSessionId ? "tasks.template.goalHint" : "tasks.template.selectSession")}</span>
             </button> : null}
-            {automationTemplates.map(([template, icon, title, hint]) => <button type="button" aria-label={t(title)} disabled={preparing} key={template}
+            {persistentTaskTemplates.map(([template, icon, title, hint]) => <button type="button" aria-label={t(title)} disabled={preparing} key={template}
               onClick={() => void beginTemplate(template)}>
               <span className={`codicon codicon-${icon}`} aria-hidden="true" /><strong>{t(title)}</strong><span>{t(hint)}</span>
             </button>)}
@@ -186,7 +183,7 @@ export default function PersistentTasks({ apiPort, target, sessionId, goalSessio
               <button disabled={state.busy || terminal} onClick={() => void dispatch("terminate", task)}>{t("tasks.action.terminate")}</button>
             </div>
             {problem ? <div className="bt-error-notice" role="alert">{problem}</div> : null}
-            <dl><dt>{t("tasks.editor.trigger")}</dt><dd>{taskSchedule(task)}</dd><dt>{t("tasks.detail.workTarget")}</dt><dd><code>{editable.action?.target_uri ?? editable.action?.generation?.session_strategy?.mode}</code></dd><dt>{t("tasks.detail.nextRun")}</dt><dd>{time(task.next_run_at)}</dd><dt>{t("tasks.detail.content")}</dt><dd><pre>{editable.context?.content || t("tasks.detail.generatedContent")}</pre></dd></dl>
+            <dl><dt>{t("tasks.editor.trigger")}</dt><dd>{taskSchedule(task)}</dd><dt>{t("tasks.detail.workTarget")}</dt><dd><code>{editable.action?.target_uri}</code></dd><dt>{t("tasks.detail.nextRun")}</dt><dd>{time(task.next_run_at)}</dd><dt>{t("tasks.detail.content")}</dt><dd><pre>{editable.context?.content}</pre></dd></dl>
             <details><summary>{t("tasks.detail.advanced")}</summary><p>{t("tasks.detail.dryRunHint")}</p><code>{t("tasks.detail.taskId", task.task_id)}</code><pre>{JSON.stringify(editable, null, 2)}</pre></details>
           </> : task.goal ? <>
             <TaskGoalDetail key={task.goal.session_id} apiPort={apiPort} workspaceId={workspaceKey} sessionId={task.goal.session_id}

@@ -11,7 +11,6 @@ chat/
 ├── useTranscriptVirtualScroller.ts # 跨 turn 的窗口化渲染与滚动锚点
 ├── useTurnBodyWindow.ts      # 将实际挂载范围交给历史 owner，保留正文占位高度
 ├── useTranscriptNavigation.ts
-├── InternalExecutionTranscriptItem.tsx
 └── MarkdownContent.tsx、TranscriptViewContext.tsx、ToolRow.tsx 等共享展示组件
 ```
 

@@ -510,14 +510,13 @@ export type PendingRequestList = Omit<WorkspaceProtocol.PendingRequestListDTO, "
 };
 export type PendingRequestPolicyUpdateRequest = WorkspaceProtocol.PendingRequestPolicyUpdateRequest;
 
-export type Session = Omit<WorkspaceProtocol.SessionDTO, "created_at" | "updated_at" | "title_source" | "parent_session_id" | "context_source_session_id" | "kind" | "generation_origin"> & {
+export type Session = Omit<WorkspaceProtocol.SessionDTO, "created_at" | "updated_at" | "title_source" | "parent_session_id" | "context_source_session_id" | "kind"> & {
   created_at: string;
   updated_at: string;
   title_source?: "default" | "user" | "auto";
   parent_session_id?: string | null;
   context_source_session_id?: string | null;
   kind?: "normal" | "context_fork";
-  generation_origin?: WorkspaceProtocol.SessionGenerationOriginDTO | null;
 };
 export interface SessionMainThread {
   session_id: string;
@@ -638,15 +637,6 @@ export type TurnHistoryPage = Omit<
   before_cursor?: string | null;
   after_cursor?: string | null;
 };
-export type InternalDisplayProvenance = WorkspaceProtocol.InternalDisplayProvenanceDTO;
-export type InternalExecutionDisplayItem = Omit<
-  WorkspaceProtocol.InternalExecutionDisplayItemDTO,
-  "kind" | "created_at" | "provenance"
-> & {
-  kind: "generated_session_result";
-  created_at: string;
-  provenance: InternalDisplayProvenance;
-};
 export type InternalExecutionStatus =
   | "completed"
   | "completed_empty"
@@ -660,7 +650,6 @@ export type InternalExecutionHistory = Omit<
   WorkspaceProtocol.InternalExecutionHistoryDTO,
   | "created_at"
   | "updated_at"
-  | "display_items"
   | "response_items"
   | "status"
   | "logical_item_ordinal"
@@ -668,7 +657,6 @@ export type InternalExecutionHistory = Omit<
   created_at: string;
   updated_at: string;
   status: InternalExecutionStatus;
-  display_items: InternalExecutionDisplayItem[];
   response_items: TurnResponseItem[];
 };
 export type TurnJobSummary = WorkspaceProtocol.TurnJobSummaryDTO;
@@ -814,20 +802,3 @@ export type TurnHistoryPageDTO = TurnHistoryPage;
 export type TurnPageDTO = TurnPage;
 export type WorkspaceFileListDTO = WorkspaceFileList;
 export type WorkspaceFileNodeDTO = WorkspaceFileNode;
-
-export type SessionGenerationPreviewRequest = Omit<
-  WorkspaceProtocol.SessionGenerationPreviewRequest,
-  "generated_at" | "placement_kind" | "session_strategy" | "placement_node_id" | "target_session_id"
-> & {
-  generated_at?: string | null;
-  placement_node_id?: string | null;
-  target_session_id?: string | null;
-  placement_kind?: "workspace" | "session" | "session_folder";
-  session_strategy?: "new_per_run" | "continue_existing" | "fork_new_and_report_back";
-};
-export type SessionGenerationPreviewDTO = Omit<
-  WorkspaceProtocol.SessionGenerationPreviewDTO, "physical_location" | "target_session_id"
-> & {
-  physical_location: "unallocated" | "existing_session";
-  target_session_id: string | null;
-};

@@ -12,7 +12,6 @@ import type {
 } from "react-virtuoso";
 import type {
   AttachmentRef,
-  InternalDisplayProvenance,
 } from "../../types/backend";
 import type { ConversationView } from "../../types/frontend";
 import { conversationTurnKey } from "../../state/session/turnIdentity";
@@ -22,7 +21,6 @@ import { isLiveConversationView } from "../../state/trace/traceAggregation";
 import ChatHistoryEmptyState from "../chat/ChatHistoryEmptyState";
 import ChatHistoryPageHeader from "../chat/ChatHistoryPageHeader";
 import ChatTurn from "../chat/turn/ChatTurn";
-import InternalExecutionTranscriptItem from "../chat/InternalExecutionTranscriptItem";
 import ContextNotice from "../chat/ContextNotice";
 import { ChatItemOwnerContext } from "../chat/itemContextMenu";
 import type { ThreadSystemNotice } from "../../state/threadStatus";
@@ -40,7 +38,6 @@ interface ChatPanelRenderState extends ChatTurnHandlers {
   workspaceId?: string | null;
   sessionId: string | null;
   threadId: string | null;
-  onOpenChildReport?: (source: InternalDisplayProvenance) => void;
   expandDetails: boolean;
   lastTurnKey: string | null;
   sessionBusy: boolean;
@@ -113,18 +110,6 @@ const renderChatPanelItem: ItemContent<
       <ContextNotice notices={item.notices} />
     </ChatItemOwnerContext.Provider>;
   }
-  if (item.kind === "internal_execution") {
-    if (item.displayPart.bodyEvicted) return <div className="chat-virtual-item"
-      data-item-id={item.displayPart.item_id} style={{ height: state.bodyHeights.get(item.key) }} aria-busy="true">
-      <div role="status">{t("chat.turn.loadingFull")}</div>
-    </div>;
-    return (
-      <div className="chat-virtual-item">
-        <InternalExecutionTranscriptItem displayPart={item.displayPart} sessionId={state.sessionId}
-          threadId={state.threadId} onOpenReport={state.onOpenChildReport} />
-      </div>
-    );
-  }
   if (item.conversation.bodyEvicted) {
     return <div className="chat-virtual-item" data-turn-id={item.conversation.turnId}
       style={{ height: state.bodyHeights.get(item.key) }} aria-busy="true">
@@ -194,7 +179,6 @@ export default function ChatPanel({
   onReplayTurn,
   onOpenAttachment,
   onForkConversation,
-  onOpenChildReport,
   viewState,
   onViewStateChange,
   onViewStateRestoreStatus,
@@ -229,7 +213,6 @@ export default function ChatPanel({
     messageId: string,
   ) => Promise<string>;
   onOpenAttachment?: (sessionId: string, attachment: AttachmentRef) => void;
-  onOpenChildReport?: (source: InternalDisplayProvenance) => void;
   viewState?: SessionViewState | null;
   onViewStateChange?: (payload: TranscriptViewportPosition, reason: TranscriptViewportChangeReason) => void;
   onViewStateRestoreStatus?: (message: string) => void;
@@ -334,7 +317,6 @@ export default function ChatPanel({
     workspaceId,
     sessionId,
     threadId,
-    onOpenChildReport,
     expandDetails,
     lastTurnKey,
     sessionBusy,

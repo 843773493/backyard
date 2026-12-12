@@ -16,17 +16,17 @@ import { gateway } from '../workspace/agentApi.js';
 import { ReactSurface } from '../react/surface.js';
 import { TaskView } from '../sessions/taskView.js';
 import { productStyles } from '../react/productStyles.js';
-import { AutomationInput, type TaskPresentationAction } from './input.js';
+import { PersistentTasksInput, type TaskPresentationAction } from './input.js';
 import { ILogService } from '../../upstream/src/vs/platform/log/common/log.js';
 
-export interface AutomationEditorOptions extends IEditorOptions { automationAction?: TaskPresentationAction; automationTask?: PersistentTaskDTO }
+export interface PersistentTaskEditorOptions extends IEditorOptions { taskAction?: TaskPresentationAction; task?: PersistentTaskDTO }
 
 /** 只托管原任务产品；底部面板继续属于导航中的当前工作区。 */
-export class AutomationPane extends EditorPane {
-  static readonly ID = 'boxteam.editor.automationPane';
+export class PersistentTaskPane extends EditorPane {
+  static readonly ID = 'boxteam.editor.persistentTaskPane';
   private container!: HTMLElement;
   private surface?: ReactSurface;
-  private current?: AutomationInput;
+  private current?: PersistentTasksInput;
   private sequence = 0;
   private action: TaskPresentationAction = 'details';
   private task?: PersistentTaskDTO;
@@ -34,26 +34,26 @@ export class AutomationPane extends EditorPane {
     @ITelemetryService telemetry: ITelemetryService, @IThemeService themes: IThemeService,
     @IStorageService storage: IStorageService, @IEditorService private readonly editors: IEditorService,
     @ILogService private readonly log: ILogService,
-  ) { super(AutomationPane.ID, group, telemetry, themes, storage); }
+  ) { super(PersistentTaskPane.ID, group, telemetry, themes, storage); }
   protected override createEditor(parent: HTMLElement): void {
     this.container = document.createElement('section');
     this.container.style.cssText = 'height:100%;overflow:auto';
     parent.append(this.container);
   }
-  override async setInput(input: EditorInput, options: AutomationEditorOptions | undefined, context: IEditorOpenContext, token: CancellationToken): Promise<void> {
+  override async setInput(input: EditorInput, options: PersistentTaskEditorOptions | undefined, context: IEditorOpenContext, token: CancellationToken): Promise<void> {
     this.clearInput();
     await super.setInput(input, options, context, token);
-    if (!(input instanceof AutomationInput)) throw new Error(t('workbench.automation.ownerRequired'));
+    if (!(input instanceof PersistentTasksInput)) throw new Error(t('workbench.persistentTasks.ownerRequired'));
     await gateway.resolveWorkspace(input.owner);
     if (token.isCancellationRequested || this.input !== input) return;
     this.current = input;
     this.surface = new ReactSurface(this.container, productStyles, message => this.log.error(message));
     this.setOptions(options);
   }
-  override setOptions(options: AutomationEditorOptions | undefined): void {
+  override setOptions(options: PersistentTaskEditorOptions | undefined): void {
     super.setOptions(options);
-    this.action = options?.automationAction ?? 'details';
-    this.task = options?.automationTask ?? this.current?.task;
+    this.action = options?.taskAction ?? 'details';
+    this.task = options?.task ?? this.current?.task;
     ++this.sequence; this.render();
   }
   protected override setEditorVisible(visible: boolean): void { super.setEditorVisible(visible); this.render(); }

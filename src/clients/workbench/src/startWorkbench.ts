@@ -10,7 +10,7 @@ import { installReadonlyDocumentSerialization } from './resources/readonlyDocume
 import './resources/readonlyDocuments.contribution.js';
 import './search/quickAccess/nameModes.js';
 import './search/quickAccess/workspaceQuickAccess.js';
-import './automation/contribution.js';
+import './persistentTasks/contribution.js';
 import './resources/quickAccess.js';
 import './resources/skillManagement.js';
 import './extensions/contribution.js';

@@ -24,7 +24,6 @@ export function useTurnBodyWindow({ items, scopeKey, retain, onRendered }: {
     if (!latest.current.retain || rendered.length === 0) return;
     for (const item of rendered) {
       if (item.size > 0 && (item.data?.kind === "turn" && !item.data.conversation.bodyEvicted
-        || item.data?.kind === "internal_execution" && !item.data.displayPart.bodyEvicted
         || item.data?.kind === "execution_response" && !item.data.bodyEvicted)) {
         heights.set(item.data.key, item.size);
       }
@@ -43,9 +42,9 @@ export function useTurnBodyWindow({ items, scopeKey, retain, onRendered }: {
     const window = all.slice(start, end);
     const ids = window.flatMap(item =>
       item.kind === "turn" && item.conversation.turnId ? [item.conversation.turnId] : []);
-    const executionItems = window.flatMap(item => item.kind === "internal_execution"
-      ? [{ executionId: item.executionId, itemId: item.displayPart.item_id }]
-      : item.kind === "execution_response" ? item.parts.flatMap(part => part.source.item_id ? [{ executionId: item.executionId, itemId: part.source.item_id }] : []) : []);
+    const executionItems = window.flatMap(item => item.kind === "execution_response"
+      ? item.parts.flatMap(part => part.source.item_id ? [{ executionId: item.executionId, itemId: part.source.item_id }] : [])
+      : []);
     const identity = JSON.stringify([ids, executionItems]);
     if (identity === previous?.identity) return;
     previousWindow.current = { identity, keys: new Set(window.map(item => item.key)) };

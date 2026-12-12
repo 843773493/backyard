@@ -42,7 +42,7 @@ const tools = renderToStaticMarkup(React.createElement(Tools, {groups:[{id:'defa
 const goal = renderToStaticMarkup(React.createElement(WarmConfirm, null, React.createElement(Goal, {
   sessionId:'session-raw', goal:{objective:'用户目标 {0}', status:'active', tokens_used:12345,
     token_budget:null, time_used_seconds:3661}, loading:false, error:null, onRefresh:noop, onUpdate:noop, onClear:noop})));
-const task = {task_id:'task-raw', application_type:'automation', configuration:{name:'用户任务',
+const task = {task_id:'task-raw', application_type:'persistent_task', configuration:{name:'用户任务',
   trigger:{type_id:'builtin.interval',version:'1', interval_seconds:12345, timezone:'UTC'},
   condition:{type_id:'builtin.script',version:'1', script:{command:['/home/alice/程序.js'], timeout_seconds:30}},
   context:{type_id:'builtin.literal',version:'1',content:'用户提示 {0}'},

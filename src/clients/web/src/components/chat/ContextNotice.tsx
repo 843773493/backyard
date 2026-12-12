@@ -10,39 +10,58 @@ import { ContextNoticeContinuationContext } from "./itemContextMenu";
 import { errorMessage } from "../../utils/errorMessage";
 import { failureSummary } from "../../../../shared/core/failurePresentation";
 
+/** 注入来源的简短标题；来源种类来自后端 structured_prompt_kind，不在前端推断。 */
+const NOTICE_NAMES: Readonly<Record<string, string>> = {
+  csm_protocol: "sourceProtocol",
+  agent_instructions: "agentInstructions",
+  runtime_identity: "runtimeIdentity",
+  "todo-list": "todoRules",
+  todo_list: "todoRules",
+  "filesystem-rules": "filesystemRules",
+  filesystem_rules: "filesystemRules",
+  "compact-tool-usage": "compactionRules",
+  compact_tool_usage: "compactionRules",
+  skill_catalog_metadata: "skillCatalog",
+  mcp_tool_catalog: "toolCatalog",
+  workspace_agents: "workspaceInstructions",
+  team_coordination_policy: "teamRules",
+  skill: "skill",
+  persistent_task_policy: "persistentTaskRules",
+  goal_control_policy: "goalRules",
+  goal_state: "goalState",
+  goal_objective_updated: "goalState",
+  goal_budget_limited: "goalState",
+  goal_advance: "goalAdvance",
+  goal_continuation: "goalAdvance",
+  task_input: "task",
+  generated_session_result: "taskResult",
+  delegated_task: "delegatedTask",
+  persistent_task: "persistentTask",
+  persistent_task_check: "persistentTaskCheck",
+  session_message: "sessionMessage",
+  team_membership: "teamMembership",
+  team_task_assignment: "teamTask",
+  team_task_update: "teamTaskUpdate",
+  team_task_steer: "teamTaskSteer",
+  terminal_execution_completed: "terminalCompleted",
+  mcp_connection_completed: "mcpCompleted",
+  execution_resume: "executionResume",
+  channel_message_source: "channelMessage",
+  runtime_state_changed: "runtimeStateChanged",
+  debug_user_action: "debugAction",
+  checkpoint_reminder: "interruption",
+};
+
 function noticeName(notice: TurnResponseItem, taskTrigger: ConversationView["taskTrigger"]) {
   const kind = notice.context_kind ?? "";
-  switch (kind) {
-    case "csm_protocol": return t("chat.contextNotice.sourceProtocol");
-    case "agent_instructions": return t("chat.contextNotice.agentInstructions");
-    case "runtime_identity": return t("chat.contextNotice.runtimeIdentity");
-    case "todo-list":
-    case "todo_list": return t("chat.contextNotice.todoRules");
-    case "filesystem-rules":
-    case "filesystem_rules": return t("chat.contextNotice.filesystemRules");
-    case "compact-tool-usage":
-    case "compact_tool_usage": return t("chat.contextNotice.compactionRules");
-    case "skill_catalog_metadata": return t("chat.contextNotice.skillCatalog");
-    case "mcp_tool_catalog": return t("chat.contextNotice.toolCatalog");
-    case "workspace_agents": return t("chat.contextNotice.workspaceInstructions");
-    case "team_coordination_policy": return t("chat.contextNotice.teamRules");
-    case "skill": return t("chat.contextNotice.skill");
-    case "persistent_task_policy": return t("chat.contextNotice.persistentTaskRules");
-    case "goal_control_policy": return t("chat.contextNotice.goalRules");
-    case "goal_state":
-    case "goal_objective_updated":
-    case "goal_budget_limited": return t("chat.contextNotice.goalState");
-    case "goal_advance":
-    case "goal_continuation": return t("chat.contextNotice.goalAdvance");
-    case "task_input": return t(taskTrigger === "goal" ? "chat.contextNotice.goalAdvance" : "chat.contextNotice.task");
-    case "runtime_state":
-      if (notice.context_source_id === "persistent-task:goal-control") return t("chat.contextNotice.goalState");
-      break;
+  const name = NOTICE_NAMES[kind];
+  if (name) return t(`chat.contextNotice.${name}`);
+  if (kind === "runtime_state" && notice.context_source_id === "persistent-task:goal-control") {
+    return t("chat.contextNotice.goalState");
   }
-  if (kind === "checkpoint_reminder") return t("chat.contextNotice.interruption");
+  if (kind === "task_input") return t(taskTrigger === "goal" ? "chat.contextNotice.goalAdvance" : "chat.contextNotice.task");
   if (kind.endsWith("_retry")) return t("chat.contextNotice.retry");
-  if (kind.startsWith("persistent_task")) return t("chat.contextNotice.task");
-  if (kind === "terminal_execution_completed" || kind === "mcp_connection_completed") return t("chat.contextNotice.connection");
+  if (kind.startsWith("persistent_task")) return t("chat.contextNotice.persistentTask");
   if (kind.startsWith("team_") || kind === "session_message") return t("chat.contextNotice.team");
   return t("chat.contextNotice.runtimeNotice");
 }

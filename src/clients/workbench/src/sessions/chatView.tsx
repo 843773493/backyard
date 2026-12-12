@@ -58,9 +58,8 @@ import { CachedThreadHistory } from './cachedThreadHistory.js';
 import type { SessionForkSourceSelection } from '../../../web/src/hooks/shell/useSessionForkDialog.js';
 import type { ICommandService } from '../../upstream/src/vs/platform/commands/common/commands.js';
 import { sessionActionCommands } from '../search/sessionActions.js';
-import { taskActionCommand } from '../automation/actions.js';
+import { taskActionCommand } from '../persistentTasks/actions.js';
 import type { TaskViewIntent } from '../../../web/src/components/workspace/persistentTasks/PersistentTasks.js';
-import type { InternalDisplayProvenance } from '../../../web/src/types/backend.js';
 import { IMcpService } from '../../upstream/src/vs/workbench/contrib/mcp/common/mcpTypes.js';
 import { WorkspaceMcpService } from '../mcp/service.js';
 
@@ -89,7 +88,6 @@ function ThreadConversation({ input, seed, active, editors, groupId, commands, m
   const messageNavigation = navigation?.kind === 'message' ? navigation.match : undefined;
   const requestLogNavigation = navigation?.kind === 'request' ? navigation.match : undefined;
   const traceNavigation = navigation?.kind === 'trace' ? navigation.match : undefined;
-  const [reportRequest, setReportRequest] = useState<InternalDisplayProvenance | null>(null);
   const [selectedSystemNotice, setSelectedSystemNotice] = useState<ThreadSystemNotice>();
   const [navigationNotice, setNavigationNotice] = useState<ThreadSystemNotice>();
   const openSystemNotice = useCallback((notice: ThreadSystemNotice) => setSelectedSystemNotice({ ...notice }), []);
@@ -296,10 +294,6 @@ function ThreadConversation({ input, seed, active, editors, groupId, commands, m
           if (point.workspaceId !== owner.workspaceKey || point.sessionId !== owner.sessionId || point.threadId !== owner.threadId) throw new Error(t('thread.host.forkOwnerMismatch'));
           fork(point);
         }}
-        onOpenChildReport={source => {
-          if (source.source_session_id !== owner.sessionId || !source.source_thread_id || !source.source_turn_id) throw new Error(t('thread.host.reportOwnerMismatch'));
-          setReportRequest(source); openThreadList('all');
-        }}
         onOpenAttachment={(_sessionId, value) => {
           input.selectedAttachment = { file_id: value.file_id, directory_uri: value.directory_uri,
             name: value.name ?? undefined, content_type: value.content_type ?? undefined };
@@ -367,7 +361,7 @@ function ThreadConversation({ input, seed, active, editors, groupId, commands, m
       <ResourceView input={input} runtime={runtime} editors={editors} groupId={groupId} commands={commands} active={active} attachment={input.selectedAttachment ?? null} filePreview={filePreview} ratio={splitRatio} onBrowserViewChange={setBrowserView} onUpdate={onUpdate} showFileTreeMenu={showFileTreeMenu} onError={onError}
         childrenSnapshot={children} archiveScope={archiveScope} onToggleArchiveScope={() => setArchiveScope(value => !value)}
         teamFilter={teamFilter} onTeamFilterChange={setTeamFilter}
-        reportRequest={reportRequest} taskIntent={taskIntent} onForkThread={(threadId, point) => fork({ ...point, threadId })} /></div></div>
+        taskIntent={taskIntent} onForkThread={(threadId, point) => fork({ ...point, threadId })} /></div></div>
     </WorkspaceFileReferenceProvider>
     </TranscriptEditorContext.Provider></ComposerContext.Provider></ContextNoticeContinuationContext.Provider>;
 }

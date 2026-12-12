@@ -1,7 +1,4 @@
 import type { ConversationView } from "../../types/frontend";
-import type {
-  InternalExecutionDisplayItem,
-} from "../../types/backend";
 import { conversationTurnKey } from "../../state/session/turnIdentity";
 import { responseItemsToTimelineItems } from "../../state/timeline/responseItems";
 import type { TurnResponseItem } from "../../types/backend";
@@ -18,12 +15,6 @@ export type ChatTranscriptItem =
       kind: "turn";
       key: string;
       conversation: ConversationView;
-    }
-  | {
-      kind: "internal_execution";
-      key: string;
-      executionId: string;
-      displayPart: InternalExecutionDisplayItem & { bodyEvicted?: true };
     }
   | {
       kind: "execution_response";
@@ -73,7 +64,6 @@ function transcriptRowNode(item: ChatTranscriptItem, key: TranscriptNodeKey): Tr
   if (source.kind === "stream" && item.kind === "turn" && !item.conversation.turnId
     && item.conversation.conversationId === source.id && (key.slot === "header" || key.slot === "user")) return key;
   if (source.kind !== "item" && source.kind !== "stream") return;
-  if (item.kind === "internal_execution") return item.displayPart.item_id === source.id && key.slot === "notice" ? key : undefined;
   if (source.kind === "item" && item.kind === "turn" && key.slot === "body" &&
     item.conversation.supplementalInputs?.some(input => input.supplement_item_id === source.id)) return key;
   const parts = transcriptParts(item);
@@ -132,7 +122,6 @@ export function locatedItemNode(items: readonly ChatTranscriptItem[], location: 
   if (location.semantic_kind === "user_input" && location.turn_scope === "turn_root" && location.turn_id)
     return nodeKey({kind:"turn",id:location.turn_id},"user");
   for (const row of items) {
-    if (row.kind === "internal_execution" && row.displayPart.item_id === source.id) return nodeKey(source,"notice");
     const part = transcriptParts(row)?.find(part => part.source.item_id === source.id);
     if (part) return responseNode(part);
   }
@@ -205,7 +194,6 @@ export function chatTranscriptItems(
       otherTurns.push(item);
     }
   }
-  const sharedOrdinals = new Map<number, string>();
   const turnsByOrdinal = historyTurns
     .map((item) => ({
       item,
@@ -234,68 +222,26 @@ export function chatTranscriptItems(
         "history projection integrity: Turn ordinal 与 root membership ordinal 顺序冲突",
       );
     }
-    sharedOrdinals.set(rootOrdinal, `Turn ${item.conversation.turnId ?? item.key}`);
     turn.rootOrdinal = rootOrdinal;
     previousTurnOrdinal = currentTurnOrdinal;
     previousRootOrdinal = rootOrdinal;
   }
   const orderedHistory: Array<{ item: ChatTranscriptItem; ordinal: number; callOrder?: number }> =
     turnsByOrdinal.map(({ item, rootOrdinal }) => ({ item, ordinal: rootOrdinal! }));
-  const displayItemIds = new Set<string>();
-  const displayItemSequences = new Set<number>();
   for (const execution of executions) {
     if (includeExecutionResponses && execution.response_items.every(part => part.kind === "context_notice")) {
       let firstOrdinal = Infinity;
-      for (const part of execution.display_items) firstOrdinal = Math.min(firstOrdinal, part.logical_item_ordinal);
       for (const part of execution.response_items) firstOrdinal = Math.min(firstOrdinal,
         (part.kind === "context_notice" ? part.context_anchor_ordinal : part.source.logical_item_ordinal) ?? Infinity);
       orderedHistory.push({ item: { kind: "execution_header", key: `execution:${execution.execution_id}`,
         executionId: execution.execution_id, status: execution.status,
-        empty: execution.display_items.length === 0 && execution.response_items.length === 0 }, ordinal: firstOrdinal });
+        empty: execution.response_items.length === 0 }, ordinal: firstOrdinal });
     }
     for (const event of responseItemsToTimelineItems(execution.response_items)) {
       if (event.kind !== "context_event") continue;
       orderedHistory.push({ item: { kind: "context_event", key: event.id, notices: event.notices },
         ordinal: logicalItemOrdinal(event.position.context_anchor_ordinal, "context_notice.anchor_ordinal"),
         callOrder: event.position.context_call_order });
-    }
-    for (const displayPart of execution.display_items) {
-      if (!displayPart.item_id || !Number.isSafeInteger(displayPart.item_sequence)
-        || displayPart.item_sequence < 1) {
-        throw new Error("history projection integrity: internal display 缺少有效的 canonical item 坐标");
-      }
-      if (displayItemIds.has(displayPart.item_id)) {
-        throw new Error(
-          `history projection integrity: display item identity 重复: ${displayPart.item_id}`,
-        );
-      }
-      if (displayItemSequences.has(displayPart.item_sequence)) {
-        throw new Error(
-          `history projection integrity: display item_sequence 重复: ${displayPart.item_sequence}`,
-        );
-      }
-      displayItemIds.add(displayPart.item_id);
-      displayItemSequences.add(displayPart.item_sequence);
-      const ordinal = logicalItemOrdinal(
-        displayPart.logical_item_ordinal,
-        "logical_item_ordinal",
-      );
-      const previousIdentity = sharedOrdinals.get(ordinal);
-      if (previousIdentity !== undefined) {
-        throw new Error(
-          `history projection integrity: membership ordinal ${ordinal} 同时属于 ${previousIdentity} 与 display item ${displayPart.item_id}`,
-        );
-      }
-      sharedOrdinals.set(ordinal, `display item ${displayPart.item_id}`);
-      orderedHistory.push({
-        item: {
-          kind: "internal_execution",
-          key: `internal:${displayPart.item_id}`,
-          executionId: execution.execution_id,
-          displayPart,
-        },
-        ordinal,
-      });
     }
     if (includeExecutionResponses) {
       const partsByItem = new Map<string, InternalExecutionRecord["response_items"]>();

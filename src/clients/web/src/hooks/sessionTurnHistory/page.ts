@@ -602,8 +602,8 @@ export function useAroundTurnLoader({
         let body: Awaited<ReturnType<typeof loadSessionHistory>> | undefined;
         const hasBody = targetItemId && (page.items.some(turn => turn.response_items?.some(part =>
           part.source.item_id === targetItemId && part.projection === "detail"))
-          || page.internal_executions?.some(execution => execution.display_items.some(part => part.item_id === targetItemId)
-            || execution.response_items.some(part => part.source.item_id === targetItemId && part.projection === "detail")));
+          || page.internal_executions?.some(execution =>
+            execution.response_items.some(part => part.source.item_id === targetItemId && part.projection === "detail")));
         if (targetItemId && (targetTurnId || targetExecutionId) && !item?.heading && !hasBody
           && page.located_item?.semantic_kind !== "user_input" && page.located_message?.role !== "user") {
           try {

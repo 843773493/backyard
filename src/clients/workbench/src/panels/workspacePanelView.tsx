@@ -38,17 +38,17 @@ import { productStyles } from '../react/productStyles.js';
 import style from './workspacePanelView.css?text';
 import panelStyle from '../../../web/src/styles/foundation/workbenchPanel.css?text';
 
-type PanelKind = 'terminal' | 'browser' | 'automation' | 'transfers';
+type PanelKind = 'terminal' | 'browser' | 'persistentTasks' | 'transfers';
 const panelKinds: Record<string, PanelKind> = {
   'boxteam.workspace.terminal': 'terminal',
   'boxteam.browser.view': 'browser',
-  'boxteam.automation.tasks': 'automation',
+  'boxteam.persistentTasks.tasks': 'persistentTasks',
   'boxteam.transfers.view': 'transfers',
 };
 const panelViewIds = Object.fromEntries(Object.entries(panelKinds).map(([id, kind]) => [kind, id])) as Record<PanelKind, string>;
 const panelLabelKeys: Record<PanelKind, string> = {
   terminal: 'workbench.view.workspaceTerminal', browser: 'workbench.view.browser',
-  automation: 'workbench.view.automation',
+  persistentTasks: 'workbench.view.persistentTasks',
   transfers: 'workbench.view.fileTransfers',
 };
 const ToolbarView = createContext<string | null>(null);
@@ -172,7 +172,7 @@ function WorkspaceProduct({ kind, workspace, editors, active, input, commands, n
 }) {
   const owner = { workspaceKey: gatewayWorkspaceKey(workspace), workspaceId: workspace.workspace_id };
   switch (kind) {
-    case 'automation': return <TaskView owner={owner} editors={editors} active={active} goalSessionId={input?.owner.sessionId ?? null} />;
+    case 'persistentTasks': return <TaskView owner={owner} editors={editors} active={active} goalSessionId={input?.owner.sessionId ?? null} />;
     case 'terminal': case 'browser': return <WorkspaceConnections workspace={workspace} input={input} active={active} kind={kind} commands={commands} notifications={notifications} reveal={reveal} />;
   }
 }
@@ -208,7 +208,7 @@ function WorkspacePanelView({ editors, kind, visible, commands, notifications, r
     if (!snapshot.loading && !snapshot.error) setVisited(previous => new Map([...previous].filter(([id]) => snapshot.workspaces.some(item => gatewayWorkspaceKey(item) === id))));
   }, [current, scopeError, snapshot.workspaces, snapshot.loading, snapshot.error]);
   const selectedWorkspace = current;
-  return <div className={`native-workspace-panel panel-feedback-host${kind === 'automation' ? ' native-workspace-automation' : ''}`} data-workspace-id={selectedWorkspace?.workspace_id ?? ''} data-panel-kind={kind}>
+  return <div className={`native-workspace-panel panel-feedback-host${kind === 'persistentTasks' ? ' native-workspace-persistent-tasks' : ''}`} data-workspace-id={selectedWorkspace?.workspace_id ?? ''} data-panel-kind={kind}>
     {snapshot.error ? <p className="panel-feedback" role="alert">{t('workbench.panel.readFailed', snapshot.error)}</p> : snapshot.loading ? null
       : scopeError ? <p className="panel-feedback" role="alert">{failureSummary(scopeError)}{selectedWorkspace ? <button type="button" className="button-with-icon bt-error-action"
         onClick={() => void commands.executeCommand('boxteam.workspace.details', {

@@ -44,7 +44,7 @@ export function childThreadStatusClass(status: ChildThreadStatus): string {
   return STATUS_CLASSES[status];
 }
 
-/** 同一冻结历史游标的续页只合并展示成员，每个权威对象使用最新完整投影。 */
+/** 同一冻结历史游标的续页只合并 response items，每个权威对象使用最新完整投影。 */
 export function mergeChildThreadHistory(previous: ChildThreadHistoryPage | null, page: TurnHistoryPage, fragment = false, outline = false): ChildThreadHistoryPage {
   if (fragment && (!previous || previous.source_view_id !== page.source_view_id || previous.source_view_revision !== page.source_view_revision
     || previous.thread_id !== page.thread_id || previous.projection_epoch !== page.projection_epoch)) throw new Error("子 Thread 详情来源已变化");

@@ -146,7 +146,7 @@ export function useTranscriptVirtualScroller({
       item.conversation.turnItemsView ?? "pending",
       item.conversation.status,
     ].join(":")
-    : item.kind === "internal_execution" ? `${item.key}:${item.displayPart.bodyEvicted === true}` : item.key).join("|"), [items]);
+    : item.key).join("|"), [items]);
 
   const markerLayout = React.useRef<{ row: HTMLElement; height: number; itemCount: number; align: () => void } | null>(null);
   const clearMarkerLayout = React.useCallback(() => {

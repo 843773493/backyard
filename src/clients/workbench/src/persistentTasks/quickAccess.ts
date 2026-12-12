@@ -22,7 +22,7 @@ import { gateway } from '../workspace/agentApi.js';
 import { chooseSearchOwners } from '../search/quickAccess/quickAccessScope.js';
 import { bindSearchInvocation, handoffSearchInput, SearchInvocation } from '../search/quickAccess/quickAccessInvocation.js';
 import type { SearchInvocationOptions } from '../search/target.js';
-import { automationActions, taskActionCommand } from './actions.js';
+import { persistentTaskActions, taskActionCommand } from './actions.js';
 
 interface TaskPick extends IPickerQuickAccessItem { id: string }
 interface TaskRun {
@@ -33,14 +33,14 @@ interface TaskRun {
   invalidated: boolean;
 }
 
-/** 项目 automation 与原版 task 前缀分离；候选只读取原任务 DTO，没有预览写入。 */
-export class AutomationQuickAccess extends PickerQuickAccessProvider<TaskPick> {
-  static readonly PREFIX = 'automation ';
+/** 持久任务与原版 task 前缀分离；候选只读取原任务 DTO，没有预览写入。 */
+export class PersistentTasksQuickAccess extends PickerQuickAccessProvider<TaskPick> {
+  static readonly PREFIX = 'persistent-task ';
   private run?: TaskRun;
   constructor(@IQuickInputService private readonly quick: IQuickInputService,
     @ICommandService private readonly commands: ICommandService,
     @INotificationService private readonly notifications: INotificationService,
-  ) { super(AutomationQuickAccess.PREFIX, { noResultsPick: { id: 'no-tasks', label: t('quickAccess.automation.noResults') } }); }
+  ) { super(PersistentTasksQuickAccess.PREFIX, { noResultsPick: { id: 'no-tasks', label: t('quickAccess.persistentTasks.noResults') } }); }
 
   override provide(picker: TaskRun['picker'], token: CancellationToken, options: SearchInvocationOptions = {}) {
     const lifetime = new DisposableStore(), access = new CancellationTokenSource(token);
@@ -51,12 +51,12 @@ export class AutomationQuickAccess extends PickerQuickAccessProvider<TaskPick> {
       run.invalidated = true;
       access.cancel();
       picker.activeItems = picker.selectedItems = [];
-      picker.items = [{ id: 'task-access-invalidated', label: t('quickAccess.automation.identityChanged') }];
+      picker.items = [{ id: 'task-access-invalidated', label: t('quickAccess.persistentTasks.identityChanged') }];
     };
     bindSearchInvocation(options, lifetime, invalidate);
-    const scope = { iconClass: ThemeIcon.asClassName(Codicon.filter), tooltip: t('quickAccess.automation.chooseWorkspace') };
+    const scope = { iconClass: ThemeIcon.asClassName(Codicon.filter), tooltip: t('quickAccess.persistentTasks.chooseWorkspace') };
     picker.buttons = [...picker.buttons, scope];
-    picker.placeholder = t('quickAccess.automation.placeholder');
+    picker.placeholder = t('quickAccess.persistentTasks.placeholder');
     lifetime.add(picker.onDidTriggerButton(button => {
       if (button !== scope) return;
       const value = picker.value;
@@ -76,8 +76,8 @@ export class AutomationQuickAccess extends PickerQuickAccessProvider<TaskPick> {
     disposables.add(token.onCancellationRequested(() => controller.abort()));
     disposables.add(toDisposable(() => controller.abort()));
     const alive = () => !token.isCancellationRequested && !run.invalidated;
-    if (!run.owners.length) return [{ id: 'task-owner-required', label: run.options.searchOwnerError ?? t('quickAccess.automation.workspaceRequired'),
-      detail: t('quickAccess.automation.workspaceHint') }];
+    if (!run.owners.length) return [{ id: 'task-owner-required', label: run.options.searchOwnerError ?? t('quickAccess.persistentTasks.workspaceRequired'),
+      detail: t('quickAccess.persistentTasks.workspaceHint') }];
     try {
       run.invocation.assert();
       const routes = await gateway.workspaces(false, controller.signal);
@@ -86,7 +86,7 @@ export class AutomationQuickAccess extends PickerQuickAccessProvider<TaskPick> {
         if (target.status !== 'ready') throw new Error(t('quickAccess.sources.workspaceUnavailable', target.name, target.status));
         const snapshot = await listPersistentTasks(0, target, controller.signal);
         return snapshot.items.flatMap(task => {
-          if (task.workspace_id !== owner.workspaceId) throw new Error(t('quickAccess.automation.ownerMismatch'));
+          if (task.workspace_id !== owner.workspaceId) throw new Error(t('quickAccess.persistentTasks.ownerMismatch'));
           const label = taskName(task), highlights = matchesFuzzy(filter, label);
           if (filter && !highlights && !task.task_id.includes(filter)) return [];
           const frozen = structuredClone(task);
@@ -101,12 +101,12 @@ export class AutomationQuickAccess extends PickerQuickAccessProvider<TaskPick> {
       if (!alive()) return [];
       run.invocation.assert();
       return results.flatMap((result, index): TaskPick[] => result.status === 'fulfilled' ? result.value : [{
-        id: `task-read-failed-${index}`, label: t('quickAccess.automation.failed', String(result.reason instanceof Error ? result.reason.message : result.reason)),
+        id: `task-read-failed-${index}`, label: t('quickAccess.persistentTasks.failed', String(result.reason instanceof Error ? result.reason.message : result.reason)),
         detail: result.reason instanceof HttpRequestError && result.reason.requestId ? `request_id: ${result.reason.requestId}` : gatewayWorkspaceKey(run.owners[index]),
       }]);
     } catch (cause) {
       if (!alive()) return [];
-      return [{ id: 'task-read-failed', label: t('quickAccess.automation.failed', cause instanceof Error ? cause.message : String(cause)) }];
+      return [{ id: 'task-read-failed', label: t('quickAccess.persistentTasks.failed', cause instanceof Error ? cause.message : String(cause)) }];
     }
   }
   private restore(run: TaskRun, value: string, owners = run.owners): void {
@@ -116,9 +116,9 @@ export class AutomationQuickAccess extends PickerQuickAccessProvider<TaskPick> {
   private async chooseAction(run: TaskRun, owner: WorkspaceOwner, task: PersistentTaskDTO, name: string): Promise<void> {
     const value = run.picker.value;
     await handoffSearchInput(run.invocation, this.quick,
-      token => this.quick.pick(automationActions(task).map(action => ({ action, label: taskActionLabels[action],
-        description: action === 'checkOnly' ? t('quickAccess.automation.checkOnlyHint') : undefined })),
-        { title: t('quickAccess.automation.actionsTitle', name), placeHolder: `${owner.gatewayId} · ${owner.workspaceId} · revision ${task.revision}` }, token),
+      token => this.quick.pick(persistentTaskActions(task).map(action => ({ action, label: taskActionLabels[action],
+        description: action === 'checkOnly' ? t('quickAccess.persistentTasks.checkOnlyHint') : undefined })),
+        { title: t('quickAccess.persistentTasks.actionsTitle', name), placeHolder: `${owner.gatewayId} · ${owner.workspaceId} · revision ${task.revision}` }, token),
       async selected => {
         if (selected) await this.commands.executeCommand(taskActionCommand(selected.action), { owner, task });
         else this.restore(run, value);
@@ -128,10 +128,10 @@ export class AutomationQuickAccess extends PickerQuickAccessProvider<TaskPick> {
 }
 
 Registry.as<IQuickAccessRegistry>(Extensions.Quickaccess).registerQuickAccessProvider({
-  ctor: AutomationQuickAccess, prefix: AutomationQuickAccess.PREFIX, placeholder: t('quickAccess.automation.registeredPlaceholder'),
-  helpEntries: [{ description: t('quickAccess.automation.actionTitle'), commandId: 'boxteam.quickAccess.automation', commandCenterOrder: 45 }],
+  ctor: PersistentTasksQuickAccess, prefix: PersistentTasksQuickAccess.PREFIX, placeholder: t('quickAccess.persistentTasks.registeredPlaceholder'),
+  helpEntries: [{ description: t('quickAccess.persistentTasks.actionTitle'), commandId: 'boxteam.quickAccess.persistentTasks', commandCenterOrder: 45 }],
 });
 registerAction2(class extends Action2 {
-  constructor() { super({ id: 'boxteam.quickAccess.automation', title: { value: t('quickAccess.automation.actionTitle'), original: actionTitles['quickAccess.automation.actionTitle'] }, f1: true }); }
-  run(accessor: ServicesAccessor): void { accessor.get(IQuickInputService).quickAccess.show(AutomationQuickAccess.PREFIX); }
+  constructor() { super({ id: 'boxteam.quickAccess.persistentTasks', title: { value: t('quickAccess.persistentTasks.actionTitle'), original: actionTitles['quickAccess.persistentTasks.actionTitle'] }, f1: true }); }
+  run(accessor: ServicesAccessor): void { accessor.get(IQuickInputService).quickAccess.show(PersistentTasksQuickAccess.PREFIX); }
 });

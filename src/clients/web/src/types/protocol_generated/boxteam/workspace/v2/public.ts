@@ -2393,7 +2393,6 @@ export interface SessionDTO {
   /** 创建 metadata 冻结的 fork 来源 Session 稳定 ID；独立于导航祖先，普通 Session 可为空。 */
   context_source_session_id?: string | undefined;
   kind?: string | undefined;
-  generation_origin?: SessionGenerationOriginDTO | undefined;
   resource_identity: string;
   uri: string;
   scope: string;
@@ -2422,7 +2421,6 @@ export interface SessionCreatedDTO {
   /** 创建 metadata 冻结的 fork 来源 Session 稳定 ID；独立于导航祖先，普通 Session 可为空。 */
   context_source_session_id?: string | undefined;
   kind?: string | undefined;
-  generation_origin?: SessionGenerationOriginDTO | undefined;
   resource_identity: string;
   uri: string;
   scope: string;
@@ -2614,14 +2612,6 @@ export interface SessionForkOriginDTO {
   mode: string;
   anchor_mode: string;
   pending_persistent_tasks: string[];
-}
-
-export interface SessionGenerationOriginDTO {
-  generator_id: string;
-  run_id: string;
-  idempotency_key: string;
-  generator_type_id: string;
-  generator_type_version: string;
 }
 
 export interface SessionGoalClearRequest {
@@ -2965,7 +2955,6 @@ export interface SessionForkTransferRequest {
   cursor?: number | undefined;
   file_name?: string | undefined;
   offset?: number | undefined;
-  generation_origin?: SessionGenerationOriginDTO | undefined;
   release_state?: string | undefined;
 }
 
@@ -3830,7 +3819,6 @@ export interface InternalExecutionHistoryDTO {
   status: string;
   /** 对应 executions 持久记录不可变的 UTC 创建时刻，接口按 ISO8601 表达，复制保留源值。 */
   created_at: string | undefined;
-  display_items: InternalExecutionDisplayItemDTO[];
   response_items: TurnResponseItemDTO[];
   /** 持久 execution/admission 的历史 Session scope；fork 保留原值，可不同于请求目标，仅由目标本地冻结 namespace binding 校验，不用于重新寻址来源。 */
   session_id: string;
@@ -3843,25 +3831,6 @@ export interface InternalExecutionHistoryDTO {
     | undefined;
   /** 原 terminal convergence 的提交；未提交时不根据 Job 或 outcome 推断终态。 */
   terminal_commit_id?: number | undefined;
-}
-
-export interface InternalExecutionDisplayItemDTO {
-  kind: string;
-  text: string;
-  item_id: string;
-  item_sequence: number;
-  provenance: InternalDisplayProvenanceDTO | undefined;
-  created_at: string | undefined;
-  logical_item_ordinal: number;
-}
-
-export interface InternalDisplayProvenanceDTO {
-  source_session_id?: string | undefined;
-  source_thread_id?: string | undefined;
-  delegation_id?: string | undefined;
-  source_execution_id?: string | undefined;
-  source_item_id?: string | undefined;
-  source_turn_id?: string | undefined;
 }
 
 export interface TurnJobSummaryDTO {
@@ -4442,7 +4411,6 @@ export interface TaskActionDTO {
   target_uri?: string | undefined;
   delivery_mode?: string | undefined;
   queue_dispatch_policy?: string | undefined;
-  generation?: SessionGenerationActionConfigDTO | undefined;
 }
 
 export interface TaskPoliciesDTO {
@@ -4479,7 +4447,7 @@ export interface PersistentTaskDTO {
   next_run_at?:
     | string
     | undefined;
-  /** 应用身份与版本；Goal 状态直接投影原 owner，configuration 仅属于 automation。 */
+  /** 应用身份与版本；Goal 状态直接投影原 owner，configuration 仅属于持久任务。 */
   application_type: string;
   application_version: string;
   goal?: SessionGoalDTO | undefined;
@@ -4529,7 +4497,6 @@ export interface PersistentTaskRunDTO {
   scheduled_for?: string | undefined;
   trigger_payload?: { [key: string]: any } | undefined;
   evaluation?: TaskEvaluationDTO | undefined;
-  generation?: SessionGenerationExecuteResultDTO | undefined;
 }
 
 export interface TaskThreadTargetDTO {
@@ -4625,7 +4592,6 @@ export interface PersistentTaskRunSummaryDTO {
   decision?: TaskDecisionSummaryDTO | undefined;
   delivery?: TaskDeliveryDTO | undefined;
   evaluation?: TaskEvaluationDTO | undefined;
-  generation?: SessionGenerationExecuteResultDTO | undefined;
   error?: string | undefined;
 }
 
@@ -4633,154 +4599,6 @@ export interface PersistentTaskChangedDTO {
   task_id: string;
   task?: PersistentTaskDTO | undefined;
   run?: PersistentTaskRunSummaryDTO | undefined;
-}
-
-/** 生成器预览由目标工作区计算，只返回 catalog 导航与分配状态。 */
-export interface SessionGenerationPreviewRequest {
-  name: string;
-  title_template: string;
-  path_template: string[];
-  session_title?: string | undefined;
-  generated_at?: string | undefined;
-  placement_kind?: string | undefined;
-  placement_node_id?: string | undefined;
-  session_strategy?: string | undefined;
-  target_session_id?: string | undefined;
-}
-
-export interface SessionGenerationPreviewDTO {
-  workspace_id: string;
-  title: string;
-  path_segments: string[];
-  navigation_path: string[];
-  physical_location: string;
-  target_session_id?: string | undefined;
-}
-
-/** 定义校验与执行使用同一工作区 Provider、catalog 和 Thread owner。 */
-export interface SessionGenerationGeneratorTypeDTO {
-  type_id: string;
-  version: string;
-}
-
-export interface SessionGenerationPlacementDTO {
-  kind: string;
-  workspace_id: string;
-  session_id?: string | undefined;
-  folder_id?: string | undefined;
-}
-
-export interface SessionGenerationContextSourceDTO {
-  kind?: string | undefined;
-  workspace_id?: string | undefined;
-  session_id?: string | undefined;
-  thread_id?: string | undefined;
-  snapshot_id?: string | undefined;
-}
-
-export interface SessionGenerationTargetDTO {
-  workspace_id: string;
-  session_id: string;
-  thread_id: string;
-}
-
-export interface SessionGenerationStrategyDTO {
-  mode: string;
-  target?: SessionGenerationTargetDTO | undefined;
-  concurrency?: string | undefined;
-  report_back?: string | undefined;
-}
-
-export interface SessionGenerationValidateRequest {
-  generator_type: SessionGenerationGeneratorTypeDTO | undefined;
-  name: string;
-  config: { [key: string]: any } | undefined;
-  placement: SessionGenerationPlacementDTO | undefined;
-  context_source: SessionGenerationContextSourceDTO | undefined;
-  session_strategy: SessionGenerationStrategyDTO | undefined;
-  execution_workspace_id: string;
-  title_template: string;
-  path_template: string[];
-}
-
-export interface SessionGenerationValidationDTO {
-  workspace_id: string;
-  provider_available: boolean;
-  reason?: string | undefined;
-}
-
-export interface SessionGenerationUIPolicyDTO {
-  on_run_started: string;
-  on_run_completed: string;
-}
-
-export interface SessionGenerationActionConfigDTO {
-  generator_type: SessionGenerationGeneratorTypeDTO | undefined;
-  config: { [key: string]: any } | undefined;
-  placement: SessionGenerationPlacementDTO | undefined;
-  context_source: SessionGenerationContextSourceDTO | undefined;
-  session_strategy: SessionGenerationStrategyDTO | undefined;
-  title_template: string;
-  path_template: string[];
-  created_from_uri?: string | undefined;
-  gateway_id?: string | undefined;
-  ui_policy: SessionGenerationUIPolicyDTO | undefined;
-  mount_missing: string;
-  delete_outputs: string;
-}
-
-export interface SessionGenerationOutputDTO {
-  kind: string;
-  workspace_id: string;
-  session_id: string;
-  title?: string | undefined;
-  navigation_path: string[];
-}
-
-export interface SessionGenerationExecuteResultDTO {
-  run_id: string;
-  status: string;
-  outputs: SessionGenerationOutputDTO[];
-  message_id?: string | undefined;
-  job_id?: string | undefined;
-  report_back_job_id?: string | undefined;
-  error?: string | undefined;
-}
-
-export interface LegacyGenerationRun {
-  run_id: string;
-  generator_id: string;
-  idempotency_key: string;
-  status: string;
-  trigger_type: string;
-  scheduled_for: string | undefined;
-  outputs: SessionGenerationOutputDTO[];
-  execution_workspace_id?: string | undefined;
-  message_id?: string | undefined;
-  job_id?: string | undefined;
-  report_back_job_id?: string | undefined;
-  error?: string | undefined;
-  started_at?: string | undefined;
-  ended_at?: string | undefined;
-}
-
-export interface SessionGeneratorImportRequest {
-  task_id: string;
-  source_hash: string;
-  configuration: PersistentTaskConfigurationDTO | undefined;
-  revision: number;
-  lifecycle: string;
-  reason?: string | undefined;
-  created_at: string | undefined;
-  updated_at: string | undefined;
-  next_run_at?: string | undefined;
-  workspace_ids: { [key: string]: string };
-  runs: LegacyGenerationRun[];
-}
-
-export interface SessionGeneratorImportRequest_WorkspaceIdsEntry {
-  key: string;
-  value: string;
 }
 
 /** 仅描述文件目录项；不读取或校验尚未展开的正文。 */
@@ -20749,7 +20567,6 @@ function createBaseSessionDTO(): SessionDTO {
     parent_session_id: undefined,
     context_source_session_id: undefined,
     kind: undefined,
-    generation_origin: undefined,
     resource_identity: "",
     uri: "",
     scope: "",
@@ -20773,9 +20590,6 @@ export const SessionDTO: MessageFns<SessionDTO> = {
         ? globalThis.String(object.context_source_session_id)
         : undefined,
       kind: isSet(object.kind) ? globalThis.String(object.kind) : undefined,
-      generation_origin: isSet(object.generation_origin)
-        ? SessionGenerationOriginDTO.fromJSON(object.generation_origin)
-        : undefined,
       resource_identity: isSet(object.resource_identity) ? globalThis.String(object.resource_identity) : "",
       uri: isSet(object.uri) ? globalThis.String(object.uri) : "",
       scope: isSet(object.scope) ? globalThis.String(object.scope) : "",
@@ -20814,9 +20628,6 @@ export const SessionDTO: MessageFns<SessionDTO> = {
     if (message.kind !== undefined) {
       obj.kind = message.kind;
     }
-    if (message.generation_origin !== undefined) {
-      obj.generation_origin = SessionGenerationOriginDTO.toJSON(message.generation_origin);
-    }
     if (message.resource_identity !== "") {
       obj.resource_identity = message.resource_identity;
     }
@@ -20852,9 +20663,6 @@ export const SessionDTO: MessageFns<SessionDTO> = {
     message.parent_session_id = object.parent_session_id ?? undefined;
     message.context_source_session_id = object.context_source_session_id ?? undefined;
     message.kind = object.kind ?? undefined;
-    message.generation_origin = (object.generation_origin !== undefined && object.generation_origin !== null)
-      ? SessionGenerationOriginDTO.fromPartial(object.generation_origin)
-      : undefined;
     message.resource_identity = object.resource_identity ?? "";
     message.uri = object.uri ?? "";
     message.scope = object.scope ?? "";
@@ -20876,7 +20684,6 @@ function createBaseSessionCreatedDTO(): SessionCreatedDTO {
     parent_session_id: undefined,
     context_source_session_id: undefined,
     kind: undefined,
-    generation_origin: undefined,
     resource_identity: "",
     uri: "",
     scope: "",
@@ -20901,9 +20708,6 @@ export const SessionCreatedDTO: MessageFns<SessionCreatedDTO> = {
         ? globalThis.String(object.context_source_session_id)
         : undefined,
       kind: isSet(object.kind) ? globalThis.String(object.kind) : undefined,
-      generation_origin: isSet(object.generation_origin)
-        ? SessionGenerationOriginDTO.fromJSON(object.generation_origin)
-        : undefined,
       resource_identity: isSet(object.resource_identity) ? globalThis.String(object.resource_identity) : "",
       uri: isSet(object.uri) ? globalThis.String(object.uri) : "",
       scope: isSet(object.scope) ? globalThis.String(object.scope) : "",
@@ -20945,9 +20749,6 @@ export const SessionCreatedDTO: MessageFns<SessionCreatedDTO> = {
     if (message.kind !== undefined) {
       obj.kind = message.kind;
     }
-    if (message.generation_origin !== undefined) {
-      obj.generation_origin = SessionGenerationOriginDTO.toJSON(message.generation_origin);
-    }
     if (message.resource_identity !== "") {
       obj.resource_identity = message.resource_identity;
     }
@@ -20986,9 +20787,6 @@ export const SessionCreatedDTO: MessageFns<SessionCreatedDTO> = {
     message.parent_session_id = object.parent_session_id ?? undefined;
     message.context_source_session_id = object.context_source_session_id ?? undefined;
     message.kind = object.kind ?? undefined;
-    message.generation_origin = (object.generation_origin !== undefined && object.generation_origin !== null)
-      ? SessionGenerationOriginDTO.fromPartial(object.generation_origin)
-      : undefined;
     message.resource_identity = object.resource_identity ?? "";
     message.uri = object.uri ?? "";
     message.scope = object.scope ?? "";
@@ -22050,57 +21848,6 @@ export const SessionForkOriginDTO: MessageFns<SessionForkOriginDTO> = {
     message.mode = object.mode ?? "";
     message.anchor_mode = object.anchor_mode ?? "";
     message.pending_persistent_tasks = object.pending_persistent_tasks?.map((e) => e) || [];
-    return message;
-  },
-};
-
-function createBaseSessionGenerationOriginDTO(): SessionGenerationOriginDTO {
-  return { generator_id: "", run_id: "", idempotency_key: "", generator_type_id: "", generator_type_version: "" };
-}
-
-export const SessionGenerationOriginDTO: MessageFns<SessionGenerationOriginDTO> = {
-  fromJSON(object: any): SessionGenerationOriginDTO {
-    return {
-      generator_id: isSet(object.generator_id) ? globalThis.String(object.generator_id) : "",
-      run_id: isSet(object.run_id) ? globalThis.String(object.run_id) : "",
-      idempotency_key: isSet(object.idempotency_key) ? globalThis.String(object.idempotency_key) : "",
-      generator_type_id: isSet(object.generator_type_id) ? globalThis.String(object.generator_type_id) : "",
-      generator_type_version: isSet(object.generator_type_version)
-        ? globalThis.String(object.generator_type_version)
-        : "",
-    };
-  },
-
-  toJSON(message: SessionGenerationOriginDTO): unknown {
-    const obj: any = {};
-    if (message.generator_id !== "") {
-      obj.generator_id = message.generator_id;
-    }
-    if (message.run_id !== "") {
-      obj.run_id = message.run_id;
-    }
-    if (message.idempotency_key !== "") {
-      obj.idempotency_key = message.idempotency_key;
-    }
-    if (message.generator_type_id !== "") {
-      obj.generator_type_id = message.generator_type_id;
-    }
-    if (message.generator_type_version !== "") {
-      obj.generator_type_version = message.generator_type_version;
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<SessionGenerationOriginDTO>, I>>(base?: I): SessionGenerationOriginDTO {
-    return SessionGenerationOriginDTO.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<SessionGenerationOriginDTO>, I>>(object: I): SessionGenerationOriginDTO {
-    const message = createBaseSessionGenerationOriginDTO();
-    message.generator_id = object.generator_id ?? "";
-    message.run_id = object.run_id ?? "";
-    message.idempotency_key = object.idempotency_key ?? "";
-    message.generator_type_id = object.generator_type_id ?? "";
-    message.generator_type_version = object.generator_type_version ?? "";
     return message;
   },
 };
@@ -24146,7 +23893,6 @@ function createBaseSessionForkTransferRequest(): SessionForkTransferRequest {
     cursor: undefined,
     file_name: undefined,
     offset: undefined,
-    generation_origin: undefined,
     release_state: undefined,
   };
 }
@@ -24162,9 +23908,6 @@ export const SessionForkTransferRequest: MessageFns<SessionForkTransferRequest> 
       cursor: isSet(object.cursor) ? globalThis.Number(object.cursor) : undefined,
       file_name: isSet(object.file_name) ? globalThis.String(object.file_name) : undefined,
       offset: isSet(object.offset) ? globalThis.Number(object.offset) : undefined,
-      generation_origin: isSet(object.generation_origin)
-        ? SessionGenerationOriginDTO.fromJSON(object.generation_origin)
-        : undefined,
       release_state: isSet(object.release_state) ? globalThis.String(object.release_state) : undefined,
     };
   },
@@ -24195,9 +23938,6 @@ export const SessionForkTransferRequest: MessageFns<SessionForkTransferRequest> 
     if (message.offset !== undefined) {
       obj.offset = Math.round(message.offset);
     }
-    if (message.generation_origin !== undefined) {
-      obj.generation_origin = SessionGenerationOriginDTO.toJSON(message.generation_origin);
-    }
     if (message.release_state !== undefined) {
       obj.release_state = message.release_state;
     }
@@ -24223,9 +23963,6 @@ export const SessionForkTransferRequest: MessageFns<SessionForkTransferRequest> 
     message.cursor = object.cursor ?? undefined;
     message.file_name = object.file_name ?? undefined;
     message.offset = object.offset ?? undefined;
-    message.generation_origin = (object.generation_origin !== undefined && object.generation_origin !== null)
-      ? SessionGenerationOriginDTO.fromPartial(object.generation_origin)
-      : undefined;
     message.release_state = object.release_state ?? undefined;
     return message;
   },
@@ -29417,7 +29154,6 @@ function createBaseInternalExecutionHistoryDTO(): InternalExecutionHistoryDTO {
     job_id: "",
     status: "",
     created_at: undefined,
-    display_items: [],
     response_items: [],
     session_id: "",
     thread_id: "",
@@ -29434,9 +29170,6 @@ export const InternalExecutionHistoryDTO: MessageFns<InternalExecutionHistoryDTO
       job_id: isSet(object.job_id) ? globalThis.String(object.job_id) : "",
       status: isSet(object.status) ? globalThis.String(object.status) : "",
       created_at: isSet(object.created_at) ? globalThis.String(object.created_at) : undefined,
-      display_items: globalThis.Array.isArray(object?.display_items)
-        ? object.display_items.map((e: any) => InternalExecutionDisplayItemDTO.fromJSON(e))
-        : [],
       response_items: globalThis.Array.isArray(object?.response_items)
         ? object.response_items.map((e: any) => TurnResponseItemDTO.fromJSON(e))
         : [],
@@ -29461,9 +29194,6 @@ export const InternalExecutionHistoryDTO: MessageFns<InternalExecutionHistoryDTO
     }
     if (message.created_at !== undefined) {
       obj.created_at = message.created_at;
-    }
-    if (message.display_items?.length) {
-      obj.display_items = message.display_items.map((e) => InternalExecutionDisplayItemDTO.toJSON(e));
     }
     if (message.response_items?.length) {
       obj.response_items = message.response_items.map((e) => TurnResponseItemDTO.toJSON(e));
@@ -29495,7 +29225,6 @@ export const InternalExecutionHistoryDTO: MessageFns<InternalExecutionHistoryDTO
     message.job_id = object.job_id ?? "";
     message.status = object.status ?? "";
     message.created_at = object.created_at ?? undefined;
-    message.display_items = object.display_items?.map((e) => InternalExecutionDisplayItemDTO.fromPartial(e)) || [];
     message.response_items = object.response_items?.map((e) => TurnResponseItemDTO.fromPartial(e)) || [];
     message.session_id = object.session_id ?? "";
     message.thread_id = object.thread_id ?? "";
@@ -29504,140 +29233,6 @@ export const InternalExecutionHistoryDTO: MessageFns<InternalExecutionHistoryDTO
       ? Error.fromPartial(object.failure)
       : undefined;
     message.terminal_commit_id = object.terminal_commit_id ?? undefined;
-    return message;
-  },
-};
-
-function createBaseInternalExecutionDisplayItemDTO(): InternalExecutionDisplayItemDTO {
-  return {
-    kind: "",
-    text: "",
-    item_id: "",
-    item_sequence: 0,
-    provenance: undefined,
-    created_at: undefined,
-    logical_item_ordinal: 0,
-  };
-}
-
-export const InternalExecutionDisplayItemDTO: MessageFns<InternalExecutionDisplayItemDTO> = {
-  fromJSON(object: any): InternalExecutionDisplayItemDTO {
-    return {
-      kind: isSet(object.kind) ? globalThis.String(object.kind) : "",
-      text: isSet(object.text) ? globalThis.String(object.text) : "",
-      item_id: isSet(object.item_id) ? globalThis.String(object.item_id) : "",
-      item_sequence: isSet(object.item_sequence) ? globalThis.Number(object.item_sequence) : 0,
-      provenance: isSet(object.provenance) ? InternalDisplayProvenanceDTO.fromJSON(object.provenance) : undefined,
-      created_at: isSet(object.created_at) ? globalThis.String(object.created_at) : undefined,
-      logical_item_ordinal: isSet(object.logical_item_ordinal) ? globalThis.Number(object.logical_item_ordinal) : 0,
-    };
-  },
-
-  toJSON(message: InternalExecutionDisplayItemDTO): unknown {
-    const obj: any = {};
-    if (message.kind !== "") {
-      obj.kind = message.kind;
-    }
-    if (message.text !== "") {
-      obj.text = message.text;
-    }
-    if (message.item_id !== "") {
-      obj.item_id = message.item_id;
-    }
-    if (message.item_sequence !== 0) {
-      obj.item_sequence = Math.round(message.item_sequence);
-    }
-    if (message.provenance !== undefined) {
-      obj.provenance = InternalDisplayProvenanceDTO.toJSON(message.provenance);
-    }
-    if (message.created_at !== undefined) {
-      obj.created_at = message.created_at;
-    }
-    if (message.logical_item_ordinal !== 0) {
-      obj.logical_item_ordinal = Math.round(message.logical_item_ordinal);
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<InternalExecutionDisplayItemDTO>, I>>(base?: I): InternalExecutionDisplayItemDTO {
-    return InternalExecutionDisplayItemDTO.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<InternalExecutionDisplayItemDTO>, I>>(
-    object: I,
-  ): InternalExecutionDisplayItemDTO {
-    const message = createBaseInternalExecutionDisplayItemDTO();
-    message.kind = object.kind ?? "";
-    message.text = object.text ?? "";
-    message.item_id = object.item_id ?? "";
-    message.item_sequence = object.item_sequence ?? 0;
-    message.provenance = (object.provenance !== undefined && object.provenance !== null)
-      ? InternalDisplayProvenanceDTO.fromPartial(object.provenance)
-      : undefined;
-    message.created_at = object.created_at ?? undefined;
-    message.logical_item_ordinal = object.logical_item_ordinal ?? 0;
-    return message;
-  },
-};
-
-function createBaseInternalDisplayProvenanceDTO(): InternalDisplayProvenanceDTO {
-  return {
-    source_session_id: undefined,
-    source_thread_id: undefined,
-    delegation_id: undefined,
-    source_execution_id: undefined,
-    source_item_id: undefined,
-    source_turn_id: undefined,
-  };
-}
-
-export const InternalDisplayProvenanceDTO: MessageFns<InternalDisplayProvenanceDTO> = {
-  fromJSON(object: any): InternalDisplayProvenanceDTO {
-    return {
-      source_session_id: isSet(object.source_session_id) ? globalThis.String(object.source_session_id) : undefined,
-      source_thread_id: isSet(object.source_thread_id) ? globalThis.String(object.source_thread_id) : undefined,
-      delegation_id: isSet(object.delegation_id) ? globalThis.String(object.delegation_id) : undefined,
-      source_execution_id: isSet(object.source_execution_id)
-        ? globalThis.String(object.source_execution_id)
-        : undefined,
-      source_item_id: isSet(object.source_item_id) ? globalThis.String(object.source_item_id) : undefined,
-      source_turn_id: isSet(object.source_turn_id) ? globalThis.String(object.source_turn_id) : undefined,
-    };
-  },
-
-  toJSON(message: InternalDisplayProvenanceDTO): unknown {
-    const obj: any = {};
-    if (message.source_session_id !== undefined) {
-      obj.source_session_id = message.source_session_id;
-    }
-    if (message.source_thread_id !== undefined) {
-      obj.source_thread_id = message.source_thread_id;
-    }
-    if (message.delegation_id !== undefined) {
-      obj.delegation_id = message.delegation_id;
-    }
-    if (message.source_execution_id !== undefined) {
-      obj.source_execution_id = message.source_execution_id;
-    }
-    if (message.source_item_id !== undefined) {
-      obj.source_item_id = message.source_item_id;
-    }
-    if (message.source_turn_id !== undefined) {
-      obj.source_turn_id = message.source_turn_id;
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<InternalDisplayProvenanceDTO>, I>>(base?: I): InternalDisplayProvenanceDTO {
-    return InternalDisplayProvenanceDTO.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<InternalDisplayProvenanceDTO>, I>>(object: I): InternalDisplayProvenanceDTO {
-    const message = createBaseInternalDisplayProvenanceDTO();
-    message.source_session_id = object.source_session_id ?? undefined;
-    message.source_thread_id = object.source_thread_id ?? undefined;
-    message.delegation_id = object.delegation_id ?? undefined;
-    message.source_execution_id = object.source_execution_id ?? undefined;
-    message.source_item_id = object.source_item_id ?? undefined;
-    message.source_turn_id = object.source_turn_id ?? undefined;
     return message;
   },
 };
@@ -33132,7 +32727,6 @@ function createBaseTaskActionDTO(): TaskActionDTO {
     target_uri: undefined,
     delivery_mode: undefined,
     queue_dispatch_policy: undefined,
-    generation: undefined,
   };
 }
 
@@ -33146,7 +32740,6 @@ export const TaskActionDTO: MessageFns<TaskActionDTO> = {
       queue_dispatch_policy: isSet(object.queue_dispatch_policy)
         ? globalThis.String(object.queue_dispatch_policy)
         : undefined,
-      generation: isSet(object.generation) ? SessionGenerationActionConfigDTO.fromJSON(object.generation) : undefined,
     };
   },
 
@@ -33167,9 +32760,6 @@ export const TaskActionDTO: MessageFns<TaskActionDTO> = {
     if (message.queue_dispatch_policy !== undefined) {
       obj.queue_dispatch_policy = message.queue_dispatch_policy;
     }
-    if (message.generation !== undefined) {
-      obj.generation = SessionGenerationActionConfigDTO.toJSON(message.generation);
-    }
     return obj;
   },
 
@@ -33183,9 +32773,6 @@ export const TaskActionDTO: MessageFns<TaskActionDTO> = {
     message.target_uri = object.target_uri ?? undefined;
     message.delivery_mode = object.delivery_mode ?? undefined;
     message.queue_dispatch_policy = object.queue_dispatch_policy ?? undefined;
-    message.generation = (object.generation !== undefined && object.generation !== null)
-      ? SessionGenerationActionConfigDTO.fromPartial(object.generation)
-      : undefined;
     return message;
   },
 };
@@ -33621,7 +33208,6 @@ function createBasePersistentTaskRunDTO(): PersistentTaskRunDTO {
     scheduled_for: undefined,
     trigger_payload: undefined,
     evaluation: undefined,
-    generation: undefined,
   };
 }
 
@@ -33645,7 +33231,6 @@ export const PersistentTaskRunDTO: MessageFns<PersistentTaskRunDTO> = {
       scheduled_for: isSet(object.scheduled_for) ? globalThis.String(object.scheduled_for) : undefined,
       trigger_payload: isObject(object.trigger_payload) ? object.trigger_payload : undefined,
       evaluation: isSet(object.evaluation) ? TaskEvaluationDTO.fromJSON(object.evaluation) : undefined,
-      generation: isSet(object.generation) ? SessionGenerationExecuteResultDTO.fromJSON(object.generation) : undefined,
     };
   },
 
@@ -33702,9 +33287,6 @@ export const PersistentTaskRunDTO: MessageFns<PersistentTaskRunDTO> = {
     if (message.evaluation !== undefined) {
       obj.evaluation = TaskEvaluationDTO.toJSON(message.evaluation);
     }
-    if (message.generation !== undefined) {
-      obj.generation = SessionGenerationExecuteResultDTO.toJSON(message.generation);
-    }
     return obj;
   },
 
@@ -33735,9 +33317,6 @@ export const PersistentTaskRunDTO: MessageFns<PersistentTaskRunDTO> = {
     message.trigger_payload = object.trigger_payload ?? undefined;
     message.evaluation = (object.evaluation !== undefined && object.evaluation !== null)
       ? TaskEvaluationDTO.fromPartial(object.evaluation)
-      : undefined;
-    message.generation = (object.generation !== undefined && object.generation !== null)
-      ? SessionGenerationExecuteResultDTO.fromPartial(object.generation)
       : undefined;
     return message;
   },
@@ -34286,7 +33865,6 @@ function createBasePersistentTaskRunSummaryDTO(): PersistentTaskRunSummaryDTO {
     decision: undefined,
     delivery: undefined,
     evaluation: undefined,
-    generation: undefined,
     error: undefined,
   };
 }
@@ -34307,7 +33885,6 @@ export const PersistentTaskRunSummaryDTO: MessageFns<PersistentTaskRunSummaryDTO
       decision: isSet(object.decision) ? TaskDecisionSummaryDTO.fromJSON(object.decision) : undefined,
       delivery: isSet(object.delivery) ? TaskDeliveryDTO.fromJSON(object.delivery) : undefined,
       evaluation: isSet(object.evaluation) ? TaskEvaluationDTO.fromJSON(object.evaluation) : undefined,
-      generation: isSet(object.generation) ? SessionGenerationExecuteResultDTO.fromJSON(object.generation) : undefined,
       error: isSet(object.error) ? globalThis.String(object.error) : undefined,
     };
   },
@@ -34353,9 +33930,6 @@ export const PersistentTaskRunSummaryDTO: MessageFns<PersistentTaskRunSummaryDTO
     if (message.evaluation !== undefined) {
       obj.evaluation = TaskEvaluationDTO.toJSON(message.evaluation);
     }
-    if (message.generation !== undefined) {
-      obj.generation = SessionGenerationExecuteResultDTO.toJSON(message.generation);
-    }
     if (message.error !== undefined) {
       obj.error = message.error;
     }
@@ -34385,9 +33959,6 @@ export const PersistentTaskRunSummaryDTO: MessageFns<PersistentTaskRunSummaryDTO
       : undefined;
     message.evaluation = (object.evaluation !== undefined && object.evaluation !== null)
       ? TaskEvaluationDTO.fromPartial(object.evaluation)
-      : undefined;
-    message.generation = (object.generation !== undefined && object.generation !== null)
-      ? SessionGenerationExecuteResultDTO.fromPartial(object.generation)
       : undefined;
     message.error = object.error ?? undefined;
     return message;
@@ -34433,1080 +34004,6 @@ export const PersistentTaskChangedDTO: MessageFns<PersistentTaskChangedDTO> = {
     message.run = (object.run !== undefined && object.run !== null)
       ? PersistentTaskRunSummaryDTO.fromPartial(object.run)
       : undefined;
-    return message;
-  },
-};
-
-function createBaseSessionGenerationPreviewRequest(): SessionGenerationPreviewRequest {
-  return {
-    name: "",
-    title_template: "",
-    path_template: [],
-    session_title: undefined,
-    generated_at: undefined,
-    placement_kind: undefined,
-    placement_node_id: undefined,
-    session_strategy: undefined,
-    target_session_id: undefined,
-  };
-}
-
-export const SessionGenerationPreviewRequest: MessageFns<SessionGenerationPreviewRequest> = {
-  fromJSON(object: any): SessionGenerationPreviewRequest {
-    return {
-      name: isSet(object.name) ? globalThis.String(object.name) : "",
-      title_template: isSet(object.title_template) ? globalThis.String(object.title_template) : "",
-      path_template: globalThis.Array.isArray(object?.path_template)
-        ? object.path_template.map((e: any) => globalThis.String(e))
-        : [],
-      session_title: isSet(object.session_title) ? globalThis.String(object.session_title) : undefined,
-      generated_at: isSet(object.generated_at) ? globalThis.String(object.generated_at) : undefined,
-      placement_kind: isSet(object.placement_kind) ? globalThis.String(object.placement_kind) : undefined,
-      placement_node_id: isSet(object.placement_node_id) ? globalThis.String(object.placement_node_id) : undefined,
-      session_strategy: isSet(object.session_strategy) ? globalThis.String(object.session_strategy) : undefined,
-      target_session_id: isSet(object.target_session_id) ? globalThis.String(object.target_session_id) : undefined,
-    };
-  },
-
-  toJSON(message: SessionGenerationPreviewRequest): unknown {
-    const obj: any = {};
-    if (message.name !== "") {
-      obj.name = message.name;
-    }
-    if (message.title_template !== "") {
-      obj.title_template = message.title_template;
-    }
-    if (message.path_template?.length) {
-      obj.path_template = message.path_template;
-    }
-    if (message.session_title !== undefined) {
-      obj.session_title = message.session_title;
-    }
-    if (message.generated_at !== undefined) {
-      obj.generated_at = message.generated_at;
-    }
-    if (message.placement_kind !== undefined) {
-      obj.placement_kind = message.placement_kind;
-    }
-    if (message.placement_node_id !== undefined) {
-      obj.placement_node_id = message.placement_node_id;
-    }
-    if (message.session_strategy !== undefined) {
-      obj.session_strategy = message.session_strategy;
-    }
-    if (message.target_session_id !== undefined) {
-      obj.target_session_id = message.target_session_id;
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<SessionGenerationPreviewRequest>, I>>(base?: I): SessionGenerationPreviewRequest {
-    return SessionGenerationPreviewRequest.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<SessionGenerationPreviewRequest>, I>>(
-    object: I,
-  ): SessionGenerationPreviewRequest {
-    const message = createBaseSessionGenerationPreviewRequest();
-    message.name = object.name ?? "";
-    message.title_template = object.title_template ?? "";
-    message.path_template = object.path_template?.map((e) => e) || [];
-    message.session_title = object.session_title ?? undefined;
-    message.generated_at = object.generated_at ?? undefined;
-    message.placement_kind = object.placement_kind ?? undefined;
-    message.placement_node_id = object.placement_node_id ?? undefined;
-    message.session_strategy = object.session_strategy ?? undefined;
-    message.target_session_id = object.target_session_id ?? undefined;
-    return message;
-  },
-};
-
-function createBaseSessionGenerationPreviewDTO(): SessionGenerationPreviewDTO {
-  return {
-    workspace_id: "",
-    title: "",
-    path_segments: [],
-    navigation_path: [],
-    physical_location: "",
-    target_session_id: undefined,
-  };
-}
-
-export const SessionGenerationPreviewDTO: MessageFns<SessionGenerationPreviewDTO> = {
-  fromJSON(object: any): SessionGenerationPreviewDTO {
-    return {
-      workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : "",
-      title: isSet(object.title) ? globalThis.String(object.title) : "",
-      path_segments: globalThis.Array.isArray(object?.path_segments)
-        ? object.path_segments.map((e: any) => globalThis.String(e))
-        : [],
-      navigation_path: globalThis.Array.isArray(object?.navigation_path)
-        ? object.navigation_path.map((e: any) => globalThis.String(e))
-        : [],
-      physical_location: isSet(object.physical_location) ? globalThis.String(object.physical_location) : "",
-      target_session_id: isSet(object.target_session_id) ? globalThis.String(object.target_session_id) : undefined,
-    };
-  },
-
-  toJSON(message: SessionGenerationPreviewDTO): unknown {
-    const obj: any = {};
-    if (message.workspace_id !== "") {
-      obj.workspace_id = message.workspace_id;
-    }
-    if (message.title !== "") {
-      obj.title = message.title;
-    }
-    if (message.path_segments?.length) {
-      obj.path_segments = message.path_segments;
-    }
-    if (message.navigation_path?.length) {
-      obj.navigation_path = message.navigation_path;
-    }
-    if (message.physical_location !== "") {
-      obj.physical_location = message.physical_location;
-    }
-    if (message.target_session_id !== undefined) {
-      obj.target_session_id = message.target_session_id;
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<SessionGenerationPreviewDTO>, I>>(base?: I): SessionGenerationPreviewDTO {
-    return SessionGenerationPreviewDTO.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<SessionGenerationPreviewDTO>, I>>(object: I): SessionGenerationPreviewDTO {
-    const message = createBaseSessionGenerationPreviewDTO();
-    message.workspace_id = object.workspace_id ?? "";
-    message.title = object.title ?? "";
-    message.path_segments = object.path_segments?.map((e) => e) || [];
-    message.navigation_path = object.navigation_path?.map((e) => e) || [];
-    message.physical_location = object.physical_location ?? "";
-    message.target_session_id = object.target_session_id ?? undefined;
-    return message;
-  },
-};
-
-function createBaseSessionGenerationGeneratorTypeDTO(): SessionGenerationGeneratorTypeDTO {
-  return { type_id: "", version: "" };
-}
-
-export const SessionGenerationGeneratorTypeDTO: MessageFns<SessionGenerationGeneratorTypeDTO> = {
-  fromJSON(object: any): SessionGenerationGeneratorTypeDTO {
-    return {
-      type_id: isSet(object.type_id) ? globalThis.String(object.type_id) : "",
-      version: isSet(object.version) ? globalThis.String(object.version) : "",
-    };
-  },
-
-  toJSON(message: SessionGenerationGeneratorTypeDTO): unknown {
-    const obj: any = {};
-    if (message.type_id !== "") {
-      obj.type_id = message.type_id;
-    }
-    if (message.version !== "") {
-      obj.version = message.version;
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<SessionGenerationGeneratorTypeDTO>, I>>(
-    base?: I,
-  ): SessionGenerationGeneratorTypeDTO {
-    return SessionGenerationGeneratorTypeDTO.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<SessionGenerationGeneratorTypeDTO>, I>>(
-    object: I,
-  ): SessionGenerationGeneratorTypeDTO {
-    const message = createBaseSessionGenerationGeneratorTypeDTO();
-    message.type_id = object.type_id ?? "";
-    message.version = object.version ?? "";
-    return message;
-  },
-};
-
-function createBaseSessionGenerationPlacementDTO(): SessionGenerationPlacementDTO {
-  return { kind: "", workspace_id: "", session_id: undefined, folder_id: undefined };
-}
-
-export const SessionGenerationPlacementDTO: MessageFns<SessionGenerationPlacementDTO> = {
-  fromJSON(object: any): SessionGenerationPlacementDTO {
-    return {
-      kind: isSet(object.kind) ? globalThis.String(object.kind) : "",
-      workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : "",
-      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : undefined,
-      folder_id: isSet(object.folder_id) ? globalThis.String(object.folder_id) : undefined,
-    };
-  },
-
-  toJSON(message: SessionGenerationPlacementDTO): unknown {
-    const obj: any = {};
-    if (message.kind !== "") {
-      obj.kind = message.kind;
-    }
-    if (message.workspace_id !== "") {
-      obj.workspace_id = message.workspace_id;
-    }
-    if (message.session_id !== undefined) {
-      obj.session_id = message.session_id;
-    }
-    if (message.folder_id !== undefined) {
-      obj.folder_id = message.folder_id;
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<SessionGenerationPlacementDTO>, I>>(base?: I): SessionGenerationPlacementDTO {
-    return SessionGenerationPlacementDTO.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<SessionGenerationPlacementDTO>, I>>(
-    object: I,
-  ): SessionGenerationPlacementDTO {
-    const message = createBaseSessionGenerationPlacementDTO();
-    message.kind = object.kind ?? "";
-    message.workspace_id = object.workspace_id ?? "";
-    message.session_id = object.session_id ?? undefined;
-    message.folder_id = object.folder_id ?? undefined;
-    return message;
-  },
-};
-
-function createBaseSessionGenerationContextSourceDTO(): SessionGenerationContextSourceDTO {
-  return {
-    kind: undefined,
-    workspace_id: undefined,
-    session_id: undefined,
-    thread_id: undefined,
-    snapshot_id: undefined,
-  };
-}
-
-export const SessionGenerationContextSourceDTO: MessageFns<SessionGenerationContextSourceDTO> = {
-  fromJSON(object: any): SessionGenerationContextSourceDTO {
-    return {
-      kind: isSet(object.kind) ? globalThis.String(object.kind) : undefined,
-      workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : undefined,
-      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : undefined,
-      thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : undefined,
-      snapshot_id: isSet(object.snapshot_id) ? globalThis.String(object.snapshot_id) : undefined,
-    };
-  },
-
-  toJSON(message: SessionGenerationContextSourceDTO): unknown {
-    const obj: any = {};
-    if (message.kind !== undefined) {
-      obj.kind = message.kind;
-    }
-    if (message.workspace_id !== undefined) {
-      obj.workspace_id = message.workspace_id;
-    }
-    if (message.session_id !== undefined) {
-      obj.session_id = message.session_id;
-    }
-    if (message.thread_id !== undefined) {
-      obj.thread_id = message.thread_id;
-    }
-    if (message.snapshot_id !== undefined) {
-      obj.snapshot_id = message.snapshot_id;
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<SessionGenerationContextSourceDTO>, I>>(
-    base?: I,
-  ): SessionGenerationContextSourceDTO {
-    return SessionGenerationContextSourceDTO.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<SessionGenerationContextSourceDTO>, I>>(
-    object: I,
-  ): SessionGenerationContextSourceDTO {
-    const message = createBaseSessionGenerationContextSourceDTO();
-    message.kind = object.kind ?? undefined;
-    message.workspace_id = object.workspace_id ?? undefined;
-    message.session_id = object.session_id ?? undefined;
-    message.thread_id = object.thread_id ?? undefined;
-    message.snapshot_id = object.snapshot_id ?? undefined;
-    return message;
-  },
-};
-
-function createBaseSessionGenerationTargetDTO(): SessionGenerationTargetDTO {
-  return { workspace_id: "", session_id: "", thread_id: "" };
-}
-
-export const SessionGenerationTargetDTO: MessageFns<SessionGenerationTargetDTO> = {
-  fromJSON(object: any): SessionGenerationTargetDTO {
-    return {
-      workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : "",
-      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
-      thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : "",
-    };
-  },
-
-  toJSON(message: SessionGenerationTargetDTO): unknown {
-    const obj: any = {};
-    if (message.workspace_id !== "") {
-      obj.workspace_id = message.workspace_id;
-    }
-    if (message.session_id !== "") {
-      obj.session_id = message.session_id;
-    }
-    if (message.thread_id !== "") {
-      obj.thread_id = message.thread_id;
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<SessionGenerationTargetDTO>, I>>(base?: I): SessionGenerationTargetDTO {
-    return SessionGenerationTargetDTO.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<SessionGenerationTargetDTO>, I>>(object: I): SessionGenerationTargetDTO {
-    const message = createBaseSessionGenerationTargetDTO();
-    message.workspace_id = object.workspace_id ?? "";
-    message.session_id = object.session_id ?? "";
-    message.thread_id = object.thread_id ?? "";
-    return message;
-  },
-};
-
-function createBaseSessionGenerationStrategyDTO(): SessionGenerationStrategyDTO {
-  return { mode: "", target: undefined, concurrency: undefined, report_back: undefined };
-}
-
-export const SessionGenerationStrategyDTO: MessageFns<SessionGenerationStrategyDTO> = {
-  fromJSON(object: any): SessionGenerationStrategyDTO {
-    return {
-      mode: isSet(object.mode) ? globalThis.String(object.mode) : "",
-      target: isSet(object.target) ? SessionGenerationTargetDTO.fromJSON(object.target) : undefined,
-      concurrency: isSet(object.concurrency) ? globalThis.String(object.concurrency) : undefined,
-      report_back: isSet(object.report_back) ? globalThis.String(object.report_back) : undefined,
-    };
-  },
-
-  toJSON(message: SessionGenerationStrategyDTO): unknown {
-    const obj: any = {};
-    if (message.mode !== "") {
-      obj.mode = message.mode;
-    }
-    if (message.target !== undefined) {
-      obj.target = SessionGenerationTargetDTO.toJSON(message.target);
-    }
-    if (message.concurrency !== undefined) {
-      obj.concurrency = message.concurrency;
-    }
-    if (message.report_back !== undefined) {
-      obj.report_back = message.report_back;
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<SessionGenerationStrategyDTO>, I>>(base?: I): SessionGenerationStrategyDTO {
-    return SessionGenerationStrategyDTO.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<SessionGenerationStrategyDTO>, I>>(object: I): SessionGenerationStrategyDTO {
-    const message = createBaseSessionGenerationStrategyDTO();
-    message.mode = object.mode ?? "";
-    message.target = (object.target !== undefined && object.target !== null)
-      ? SessionGenerationTargetDTO.fromPartial(object.target)
-      : undefined;
-    message.concurrency = object.concurrency ?? undefined;
-    message.report_back = object.report_back ?? undefined;
-    return message;
-  },
-};
-
-function createBaseSessionGenerationValidateRequest(): SessionGenerationValidateRequest {
-  return {
-    generator_type: undefined,
-    name: "",
-    config: undefined,
-    placement: undefined,
-    context_source: undefined,
-    session_strategy: undefined,
-    execution_workspace_id: "",
-    title_template: "",
-    path_template: [],
-  };
-}
-
-export const SessionGenerationValidateRequest: MessageFns<SessionGenerationValidateRequest> = {
-  fromJSON(object: any): SessionGenerationValidateRequest {
-    return {
-      generator_type: isSet(object.generator_type)
-        ? SessionGenerationGeneratorTypeDTO.fromJSON(object.generator_type)
-        : undefined,
-      name: isSet(object.name) ? globalThis.String(object.name) : "",
-      config: isObject(object.config) ? object.config : undefined,
-      placement: isSet(object.placement) ? SessionGenerationPlacementDTO.fromJSON(object.placement) : undefined,
-      context_source: isSet(object.context_source)
-        ? SessionGenerationContextSourceDTO.fromJSON(object.context_source)
-        : undefined,
-      session_strategy: isSet(object.session_strategy)
-        ? SessionGenerationStrategyDTO.fromJSON(object.session_strategy)
-        : undefined,
-      execution_workspace_id: isSet(object.execution_workspace_id)
-        ? globalThis.String(object.execution_workspace_id)
-        : "",
-      title_template: isSet(object.title_template) ? globalThis.String(object.title_template) : "",
-      path_template: globalThis.Array.isArray(object?.path_template)
-        ? object.path_template.map((e: any) => globalThis.String(e))
-        : [],
-    };
-  },
-
-  toJSON(message: SessionGenerationValidateRequest): unknown {
-    const obj: any = {};
-    if (message.generator_type !== undefined) {
-      obj.generator_type = SessionGenerationGeneratorTypeDTO.toJSON(message.generator_type);
-    }
-    if (message.name !== "") {
-      obj.name = message.name;
-    }
-    if (message.config !== undefined) {
-      obj.config = message.config;
-    }
-    if (message.placement !== undefined) {
-      obj.placement = SessionGenerationPlacementDTO.toJSON(message.placement);
-    }
-    if (message.context_source !== undefined) {
-      obj.context_source = SessionGenerationContextSourceDTO.toJSON(message.context_source);
-    }
-    if (message.session_strategy !== undefined) {
-      obj.session_strategy = SessionGenerationStrategyDTO.toJSON(message.session_strategy);
-    }
-    if (message.execution_workspace_id !== "") {
-      obj.execution_workspace_id = message.execution_workspace_id;
-    }
-    if (message.title_template !== "") {
-      obj.title_template = message.title_template;
-    }
-    if (message.path_template?.length) {
-      obj.path_template = message.path_template;
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<SessionGenerationValidateRequest>, I>>(
-    base?: I,
-  ): SessionGenerationValidateRequest {
-    return SessionGenerationValidateRequest.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<SessionGenerationValidateRequest>, I>>(
-    object: I,
-  ): SessionGenerationValidateRequest {
-    const message = createBaseSessionGenerationValidateRequest();
-    message.generator_type = (object.generator_type !== undefined && object.generator_type !== null)
-      ? SessionGenerationGeneratorTypeDTO.fromPartial(object.generator_type)
-      : undefined;
-    message.name = object.name ?? "";
-    message.config = object.config ?? undefined;
-    message.placement = (object.placement !== undefined && object.placement !== null)
-      ? SessionGenerationPlacementDTO.fromPartial(object.placement)
-      : undefined;
-    message.context_source = (object.context_source !== undefined && object.context_source !== null)
-      ? SessionGenerationContextSourceDTO.fromPartial(object.context_source)
-      : undefined;
-    message.session_strategy = (object.session_strategy !== undefined && object.session_strategy !== null)
-      ? SessionGenerationStrategyDTO.fromPartial(object.session_strategy)
-      : undefined;
-    message.execution_workspace_id = object.execution_workspace_id ?? "";
-    message.title_template = object.title_template ?? "";
-    message.path_template = object.path_template?.map((e) => e) || [];
-    return message;
-  },
-};
-
-function createBaseSessionGenerationValidationDTO(): SessionGenerationValidationDTO {
-  return { workspace_id: "", provider_available: false, reason: undefined };
-}
-
-export const SessionGenerationValidationDTO: MessageFns<SessionGenerationValidationDTO> = {
-  fromJSON(object: any): SessionGenerationValidationDTO {
-    return {
-      workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : "",
-      provider_available: isSet(object.provider_available) ? globalThis.Boolean(object.provider_available) : false,
-      reason: isSet(object.reason) ? globalThis.String(object.reason) : undefined,
-    };
-  },
-
-  toJSON(message: SessionGenerationValidationDTO): unknown {
-    const obj: any = {};
-    if (message.workspace_id !== "") {
-      obj.workspace_id = message.workspace_id;
-    }
-    if (message.provider_available !== false) {
-      obj.provider_available = message.provider_available;
-    }
-    if (message.reason !== undefined) {
-      obj.reason = message.reason;
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<SessionGenerationValidationDTO>, I>>(base?: I): SessionGenerationValidationDTO {
-    return SessionGenerationValidationDTO.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<SessionGenerationValidationDTO>, I>>(
-    object: I,
-  ): SessionGenerationValidationDTO {
-    const message = createBaseSessionGenerationValidationDTO();
-    message.workspace_id = object.workspace_id ?? "";
-    message.provider_available = object.provider_available ?? false;
-    message.reason = object.reason ?? undefined;
-    return message;
-  },
-};
-
-function createBaseSessionGenerationUIPolicyDTO(): SessionGenerationUIPolicyDTO {
-  return { on_run_started: "", on_run_completed: "" };
-}
-
-export const SessionGenerationUIPolicyDTO: MessageFns<SessionGenerationUIPolicyDTO> = {
-  fromJSON(object: any): SessionGenerationUIPolicyDTO {
-    return {
-      on_run_started: isSet(object.on_run_started) ? globalThis.String(object.on_run_started) : "",
-      on_run_completed: isSet(object.on_run_completed) ? globalThis.String(object.on_run_completed) : "",
-    };
-  },
-
-  toJSON(message: SessionGenerationUIPolicyDTO): unknown {
-    const obj: any = {};
-    if (message.on_run_started !== "") {
-      obj.on_run_started = message.on_run_started;
-    }
-    if (message.on_run_completed !== "") {
-      obj.on_run_completed = message.on_run_completed;
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<SessionGenerationUIPolicyDTO>, I>>(base?: I): SessionGenerationUIPolicyDTO {
-    return SessionGenerationUIPolicyDTO.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<SessionGenerationUIPolicyDTO>, I>>(object: I): SessionGenerationUIPolicyDTO {
-    const message = createBaseSessionGenerationUIPolicyDTO();
-    message.on_run_started = object.on_run_started ?? "";
-    message.on_run_completed = object.on_run_completed ?? "";
-    return message;
-  },
-};
-
-function createBaseSessionGenerationActionConfigDTO(): SessionGenerationActionConfigDTO {
-  return {
-    generator_type: undefined,
-    config: undefined,
-    placement: undefined,
-    context_source: undefined,
-    session_strategy: undefined,
-    title_template: "",
-    path_template: [],
-    created_from_uri: undefined,
-    gateway_id: undefined,
-    ui_policy: undefined,
-    mount_missing: "",
-    delete_outputs: "",
-  };
-}
-
-export const SessionGenerationActionConfigDTO: MessageFns<SessionGenerationActionConfigDTO> = {
-  fromJSON(object: any): SessionGenerationActionConfigDTO {
-    return {
-      generator_type: isSet(object.generator_type)
-        ? SessionGenerationGeneratorTypeDTO.fromJSON(object.generator_type)
-        : undefined,
-      config: isObject(object.config) ? object.config : undefined,
-      placement: isSet(object.placement) ? SessionGenerationPlacementDTO.fromJSON(object.placement) : undefined,
-      context_source: isSet(object.context_source)
-        ? SessionGenerationContextSourceDTO.fromJSON(object.context_source)
-        : undefined,
-      session_strategy: isSet(object.session_strategy)
-        ? SessionGenerationStrategyDTO.fromJSON(object.session_strategy)
-        : undefined,
-      title_template: isSet(object.title_template) ? globalThis.String(object.title_template) : "",
-      path_template: globalThis.Array.isArray(object?.path_template)
-        ? object.path_template.map((e: any) => globalThis.String(e))
-        : [],
-      created_from_uri: isSet(object.created_from_uri) ? globalThis.String(object.created_from_uri) : undefined,
-      gateway_id: isSet(object.gateway_id) ? globalThis.String(object.gateway_id) : undefined,
-      ui_policy: isSet(object.ui_policy) ? SessionGenerationUIPolicyDTO.fromJSON(object.ui_policy) : undefined,
-      mount_missing: isSet(object.mount_missing) ? globalThis.String(object.mount_missing) : "",
-      delete_outputs: isSet(object.delete_outputs) ? globalThis.String(object.delete_outputs) : "",
-    };
-  },
-
-  toJSON(message: SessionGenerationActionConfigDTO): unknown {
-    const obj: any = {};
-    if (message.generator_type !== undefined) {
-      obj.generator_type = SessionGenerationGeneratorTypeDTO.toJSON(message.generator_type);
-    }
-    if (message.config !== undefined) {
-      obj.config = message.config;
-    }
-    if (message.placement !== undefined) {
-      obj.placement = SessionGenerationPlacementDTO.toJSON(message.placement);
-    }
-    if (message.context_source !== undefined) {
-      obj.context_source = SessionGenerationContextSourceDTO.toJSON(message.context_source);
-    }
-    if (message.session_strategy !== undefined) {
-      obj.session_strategy = SessionGenerationStrategyDTO.toJSON(message.session_strategy);
-    }
-    if (message.title_template !== "") {
-      obj.title_template = message.title_template;
-    }
-    if (message.path_template?.length) {
-      obj.path_template = message.path_template;
-    }
-    if (message.created_from_uri !== undefined) {
-      obj.created_from_uri = message.created_from_uri;
-    }
-    if (message.gateway_id !== undefined) {
-      obj.gateway_id = message.gateway_id;
-    }
-    if (message.ui_policy !== undefined) {
-      obj.ui_policy = SessionGenerationUIPolicyDTO.toJSON(message.ui_policy);
-    }
-    if (message.mount_missing !== "") {
-      obj.mount_missing = message.mount_missing;
-    }
-    if (message.delete_outputs !== "") {
-      obj.delete_outputs = message.delete_outputs;
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<SessionGenerationActionConfigDTO>, I>>(
-    base?: I,
-  ): SessionGenerationActionConfigDTO {
-    return SessionGenerationActionConfigDTO.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<SessionGenerationActionConfigDTO>, I>>(
-    object: I,
-  ): SessionGenerationActionConfigDTO {
-    const message = createBaseSessionGenerationActionConfigDTO();
-    message.generator_type = (object.generator_type !== undefined && object.generator_type !== null)
-      ? SessionGenerationGeneratorTypeDTO.fromPartial(object.generator_type)
-      : undefined;
-    message.config = object.config ?? undefined;
-    message.placement = (object.placement !== undefined && object.placement !== null)
-      ? SessionGenerationPlacementDTO.fromPartial(object.placement)
-      : undefined;
-    message.context_source = (object.context_source !== undefined && object.context_source !== null)
-      ? SessionGenerationContextSourceDTO.fromPartial(object.context_source)
-      : undefined;
-    message.session_strategy = (object.session_strategy !== undefined && object.session_strategy !== null)
-      ? SessionGenerationStrategyDTO.fromPartial(object.session_strategy)
-      : undefined;
-    message.title_template = object.title_template ?? "";
-    message.path_template = object.path_template?.map((e) => e) || [];
-    message.created_from_uri = object.created_from_uri ?? undefined;
-    message.gateway_id = object.gateway_id ?? undefined;
-    message.ui_policy = (object.ui_policy !== undefined && object.ui_policy !== null)
-      ? SessionGenerationUIPolicyDTO.fromPartial(object.ui_policy)
-      : undefined;
-    message.mount_missing = object.mount_missing ?? "";
-    message.delete_outputs = object.delete_outputs ?? "";
-    return message;
-  },
-};
-
-function createBaseSessionGenerationOutputDTO(): SessionGenerationOutputDTO {
-  return { kind: "", workspace_id: "", session_id: "", title: undefined, navigation_path: [] };
-}
-
-export const SessionGenerationOutputDTO: MessageFns<SessionGenerationOutputDTO> = {
-  fromJSON(object: any): SessionGenerationOutputDTO {
-    return {
-      kind: isSet(object.kind) ? globalThis.String(object.kind) : "",
-      workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : "",
-      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
-      title: isSet(object.title) ? globalThis.String(object.title) : undefined,
-      navigation_path: globalThis.Array.isArray(object?.navigation_path)
-        ? object.navigation_path.map((e: any) => globalThis.String(e))
-        : [],
-    };
-  },
-
-  toJSON(message: SessionGenerationOutputDTO): unknown {
-    const obj: any = {};
-    if (message.kind !== "") {
-      obj.kind = message.kind;
-    }
-    if (message.workspace_id !== "") {
-      obj.workspace_id = message.workspace_id;
-    }
-    if (message.session_id !== "") {
-      obj.session_id = message.session_id;
-    }
-    if (message.title !== undefined) {
-      obj.title = message.title;
-    }
-    if (message.navigation_path?.length) {
-      obj.navigation_path = message.navigation_path;
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<SessionGenerationOutputDTO>, I>>(base?: I): SessionGenerationOutputDTO {
-    return SessionGenerationOutputDTO.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<SessionGenerationOutputDTO>, I>>(object: I): SessionGenerationOutputDTO {
-    const message = createBaseSessionGenerationOutputDTO();
-    message.kind = object.kind ?? "";
-    message.workspace_id = object.workspace_id ?? "";
-    message.session_id = object.session_id ?? "";
-    message.title = object.title ?? undefined;
-    message.navigation_path = object.navigation_path?.map((e) => e) || [];
-    return message;
-  },
-};
-
-function createBaseSessionGenerationExecuteResultDTO(): SessionGenerationExecuteResultDTO {
-  return {
-    run_id: "",
-    status: "",
-    outputs: [],
-    message_id: undefined,
-    job_id: undefined,
-    report_back_job_id: undefined,
-    error: undefined,
-  };
-}
-
-export const SessionGenerationExecuteResultDTO: MessageFns<SessionGenerationExecuteResultDTO> = {
-  fromJSON(object: any): SessionGenerationExecuteResultDTO {
-    return {
-      run_id: isSet(object.run_id) ? globalThis.String(object.run_id) : "",
-      status: isSet(object.status) ? globalThis.String(object.status) : "",
-      outputs: globalThis.Array.isArray(object?.outputs)
-        ? object.outputs.map((e: any) => SessionGenerationOutputDTO.fromJSON(e))
-        : [],
-      message_id: isSet(object.message_id) ? globalThis.String(object.message_id) : undefined,
-      job_id: isSet(object.job_id) ? globalThis.String(object.job_id) : undefined,
-      report_back_job_id: isSet(object.report_back_job_id) ? globalThis.String(object.report_back_job_id) : undefined,
-      error: isSet(object.error) ? globalThis.String(object.error) : undefined,
-    };
-  },
-
-  toJSON(message: SessionGenerationExecuteResultDTO): unknown {
-    const obj: any = {};
-    if (message.run_id !== "") {
-      obj.run_id = message.run_id;
-    }
-    if (message.status !== "") {
-      obj.status = message.status;
-    }
-    if (message.outputs?.length) {
-      obj.outputs = message.outputs.map((e) => SessionGenerationOutputDTO.toJSON(e));
-    }
-    if (message.message_id !== undefined) {
-      obj.message_id = message.message_id;
-    }
-    if (message.job_id !== undefined) {
-      obj.job_id = message.job_id;
-    }
-    if (message.report_back_job_id !== undefined) {
-      obj.report_back_job_id = message.report_back_job_id;
-    }
-    if (message.error !== undefined) {
-      obj.error = message.error;
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<SessionGenerationExecuteResultDTO>, I>>(
-    base?: I,
-  ): SessionGenerationExecuteResultDTO {
-    return SessionGenerationExecuteResultDTO.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<SessionGenerationExecuteResultDTO>, I>>(
-    object: I,
-  ): SessionGenerationExecuteResultDTO {
-    const message = createBaseSessionGenerationExecuteResultDTO();
-    message.run_id = object.run_id ?? "";
-    message.status = object.status ?? "";
-    message.outputs = object.outputs?.map((e) => SessionGenerationOutputDTO.fromPartial(e)) || [];
-    message.message_id = object.message_id ?? undefined;
-    message.job_id = object.job_id ?? undefined;
-    message.report_back_job_id = object.report_back_job_id ?? undefined;
-    message.error = object.error ?? undefined;
-    return message;
-  },
-};
-
-function createBaseLegacyGenerationRun(): LegacyGenerationRun {
-  return {
-    run_id: "",
-    generator_id: "",
-    idempotency_key: "",
-    status: "",
-    trigger_type: "",
-    scheduled_for: undefined,
-    outputs: [],
-    execution_workspace_id: undefined,
-    message_id: undefined,
-    job_id: undefined,
-    report_back_job_id: undefined,
-    error: undefined,
-    started_at: undefined,
-    ended_at: undefined,
-  };
-}
-
-export const LegacyGenerationRun: MessageFns<LegacyGenerationRun> = {
-  fromJSON(object: any): LegacyGenerationRun {
-    return {
-      run_id: isSet(object.run_id) ? globalThis.String(object.run_id) : "",
-      generator_id: isSet(object.generator_id) ? globalThis.String(object.generator_id) : "",
-      idempotency_key: isSet(object.idempotency_key) ? globalThis.String(object.idempotency_key) : "",
-      status: isSet(object.status) ? globalThis.String(object.status) : "",
-      trigger_type: isSet(object.trigger_type) ? globalThis.String(object.trigger_type) : "",
-      scheduled_for: isSet(object.scheduled_for) ? globalThis.String(object.scheduled_for) : undefined,
-      outputs: globalThis.Array.isArray(object?.outputs)
-        ? object.outputs.map((e: any) => SessionGenerationOutputDTO.fromJSON(e))
-        : [],
-      execution_workspace_id: isSet(object.execution_workspace_id)
-        ? globalThis.String(object.execution_workspace_id)
-        : undefined,
-      message_id: isSet(object.message_id) ? globalThis.String(object.message_id) : undefined,
-      job_id: isSet(object.job_id) ? globalThis.String(object.job_id) : undefined,
-      report_back_job_id: isSet(object.report_back_job_id) ? globalThis.String(object.report_back_job_id) : undefined,
-      error: isSet(object.error) ? globalThis.String(object.error) : undefined,
-      started_at: isSet(object.started_at) ? globalThis.String(object.started_at) : undefined,
-      ended_at: isSet(object.ended_at) ? globalThis.String(object.ended_at) : undefined,
-    };
-  },
-
-  toJSON(message: LegacyGenerationRun): unknown {
-    const obj: any = {};
-    if (message.run_id !== "") {
-      obj.run_id = message.run_id;
-    }
-    if (message.generator_id !== "") {
-      obj.generator_id = message.generator_id;
-    }
-    if (message.idempotency_key !== "") {
-      obj.idempotency_key = message.idempotency_key;
-    }
-    if (message.status !== "") {
-      obj.status = message.status;
-    }
-    if (message.trigger_type !== "") {
-      obj.trigger_type = message.trigger_type;
-    }
-    if (message.scheduled_for !== undefined) {
-      obj.scheduled_for = message.scheduled_for;
-    }
-    if (message.outputs?.length) {
-      obj.outputs = message.outputs.map((e) => SessionGenerationOutputDTO.toJSON(e));
-    }
-    if (message.execution_workspace_id !== undefined) {
-      obj.execution_workspace_id = message.execution_workspace_id;
-    }
-    if (message.message_id !== undefined) {
-      obj.message_id = message.message_id;
-    }
-    if (message.job_id !== undefined) {
-      obj.job_id = message.job_id;
-    }
-    if (message.report_back_job_id !== undefined) {
-      obj.report_back_job_id = message.report_back_job_id;
-    }
-    if (message.error !== undefined) {
-      obj.error = message.error;
-    }
-    if (message.started_at !== undefined) {
-      obj.started_at = message.started_at;
-    }
-    if (message.ended_at !== undefined) {
-      obj.ended_at = message.ended_at;
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<LegacyGenerationRun>, I>>(base?: I): LegacyGenerationRun {
-    return LegacyGenerationRun.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<LegacyGenerationRun>, I>>(object: I): LegacyGenerationRun {
-    const message = createBaseLegacyGenerationRun();
-    message.run_id = object.run_id ?? "";
-    message.generator_id = object.generator_id ?? "";
-    message.idempotency_key = object.idempotency_key ?? "";
-    message.status = object.status ?? "";
-    message.trigger_type = object.trigger_type ?? "";
-    message.scheduled_for = object.scheduled_for ?? undefined;
-    message.outputs = object.outputs?.map((e) => SessionGenerationOutputDTO.fromPartial(e)) || [];
-    message.execution_workspace_id = object.execution_workspace_id ?? undefined;
-    message.message_id = object.message_id ?? undefined;
-    message.job_id = object.job_id ?? undefined;
-    message.report_back_job_id = object.report_back_job_id ?? undefined;
-    message.error = object.error ?? undefined;
-    message.started_at = object.started_at ?? undefined;
-    message.ended_at = object.ended_at ?? undefined;
-    return message;
-  },
-};
-
-function createBaseSessionGeneratorImportRequest(): SessionGeneratorImportRequest {
-  return {
-    task_id: "",
-    source_hash: "",
-    configuration: undefined,
-    revision: 0,
-    lifecycle: "",
-    reason: undefined,
-    created_at: undefined,
-    updated_at: undefined,
-    next_run_at: undefined,
-    workspace_ids: {},
-    runs: [],
-  };
-}
-
-export const SessionGeneratorImportRequest: MessageFns<SessionGeneratorImportRequest> = {
-  fromJSON(object: any): SessionGeneratorImportRequest {
-    return {
-      task_id: isSet(object.task_id) ? globalThis.String(object.task_id) : "",
-      source_hash: isSet(object.source_hash) ? globalThis.String(object.source_hash) : "",
-      configuration: isSet(object.configuration)
-        ? PersistentTaskConfigurationDTO.fromJSON(object.configuration)
-        : undefined,
-      revision: isSet(object.revision) ? globalThis.Number(object.revision) : 0,
-      lifecycle: isSet(object.lifecycle) ? globalThis.String(object.lifecycle) : "",
-      reason: isSet(object.reason) ? globalThis.String(object.reason) : undefined,
-      created_at: isSet(object.created_at) ? globalThis.String(object.created_at) : undefined,
-      updated_at: isSet(object.updated_at) ? globalThis.String(object.updated_at) : undefined,
-      next_run_at: isSet(object.next_run_at) ? globalThis.String(object.next_run_at) : undefined,
-      workspace_ids: isObject(object.workspace_ids)
-        ? (globalThis.Object.entries(object.workspace_ids) as [string, any][]).reduce(
-          (acc: { [key: string]: string }, [key, value]: [string, any]) => {
-            globalThis.Object.defineProperty(acc, key, {
-              value: globalThis.String(value),
-              enumerable: true,
-              configurable: true,
-              writable: true,
-            });
-            return acc;
-          },
-          {},
-        )
-        : {},
-      runs: globalThis.Array.isArray(object?.runs)
-        ? object.runs.map((e: any) => LegacyGenerationRun.fromJSON(e))
-        : [],
-    };
-  },
-
-  toJSON(message: SessionGeneratorImportRequest): unknown {
-    const obj: any = {};
-    if (message.task_id !== "") {
-      obj.task_id = message.task_id;
-    }
-    if (message.source_hash !== "") {
-      obj.source_hash = message.source_hash;
-    }
-    if (message.configuration !== undefined) {
-      obj.configuration = PersistentTaskConfigurationDTO.toJSON(message.configuration);
-    }
-    if (message.revision !== 0) {
-      obj.revision = Math.round(message.revision);
-    }
-    if (message.lifecycle !== "") {
-      obj.lifecycle = message.lifecycle;
-    }
-    if (message.reason !== undefined) {
-      obj.reason = message.reason;
-    }
-    if (message.created_at !== undefined) {
-      obj.created_at = message.created_at;
-    }
-    if (message.updated_at !== undefined) {
-      obj.updated_at = message.updated_at;
-    }
-    if (message.next_run_at !== undefined) {
-      obj.next_run_at = message.next_run_at;
-    }
-    if (message.workspace_ids) {
-      const entries = globalThis.Object.entries(message.workspace_ids) as [string, string][];
-      if (entries.length > 0) {
-        obj.workspace_ids = {};
-        entries.forEach(([k, v]) => {
-          obj.workspace_ids[k] = v;
-        });
-      }
-    }
-    if (message.runs?.length) {
-      obj.runs = message.runs.map((e) => LegacyGenerationRun.toJSON(e));
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<SessionGeneratorImportRequest>, I>>(base?: I): SessionGeneratorImportRequest {
-    return SessionGeneratorImportRequest.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<SessionGeneratorImportRequest>, I>>(
-    object: I,
-  ): SessionGeneratorImportRequest {
-    const message = createBaseSessionGeneratorImportRequest();
-    message.task_id = object.task_id ?? "";
-    message.source_hash = object.source_hash ?? "";
-    message.configuration = (object.configuration !== undefined && object.configuration !== null)
-      ? PersistentTaskConfigurationDTO.fromPartial(object.configuration)
-      : undefined;
-    message.revision = object.revision ?? 0;
-    message.lifecycle = object.lifecycle ?? "";
-    message.reason = object.reason ?? undefined;
-    message.created_at = object.created_at ?? undefined;
-    message.updated_at = object.updated_at ?? undefined;
-    message.next_run_at = object.next_run_at ?? undefined;
-    message.workspace_ids = (globalThis.Object.entries(object.workspace_ids ?? {}) as [string, string][]).reduce(
-      (acc: { [key: string]: string }, [key, value]: [string, string]) => {
-        if (value !== undefined) {
-          acc[key] = globalThis.String(value);
-        }
-        return acc;
-      },
-      {},
-    );
-    message.runs = object.runs?.map((e) => LegacyGenerationRun.fromPartial(e)) || [];
-    return message;
-  },
-};
-
-function createBaseSessionGeneratorImportRequest_WorkspaceIdsEntry(): SessionGeneratorImportRequest_WorkspaceIdsEntry {
-  return { key: "", value: "" };
-}
-
-export const SessionGeneratorImportRequest_WorkspaceIdsEntry: MessageFns<
-  SessionGeneratorImportRequest_WorkspaceIdsEntry
-> = {
-  fromJSON(object: any): SessionGeneratorImportRequest_WorkspaceIdsEntry {
-    return {
-      key: isSet(object.key) ? globalThis.String(object.key) : "",
-      value: isSet(object.value) ? globalThis.String(object.value) : "",
-    };
-  },
-
-  toJSON(message: SessionGeneratorImportRequest_WorkspaceIdsEntry): unknown {
-    const obj: any = {};
-    if (message.key !== "") {
-      obj.key = message.key;
-    }
-    if (message.value !== "") {
-      obj.value = message.value;
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<SessionGeneratorImportRequest_WorkspaceIdsEntry>, I>>(
-    base?: I,
-  ): SessionGeneratorImportRequest_WorkspaceIdsEntry {
-    return SessionGeneratorImportRequest_WorkspaceIdsEntry.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<SessionGeneratorImportRequest_WorkspaceIdsEntry>, I>>(
-    object: I,
-  ): SessionGeneratorImportRequest_WorkspaceIdsEntry {
-    const message = createBaseSessionGeneratorImportRequest_WorkspaceIdsEntry();
-    message.key = object.key ?? "";
-    message.value = object.value ?? "";
     return message;
   },
 };

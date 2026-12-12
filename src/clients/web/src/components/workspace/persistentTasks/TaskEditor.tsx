@@ -1,11 +1,7 @@
 import { failureSummary } from "../../../../../shared/core/failurePresentation";
 import { t, formatNumber } from "../../../../../shared/core/i18n/index.js";
-import { gatewayWorkspaceKey } from "../../../api/workspaceIdentity";
 import { useState, type FormEvent } from "react";
-import { getWorkspace } from "../../../api/workspace";
-import { getSessionMainThread } from "../../../api/session/sessions";
 import type { GatewayWorkspaceRequestTarget } from "../../../api/workspaceIdentity";
-import GenerationActionEditor, { initialGeneration } from "./GenerationActionEditor";
 import { errorMessage } from "../../../utils/errorMessage";
 import type { PersistentTaskConfigurationDTO } from "../../../api/persistentTasks";
 
@@ -27,9 +23,7 @@ export function configurationProblem(config: PersistentTaskConfigurationDTO): st
   if (components.some((component) => !component || component.version !== "1")) return t("tasks.editor.unsupportedComponents");
   if (!config.trigger || !(config.trigger.type_id in triggers)) return t("tasks.editor.unsupportedTrigger", config.trigger?.type_id);
   if (!config.condition || !(config.condition.type_id in conditions)) return t("tasks.editor.unsupportedCondition", config.condition?.type_id);
-  if (config.context?.type_id !== "builtin.literal" || !["builtin.runtime_source", "builtin.session_generation"].includes(config.action?.type_id ?? "")) return t("tasks.editor.unsupportedAction");
-  const generation = config.action?.generation;
-  if (config.action?.type_id === "builtin.session_generation" && (!generation || generation.generator_type?.type_id !== "builtin.agent_prompt" || generation.generator_type.version !== "1")) return t("tasks.editor.unsupportedGenerator");
+  if (config.context?.type_id !== "builtin.literal" || config.action?.type_id !== "builtin.runtime_source") return t("tasks.editor.unsupportedAction");
   return null;
 }
 
@@ -79,20 +73,6 @@ export default function TaskEditor({ apiPort, target, configuration, initialTarg
     }
     setResolving(true);
     try {
-      const generation = next.action?.generation;
-      if (generation?.session_strategy && generation.context_source) {
-        let strategy = generation.session_strategy;
-        let source = generation.context_source;
-        if (strategy.target && !strategy.target.thread_id) {
-          const owner = await getSessionMainThread(apiPort, strategy.target.session_id, target);
-          strategy = { ...strategy, target: { ...strategy.target, thread_id: owner.thread_id } };
-        }
-        if (source.kind === "live_session" && source.session_id && !source.thread_id) {
-          const owner = await getSessionMainThread(apiPort, source.session_id, target);
-          source = { ...source, thread_id: owner.thread_id };
-        }
-        next = { ...next, action: { ...next.action!, generation: { ...generation, session_strategy: strategy, context_source: source } } };
-      }
       if (await onSave(next)) onCancel();
     } catch (cause) { setError(errorMessage(cause)); }
     finally { setResolving(false); }
@@ -130,30 +110,16 @@ export default function TaskEditor({ apiPort, target, configuration, initialTarg
       </> : null}
     </fieldset>
     <fieldset className="persistent-task-editor-target" disabled={busy}><legend>{t("tasks.editor.contentAndTarget")}</legend>
-      <label>{t("tasks.editor.content")}<textarea aria-label={t("tasks.editor.content")} required={!action.generation} value={context.content} onChange={(event) => setDraft({ ...draft, context: { ...context, content: event.target.value } })} /></label>
-      <label>{t("tasks.editor.workAction")}<select aria-label={t("tasks.editor.workAction")} value={action.type_id} onChange={(event) => {
-        if (event.target.value === "builtin.runtime_source") {
-          setDraft({ ...draft, action: { type_id: "builtin.runtime_source", version: "1", target_uri: initialTargetUri ?? "", delivery_mode: "context_and_run", queue_dispatch_policy: "after_execution" } });
-        } else {
-          setResolving(true); setError(null);
-          void getWorkspace(apiPort, gatewayWorkspaceKey(target)).then((workspace) => {
-            setDraft({ ...draft, context: { ...context, mode: "event" }, action: { type_id: "builtin.session_generation", version: "1", generation: initialGeneration(workspace.workspace_id) } });
-          }).catch((cause: unknown) => setError(errorMessage(cause))).finally(() => setResolving(false));
-        }
-      }}><option value="builtin.runtime_source">{t("tasks.editor.publishToThread")}</option><option value="builtin.session_generation">{t("tasks.editor.generateSession")}</option></select></label>
-      {action.generation ? <GenerationActionEditor apiPort={apiPort} target={target} name={draft.name} value={action.generation} onChange={(generation) => setDraft({ ...draft, action: { ...action, generation } })} /> : <>
+      <label>{t("tasks.editor.content")}<textarea aria-label={t("tasks.editor.content")} required value={context.content} onChange={(event) => setDraft({ ...draft, context: { ...context, content: event.target.value } })} /></label>
       <label>{t("tasks.editor.workThread")}<input aria-label={t("tasks.editor.workThread")} required value={action.target_uri} onChange={(event) => setDraft({ ...draft, action: { ...action, target_uri: event.target.value } })} /></label>
       <label>{t("tasks.editor.action")}<select aria-label={t("tasks.editor.action")} value={action.delivery_mode} onChange={(event) => setDraft({ ...draft, action: { ...action, delivery_mode: event.target.value } })}><option value="context_and_run">{t("tasks.editor.publishAndRun")}</option><option value="context_only">{t("tasks.editor.publishOnly")}</option></select></label>
-      </>}
       <label>{t("tasks.editor.completion")}<select aria-label={t("tasks.editor.completion")} value={policies.completion} onChange={(event) => setDraft({ ...draft, policies: { ...policies, completion: event.target.value } })}><option value="continuous">{t("tasks.editor.continuous")}</option><option value="after_delivery">{t("tasks.editor.afterDelivery")}</option></select></label>
     </fieldset>
     <details open={template === "custom" || undefined}><summary>{t("tasks.editor.advanced")}</summary><fieldset disabled={busy}>
       <label>{t("tasks.editor.matchMode")}<select aria-label={t("tasks.editor.matchMode")} value={policies.match_mode} onChange={(event) => setDraft({ ...draft, policies: { ...policies, match_mode: event.target.value } })}><option value="each_match">{t("tasks.editor.eachMatch")}</option><option value="first_match">{t("tasks.editor.firstMatch")}</option><option value="rising_edge">{t("tasks.editor.risingEdge")}</option></select></label>
       <label>{t("tasks.editor.misfire")}<select aria-label={t("tasks.editor.misfire")} value={policies.misfire} onChange={(event) => setDraft({ ...draft, policies: { ...policies, misfire: event.target.value } })}><option value="skip">{t("tasks.editor.skip")}</option><option value="run_latest">{t("tasks.editor.runLatest")}</option><option value="catch_up">{t("tasks.editor.catchUp")}</option></select></label>
-      {!action.generation ? <>
       <label>{t("tasks.editor.queueDispatchPolicy")}<select aria-label={t("tasks.editor.queueDispatchPolicy")} value={action.queue_dispatch_policy} onChange={(event) => setDraft({ ...draft, action: { ...action, queue_dispatch_policy: event.target.value } })}><option value="after_execution">{t("tasks.editor.afterExecution")}</option><option value="after_execution_interrupt">{t("tasks.editor.afterExecutionInterrupt")}</option></select></label>
       <label>{t("tasks.editor.contentMode")}<select aria-label={t("tasks.editor.contentMode")} value={context.mode ?? "event"} onChange={(event) => setDraft({ ...draft, context: { ...context, mode: event.target.value } })}><option value="event">{t("tasks.editor.event")}</option><option value="state">{t("tasks.editor.sourceState")}</option></select></label>
-      </> : null}
       {condition.script ? <>
         <label>{t("tasks.editor.memory")}<input aria-label={t("tasks.editor.memory")} required type="number" min={16} value={condition.script.memory_limit_mb} onChange={(event) => setDraft({ ...draft, condition: { ...condition, script: { ...condition.script!, memory_limit_mb: Number(event.target.value) } } })} /></label>
         <label>{t("tasks.editor.outputLimit")}<input aria-label={t("tasks.editor.outputLimit")} required type="number" min={1} value={condition.script.output_limit_bytes} onChange={(event) => setDraft({ ...draft, condition: { ...condition, script: { ...condition.script!, output_limit_bytes: Number(event.target.value) } } })} /></label>

@@ -82,8 +82,6 @@ export type {
   SessionForkResourceChoice,
   SessionForkOwnerReference,
   SessionInformationSnapshot,
-  InternalDisplayProvenance,
-  InternalExecutionDisplayItem,
   InternalExecutionHistory,
   InternalExecutionStatus,
   SessionResource,
@@ -603,5 +601,3 @@ export type SshConnectionOptionList = Omit<
 
 export type SessionResourceKind = SessionResource["kind"];
 export type SessionResourceAction = SessionResource["available_actions"][number];
-
-export type { SessionGenerationPreviewRequest, SessionGenerationPreviewDTO } from "./protocol";

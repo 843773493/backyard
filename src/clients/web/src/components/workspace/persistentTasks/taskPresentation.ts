@@ -17,9 +17,9 @@ export const taskLabel = (value: string) => labels[value] ?? value;
 export const taskName = (task: PersistentTaskDTO) => task.configuration?.name ?? task.goal?.objective ?? task.task_id;
 export function taskType(task: PersistentTaskDTO): string {
   if (task.application_type === "goal") return "Goal";
-  if (task.application_type !== "automation") return task.application_type;
+  if (task.application_type !== "persistent_task") return task.application_type;
   const condition = task.configuration?.condition?.type_id;
-  return condition === "builtin.script" ? t("tasks.type.script") : condition === "builtin.model" ? t("tasks.type.model") : t("tasks.type.automation");
+  return condition === "builtin.script" ? t("tasks.type.script") : condition === "builtin.model" ? t("tasks.type.model") : t("tasks.type.persistentTask");
 }
 export function taskSchedule(task: PersistentTaskDTO): string {
   if (task.application_type === "goal") return t("tasks.schedule.goal");

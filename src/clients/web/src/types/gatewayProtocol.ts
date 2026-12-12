@@ -170,7 +170,7 @@ export type WebUIWorkspaceBottomPanelSettingsDTO = Omit<
   OptionalFields<GatewayProtocol.WebUIWorkspaceBottomPanelSettingsDTO>,
   "tab" | "terminal_id"
 > & {
-  tab?: "terminal" | "output" | "ports" | "automation" | "mcp";
+  tab?: "terminal" | "output" | "ports" | "persistent_tasks" | "mcp";
   terminal_id?: string | null;
 };
 export type WebUILayoutSettingsDTO = Omit<

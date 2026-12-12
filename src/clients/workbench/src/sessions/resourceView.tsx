@@ -16,7 +16,7 @@ import { buildGatewayAttachUrl } from '../../../web/src/utils/attachUrls.js';
 import { resourceFileRootUri } from '../../../web/src/utils/workspaceFileReferences.js';
 import { workspaceFileUri } from '../workspace/workspaceFiles.js';
 import { ThreadInput } from './threadInput.js';
-import type { AttachmentRef, InternalDisplayProvenance } from '../../../web/src/types/backend.js';
+import type { AttachmentRef } from '../../../web/src/types/backend.js';
 import type { ChildThreadForkPoint } from '../../../web/src/components/panels/sessionPanels/ChildThreadConversation.js';
 import { SIDE_GROUP, type IEditorService } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 import type { ICommandService } from '../../upstream/src/vs/platform/commands/common/commands.js';
@@ -45,12 +45,11 @@ function registerFileDropTarget(element: HTMLElement): () => void {
 }
 
 /** 复用会话文件树与资源界面，原生编辑器按需读取 Git 差异。 */
-export function ResourceView({ input, runtime, editors, groupId, commands, active, attachment, filePreview, ratio, onUpdate, showFileTreeMenu, reportRequest, taskIntent, onForkThread, onError,
+export function ResourceView({ input, runtime, editors, groupId, commands, active, attachment, filePreview, ratio, onUpdate, showFileTreeMenu, taskIntent, onForkThread, onError,
   childrenSnapshot: children, archiveScope, onToggleArchiveScope, teamFilter, onTeamFilterChange, onBrowserViewChange }: {
   input: ThreadInput; runtime: Runtime; editors: IEditorService; groupId: number; commands: ICommandService; active: boolean; attachment: AttachmentRef | null; ratio: number; onUpdate: () => void;
   filePreview: ReturnType<typeof useWorkspacePreviewTabs>;
   showFileTreeMenu: ShowFileTreeMenu;
-  reportRequest: InternalDisplayProvenance | null;
   taskIntent?: TaskViewIntent;
   onForkThread: (threadId: string, point: ChildThreadForkPoint) => void;
   onError: (message: string) => void;
@@ -109,12 +108,6 @@ export function ResourceView({ input, runtime, editors, groupId, commands, activ
     listTeamMembershipChanges(0, owner.workspaceKey, owner.sessionId, teamId, signal), [owner.workspaceKey, owner.sessionId]);
   const childConversation = useChildThreadConversation({ apiPort: 0, workspaceId: owner.workspaceKey, sessionId: owner.sessionId,
     threads: children.threads, enabled: threadsVisible });
-  const { selectThreadForOwner } = childConversation;
-  useEffect(() => {
-    if (!reportRequest) return;
-    if (reportRequest.source_session_id !== owner.sessionId || !reportRequest.source_thread_id || !reportRequest.source_turn_id) throw new Error(t('thread.resources.reportOwnerMismatch'));
-    selectThreadForOwner({ workspaceId: owner.workspaceKey, sessionId: owner.sessionId }, reportRequest.source_thread_id, 'report', reportRequest.source_turn_id);
-  }, [reportRequest, owner.workspaceKey, owner.sessionId, selectThreadForOwner]);
   useSessionResourceObservation({ apiPort: 0, active: visible && tab === 'resources', workspaceId: owner.workspaceKey,
     sessionId: owner.sessionId, refresh: content.refreshSessionResources, onStatusChange: reportResourceStatus });
   const openRuntime = (kind: 'terminal' | 'browser', id: string, created = false) => {

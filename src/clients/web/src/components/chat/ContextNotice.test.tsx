@@ -93,6 +93,36 @@ test("来源列表只显示可读名称，不暴露版本指纹、内部 ID 或�
   } finally { act(() => renderer.unmount()); }
 });
 
+test("注入来源按 structured_prompt_kind 显示各自的简短标题", async () => {
+  const expectations: Array<[string, string]> = [
+    ["task_input", "任务输入"],
+    ["generated_session_result", "子任务结果"],
+    ["delegated_task", "委派任务"],
+    ["persistent_task", "持久任务"],
+    ["persistent_task_check", "持久任务判定"],
+    ["session_message", "会话消息"],
+    ["team_membership", "团队加入"],
+    ["team_task_assignment", "团队任务"],
+    ["team_task_update", "团队任务更新"],
+    ["team_task_steer", "团队任务补充"],
+    ["terminal_execution_completed", "终端命令结束"],
+    ["mcp_connection_completed", "MCP 连接完成"],
+    ["execution_resume", "执行恢复"],
+    ["checkpoint_reminder", "执行恢复提示"],
+    ["empty_response_retry", "重试与纠偏提示"],
+    ["unrecognized-kind", "运行时上下文"],
+  ];
+  const notices: TurnResponseItem[] = expectations.map(([kind], index) => ({ ...notice,
+    id: `injected:${index}`, context_kind: kind, context_source_id: `injected:${kind}` }));
+  const renderer = create(<ContextNotice notices={notices} />);
+  try {
+    const marker = renderer.root.findByType("button");
+    await act(async () => marker.props.onClick());
+    expect(renderer.root.findAllByProps({ className: "chat-source-name" })
+      .map(heading => heading.children.join(""))).toEqual(expectations.map(([, name]) => name));
+  } finally { act(() => renderer.unmount()); }
+});
+
 test("同请求同锚点合成一条标记，在历史和实时模型输出前展示", () => {
   const earlier: TurnResponseItem = { kind: "text", id: "answer-1", projection: "detail", text: "之前",
     source: { message_sequence: 1, item_id: "answer-1", logical_item_ordinal: 1, model_call_id: "call-1" } };

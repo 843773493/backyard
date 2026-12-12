@@ -49,16 +49,16 @@ views.registerViews([{
   order: 1.5, canToggleVisibility: true, canMoveView: true, collapsed: true,
 }], VIEW_CONTAINER);
 
-const automation = Registry.as<IViewContainersRegistry>(ViewExtensions.ViewContainersRegistry).registerViewContainer({
-  id: 'boxteam.automation', title: { value: t('workbench.view.automation'), original: actionTitles['workbench.view.automation'] }, icon: Codicon.checklist,
-  ctorDescriptor: new SyncDescriptor(ViewPaneContainer, ['boxteam.automation', { mergeViewWithContainerWhenSingleView: true }]),
-  storageId: 'boxteam.automation', order: 6, hideIfEmpty: true,
+const persistentTasks = Registry.as<IViewContainersRegistry>(ViewExtensions.ViewContainersRegistry).registerViewContainer({
+  id: 'boxteam.persistentTasks', title: { value: t('workbench.view.persistentTasks'), original: actionTitles['workbench.view.persistentTasks'] }, icon: Codicon.checklist,
+  ctorDescriptor: new SyncDescriptor(ViewPaneContainer, ['boxteam.persistentTasks', { mergeViewWithContainerWhenSingleView: true }]),
+  storageId: 'boxteam.persistentTasks', order: 6, hideIfEmpty: true,
 }, ViewContainerLocation.Panel);
 views.registerViews([{
-  id: 'boxteam.automation.tasks', name: { value: t('workbench.view.automation'), original: actionTitles['workbench.view.automation'] },
+  id: 'boxteam.persistentTasks.tasks', name: { value: t('workbench.view.persistentTasks'), original: actionTitles['workbench.view.persistentTasks'] },
   canToggleVisibility: true, canMoveView: true, ctorDescriptor: new SyncDescriptor(WorkspacePanel),
-  openCommandActionDescriptor: { id: 'boxteam.automation.focus', title: { value: t('workbench.view.openAutomation'), original: actionTitles['workbench.view.openAutomation'] } },
-}], automation);
+  openCommandActionDescriptor: { id: 'boxteam.persistentTasks.focus', title: { value: t('workbench.view.openPersistentTasks'), original: actionTitles['workbench.view.openPersistentTasks'] } },
+}], persistentTasks);
 
 // 终端沿用原生容器与打开动作；输出直接使用原生视图及通道注册。
 const containers = Registry.as<IViewContainersRegistry>(ViewExtensions.ViewContainersRegistry);

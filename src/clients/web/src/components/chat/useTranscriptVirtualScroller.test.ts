@@ -598,37 +598,16 @@ describe("语义节点导航与虚拟列表", () => {
     expect(animate).toHaveBeenCalledTimes(1);
     expect(loader).not.toHaveBeenCalled();
   });
-  test("无 Turn 的独立回报定位使用真实 notice 部位", async () => {
-    const location: ThreadItemLocationDTO = {item_id:"notice-item",semantic_kind:"runtime_notice",execution_id:"exec",content_hash:"hash",byte_length:20};
-    const pending = deferred();
-    const loader = mock<LoadAroundTurn>(async () => { await pending.promise; return location; });
-    const h = navigationHarness([turn("one",1)],loader);
-    const key = nodeKey({kind:"item",id:"notice-item"},"notice");
-    h.setNodes([{dataset:{transcriptNode:encodeNode(key)},getAttribute:()=>null,querySelectorAll:()=>[],
-      getBoundingClientRect:()=>({top:20,bottom:60,height:40})} as unknown as HTMLElement]);
-    act(() => h.state().navigateToTurn("",false,undefined,undefined,location));
-    h.update([{kind:"internal_execution", key:"notice",executionId:"exec",displayPart:{
-      kind:"generated_session_result",text:"回报",item_id:"notice-item",item_sequence:100,logical_item_ordinal:100,
-      created_at:"2026-11-23T00:00:00Z",provenance:{},
-    }}]);
-    await act(async () => { pending.resolve(); });
-    await act(async()=>{}); h.settle();
-    expect(h.state().navigation?.phase).toBe("located");
-    expect(h.positions.at(-1)?.reading_anchor?.node_key).toEqual(key);
-  });
-  test.each(["tail", "notice", "header"] as const)("同 execution 的 %s 不替代早期分段，按真实段首 Item 恢复", async initialKind => {
+  test.each(["tail", "header"] as const)("同 execution 的 %s 不替代早期分段，按真实段首 Item 恢复", async initialKind => {
     const segment = (id: string): Extract<ChatTranscriptItem, {kind: "execution_response"}> => ({
       kind: "execution_response", key: `response:${id}`, executionId: "exec", itemId: id, bodyEvicted: false, firstSegment: true,
       parts: [{id:`part:${id}`,kind:"reasoning",projection:"detail",text:id,
         source:{message_sequence:1,item_id:id,execution_id:"exec"}}],
     });
     const tail = segment("tail-item");
-    const notice: ChatTranscriptItem = {kind:"internal_execution",key:"notice",executionId:"exec",displayPart:{
-      kind:"generated_session_result",text:"回报",item_id:"notice-item",item_sequence:100,logical_item_ordinal:100,created_at:"2026-11-23T00:00:00Z",provenance:{},
-    }};
     const pending = deferred();
     const loader = mock<LoadAroundTurn>(async () => pending.promise);
-    const initial: ChatTranscriptItem = initialKind === "tail" ? tail : initialKind === "notice" ? notice
+    const initial: ChatTranscriptItem = initialKind === "tail" ? tail
       : {kind:"execution_header",key:"execution:exec",executionId:"exec",status:"completed_empty",empty:true};
     const h = navigationHarness([initial],loader);
     const key = nodeKey({kind:"execution",id:"exec"},"header:early-item");
@@ -637,7 +616,7 @@ describe("语义节点导航与虚拟列表", () => {
     expect(loader).toHaveBeenCalledTimes(1);
     expect(loader.mock.calls[0]).toEqual(["",expect.any(AbortSignal),undefined,undefined,{item_id:"early-item",heading:true},undefined,undefined]);
     expect(h.scrolls).toEqual([]);
-    h.update([segment("early-item"),tail,notice]);
+    h.update([segment("early-item"),tail]);
     await act(async () => { pending.resolve(); });
     h.settle();
     expect(h.scrolls[0]?.index).toBe(0);

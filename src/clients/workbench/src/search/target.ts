@@ -10,7 +10,7 @@ import type { WorkspaceFileRootsDTO } from '../../../web/src/types/protocol_gene
 import { gateway } from '../workspace/agentApi.js';
 import { gitComparisonScheme, gitComparisonSource } from '../resources/gitComparisonDocuments.js';
 import { ThreadInput } from '../sessions/threadInput.js';
-import { AutomationInput } from '../automation/input.js';
+import { PersistentTasksInput } from '../persistentTasks/input.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
 import { workspaceFileSource } from '../workspace/workspaceFiles.js';
 import { sourceDocumentSource } from '../resources/sourceDocuments.js';
@@ -58,7 +58,7 @@ export function prepareSearchInvocation(options: IQuickAccessOptions | undefined
 
 /** 必须在 Quick Input 获得焦点前同步读取；异步查根期间不重新采样活动目标。 */
 export function captureSearchOwner(editors: IEditorService, input: IEditorService['activeEditor'] | null = editors.activeEditor): WorkspaceOwner {
-  if (input instanceof AutomationInput) return { ...input.owner };
+  if (input instanceof PersistentTasksInput) return { ...input.owner };
   if (input instanceof ThreadInput) return { gatewayId: input.owner.gatewayId, workspaceId: input.owner.workspaceId };
   const resource = EditorResourceAccessor.getCanonicalUri(input ?? undefined, { supportSideBySide: SideBySideEditor.PRIMARY });
   if (resource?.scheme === 'boxteam-file') {

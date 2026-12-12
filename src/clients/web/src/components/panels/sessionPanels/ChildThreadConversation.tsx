@@ -88,7 +88,7 @@ const ChildConversationTimeline = memo(function ChildConversationTimeline({
     page?.internal_executions ?? [], true,
   ), [page, threadId]);
   const rendered = useCallback(() => {}, []);
-  const { heights, itemsRendered } = useTurnBodyWindow({ items, scopeKey,
+  const { itemsRendered } = useTurnBodyWindow({ items, scopeKey,
     retain: (turnIds, items) => { void retainBodies(turnIds, items).catch(onError); }, onRendered: rendered });
   if (items.length === 0) return <div className="child-thread-conversation-history">
     {page && !loading ? <p>{t("child.emptyHistory")}</p> : null}
@@ -101,9 +101,6 @@ const ChildConversationTimeline = memo(function ChildConversationTimeline({
         return turn ? <ChildTurn turn={turn} threadId={threadId} onFork={onFork} loadDetails={loadDetails} media={media} /> : null;
       }
       if (item.kind === "context_event") return <ContextNotice notices={item.notices} />;
-      if (item.kind === "internal_execution") return item.displayPart.bodyEvicted
-        ? <div style={{ height: heights.get(item.key) }} aria-busy="true" role="status">{t("chat.turn.loadingFull")}</div>
-        : <MarkdownContent value={item.displayPart.text} />;
       const execution = page?.internal_executions?.find(execution => execution.execution_id === item.executionId);
       if (!execution) throw new Error("子 Thread 展示段缺少 execution");
       return <InternalExecutionActivity execution={execution} item={item} loadDetails={loadDetails} showRawDetails={false} report={report} />;

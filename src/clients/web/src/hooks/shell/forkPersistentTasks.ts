@@ -13,16 +13,12 @@ const localUri = (uri: string | undefined, gatewayId: string) =>
   uri?.replace(`boxteam://${gatewayId}/workspace/`, "boxteam://workspace/");
 
 function taskForSource(task: PersistentTaskDTO, sourceUri: string, gatewayId: string, workspaceId: string): ForkTaskChoice[] {
-  if (task.workspace_id !== workspaceId || task.application_type !== "automation"
+  if (task.workspace_id !== workspaceId || task.application_type !== "persistent_task"
     || task.lifecycle === "complete" || task.lifecycle === "terminated") return [];
   const configuration = task.configuration;
   if (!configuration?.action) return [];
   const { action } = configuration;
-  const target = action.generation?.session_strategy?.target;
-  const targetUri = action.type_id === "builtin.runtime_source" ? action.target_uri
-    : target && target.workspace_id === workspaceId
-      ? `boxteam://workspace/${workspaceId}/resources/session/${target.session_id}/threads/${target.thread_id}` : undefined;
-  return localUri(targetUri, gatewayId) === localUri(sourceUri, gatewayId)
+  return localUri(action.target_uri, gatewayId) === localUri(sourceUri, gatewayId)
     ? [{ taskId: task.task_id, name: configuration.name }] : [];
 }
 

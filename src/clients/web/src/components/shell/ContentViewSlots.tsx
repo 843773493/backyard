@@ -53,7 +53,6 @@ interface ContentViewSlotsProps extends Pick<
   | "onReplayTurn"
   | "onOpenAttachment"
   | "onForkConversation"
-  | "onOpenChildReport"
   | "onViewStateChange"
   | "onViewStateRestoreStatus"
   | "onNavigationNoticeChange"
@@ -183,7 +182,6 @@ export default function ContentViewSlots({
   onReplayTurn,
   onOpenAttachment,
   onForkConversation,
-  onOpenChildReport,
   onViewStateChange,
   onViewStateRestoreStatus,
   onNavigationNoticeChange,
@@ -292,7 +290,6 @@ export default function ContentViewSlots({
           onReplayTurn={onReplayTurn}
           onOpenAttachment={onOpenAttachment}
           onForkConversation={onForkConversation}
-          onOpenChildReport={onOpenChildReport}
           viewState={
             activeSessionCacheKey
               ? sessionViewStates.get(activeSessionCacheKey) ?? null

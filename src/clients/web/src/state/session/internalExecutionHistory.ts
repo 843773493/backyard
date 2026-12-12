@@ -1,10 +1,9 @@
 import type { InternalExecutionHistory, TurnResponseItem } from "../../types/backend";
 import { compareInternalResponseItems, mergeCanonicalItem } from "../timeline/responseItems";
 
-export type InternalExecutionRecord = Omit<InternalExecutionHistory, "display_items" | "response_items"> & {
+export type InternalExecutionRecord = Omit<InternalExecutionHistory, "response_items"> & {
   sourceViewId?: string; sourceViewRevision?: number;
   activityOutline?: {beforeCursor: string | null};
-  display_items: Array<InternalExecutionHistory["display_items"][number] & { bodyEvicted?: true }>;
   response_items: Array<TurnResponseItem & { bodyEvicted?: true }>;
 };
 export interface ExecutionItemReference { executionId: string; itemId: string }
@@ -14,47 +13,10 @@ export function mergeInternalExecutions(previous: readonly InternalExecutionReco
   const internalExecutions = new Map(
     previous.map((execution) => [execution.execution_id, execution]),
   );
-  const displayItemExecutions = new Map<string, string>();
-  for (const execution of previous) {
-    for (const part of execution.display_items) {
-      const owner = displayItemExecutions.get(part.item_id);
-      if (owner !== undefined && owner !== execution.execution_id) {
-        throw new Error(
-          `history projection integrity: display item ${part.item_id} 属于多个 execution`,
-        );
-      }
-      displayItemExecutions.set(part.item_id, execution.execution_id);
-    }
-  }
   for (const execution of incoming) {
     const previous = internalExecutions.get(execution.execution_id);
     const sameBinding = previous?.sourceViewId === binding?.source_view_id
       && previous?.sourceViewRevision === binding?.source_view_revision;
-    const displayParts = new Map(
-      (sameBinding ? previous?.display_items ?? [] : []).map((part) => [part.item_id, part]),
-    );
-    for (const part of execution.display_items) {
-      const owner = displayItemExecutions.get(part.item_id);
-      if (owner !== undefined && owner !== execution.execution_id) {
-        throw new Error(
-          `history projection integrity: display item ${part.item_id} 属于多个 execution`,
-        );
-      }
-      displayItemExecutions.set(part.item_id, execution.execution_id);
-      const previousPart = displayParts.get(part.item_id);
-      if (
-        previousPart !== undefined
-        && (
-          previousPart.item_sequence !== part.item_sequence
-          || previousPart.logical_item_ordinal !== part.logical_item_ordinal
-        )
-      ) {
-        throw new Error(
-          `history projection integrity: 同一 display item 的 item_sequence 或 membership ordinal 冲突: ${part.item_id}`,
-        );
-      }
-      displayParts.set(part.item_id, part);
-    }
     const responseItems = new Map(
       (sameBinding ? previous?.response_items ?? [] : []).map((part) => [part.id, part]),
     );
@@ -82,9 +44,6 @@ export function mergeInternalExecutions(previous: readonly InternalExecutionReco
       sourceViewId: binding?.source_view_id ?? previous?.sourceViewId,
       sourceViewRevision: binding?.source_view_revision ?? previous?.sourceViewRevision,
       ...(previous?.activityOutline && previous.sourceViewId === binding?.source_view_id && previous.sourceViewRevision === binding?.source_view_revision ? {activityOutline: previous.activityOutline} : {}),
-      display_items: [...displayParts.values()].sort((left, right) =>
-        left.logical_item_ordinal - right.logical_item_ordinal,
-      ),
       response_items: orderedResponseItems,
     });
   }

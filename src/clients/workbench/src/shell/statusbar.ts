@@ -14,7 +14,7 @@ import { captureSearchOwner } from '../search/target.js';
 import { gatewayWorkspaceKey } from '../../../web/src/api/workspaceIdentity.js';
 import { breakpointSelectionLabel, onBreakpointSelectionChanged } from '../debug/breakpoints.js';
 import { ThreadInput } from '../sessions/threadInput.js';
-import { AutomationInput } from '../automation/input.js';
+import { PersistentTasksInput } from '../persistentTasks/input.js';
 import { EditorResourceAccessor, SideBySideEditor } from '../../upstream/src/vs/workbench/common/editor.js';
 
 const gatewayMenuCommand = 'boxteam.gateway.menu';
@@ -64,7 +64,7 @@ ${detail}`, command: 'boxteam.debug.manage',
     let workspace = snapshot.workspaces.find(item => gatewayWorkspaceKey(item) === snapshot.activeId);
     // 业务编辑器优先于导航的活动工作区；设置等全局编辑器沿用导航上下文。
     const resource = EditorResourceAccessor.getCanonicalUri(this.editors.activeEditor, { supportSideBySide: SideBySideEditor.PRIMARY });
-    const hasOwner = this.editors.activeEditor instanceof ThreadInput || this.editors.activeEditor instanceof AutomationInput
+    const hasOwner = this.editors.activeEditor instanceof ThreadInput || this.editors.activeEditor instanceof PersistentTasksInput
       || ['boxteam-file', 'boxteam-git-comparison', 'boxteam-source'].includes(resource?.scheme ?? '');
     if (!snapshot.loading && !snapshot.error && snapshot.gatewayId && (workspace || hasOwner)) {
       const owner = captureSearchOwner(this.editors, this.editors.activeEditor);

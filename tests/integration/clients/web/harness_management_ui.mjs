@@ -6,6 +6,7 @@ import { expect } from 'playwright/test';
 import { planChatCalls } from '../../../support/e2e_control/browser_client.mjs';
 import { webSelectors } from '../../../clients/selectors/web-selectors.mjs';
 import { pluginScopeSelector, pluginTargetSelector, selectPluginScope, selectPluginWorkspace } from '../../../support/workbench/service_plugin_controls.mjs';
+import { observeRealtime } from '../../../support/workbench/realtime.mjs';
 
 const fixture = JSON.parse(process.env.BOXTEAM_BROWSER_FIXTURE);
 const artifacts = process.env.BOXTEAM_BROWSER_ARTIFACTS;
@@ -60,13 +61,22 @@ try {
     assert.equal(response.status, 200); assert(response.requestId); assert.equal(response.requestId, response.body.request_id);
   }
   const activeWorkspace = result.initialization[1].body.data.active_workspace.workspace_id;
-  await checkpoint('disabled-terminal');
+  await checkpoint('terminal-without-plugin-binding');
+  const subscriptions = [];
+  const observation = observeRealtime(page, { subscribe: request => {
+    const pathname = new URL(request.url).pathname;
+    if (pathname === '/api/v1/resources/events' || pathname === '/api/gateway/service-plugins/status/events') subscriptions.push(pathname);
+  } });
+  const listed = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/resources');
   await command('boxteam.workspace.terminal.focus');
-  await expect(page.locator('.native-workspace-panel[data-panel-kind="terminal"]')).toContainText('未绑定');
-  // 越过两次原轮询周期，未绑定不能向后端反复发出必然失败的资源请求。
-  await page.waitForTimeout(4500);
-  assert.deepEqual(result.resourceRequests, []);
+  const resources = await listed;
+  assert.equal(resources.status(), 200);
+  assert.deepEqual((await resources.json()).data.items, []);
+  await expect(page.getByTestId('terminal-panel')).toContainText('当前工作区没有已保留的终端');
   await command('workbench.action.closePanel');
+  assert.deepEqual(subscriptions, ['/api/v1/resources/events']);
+  assert.equal(result.resourceRequests.length, 1);
+  observation.dispose();
   await checkpoint('extensions-sidebar');
   await command('workbench.view.extensions');
   const sidebar = page.locator('.service-plugin-packages-view');

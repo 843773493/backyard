@@ -90,6 +90,7 @@ async def test_tool_timeout_keeps_native_diagnostics_out_of_canonical_and_next_r
     payload = json.loads(result["content"])
     assert payload["status"] == "error" and payload["code"] == "tool_execution_timeout"
     assert payload["retryable"] is True and payload["recovery"] == "check_tool_state_before_retry"
+    assert "先查询实际状态" in payload["error"] and "报告结果未知并停止重试" in payload["error"]
     assert "stage=tool-timeout" in payload["error"] and "error=TimeoutError" in payload["error"]
     assert "errno=110" in payload["error"]
     items = case.container.checkpointer._storage.storage.read_items(session_id, thread_id)

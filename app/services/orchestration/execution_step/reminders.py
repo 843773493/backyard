@@ -10,7 +10,10 @@ import asyncio
 from collections.abc import Mapping
 
 from app.abstractions.internal_message import PreparedInternalMessage
+from app.agents.tool_identity import TOOL_DISCOVERY_NAME
 from app.prompting import PromptSection, internal_message_factory
+from app.services.business.communication.addresses import GlobalThreadAddress
+from app.services.business.session_context_query.resources import session_resource_uri
 from app.services.orchestration.event_stream.contracts import (
     SuccessfulToolCall,
 )
@@ -84,6 +87,16 @@ def has_valid_session_question_reply(
     )
 
 
+def session_question_reply_instruction(source: GlobalThreadAddress, communication_id: str) -> str:
+    target_uri = session_resource_uri(source.workspace_id, source.session_id, gateway_authority=source.gateway_id)
+    return (
+        "请用 send_message_to_session 回复该问题，普通最终文本不会送达提问方。"
+        f"设置 target_session_id={target_uri}、kind=reply、"
+        f"reply_to_communication_id={communication_id}，将回复正文放在 content。"
+        "收到投递成功的回执后再结束本轮。"
+    )
+
+
 def build_missing_custom_tool_retry_reminder(
     *,
     missing_tool_names: set[str],
@@ -94,8 +107,9 @@ def build_missing_custom_tool_retry_reminder(
         "上一轮模型输出了最终正文，但本轮用户请求明确要求执行以下工作区扩展工具，"
         f"而这些工具还没有完成真实工具调用：{tools_text}。"
         f"这是第 {attempt} 次扩展工具调用恢复。"
-        "必须通过工具调用通道调用 invoke_extension_tool，"
-        '参数格式为 {"tool_name": "<目标扩展工具名>", "arguments": {}}。'
+        "当前请求直接提供的工具，按所附参数定义调用。"
+        f"其余工具用 {TOOL_DISCOVERY_NAME} 的 tool_ids 查询完整定义，"
+        "按结果给出的调用入口和参数契约执行；若结果标记 needs_read，先读取 read_path。"
         "不要只描述调用计划，不要把工具名称或 JSON 参数写成普通正文。"
         "工具返回后，最终回复只能包含用户需要看到的结果。"
     )
@@ -124,4 +138,5 @@ __all__ = [
     "has_valid_delegated_report",
     "has_valid_session_question_reply",
     "internal_retry_message",
+    "session_question_reply_instruction",
 ]

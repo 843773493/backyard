@@ -14,6 +14,7 @@ from langgraph.types import Command, StateSnapshot
 from app.core.job_event_bus import EventType
 from app.domain.itemized.execution_admission import ExecutionAdmission
 from app.domain.itemized.execution_steering import SteerPendingError
+from app.services.business.communication.addresses import GlobalThreadAddress
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
@@ -42,6 +43,7 @@ from app.services.orchestration.execution_step.reminders import (
 )
 from app.services.orchestration.execution_step.reminders import (
     internal_retry_message,
+    session_question_reply_instruction,
 )
 
 EMPTY_RESPONSE_RETRY_LIMIT = 2
@@ -313,9 +315,8 @@ async def run_agent_with_retries(
             continue
 
         if has_final_output and missing_session_question_reply:
-            if question_source is None:
-                raise RuntimeError("跨会话回复缺少受信 source 地址")
-            question_target_ref = session_resource_uri(question_source.workspace_id, question_source.session_id)
+            if question_source is None or question_communication_id is None:
+                raise RuntimeError("跨会话回复缺少受信来源地址或通信 ID")
             delegated_report_retries += 1
             if delegated_report_retries > DELEGATED_REPORT_RETRY_LIMIT:
                 raise RuntimeError(
@@ -326,14 +327,8 @@ async def run_agent_with_retries(
                     f"communication_id={question_communication_id} "
                     f"retry_limit={DELEGATED_REPORT_RETRY_LIMIT}"
                 )
-            reminder = (
-                "你正在回答另一个 Agent 的跨会话问题，普通最终文本不会送达提问方。"
-                "必须调用 send_message_to_session："
-                f"target_session_id={question_target_ref}，"
-                "kind=reply，"
-                f"reply_to_communication_id={question_communication_id}。"
-                f"这是第 {delegated_report_retries} 次通信恢复。"
-            )
+            reminder = (f"这是第 {delegated_report_retries} 次通信恢复。"
+                        + session_question_reply_instruction(question_source, question_communication_id))
             await publish(
                 EventType.AGENT_START,
                 {
@@ -402,5 +397,3 @@ async def run_agent_with_retries(
 
 
 __all__ = ["StepAgentRetryResult", "run_agent_with_retries"]
-from app.services.business.communication.addresses import GlobalThreadAddress
-from app.services.business.session_context_query.resources import session_resource_uri

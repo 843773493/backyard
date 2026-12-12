@@ -163,7 +163,7 @@ worker MUST在实际执行时按最新已提交SQLite和`NavigationTopologyGate`
 #### Scenario: 递归删除预检失败与提交后排空失败
 
 - **WHEN** 一个pending递归删除因pinned retention在catalog deleting前被拒绝，另一个已提交整树deleting后物理隔离进程崩溃
-- **THEN** 前者从pending投影恢复最新active子树并报具体blocker，pending隐藏期间已打开聊天仍按已提交catalog工作、不提前销毁owner；后者保持逻辑删除、显示settlement待恢复/修复而不假回滚，重启只按原`NavigationSubtreeDeleteRecord`继续且不允许新业务进入子树
+- **THEN** 前者从pending投影恢复最新active子树并报具体blocker，pending隐藏期间已打开聊天仍按已提交catalog工作、不提前销毁owner；后者按已提交目录确认逻辑删除，由后台保留原操作回执及诊断并按原`NavigationSubtreeDeleteRecord`恢复。待排空与收尾失败不弹出目录操作错误，不阻塞已提交删除的界面收敛；新的业务仍不得进入已删除子树
 
 #### Scenario: Backend在入队和执行之间重启
 

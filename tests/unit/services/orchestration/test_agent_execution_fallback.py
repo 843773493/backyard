@@ -1416,6 +1416,8 @@ async def test_requested_custom_tool_missing_result_retries_with_system_reminder
     retry = agent_execution_dependencies["dependency_provider"].get_checkpointer.return_value.register_execution_source.call_args.kwargs["message"]
     assert retry.metadata["source"] == "missing_custom_tool_retry"
     assert retry.metadata["missing_tools"] == ["read_context", "test_tool_2", "web_search"]
+    assert "search_tools 的 tool_ids" in retry.content and "完整定义" in retry.content
+    assert '"arguments": {}' not in retry.content
 
 
 @pytest.mark.asyncio

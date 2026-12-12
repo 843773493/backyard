@@ -83,7 +83,7 @@ def test_custom_tool_confirmation_matches_internal_target_name(
         }
     ]
     assert result is not None
-    assert result == {"tool_approval_edits": {}}
+    assert result == {"tool_approval_edits": {}, "tool_approval_notice": None}
     assert isinstance(state["messages"][0], AIMessage)
     assert len(state["messages"][0].tool_calls) == 2
 
@@ -124,6 +124,8 @@ def test_custom_tool_confirmation_rejection_skips_target_execution(
 def test_custom_tool_confirmation_edit_keeps_fixed_model_entry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    admission = MagicMock(execution_id="edited-execution")
+    monkeypatch.setattr(confirmation_module, "current_execution_admission", lambda: admission)
     monkeypatch.setattr(
         confirmation_module,
         "interrupt",
@@ -150,6 +152,7 @@ def test_custom_tool_confirmation_edit_keeps_fixed_model_entry(
                 arguments={"expression": "dangerous()"},
             )
         )
+    state["messages"][0].response_metadata["model_call_id"] = "edited-model"
     original = state["messages"][0].model_dump()
     result = middleware.after_model(state, MagicMock())
 
@@ -167,6 +170,12 @@ def test_custom_tool_confirmation_edit_keeps_fixed_model_entry(
             "type": "tool_call",
         }
     }
+    notice = confirmation_module.tool_approval_decision_notice(result, state["messages"])
+    assert notice is not None
+    assert notice[0] == "edited-model"
+    assert "evaluate_expression" in notice[1].content and "safeValue" not in notice[1].content
+    admission.execution_id = "other-execution"
+    assert confirmation_module.tool_approval_decision_notice(result, state["messages"]) is None
 
 
 @pytest.mark.asyncio
@@ -273,7 +282,9 @@ async def test_direct_edit_executes_selected_tool_without_rewriting_emitting_cal
             sink.complete_tool_approval.assert_awaited_once_with(output["messages"][-1], model_call_id="original-model")
     assert assistant.model_dump() == original
     # 下一次相同 provider ID 没有审批时，不得复用上批编辑。
-    assert middleware.after_model(_state({"name": "selected_tool", "args": {}, "id": "original-call", "type": "tool_call"}), MagicMock()) == {"tool_approval_edits": {}}
+    assert middleware.after_model(
+        _state({"name": "selected_tool", "args": {}, "id": "original-call", "type": "tool_call"}), MagicMock(),
+    ) == {"tool_approval_edits": {}, "tool_approval_notice": None}
 
 
 def test_direct_and_extension_requests_preserve_order_and_allowed_decisions(monkeypatch):

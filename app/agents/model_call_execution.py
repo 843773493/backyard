@@ -56,6 +56,7 @@ from app.agents.providers.wire_finalize import (
     responses_wire_profile,
 )
 from app.agents.sealed_assembly_dispatch import sealed_assembly_dispatch_scope
+from app.agents.tool_confirmation_middleware import tool_approval_decision_notice
 from app.agents.tool_set_producer import RegisteredToolSetProducer
 from app.core.checkpoint_config import build_checkpoint_config
 from app.core.execution_admission_context import require_current_execution_admission
@@ -1662,6 +1663,16 @@ class ModelCallExecution:
         # 真实 attempt 先提交唯一终态；随后 request carrier 只保留其独立投影身份。
         for message, emitting_model_call_id in tool_results:
             await cast(Callable[..., Awaitable[None]], reconcile)(message, model_call_id=emitting_model_call_id)
+        approval_notice = tool_approval_decision_notice(request.state, canonical_messages)
+        if approval_notice is not None:
+            emitting_model_call_id, notice = approval_notice
+            source_id = f"tool-approval:{emitting_model_call_id}"
+            admission = require_current_execution_admission(langgraph_thread_id=_runtime_thread_id(request))
+            # 原工具组的结果需要先提交，避免控制通知插入工具调用与结果之间。
+            await run_sync_shielded(
+                self._checkpointer.register_execution_source, admission,
+                source_id=source_id, message_id=source_id, message=notice,
+            )
         attempt = 0
         while True:
             async with self._context_read_admission():

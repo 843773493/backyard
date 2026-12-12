@@ -299,7 +299,7 @@ class ToolInvocationContextMiddleware(AgentMiddleware):
             # 终端/浏览器客户端的传输超时可能发生在工具自己的局部等待之外。
             # 这类异常没有对应的 on_tool_end 时，LangGraph 会直接结束 AgentLoop，
             # 前端只能看到笼统的 execution_error。转换成带 tool_call_id 的失败
-            # ToolMessage，模型可以检查状态后重试，且不会把整轮误报为用户中断。
+            # ToolMessage，模型可以先核实下游状态，且不会把整轮误报为用户中断。
             return _timeout_tool_message(request, error)
         except asyncio.CancelledError:
             if tool_scope is not None:
@@ -423,7 +423,11 @@ def _timeout_tool_message(
         "code": "tool_execution_timeout",
         "error": failure_detail(
             error, stage="tool-timeout",
-            label=f"{timeout_label}: tool={tool_name}, call_id={tool_call_id}；下游操作结果未确认",
+            label=(
+                f"{timeout_label}: tool={tool_name}, call_id={tool_call_id}；下游操作结果未确认。"
+                "先查询实际状态。仅在确认原操作未生效或重试不会重复产生副作用时重试；"
+                "无法确认且重复调用可能产生副作用时，报告结果未知并停止重试。"
+            ),
         ),
         "retryable": True,
         "recovery": "check_tool_state_before_retry",

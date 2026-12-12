@@ -456,7 +456,9 @@ async def test_transport_timeout_returns_recoverable_tool_result_without_abortin
         "code": "tool_execution_timeout",
         "error": (
             "工具执行超时: tool=test_tool, call_id=call_transport_timeout；"
-            "下游操作结果未确认: stage=tool-timeout, error=TimeoutError, errno=None, reason=timed out"
+            "下游操作结果未确认。先查询实际状态。仅在确认原操作未生效或重试不会重复产生副作用时重试；"
+            "无法确认且重复调用可能产生副作用时，报告结果未知并停止重试。"
+            ": stage=tool-timeout, error=TimeoutError, errno=None, reason=timed out"
         ),
         "retryable": True,
         "recovery": "check_tool_state_before_retry",

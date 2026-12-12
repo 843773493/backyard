@@ -958,9 +958,11 @@ async def test_c3_real_reverse_channel_question_and_reply(communication_triad) -
     try:
         await asyncio.to_thread(control.acknowledged, question_call, "test.tool_result.committed", 30)
         question_receipt = json.loads(case.tool_result(source_session, question_call)["content"])
+        reply_target_uri = session_resource_uri(source.workspace_id, source_session, gateway_authority=source.gateway_id)
         target_calls = await case.plan(target, target_session, [
+            {"content": "这条普通正文不会投递给提问方"},
             _tool("send_message_to_session", {
-                "target_session_id": session_resource_uri(source.workspace_id, source_session, gateway_authority=source.gateway_id),
+                "target_session_id": reply_target_uri,
                 "kind": "reply", "reply_to_communication_id": question_receipt["communication_id"],
                 "content": "c3-reply-from-C",
             }, "call_c3_reply"), {"content": "c3-C-completed"},
@@ -976,11 +978,19 @@ async def test_c3_real_reverse_channel_question_and_reply(communication_triad) -
     source_job = await _completed(source.client, accepted.json()["data"]["job_id"])
     results = {
         "question": question_receipt,
-        "reply": json.loads(case.tool_result(target_session, target_calls[0] + ":tool-call:call_c3_reply")["content"]),
+        "reply": json.loads(case.tool_result(target_session, target_calls[1] + ":tool-call:call_c3_reply")["content"]),
         "wait": json.loads(case.tool_result(source_session, source_calls[0] + ":tool-call:call_c3_wait")["content"]),
     }
-    target_wire = json.dumps(case.request(target_calls[0])["messages"], ensure_ascii=False)
-    assert "c3-question" in target_wire and question_receipt["communication_id"] in target_wire
+    target_wire, retry_wire = (
+        json.dumps(case.request(call)["messages"], ensure_ascii=False) for call in target_calls[:2]
+    )
+    assert "c3-question" in target_wire and "<session_message" in target_wire
+    assert "这是第 1 次通信恢复" not in target_wire
+    assert "这是第 1 次通信恢复" in retry_wire
+    for wire in (target_wire, retry_wire):
+        assert f"target_session_id={reply_target_uri}" in wire
+        assert "kind=reply" in wire
+        assert f"reply_to_communication_id={question_receipt['communication_id']}" in wire
     assert results["wait"]["status"] == "completed", results
     source_node = await source.session_node(source_session)
     target_node = await target.session_node(target_session)

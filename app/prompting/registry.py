@@ -317,6 +317,7 @@ INTERNAL_MESSAGE_KIND_SPECS = (
         frozenset({"control_context", "untrusted_instructions"}),
     ),
     InternalMessageKindSpec("checkpoint_reminder", frozenset()),
+    InternalMessageKindSpec("tool_approval_decision", frozenset({"control_context"}), frozenset({"control_context"})),
     InternalMessageKindSpec("persistent_task_check", frozenset({"control_context", "untrusted_instructions"})),
     InternalMessageKindSpec("runtime_state_changed", frozenset({"control_context"})),
     InternalMessageKindSpec("debug_user_action", frozenset({"control_context"}), frozenset({"control_context"})),

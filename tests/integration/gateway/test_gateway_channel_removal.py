@@ -8,6 +8,7 @@ import json
 import time
 from pathlib import Path
 from typing import cast
+from zipfile import ZipFile
 
 import commentjson
 import httpx
@@ -19,9 +20,7 @@ from tests.support.api_helpers import (
 )
 from tests.support.api_waiters import wait_for_job_done
 from tests.support.channel_gateway import (
-    _PACKAGE_ID,
     _PACKAGE_VERSION,
-    _PLUGIN_ID,
     ChannelGatewayCase,
     _channel_snapshot,
     _emit_fixture_message,
@@ -30,6 +29,16 @@ from tests.support.channel_gateway import (
     _set_channel_plugin_enabled,
     _wait_for_channel_plugin,
 )
+from tests.support.channel_gateway import (
+    HISTORICAL_CHANNEL_PACKAGE as _PACKAGE_ID,
+)
+from tests.support.channel_gateway import (
+    HISTORICAL_CHANNEL_PLUGIN as _PLUGIN_ID,
+)
+from tests.support.plugin_package import install_plugin_async
+
+_HISTORICAL_ACCOUNT_ID = "cha_historical_unbound"
+_UNRELATED_PACKAGE = "proof.unrelated-settings"
 
 
 def _private_input_files(home: Path) -> tuple[str, ...]:
@@ -57,6 +66,18 @@ async def _remove_runtime_binding(case: ChannelGatewayCase) -> dict[str, object]
     ]
     assert len(matching) == 1, entries
     configuration_before = plugins["configuration"]
+    configuration_before["values"][_UNRELATED_PACKAGE] = {"settings": {"channels": "stereo"}}
+    # 模拟原配置已保存但从未连接、绑定或写入私有文件的账号。
+    entry = configuration_before["values"][_PACKAGE_ID][_PLUGIN_ID]["channels"]["accounts"]["entries"]
+    entry[_HISTORICAL_ACCOUNT_ID] = {
+        "provider_id": case.provider_id,
+        "platform_identity": "historical-unbound",
+        "display_name": "Historical unbound",
+        "registration_method": "credentials",
+        "connect_enabled": False,
+        "parameters": {},
+        "credentials": {},
+    }
     plugins["runtime"]["entries"] = [item for item in entries if item not in matching]
 
     response = await case.client.put(
@@ -137,16 +158,33 @@ async def _thread_history(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("channel_gateway_case", ["historical"], indirect=True)
 async def test_channel_plugin_uninstall_preserves_owned_state_until_explicit_cleanup(
     channel_gateway_case: ChannelGatewayCase,
 ) -> None:
     case = channel_gateway_case
+    unrelated = case.context.artifacts_dir / "unrelated-settings.zip"
+    with ZipFile(unrelated, "x") as archive:
+        archive.writestr("plugin.jsonc", json.dumps({
+            "manifest_version": 1, "extension_contract_version": 1,
+            "package_id": _UNRELATED_PACKAGE, "version": "1.0.0", "name": "Unrelated settings",
+            "plugins": [{
+                "id": "settings", "name": "Settings", "instance_scope": "gateway",
+                "requires": [{"extension_point": "configuration", "version": 1}],
+                "contributes": {"configuration": {
+                    "type": "object", "properties": {"channels": {"type": "string"}},
+                }},
+            }],
+        }))
+    await install_plugin_async(lambda path, payload: case.client.post(path, json=payload),
+        gateway_id=case.gateway_id, path=str(unrelated))
     private_inputs_before = _private_input_files(case.boxteam_home)
     snapshot = await _channel_snapshot(case.client, case.gateway_id)
     snapshot, account = await _save_fixture_account(
         case,
         snapshot,
         "removal-account",
+        provider_id=case.provider_id,
     )
     account_id = cast(str, account["account_id"])
     private_inputs_saved = _private_input_files(case.boxteam_home)
@@ -281,11 +319,15 @@ async def test_channel_plugin_uninstall_preserves_owned_state_until_explicit_cle
     await _set_channel_plugin_enabled(
         case.client,
         case.gateway_id,
+        package_id=_PACKAGE_ID,
+        plugin_id=_PLUGIN_ID,
         enabled=False,
     )
     await _wait_for_channel_plugin(
         case.client,
         case.gateway_id,
+        package_id=_PACKAGE_ID,
+        plugin_id=_PLUGIN_ID,
         expected_state="stopped",
     )
     stopped_rejection = await case.client.post(
@@ -329,6 +371,17 @@ async def test_channel_plugin_uninstall_preserves_owned_state_until_explicit_cle
     failure = cast(dict[str, object], retained_account["failure"])
     assert failure["code"] == "provider_unavailable"
     assert failure["message"]
+    historical = next(
+        item for item in cast(list[dict[str, object]], snapshot["accounts"])
+        if item["account_id"] == _HISTORICAL_ACCOUNT_ID
+    )
+    assert historical["connection_state"] == "unavailable"
+    assert historical["credentials_configured"] is False
+    with pytest.raises(httpx.HTTPStatusError) as unavailable:
+        await _mutate_fixture_account(case, snapshot, _HISTORICAL_ACCOUNT_ID, "start")
+    assert unavailable.value.response.status_code == 409
+    snapshot = await _mutate_fixture_account(case, snapshot, _HISTORICAL_ACCOUNT_ID, "delete")
+    assert all(item["account_id"] != _HISTORICAL_ACCOUNT_ID for item in cast(list[dict[str, object]], snapshot["accounts"]))
     retained_binding = next(
         item
         for item in cast(list[dict[str, object]], snapshot["bindings"])

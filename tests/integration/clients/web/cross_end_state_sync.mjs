@@ -22,6 +22,7 @@ const headers = { "X-BoxTeam-Target-Gateway-Id": owner.gatewayId, "X-BoxTeam-Wor
 const context = await TestRunContext.fromTestFile(fileURLToPath(import.meta.url)).prepare();
 const perf = new Perf(context, { mode: "core" });
 const scope = required("BOXTEAM_SYNC_SCOPE");
+const contrastPort = process.env.BOXTEAM_SYNC_CHROMIUM_CDP_PORT;
 const result = { status: "running", phase: "launch", owner, scope,
   fault: scope === "thread_availability" ? "真正停止目标 Backend，并仅延迟精确 Thread 的真实选择帧"
     : scope === "messages" ? "真实 POST 已提交后丢弃响应，并暂时阻断原身份 GET；不伪造业务响应" : "第二观察者真实断网后重连；不伪造业务响应" };
@@ -81,7 +82,7 @@ async function api(page, pathname, init = {}, expectedStatus = 200) {
     const text = await response.text();
     return { status: response.status, body: JSON.parse(text), requestId: response.headers.get("x-request-id"), bytes: new TextEncoder().encode(text).length, ms: performance.now() - start };
   }, { pathname, init, ownerHeaders: headers, token });
-  assert.equal(value.status, expectedStatus, JSON.stringify(value.body));
+  assert([expectedStatus].flat().includes(value.status), JSON.stringify(value.body));
   assert(value.requestId);
   if (value.body.request_id) assert.equal(value.body.request_id, value.requestId);
   return value;
@@ -144,7 +145,10 @@ async function navigation(page, kind, fields, targetThread = owner.threadId) {
 let failure;
 let availabilityWire;
 try {
-  const browser = await chromium.launch({ executablePath: required("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"), headless: true });
+  const browser = await chromium.launch({
+    executablePath: required("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"), headless: true,
+    args: contrastPort ? [`--remote-debugging-port=${contrastPort}`] : [],
+  });
   context.addCleanup("同步验收 Chromium", () => browser.close());
   for (let index = 0; index < 2; index++) {
     const profile = await browser.newContext({ viewport: { width: 1600, height: 1000 } });
@@ -705,8 +709,8 @@ try {
       for (const endpoint of endpoints) {
         const samples = [];
         for (let index = 0; index <= 20; index++) {
-          const { ms, bytes, requestId } = await api(pages[0], endpoint);
-          samples.push({ ms, bytes, requestId });
+          const { ms, bytes, requestId, status } = await api(pages[0], endpoint);
+          samples.push({ ms, bytes, requestId, status });
         }
         result.samples[endpoint] = { first: samples[0], warm: samples.slice(1) };
       }
@@ -730,6 +734,9 @@ try {
     await expect(quickPane).toContainText("待归档的原消息");
     await expect(quickPane).not.toContainText("原身份消息只执行一次。");
     await thread(pages[0]);
+    // 先归档真实 Fork 生成的子会话，父会话操作仍遵循目录的后代约束。
+    const { session_id: forkedSession } = quickResult.session;
+    await navigation(pages[0], "archive_session", { target_node_id: forkedSession }, quickResult.thread_id);
     const point = (await api(pages[0], root + "/fork-source-point")).body.data;
     const fork = async key => (await api(pages[0], root + "/fork-context", { method: "POST", body: JSON.stringify({
       idempotency_key: key, source_uri: point.source_uri, source_view_id: point.source_view_id,
@@ -853,11 +860,13 @@ try {
     await setArchive(child, true);
     await expect(remote).toContainText("Thread 已归档");
     result.phase = "archive-scale-setup";
-    const archivedThreads = [], archivedSessions = [];
+    const archivedThreads = [], archivedSessions = [forkedSession];
     for (let index = 0; index <= pageSize; index++) {
       const threadId = await fork("archive-scale-thread-" + index);
       await setArchive(threadId, true, pages[0], false);
       archivedThreads.push(threadId);
+    }
+    for (let index = 1; index <= pageSize; index++) {
       const session = (await api(pages[0], "/api/v1/sessions", {
         method: "POST", body: JSON.stringify({ title: `归档分页样本 ${index}` }),
       })).body.data;
@@ -938,6 +947,194 @@ try {
     result.archive = { restoredDrafts: true, oldCursorRejected: true, oldSearchHitLocated: true,
       reopenedThroughSameLabel: true, recoveredAfterLostArchiveResponse: true };
     await thread(pages[1]);
+  }
+
+  if (scope === "archive_route") {
+    result.phase = "archive-connection-fixtures";
+    const pageSize = 24;
+    const archivedSessions = [];
+    for (let index = 0; index <= pageSize; index++) {
+      const { session_id, thread_id } = (await api(pages[0], "/api/v1/sessions", {
+        method: "POST", body: JSON.stringify({ title: `归档分页样本 ${index}` }),
+      })).body.data;
+      await navigation(pages[0], "archive_session", { target_node_id: session_id }, thread_id);
+      archivedSessions.push(session_id);
+    }
+    result.phase = "archive-connection-selection";
+    const page = pages[0];
+    const workspaceKey = JSON.stringify([owner.gatewayId, owner.workspaceId]);
+    const localKey = JSON.stringify([required("BOXTEAM_SYNC_LOCAL_GATEWAY"), required("BOXTEAM_SYNC_LOCAL_WORKSPACE")]);
+    const workspace = page.getByTestId(`workspace-node-${workspaceKey}`);
+    const archive = page.locator(".archive-session-list");
+    const archiveHeader = page.locator(".pane-header").filter({ hasText: "已归档会话" });
+    const workspaceDirectory = (await api(page, "/api/gateway/workspaces")).body.data.items;
+    const originalWorkspace = workspaceDirectory.find(item => item.gateway_id === owner.gatewayId && item.workspace_id === owner.workspaceId);
+    const [originalConnection] = originalWorkspace.remote_gateways;
+    const catalogRoots = "/api/v1/session-catalog/roots";
+    await expect.poll(async () => (await api(page, catalogRoots)).body.data.sync.source).toBe("gateway_mirror");
+    const added = await api(page, "/api/gateway/remote-gateways", { method: "POST", body: JSON.stringify({
+      name: "归档第二条连接", connection_id: originalConnection.gateway_connection_id, remote_gateway_port: originalConnection.remote_gateway_port,
+    }) });
+    const projection = added.body.data.items.find(item => item.gateway_id === owner.gatewayId && item.workspace_id === owner.workspaceId);
+    const alternate = projection.remote_gateways.find(item => item.gateway_connection_id !== originalConnection.gateway_connection_id);
+    assert(alternate);
+    const connectionId = alternate.gateway_connection_id;
+    const routeHeader = "x-boxteam-gateway-connection-id";
+    const explicitCatalog = await api(page, catalogRoots, { headers: { [routeHeader]: connectionId } });
+    assert.equal(explicitCatalog.body.data.sync.workspace_id, owner.workspaceId);
+    result.explicitCatalogRequestId = explicitCatalog.requestId;
+    const selection = archive.getByRole("combobox");
+    const sessionRoute = connection => JSON.stringify([owner.gatewayId, owner.workspaceId, connection]);
+    const readMatches = response => new URL(response.url()).pathname === "/api/v1/session-catalog/archived";
+    const firstPageOn = connection => page.waitForResponse(response =>
+      readMatches(response) && response.request().headers()[routeHeader] === connection && response.ok());
+    const receipts = [];
+    const mutations = request => {
+      if (new URL(request.url()).pathname !== "/api/v1/session-catalog/operations:enqueue") return;
+      for (const intent of request.postDataJSON().intents) {
+        receipts.push({ kind: intent.kind, node: intent.target_node_id, connection: request.headers()[routeHeader] });
+      }
+    };
+    page.on("request", mutations);
+    const ambiguous = page.waitForResponse(response => readMatches(response) && !response.request().headers()[routeHeader]);
+    await workspace.click({ button: "right" });
+    await page.getByRole("menuitem", { name: "已归档会话", exact: true }).click();
+    const ambiguity = await ambiguous;
+    assert.equal(ambiguity.status(), 404);
+    assert.match((await ambiguity.json()).detail, /工作区远端连接不能唯一确定/);
+    await expect(archive.getByRole("alert")).toBeVisible();
+    await expect(selection.locator("option").filter({ hasText: "归档第二条连接" })).toHaveCount(1);
+
+    const select = async connection => {
+      const read = firstPageOn(connection);
+      await selection.selectOption(sessionRoute(connection));
+      return read;
+    };
+    await select(originalConnection.gateway_connection_id);
+    const rows = archive.locator(".archive-session-row");
+    const originalTitle = await rows.first().locator("button").first().innerText();
+    const openOn = (sessionId, connection) => page.waitForResponse(response =>
+      new URL(response.url()).pathname === `/api/v1/sessions/${sessionId}` &&
+      response.request().headers()[routeHeader] === connection && response.ok());
+    const originalOpen = openOn(archivedSessions.at(-1), originalConnection.gateway_connection_id);
+    await rows.first().locator("button").first().click();
+    await originalOpen;
+    await select(connectionId);
+    const alternateOpen = openOn(archivedSessions.at(-2), connectionId);
+    await rows.nth(1).locator("button").first().click();
+    await alternateOpen;
+    const originalTab = page.getByRole("tab", { name: originalTitle, exact: false });
+    await originalTab.click();
+    await expect(selection).toHaveValue(sessionRoute(connectionId));
+    const nextRead = page.waitForResponse(response => readMatches(response)
+      && new URL(response.url()).searchParams.has("cursor") && response.request().headers()[routeHeader] === connectionId);
+    await archive.getByRole("button", { name: "加载更多", exact: true }).click();
+    assert((await nextRead).ok());
+    await expect(rows).toHaveCount(archivedSessions.length);
+
+    if (contrastPort) {
+      await archive.evaluate(element => { element.getRootNode().host.dataset.archiveContrastScope = ""; });
+      for (const [name, scheme] of [["Light Modern", "light"], ["Dark Modern", "dark"]]) {
+        const selection = page.evaluate(() => globalThis.workbench.commands.executeCommand("workbench.action.selectTheme"));
+        const picker = page.locator(".quick-input-widget");
+        await picker.locator("input").fill(name);
+        await picker.locator(".quick-input-list .monaco-list-row").filter({ hasText: name }).first().click();
+        await selection;
+        const contrast = Bun.spawn([
+          "timeout", "35", "bash", "-c", 'ulimit -d 4194304; exec "$@"', "bash",
+          "bun", "run", "check:theme-contrast", "--", page.url(),
+          "--cdp", `http://127.0.0.1:${contrastPort}`, "--selector", "[data-archive-contrast-scope] >> .archive-session-list",
+        ], { stdout: "pipe", stderr: "pipe" });
+        const [stdout, stderr, exit] = await Promise.all([
+          new Response(contrast.stdout).text(), new Response(contrast.stderr).text(), contrast.exited,
+        ]);
+        await writeFile(path.join(artifacts, `archive-contrast-${scheme}.log`), stdout + stderr);
+        assert.equal(exit, 0, stderr);
+        await page.screenshot({ path: path.join(artifacts, `archive-${scheme}.png`) });
+      }
+    }
+
+    const archiveSamples = [];
+    for (let index = 0; index <= 20; index++) {
+      const { body, ms, bytes, requestId } = await api(page, "/api/v1/session-catalog/archived?limit=24",
+        { headers: { [routeHeader]: connectionId } });
+      assert.equal(body.data.items.length, pageSize);
+      assert.equal(body.data.items[0].session_id, archivedSessions.at(-1));
+      archiveSamples.push({ ms, bytes, requestId });
+    }
+    result.archiveSamples = { rows: archivedSessions.length, first: archiveSamples[0], warm: archiveSamples.slice(1) };
+
+    result.phase = "archive-connection-late-page";
+    const requested = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const settled = Promise.withResolvers();
+    const holdOldPage = async route => {
+      const response = await route.fetch();
+      assert(response.ok());
+      requested.resolve();
+      await release.promise;
+      try {
+        await route.fulfill({ response });
+      } catch (error) {
+        if (!/aborted|already handled|invalid interception/i.test(String(error))) throw error;
+      } finally {
+        settled.resolve();
+      }
+    };
+    const heldPath = "**/api/v1/session-catalog/archived?limit=24&query=late-archive-route";
+    await page.route(heldPath, holdOldPage, { times: 1 });
+    await archive.getByRole("searchbox").fill("late-archive-route");
+    try {
+      await requested.promise;
+      await selection.selectOption(localKey);
+      await expect(archive).toContainText("没有归档会话");
+    } finally {
+      release.resolve();
+    }
+    await settled.promise;
+    await expect(selection).toHaveValue(localKey);
+    await expect(archive).toContainText("没有归档会话");
+    await expect(rows).toHaveCount(0);
+    await select(connectionId);
+
+    result.phase = "archive-connection-rejoin";
+    const reconnectRead = firstPageOn(connectionId);
+    await api(page, `/api/gateway/remote-gateways/${connectionId}/reconnect`, { method: "POST" });
+    await reconnectRead;
+    await expect(rows).toHaveCount(pageSize);
+    await rows.nth(1).getByRole("button", { name: "恢复会话", exact: true }).click();
+    await expect.poll(() => receipts).toContainEqual({ kind: "restore_session", node: archivedSessions.at(-2), connection: connectionId });
+    await expect(rows.filter({ hasText: `归档分页样本 ${pageSize - 1}` })).toHaveCount(0);
+
+    result.phase = "archive-connection-delete-confirmation";
+    await rows.first().getByRole("button", { name: "删除会话", exact: true }).click();
+    const confirmation = page.getByRole("dialog", { name: "永久删除会话" });
+    await expect(confirmation).toBeVisible();
+    // 模态确认仍打开时交付改选事件，验证提交沿确认发起时冻结的归属。
+    await selection.evaluate((element, value) => {
+      element.value = value;
+      element.dispatchEvent(new Event("change", { bubbles: true }));
+    }, sessionRoute(originalConnection.gateway_connection_id));
+    await expect(selection).toHaveValue(sessionRoute(originalConnection.gateway_connection_id));
+    await confirmation.getByRole("button", { name: "删除", exact: true }).click();
+    await expect.poll(() => receipts).toContainEqual({ kind: "delete_session", node: archivedSessions.at(-1), connection: connectionId });
+    await expect(rows.filter({ hasText: originalTitle })).toHaveCount(0);
+
+    result.phase = "archive-connection-revoked";
+    await select(connectionId);
+    await expect.poll(async () => {
+      const removed = await api(page, `/api/gateway/remote-gateways/${connectionId}`, { method: "DELETE" }, [200, 409]);
+      if (removed.status === 409) assert.match(removed.body.detail, /连接仍有活动请求|仍有代理引用的工作区运行时/);
+      return removed.status;
+    }, { timeout: 10_000 }).toBe(200);
+    await archive.getByRole("searchbox").fill("检查原连接失效");
+    await expect(archive.getByRole("alert")).toBeVisible();
+    await expect(selection).toHaveValue(sessionRoute(connectionId));
+    await archiveHeader.click();
+    await expect(archive).toHaveCount(0);
+    page.off("request", mutations);
+    result.archiveRoutes = { workspaceKey, connectionId, original: originalConnection.gateway_connection_id, receipts,
+      ambiguousRejected: true, reopened: true, appliedAfterSelectionChanged: true, selectedRouteRevoked: true, latePageIgnored: true };
   }
   if (scope === "queue_configuration") {
     result.phase = "queue-sync";

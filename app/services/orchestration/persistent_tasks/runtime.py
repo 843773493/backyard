@@ -41,7 +41,7 @@ from app.domain.background_work import (
     ACTIVE_BACKGROUND_TASK_STATUSES,
     PersistentTaskEvaluationOwner,
 )
-from app.domain.persistent_task_storage import STORED_TASK_TRIGGER
+from app.domain.persistent_task_storage import TASK_APPLICATION_TYPE
 from app.prompting import PromptSection, internal_message_factory
 from app.schemas.event import Event
 from app.schemas.internal_v2.derived_execution import DerivedExecutionSubmitRequest
@@ -252,10 +252,10 @@ class PersistentTaskRuntime:
         elif event.type in {EventType.AGENT_END, EventType.JOB_FAILED, EventType.JOB_CANCELLED, EventType.JOB_COMPLETED}:
             goal_owner = None
             for task_id, application in self.store.execution_owners(event.job_id):
-                if application == "persistent_task":
+                if application == TASK_APPLICATION_TYPE:
                     self._usage_pending.setdefault(task_id, set()).add(event.job_id)
                     self._execution_pending.add(task_id)
-                else:
+                elif application == "goal":
                     goal_owner = task_id
             terminal = event.type != EventType.AGENT_END
             if terminal or goal_owner is not None:
@@ -660,7 +660,7 @@ class PersistentTaskRuntime:
                         await self._orchestrator.submit_runtime_event(
                             session_id, message, thread_id=thread_id, source_id=source_id, idempotency_key=run.run_id,
                             queue_dispatch_policy=action.queue_dispatch_policy,
-                            context_mode=context_mode, background=True, task_trigger=STORED_TASK_TRIGGER,
+                            context_mode=context_mode, background=True, task_trigger=TASK_APPLICATION_TYPE,
                         )
                         wakeup = self._dispatcher.submitted(session_id, thread_id, idempotency_key=run.run_id)
                         if wakeup is None:

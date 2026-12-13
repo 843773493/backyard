@@ -20,6 +20,7 @@ from app.abstractions.session_context import (
 from app.abstractions.session_read import SessionListReaderProtocol
 from app.core.execution_identity import get_current_gateway_id
 from app.core.phase_observer import observe_phase
+from app.core.search_deadline import SearchDeadline
 from app.core.shielded_cleanup import run_sync_shielded
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.schemas.internal_v2.session import SessionDTO
@@ -61,7 +62,6 @@ from app.services.business.session_context_query.resources import (
     validate_session_context_read_view,
     workspace_session_inventory_identity,
 )
-from app.services.business.session_navigation.name_search_budget import NameSearchBudget
 from app.services.infrastructure.resource_platform.virtual_resources.resolver import (
     ResourceUriResolveError,
 )
@@ -229,7 +229,7 @@ class SessionContextQueryService:
         *,
         deadline_at: float | None = None,
     ) -> SessionContextSearchResultDTO:
-        budget = NameSearchBudget.create(deadline_at)
+        budget = SearchDeadline.create(deadline_at)
         resource = parse_session_context_ref(
             resource_identity=request.resource_identity,
             uri=request.uri,
@@ -724,7 +724,7 @@ class SessionContextQueryService:
     def _match_search_candidates(
         candidates: list[_SearchCandidate],
         expression: regex.Pattern[str],
-        budget: NameSearchBudget,
+        budget: SearchDeadline,
     ) -> list[tuple[_SearchCandidate, regex.Match[str]]]:
         found: list[tuple[_SearchCandidate, regex.Match[str]]] = []
         for candidate in candidates:

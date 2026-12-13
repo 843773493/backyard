@@ -277,8 +277,8 @@ async def test_recovery_marks_only_terminal_lease_unknown_without_replay(termina
     resource = await terminal_owner.create(scope="workspace")
     rid = str(resource["resource_id"])
     terminal_owner.leases.register_external(resource_id="browser-sentinel", kind="browser_context")
-    browser = terminal_owner.leases.acquire_operation(resource_id="browser-sentinel", turn_stream_id="browser-turn", operation_id="navigate")
-    terminal = terminal_owner.leases.acquire_operation(resource_id=rid, turn_stream_id="terminal-turn", operation_id="write", holder_session_id=SESSION_A, holder_thread_id=THREAD_A)
+    browser = terminal_owner.leases.acquire_operation(resource_id="browser-sentinel", holder_id="browser-turn", operation_id="navigate")
+    terminal = terminal_owner.leases.acquire_operation(resource_id=rid, holder_id="terminal-turn", operation_id="write", holder_session_id=SESSION_A, holder_thread_id=THREAD_A)
     terminal_owner.restart()
     result = await terminal_owner.owner.get_resource(rid)
     assert result["reconciliation_status"] == "reconcile_required"
@@ -503,7 +503,7 @@ async def test_restart_settles_crashed_operation_only_after_verified_stopped_ide
     resource = await terminal_owner.create()
     rid = str(resource["resource_id"])
     lease = terminal_owner.leases.acquire_operation(
-        resource_id=rid, turn_stream_id="crashed-holder", operation_id="crashed-operation",
+        resource_id=rid, holder_id="crashed-holder", operation_id="crashed-operation",
         lease_id="crashed-lease", holder_session_id=SESSION_A, holder_thread_id=THREAD_A,
     )
     terminal_owner.transport.records[rid]["status"] = status
@@ -522,7 +522,7 @@ async def test_running_crashed_operation_stays_pending_until_verified_stopped_re
     resource = await terminal_owner.create()
     rid = str(resource["resource_id"])
     terminal_owner.leases.acquire_operation(
-        resource_id=rid, turn_stream_id="crashed-holder", operation_id="crashed-operation",
+        resource_id=rid, holder_id="crashed-holder", operation_id="crashed-operation",
         lease_id="crashed-running", holder_session_id=SESSION_A, holder_thread_id=THREAD_A,
     )
     terminal_owner.restart()
@@ -544,7 +544,7 @@ async def test_stopped_unknown_identity_never_settles_crashed_operation(terminal
     resource = await terminal_owner.create()
     rid = str(resource["resource_id"])
     terminal_owner.leases.acquire_operation(
-        resource_id=rid, turn_stream_id="crashed-holder", operation_id="crashed-operation",
+        resource_id=rid, holder_id="crashed-holder", operation_id="crashed-operation",
         lease_id="crashed-unknown", holder_session_id=SESSION_A, holder_thread_id=THREAD_A,
     )
     terminal_owner.transport.records[rid].update(status="terminated", reconciliation_status="unknown")
@@ -567,7 +567,7 @@ async def test_new_management_stop_settles_old_operation_only_with_current_verif
     resource = await terminal_owner.create()
     rid = str(resource["resource_id"])
     old = terminal_owner.leases.acquire_operation(
-        resource_id=rid, turn_stream_id="crashed-holder", operation_id="crashed-operation",
+        resource_id=rid, holder_id="crashed-holder", operation_id="crashed-operation",
         lease_id="crashed-lease", holder_session_id=SESSION_A, holder_thread_id=THREAD_A,
     )
     terminal_owner.restart()
@@ -625,14 +625,14 @@ async def test_unverified_stop_does_not_bypass_original_operation_or_transport_f
     resource = await terminal_owner.create()
     rid = str(resource["resource_id"])
     old = terminal_owner.leases.acquire_operation(
-        resource_id=rid, turn_stream_id="crashed-holder", operation_id="crashed-operation",
+        resource_id=rid, holder_id="crashed-holder", operation_id="crashed-operation",
     )
     terminal_owner.restart()
     current = await terminal_owner.owner.get_resource(rid)
     original = terminal_owner.leases.get_lease(old.lease_id)
     if blocker == "active":
         terminal_owner.leases.acquire_operation(
-            resource_id=rid, turn_stream_id="current-holder", operation_id="current-operation", allow_unverified=True,
+            resource_id=rid, holder_id="current-holder", operation_id="current-operation", allow_unverified=True,
         )
     elif blocker in {"stale", "future"}:
         terminal_owner.transport.records[rid]["transport_owner_revision"] += -1 if blocker == "stale" else 1
@@ -844,7 +844,7 @@ async def test_due_orphan_reclaim_waits_for_real_active_lease_then_converges(
         rid, action="detach", expected_revision=1, thread=ThreadRef(SESSION_A, THREAD_A),
     )
     lease = terminal_owner.leases.acquire_operation(
-        resource_id=rid, turn_stream_id="actual-orphan-holder", operation_id="actual-operation",
+        resource_id=rid, holder_id="actual-orphan-holder", operation_id="actual-operation",
         holder_session_id=SESSION_A, holder_thread_id=THREAD_A,
     )
     terminal_owner.now += timedelta(seconds=1800)

@@ -14,7 +14,7 @@ import type { FederatedSearchContinuationDTO, FederatedSearchEventDTO } from '..
 import type { GatewaySearchScopeDTO } from '../../../web/src/types/protocol_generated/boxteam/gateway/v2/public.js';
 import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
 import { workspaceRequestTargetFromKey, type GatewayWorkspaceRequestTarget } from '../../../web/src/api/workspaceIdentity.js';
-import { bindWorkspaceFileConnection, workspaceFileRequestKey, workspaceFileSource, workspaceFileUri } from '../workspace/workspaceFiles.js';
+import { withWorkspaceFileConnection, workspaceFileRequestKey, workspaceFileSource, workspaceFileUri } from '../workspace/workspaceFiles.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
 import { canonicalFileQuery, fileOptions, openResources, resourceInFolder, resourceInQuery, validateQuery, validateTextQuery } from './query.js';
 
@@ -273,8 +273,8 @@ export class WorkspaceSearchProvider extends Disposable implements ISearchResult
             .filter(entry => entry.resource_shape === 'file').map(entry => ({ uri: entry.uri, hit: undefined }));
           for (const row of rows) {
             if (source.token.isCancellationRequested) throw new CancellationError();
-            const resource = workspaceFileUri(owner, canonical.get(row.uri) ?? row.uri, owner.root);
-            if (route?.gateway_connection_id) bindWorkspaceFileConnection(resource, route.gateway_connection_id);
+            const resource = withWorkspaceFileConnection(
+              workspaceFileUri(owner, canonical.get(row.uri) ?? row.uri, owner.root), route?.gateway_connection_id);
             if (exact && !identity.isEqual(resource, target)) throw new Error(t('quickAccess.files.exactFileMismatch'));
             if (!resourceInFolder(resource, query, folder, identity)) throw new Error(t('quickAccess.files.outsideScope'));
             if (models.has(resource)) continue;
@@ -293,7 +293,6 @@ export class WorkspaceSearchProvider extends Disposable implements ISearchResult
           for (const line of page.contexts) {
             if (source.token.isCancellationRequested) throw new CancellationError();
             const resource = workspaceFileUri(owner, canonical.get(line.uri) ?? line.uri, owner.root);
-            if (route?.gateway_connection_id) bindWorkspaceFileConnection(resource, route.gateway_connection_id);
             if (exact && !identity.isEqual(resource, target)) throw new Error(t('quickAccess.files.contextFileMismatch'));
             if (!resourceInFolder(resource, query, folder, identity)) throw new Error(t('quickAccess.files.contextOutsideScope'));
             if (models.has(resource)) continue;

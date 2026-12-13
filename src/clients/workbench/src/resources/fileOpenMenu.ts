@@ -13,7 +13,7 @@ import { IKeybindingService } from '../../upstream/src/vs/platform/keybinding/co
 import type { FileTreeMenuRequest } from '../../../web/src/components/workspace/fileTree/WorkspaceFileTreeContextMenu.js';
 import { resourceFileRootUri } from '../../../web/src/utils/workspaceFileReferences.js';
 import type { WorkspaceRouteOwner } from '../../../web/src/api/workspaceIdentity.js';
-import { bindWorkspaceFileConnection, workspaceFileUri } from '../workspace/workspaceFiles.js';
+import { withWorkspaceFileConnection, workspaceFileUri } from '../workspace/workspaceFiles.js';
 import { ICommandService } from '../../upstream/src/vs/platform/commands/common/commands.js';
 import { ATTACH_RESOURCE_URI, COPY_RESOURCE_URI } from './resourceActions.js';
 
@@ -56,7 +56,7 @@ function fileEditorActions(path: string, owner: WorkspaceRouteOwner, editors: IE
   const resource = workspaceFileUri(owner, path, root);
   const open = (options: IEditorOptions, targetGroup = ACTIVE_GROUP) => {
     if (!groups.getGroup(group.id)) throw new Error(t('quickAccess.resource.invokingGroupClosed'));
-    return editors.openEditor({ resource: bindWorkspaceFileConnection(resource, owner.gatewayConnectionId), options: { ...options, sourceGroup: group.id } }, targetGroup);
+    return editors.openEditor({ resource: withWorkspaceFileConnection(resource, owner.gatewayConnectionId), options: { ...options, sourceGroup: group.id } }, targetGroup);
   };
   const command = (id: string, label: string) => toAction({ id, label,
     run: () => instantiation.invokeFunction(accessor => accessor.get(ICommandService).executeCommand(id, resource)),

@@ -1,13 +1,11 @@
 """经原登记路由读取领域页；请求取消与路由失效都须结算后释放引用。"""
 
-import asyncio
 import json
 import logging
 from time import time
 from typing import NoReturn
 
 import httpx
-from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
 from pydantic import ValidationError
 
 from app.core.failures import report_failure
@@ -15,6 +13,10 @@ from app.core.shielded_cleanup import run_sync_shielded
 from app.gateway.control.catalog_search import GatewaySessionCatalogSearchService
 from app.gateway.control.diagnostic_log_transport import read_diagnostic_log_target
 from app.gateway.registry import GatewayWorkspaceRegistry
+from app.gateway.registry.routes import (
+    WorkspaceQueryRoute,
+    WorkspaceQueryRouteInvalidated,
+)
 from app.gateway.runtime.log_query import RuntimeLogQueryError
 from app.gateway.search.scheduler import SearchBranchError, SearchJob, SearchPage
 from app.schemas.gateway.diagnostics import GatewayDiagnosticLogQueryRequest
@@ -109,39 +111,22 @@ class SearchTransport:
         target_id = (job.key.owner.gateway_id, job.key.owner.workspace_id)
         target = self.registry.resolve(target_id)
         try:
-            url = self.registry.resolve_service_url(target_id, "workspace_api", gateway_connection_id=self.gateway_connection_id)
-            headers = self.registry.target_request_headers(target, gateway_connection_id=self.gateway_connection_id)
-            lease = self.registry.acquire_route_reference(target_id, streaming=False, gateway_connection_id=self.gateway_connection_id)
+            with self.registry.workspace_query_route(
+                target, request_id=self.request_id, gateway_connection_id=self.gateway_connection_id,
+            ) as route:
+                return await route.read(lambda: self._read(job, route))
+        except WorkspaceQueryRouteInvalidated as error:
+            raise SearchBranchError("route_invalidated", str(error), retryable=True) from error
         except LookupError as error:
             raise SearchBranchError("target_unavailable", str(error), retryable=True) from error
-        operation = asyncio.create_task(self._read(job, url, headers))
-        invalidated = asyncio.create_task(lease.invalidated.wait())
 
-        async def settle() -> None:
-            for task in (operation, invalidated):
-                if not task.done():
-                    task.cancel()
-            await asyncio.gather(operation, invalidated, return_exceptions=True)
-
-        try:
-            await asyncio.wait((operation, invalidated), return_when=asyncio.FIRST_COMPLETED)
-            if lease.invalidated.is_set():
-                raise SearchBranchError("route_invalidated", "搜索期间目标路由失效，请重试原分支", retryable=True)
-            return operation.result()
-        finally:
-            try:
-                await run_cleanup_shielded(settle)
-            finally:
-                self.registry.release_route_reference(lease, streaming=False)
-
-    async def _read(self, job: SearchJob, url: str, headers: dict[str, str]) -> WorkspaceSearchResultDTO:
+    async def _read(self, job: SearchJob, route: WorkspaceQueryRoute) -> WorkspaceSearchResultDTO:
         assert job.key.owner is not None
-        headers = {**headers, "X-Request-ID": self.request_id, "X-BoxTeam-Gateway-Id": self.gateway_id}
         deadline = job.request.deadline_at
         assert deadline is not None
         try:
             async with self.client.stream(
-                "POST", f"{url.rstrip('/')}/api/v1/search", headers=headers,
+                "POST", f"{route.base_url}/api/v1/search", headers=route.headers,
                 json=job.request.model_dump(mode="json"), timeout=max(0.001, deadline - time()),
             ) as response:
                 body = bytearray()

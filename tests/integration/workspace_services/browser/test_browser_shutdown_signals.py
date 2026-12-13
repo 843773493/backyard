@@ -16,7 +16,7 @@ import pytest
 
 from app.abstractions.browser_resources import BrowserRequestError
 from app.core.workspace_identity import load_or_create_workspace_id
-from app.services.infrastructure.browser_manager_client import BrowserManagerClient
+from app.services.infrastructure.browser_plugin_client import BrowserPluginClient
 from tests.harness.python.developer_tools_gateway import (
     DeveloperToolsGateway,
     developer_tools_gateway_for_workspace,
@@ -31,7 +31,7 @@ async def browser_service(
     request: pytest.FixtureRequest, integration_backend_port: int, integration_service_ports: TestFilePorts,
     monkeypatch: pytest.MonkeyPatch,
     prepared_developer_tools_package: Path,
-) -> AsyncIterator[tuple[DeveloperToolsGateway, BrowserManagerClient, Path, TestRunContext, Path]]:
+) -> AsyncIterator[tuple[DeveloperToolsGateway, BrowserPluginClient, Path, TestRunContext, Path]]:
     with TestRunContext.from_test_file(Path(__file__)) as run:
         runtime = run.runtime_root_for_node(request.node.nodeid)
         runtime.mkdir(parents=True, exist_ok=True)
@@ -47,7 +47,7 @@ async def browser_service(
             run.boxteam_home_for_node(request.node.nodeid),
             plugin_id="browser", prepared_package_root=prepared_developer_tools_package,
         ) as handle:
-            client = BrowserManagerClient(
+            client = BrowserPluginClient(
                 workspace_id=load_or_create_workspace_id(root), config_service=Mock(),
                 gateway_url=handle.gateway_url, binding=handle.binding,
             )
@@ -87,7 +87,7 @@ async def blocked_action() -> AsyncIterator[tuple[str, asyncio.Event, asyncio.Ev
 @pytest.mark.skipif(sys.platform == "win32", reason="本组核对 POSIX 信号；Windows SIGBREAK 留待实机验证")
 @pytest.mark.parametrize("signal_name", ["SIGTERM", "SIGINT", "SIGHUP"])
 async def test_signal_shutdown_failure_keeps_the_original_owner_for_retry_and_cold_recovery(
-    browser_service: tuple[DeveloperToolsGateway, BrowserManagerClient, Path, TestRunContext, Path],
+    browser_service: tuple[DeveloperToolsGateway, BrowserPluginClient, Path, TestRunContext, Path],
     blocked_action: tuple[str, asyncio.Event, asyncio.Event], signal_name: str,
 ) -> None:
     handle, client, root, run, artifacts = browser_service
@@ -190,7 +190,7 @@ async def test_signal_shutdown_failure_keeps_the_original_owner_for_retry_and_co
     pytest.param("exception", True, marks=pytest.mark.skipif(sys.platform == "win32", reason="POSIX 信号中途到达致命错误")),
 ])
 async def test_fatal_error_still_exits_when_manager_drain_fails(
-    browser_service: tuple[DeveloperToolsGateway, BrowserManagerClient, Path, TestRunContext, Path],
+    browser_service: tuple[DeveloperToolsGateway, BrowserPluginClient, Path, TestRunContext, Path],
     blocked_action: tuple[str, asyncio.Event, asyncio.Event], fatal_kind: str, signal_first: bool,
 ) -> None:
     handle, client, _root, run, artifacts = browser_service

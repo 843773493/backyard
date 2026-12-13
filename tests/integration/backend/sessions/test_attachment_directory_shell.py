@@ -28,7 +28,7 @@ from app.services.business.workspace_resources.records import ThreadRef
 from app.services.infrastructure.external_resource_leases import (
     ExternalResourceLeaseLedger,
 )
-from app.services.infrastructure.terminal_manager_client import TerminalManagerClient
+from app.services.infrastructure.terminal_plugin_client import TerminalPluginClient
 from tests.harness.python.developer_tools_gateway import (
     developer_tools_gateway_for_workspace,
 )
@@ -459,17 +459,17 @@ async def test_pending_cold_revision_keeps_original_pty_and_allows_other_pty_and
 
         # 第二代启动的真实steering会主动恢复；故障必须在装配前接到原HTTP端口。
         entered, release = asyncio.Event(), asyncio.Event()
-        original = TerminalManagerClient.sync_owner_revision
+        original = TerminalPluginClient.sync_owner_revision
         calls: list[tuple[str, int]] = []
 
-        async def pending_revision(transport: TerminalManagerClient, resource_id: str, revision: int, *, for_stop: bool, **revision_options: object) -> None:
+        async def pending_revision(transport: TerminalPluginClient, resource_id: str, revision: int, *, for_stop: bool, **revision_options: object) -> None:
             calls.append((resource_id, revision))
             if resource_id == terminals[0]:
                 entered.set()
                 await release.wait()
             await original(transport, resource_id, revision, for_stop=for_stop, **revision_options)
 
-        monkeypatch.setattr(TerminalManagerClient, "sync_owner_revision", pending_revision)
+        monkeypatch.setattr(TerminalPluginClient, "sync_owner_revision", pending_revision)
         # 服务图重新从原catalog/owner/lease文件恢复，不复制内存状态。
         async with workspace_tool_runtime(root) as (container, session_id, context):
             owner, store, leases = container.terminal_resource_owner, container.attachment_blob_store, container.external_resource_leases

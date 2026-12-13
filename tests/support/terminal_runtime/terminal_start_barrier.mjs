@@ -6,7 +6,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 
-if (path.basename(process.argv[1] || "") === "backend.js") {
+if (path.basename(process.argv[1] || "") === "entry.js") {
   const controlRoot = process.env.BOXTEAM_TEST_TERMINAL_CONTROL;
   const entry = pathToFileURL(process.argv[1]);
   const { IsolatedPtyProcess } = await import(new URL("./processes/isolatedPtyProcess.js", entry));

@@ -1,14 +1,20 @@
-import { Action2, registerAction2 } from '../../upstream/src/vs/platform/actions/common/actions.js';
+import { Action2, MenuId, registerAction2 } from '../../upstream/src/vs/platform/actions/common/actions.js';
 import { t } from '../../../shared/core/i18n/index.js';
 import actionTitles from '../../../shared/core/i18n/actionTitles.en.json';
 import { IDialogService } from '../../upstream/src/vs/platform/dialogs/common/dialogs.js';
-import type { ServicesAccessor } from '../../upstream/src/vs/platform/instantiation/common/instantiation.js';
+import { IInstantiationService, type ServicesAccessor } from '../../upstream/src/vs/platform/instantiation/common/instantiation.js';
+import { ICommandService } from '../../upstream/src/vs/platform/commands/common/commands.js';
+import { ContextKeyExpr } from '../../upstream/src/vs/platform/contextkey/common/contextkey.js';
+import { IListService } from '../../upstream/src/vs/platform/list/browser/listService.js';
+import { IEditorGroupsService } from '../../upstream/src/vs/workbench/services/editor/common/editorGroupsService.js';
+import { resolveCommandsContext } from '../../upstream/src/vs/workbench/browser/parts/editor/editorCommandsContext.js';
 import { INotificationService } from '../../upstream/src/vs/platform/notification/common/notification.js';
 import { IQuickInputService } from '../../upstream/src/vs/platform/quickinput/common/quickInput.js';
 import { IEditorService } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 import { IViewsService } from '../../upstream/src/vs/workbench/services/views/common/viewsService.js';
 import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
-import { controlWorkspaceResource, getWorkspaceResource, listWorkspaceResources, type ResourceAction, type ResourceThreadRef, type WorkspaceResourceDTO } from '../../../web/src/api/workspaceResources.js';
+import { controlWorkspaceResource, getWorkspaceResource, listWorkspaceResources, setTerminalAppearance, type ResourceAction, type ResourceThreadRef, type WorkspaceResourceDTO } from '../../../web/src/api/workspaceResources.js';
+import { terminalActions } from '../../../web/src/components/panels/bottomPanel/terminalActions.js';
 import { gatewayWorkspaceKey, workspaceRequestKey, workspaceRequestTargetFromKey, requireGatewayWorkspaceRequestTarget, type WorkspaceRouteOwner } from '../../../web/src/api/workspaceIdentity.js';
 import { resourceActionLabels, resourceActionMessageKeys, settleWorkspaceResourceOperation, workspaceResourceName, type WorkspaceResourceActionSource } from '../../../web/src/hooks/workspace/resourceActions.js';
 import { gateway } from '../workspace/agentApi.js';
@@ -16,6 +22,8 @@ import { captureSearchOwner, type SearchInvocationOptions } from '../search/targ
 import type { ResourcePick } from '../search/quickAccess/quickAccessPicks.js';
 import { ThreadInput } from '../sessions/threadInput.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
+import { TerminalEditorInput, TerminalEditorPane, inputTerminalName, pickTerminalIcon, terminalScheme, terminalUri, workspaceTerminalViewId } from './terminalEditor.js';
+import { createManagementTargetLifecycle } from '../workspace/managementTarget.js';
 import type { WorkspacePanel } from '../panels/workspacePanel.js';
 
 export const resourceActionCommand = (action: ResourceAction) => `boxteam.resource.${action}`;
@@ -155,11 +163,92 @@ registerAction2(class extends Action2 {
       if (resource.workspace_id !== owner.workspaceId) throw new Error(t('workbench.resource.ownerMismatch'));
       if (resource.kind !== 'terminal' && resource.kind !== 'browser') throw new Error(t('workbench.resource.unsupportedFocusKind'));
       if (resource.status === 'deleted') throw new Error(t('workbench.resource.deleted'));
-      const view = await views.openView<WorkspacePanel>(resource.kind === 'terminal' ? 'boxteam.workspace.terminal' : 'boxteam.browser.view', true);
+      if (resource.kind === 'terminal') {
+        const editors = accessor.get(IEditorService);
+        const uri = terminalUri({ gateway_id: owner.gatewayId, workspace_id: owner.workspaceId }, resource.resource_id);
+        const existing = editors.findEditors(uri).find(({ editor }) => editor instanceof TerminalEditorInput);
+        if (existing?.editor instanceof TerminalEditorInput) {
+          assertAccess();
+          if (owner.gatewayConnectionId !== undefined) existing.editor.setConnection(owner.gatewayConnectionId);
+          await editors.openEditor(existing.editor, { pinned: true }, existing.groupId);
+          return;
+        }
+      }
+      const view = await views.openView<WorkspacePanel>(resource.kind === 'terminal' ? workspaceTerminalViewId : 'boxteam.browser.view', true);
       assertAccess();
       if (!view) throw new Error(t('workbench.resource.panelUnavailable'));
       view.revealResource(owner, resource.resource_id, resource.kind === 'terminal' && resource.retention_scope === 'thread');
     } finally { release(); releaseGateway(); }
+  }
+});
+
+registerAction2(class extends Action2 {
+  constructor() {
+    super({ id: 'boxteam.terminal.editorActions', title: { value: t('bottom.terminal.editorActions'), original: 'Terminal Actions…' },
+      menu: { id: MenuId.EditorTitleContext, group: '2_boxteam_terminal', when: ContextKeyExpr.equals('resourceScheme', terminalScheme) } });
+  }
+
+  async run(accessor: ServicesAccessor, ...args: unknown[]): Promise<void> {
+    const editors = accessor.get(IEditorService), groups = accessor.get(IEditorGroupsService);
+    const quick = accessor.get(IQuickInputService), commands = accessor.get(ICommandService);
+    const instantiation = accessor.get(IInstantiationService);
+    const { groupedEditors: [selected] } = resolveCommandsContext(args, editors, groups, accessor.get(IListService));
+    const editor = selected?.editors[0];
+    if (!(editor instanceof TerminalEditorInput)) return;
+    const group = selected.group;
+    const route = editor.route;
+    const owner = { gatewayId: route.gateway_id, workspaceId: route.workspace_id, gatewayConnectionId: route.gateway_connection_id };
+    const activePane = () => group.activeEditor === editor && group.activeEditorPane instanceof TerminalEditorPane
+      ? group.activeEditorPane : undefined;
+    const lifetime = createManagementTargetLifecycle(t('workbench.resource.accessChanged'));
+    const check = () => {
+      lifetime.check();
+      if (editor.route !== route || !group.contains(editor)) throw new Error(t('workbench.resource.accessChanged'));
+    };
+    const write = async (operation: () => Promise<WorkspaceResourceDTO>) => {
+      check();
+      if (editor.actionPending) throw new Error(t('resources.errors.operationInProgress'));
+      editor.actionPending = true;
+      try {
+        const result = await operation();
+        if (!lifetime.signal.aborted) editor.updateLabel(result);
+        return result;
+      } catch (cause) {
+        if (!lifetime.signal.aborted && editor.route === route) activePane()?.refresh();
+        throw cause;
+      } finally { editor.actionPending = false; }
+    };
+    try {
+      const entry = await editor.read(lifetime.signal);
+      check();
+      const pane = activePane();
+      const actions = terminalActions(entry, {
+        viewer: pane?.viewer.current ?? null,
+        runFrame: (id, action) => {
+          check();
+          const viewer = activePane()?.viewer.current;
+          if (!viewer?.ready) throw new Error(t('bottom.terminal.attach.unavailable'));
+          viewer.run(id, action);
+        },
+        refresh: () => { check(); activePane()?.refresh(); },
+        busy: editor.actionPending,
+        runResource: async action => {
+          const source: WorkspaceResourceActionSource = { route, workspaceKey: gatewayWorkspaceKey(route), resource: entry,
+            run: (action, thread) => write(() => controlWorkspaceResource(0, route, entry, action, thread)) };
+          const result = await commands.executeCommand<WorkspaceResourceDTO | undefined>(resourceActionCommand(action), { owner, resource: entry, source });
+          if (result?.status === 'deleted') {
+            editor.setDisconnected(false);
+            if (group.contains(editor)) await group.closeEditor(editor);
+          }
+        },
+        changeAppearance: async change => { await write(() => setTerminalAppearance(0, route, entry, change)); },
+        inputName: name => inputTerminalName(quick, name),
+        pickIcon: () => pickTerminalIcon(instantiation),
+      });
+      const pick = await quick.pick(actions.filter(action => !action.disabled && (action.id !== 'refresh' || pane))
+        .map(action => ({ label: action.label, detail: action.tooltip, action })), { title: t('bottom.terminal.editorActions') });
+      if (pick) { check(); await pick.action.run(); }
+    } finally { lifetime.dispose(); }
   }
 });
 

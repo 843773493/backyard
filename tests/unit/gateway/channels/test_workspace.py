@@ -60,10 +60,9 @@ def accepted_payload(binding_target: ChannelBindingTarget) -> dict[str, object]:
         "session_id": binding_target.session_id, "thread_id": binding_target.thread_id,
         "operation_id": "operation", "status": "accepted", "accepted": {
             "operation_id": "operation", "message_id": "message", "job_id": "job", "turn_id": "turn",
-            "thread_id": binding_target.thread_id, "status": "running", "dispatch": {
-                "session_id": SESSION_ID, "thread_id": THREAD_ID, "job_id": "job", "job_status": "running",
-                "queued_jobs_ahead": 0, "queued_job_count": 0, "pending_job_count": 0,
-            },
+            "session_id": binding_target.session_id, "thread_id": binding_target.thread_id,
+            "delivery": "after_execution", "disposition": "opened",
+            "received_commit_id": 1, "revision": 1, "execution_id": "execution", "assembly_id": None,
         },
     }
 

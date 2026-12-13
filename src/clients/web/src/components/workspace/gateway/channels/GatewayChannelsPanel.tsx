@@ -28,7 +28,7 @@ export default function GatewayChannelsPanel({ target, revision, workspaces, onS
   const providers: ChannelProviderDTO[] = [...snapshot.providers];
   for (const account of snapshot.accounts) if (account.provider && !providers.some(provider => providerKey(provider.identity) === providerKey(account.provider))) {
     providers.push({ identity: account.provider, name: account.provider.provider_id, service_id: '', contract_version: 1,
-      registration_methods: [], capabilities: [], runtime_state: 'unavailable' });
+      registration_methods: [], capabilities: [], credential_fields: [], runtime_state: 'unavailable' });
   }
   const config = () => {
     if (!source) throw new Error(t('plugins.sourceReadOnly', 'Gateway'));

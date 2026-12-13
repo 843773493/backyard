@@ -9,7 +9,7 @@
 - `gateway_config_source/`：Gateway config source layer、source journal 与 generation 水位垂直链路（`GatewayConfigSourceMixin`）。
 - `gateway_config_events/`：Gateway 全局 config event outbox 与 consumer/relay 投递账本垂直链路（`GatewayConfigEventMixin`）。
 - `gateway_runtime_generation/`：Gateway runtime generation 生命周期与健康证明垂直链路（`GatewayRuntimeGenerationMixin`）。
-- `catalog_search.py`：原后台目录同步、配置健康与 owner-v4 派生镜像的唯一 owner；请求与定时确认合并为同一轻量版本读取，变化后才完整导出和原子发布。普通目录范围可先返回明确来源与未确认状态的镜像；写后数字下限或 `X-BoxTeam-Catalog-Revision` 已知投影 token 不满足时交原权威有界读，配置单独变化也不能回退旧镜像。离线名称查询仍复用原 catalog 纯查询。
+- `catalog_search.py`：原后台目录同步、配置健康与按版本存放的派生镜像的唯一 owner。相同目标、路由代际及认证范围的请求与定时确认复用轻量版本读取，变化后在原路由引用中完成条件导出。普通目录范围可先返回明确来源与确认状态的镜像；写后数字下限或 `X-BoxTeam-Catalog-Revision` 已知投影 token 不满足时交原权威有界读，配置单独变化也不能回退旧镜像。离线名称查询仍复用原 catalog 纯查询。
 - `workspace_discovery.py`：按原 registry／navigation 元数据提供有界工作区发现；返回完整 Gateway／工作区 UUID owner，不生成另一工作区路由身份，不探测健康、启动目标或读取工作区数据。
 - `diagnostic_logs.py`：复用原 diagnostics 来源提供有界正文查询与原行定位；工作区仅筛选关联受管文件，共享进程按文件去重，Gateway 自有来源须明确选择，不成为普通资源或聊天来源。
 - 日志来源的目录扫描也交给 worker，查询前后的来源版本校验仍保留；不通过省略校验或维护第二份文件目录缓存隐藏来源变化。

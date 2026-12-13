@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 
 import pytest
 
+from app.core.search_deadline import SearchDeadline
 from app.gateway.routes.search import _encode_search_sse
 from app.gateway.search.output import SearchResponseEncoder
 from app.gateway.search.scheduler import (
@@ -22,7 +23,6 @@ from app.schemas.search_federation import (
     FederatedSearchEventDTO,
     FederatedSearchRequest,
 )
-from app.services.business.session_navigation.name_search_budget import NameSearchBudget
 
 
 @pytest.fixture
@@ -70,7 +70,7 @@ async def collect(
 
     events, frames = [], []
     async for event in search_events(jobs, scope, request_id="req-output", query=execute,
-                                    budget=NameSearchBudget.create(None), publish=encoder.publish):
+                                    budget=SearchDeadline.create(None), publish=encoder.publish):
         events.append(event)
         frames.append(encoder.frame)
         data = encoder.frame.decode().split("data: ", 1)[1].strip()

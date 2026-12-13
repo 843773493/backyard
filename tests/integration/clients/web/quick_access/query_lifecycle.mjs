@@ -92,7 +92,11 @@ try {
   };
   const b = await register(process.env.BOXTEAM_QUERY_WORKSPACE_B, '查询目标 B');
   const c = await register(process.env.BOXTEAM_QUERY_WORKSPACE_C, '查询目标 C');
-  await api(`/api/gateway/workspaces/${c.workspace_id}/runtime/stop`, owner(c), {});
+  // 注册会选择新工作区。先恢复 A 的活动身份，避免重载时把 C 当活动工作区重新启动。
+  await api(`/api/gateway/workspaces/${ownerA.workspace_id}/activate`, ownerA, {});
+  const stopped = await api(`/api/gateway/workspaces/${c.workspace_id}/runtime/stop`, owner(c), undefined, 'POST');
+  expect(stopped.status, JSON.stringify(stopped.blockers)).toBe('stopped');
+  expect(stopped.affected_workspace_ids).toEqual([c.workspace_id]);
   const a = initial.items.find(item => sameOwner(item, ownerA)), owners = [a, b];
   for (const target of owners) {
     for (const title of ['branchscope', 'slowcancel', 'allfailure', 'streamdiagnostic']) await api('/api/v1/sessions', owner(target), { title: `${title} ${target === a ? 'A' : 'B'}` });
@@ -119,6 +123,9 @@ try {
   await page.reload({ waitUntil: 'domcontentloaded' });
   await expect(page.getByTestId(`workspace-node-${JSON.stringify([a.gateway_id, a.workspace_id])}`))
     .toBeVisible({ timeout: 30_000 });
+  const reloaded = await api('/api/gateway/workspaces?check_health=false');
+  expect(reloaded.active_workspace).toEqual(owner(a));
+  expect(reloaded.items.find(item => sameOwner(item, c)).status).toBe('offline');
   const quick = page.locator('.quick-input-widget'), input = quick.locator('input').first();
   const key = target => `${target.gateway_id}/${target.workspace_id}`;
   const status = (target, category) => quick.locator(`[data-quick-input-id="status-${key(target)}/${category}"]`);
@@ -504,12 +511,12 @@ try {
     await searchFault(page, 'latencyprobe', 'release');
     const retryBefore = result.requests.length, settledReceipts = result.receipts.filter(receipt => receipt.query === 'latencyprobe').length;
     await (await continuationStatus()).getByRole('button', { name: '重新查询此类别', exact: true }).click();
+    await expect.poll(() => result.receipts.filter(receipt => receipt.query === 'latencyprobe').length).toBe(settledReceipts + 1);
     await inactive();
     // A 追加五项后，虚拟列表可能移动其状态行。滚动查看并保留 B 的活动候选。
     await scrollQuickInput(page, quick, true);
     await expect(status(a, '文件')).toContainText('本次查询完成');
     await expect(quick.locator('.monaco-list-row.focused [data-quick-input-id]')).toHaveAttribute('data-quick-input-id', siblingId);
-    await expect.poll(() => result.receipts.filter(receipt => receipt.query === 'latencyprobe').length).toBe(settledReceipts + 1);
     expect(result.requests.slice(retryBefore)).toHaveLength(1);
     expect(result.requests.at(-1).body).toEqual(expect.objectContaining({ scope: result.requests[before].body.scope,
       continuations: [{ branch: requestBranch(firstFileBranch.branch), cursor: firstFileBranch.cursor }] }));

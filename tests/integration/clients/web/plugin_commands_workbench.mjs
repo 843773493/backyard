@@ -4,9 +4,11 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
+import { observeRealtime } from '../../../support/workbench/realtime.mjs';
 
 const input = JSON.parse(process.env.BOXTEAM_COMMAND_UI_INPUT);
-const receipt = { phase: 'initialization', pageErrors: [], requests: [], exitedPids: [], uninstalledVersions: [] };
+const commandEventsPath = '/api/gateway/service-plugins/commands/events';
+const receipt = { phase: 'initialization', pageErrors: [], requests: [], commandSubscriptions: [], exitedPids: [], uninstalledVersions: [] };
 const warmSampleCount = 20;
 const extraExecutions = warmSampleCount - 1;
 let browser, page;
@@ -22,8 +24,13 @@ try {
     page.on('request', request => {
       if (request.url().includes('/service-plugins/')) receipt.requests.push({ url: request.url(), method: request.method(), body: request.postData() });
     });
+    observeRealtime(page, { subscribe(request) {
+      if (new URL(request.url).pathname === commandEventsPath) {
+        receipt.commandSubscriptions.push(JSON.parse(request.body));
+      }
+    } });
     await page.goto(input.baseUrl, { waitUntil: 'domcontentloaded' });
-    await expect(page.locator('.monaco-workbench')).toBeVisible();
+    await page.locator('.monaco-workbench').waitFor({ state: 'visible' });
   };
   await openWindow();
   receipt.clientPlatform = 'Windows 浏览器 User-Agent 模拟；Gateway 仍运行在 Linux';
@@ -60,14 +67,12 @@ try {
   const bind = async (enabled, version = '1.0.0') => {
     const path = '/api/gateway/config/sources/gateway_mutable_override', document = await api(path);
     const config = parseJsonc(document.jsonc);
-    // 复用既有 Trace 日志关联软件内总耗时，不为量测新增生产观测机制。
-    config.settings.gateway.logging = { runtime: { level: 'debug', pretty: true } };
     config.settings.gateway.plugins = { ...config.settings.gateway.plugins, runtime: { entries: enabled === null ? [] : [{ package_id: 'proof.command-ui', plugin_id: 'commands', package_version: version, enabled }] },
       configuration: { values: { 'proof.command-ui': { commands: { output: input.output } } } } };
     const saved = await api(path, { method: 'PUT', body: { gateway_id: gatewayId, source_key: 'gateway_mutable_override', jsonc: JSON.stringify(config),
       base_file_digest: document.file_digest, base_layer_revision: document.layer_revision, base_layer_digest: document.layer_digest,
       expected_active_revision: document.active_revision, expected_active_digest: document.active_digest, idempotency_key: `command-ui-${++revision}` } });
-    assert.equal(saved.edit.state, 'active');
+    assert.equal(saved.edit.state, 'active', JSON.stringify(saved.edit));
     return saved;
   };
   const runtime = async () => (await api('/api/gateway/service-plugins/status', {
@@ -103,13 +108,14 @@ try {
     const response = page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/commands/call'));
     const started = performance.now();
     const result = await command(id, { value: `programmatic-${index}` });
+    const completed = await response;
+    const bytes = (await completed.body()).length;
     const milliseconds = performance.now() - started;
     assert.equal(result.value, `programmatic-${index}`); assert.equal(result.version, '1.0.0');
-    const completed = await response;
     assert.equal(completed.status(), 200);
     const requestId = completed.headers()['x-request-id'], call = completed.request().postDataJSON();
     assert(requestId);
-    receipt.warmCommands.push({ requestId, callId: call.call_id, milliseconds });
+    receipt.warmCommands.push({ requestId, callId: call.call_id, milliseconds, bytes });
     receipt.result = result;
   }
   assert.equal(receipt.requests.length - beforeWarm, warmSampleCount);
@@ -119,9 +125,9 @@ try {
   const original = await runtime();
   assert.equal(original.instance.process_id, result.pid);
   await expect.poll(countExecutions).toBe(2 + extraExecutions);
-  receipt.warmReads = await page.evaluate(async ({ gatewayId, count }) => {
+  const sampledReads = await page.evaluate(async ({ gatewayId, count }) => {
     const auth = await (await fetch('/api/gateway/auth/local-credential')).json();
-    const samples = [];
+    const first = {}, samples = [];
     for (const [operation, path, options] of [
       ['status', '/api/gateway/service-plugins/status', { method: 'POST', body: JSON.stringify({ gateway_id: gatewayId }) }],
       ['settings', '/api/gateway/config/sources/gateway_mutable_override', {}],
@@ -135,13 +141,16 @@ try {
         if (!response.ok || body.code !== 0 || body.request_id !== response.headers.get('X-Request-ID')) {
           throw new Error(`暖读取失败: ${path}: ${response.status} ${text}`);
         }
-        const milliseconds = performance.now() - started;
-        if (index >= 0) samples.push({ operation, requestId: body.request_id, milliseconds,
-          bytes: new TextEncoder().encode(text).length });
+        const sample = { operation, requestId: body.request_id, milliseconds: performance.now() - started,
+          bytes: new TextEncoder().encode(text).length };
+        if (index < 0) first[operation] = sample;
+        else samples.push(sample);
       }
     }
-    return samples;
+    return { first, samples };
   }, { gatewayId, count: warmSampleCount });
+  receipt.firstReads = sampledReads.first;
+  receipt.warmReads = sampledReads.samples;
   receipt.workload = { installedPackages: installed.packages.length, activeBindings: 1, commandSamples: warmSampleCount,
     readSamplesPerOperation: warmSampleCount, logging: 'debug', enabledToFirstResultMs: receipt.enabledToFirstResultMs };
   receipt.phase = 'keybinding';
@@ -160,7 +169,7 @@ try {
   await menu.press('Enter');
   await page.keyboard.press('Control+Alt+Shift+W');
   await expect.poll(countExecutions).toBe(4 + extraExecutions);
-  assert.equal(receipt.requests.filter(request => request.url.endsWith('/commands/events')).length, 1);
+  assert.equal(receipt.commandSubscriptions.length, 1);
 
   receipt.phase = 'update-installed-only';
   await install('2.0.0');
@@ -279,12 +288,10 @@ try {
   assert.equal(parseJsonc(source.jsonc).settings.gateway.plugins.configuration.values['proof.command-ui'].commands.output, input.output);
   assert.equal((await publications()).length, 0);
   // 每个窗口用一个工作区完整快照投影 Gateway 和 workspace 命令；普通命令没有额外发现。
-  const commandEventRequests = receipt.requests.filter(request => request.url.endsWith('/commands/events'));
   const activeWorkspaceTarget = { gateway_id: gatewayId, workspace_id: receipt.initialization[2].workspace_id };
   assert(activeWorkspaceTarget.workspace_id);
-  assert.equal(commandEventRequests.length, 2);
-  assert.deepEqual(commandEventRequests.map(request => JSON.parse(request.body ?? '{}')),
-    [activeWorkspaceTarget, activeWorkspaceTarget]);
+  assert.deepEqual(receipt.commandSubscriptions, [activeWorkspaceTarget, activeWorkspaceTarget]);
+  assert.equal(receipt.requests.filter(request => new URL(request.url).pathname === commandEventsPath).length, 0);
   assert.equal(receipt.requests.filter(request => request.url.endsWith('/commands/registrations')).length, 0);
   assert.equal(receipt.requests.filter(request => request.url.endsWith('/commands/call')).length, 9 + extraExecutions);
   receipt.phase = 'complete';

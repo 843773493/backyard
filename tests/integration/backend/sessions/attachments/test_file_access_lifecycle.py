@@ -24,6 +24,7 @@ from app.api.workspace import (
     stream_workspace_file_events,
 )
 from app.api.workspace_file_response import WorkspaceFileResponse
+from app.core.failures import public_failure_message
 from app.core.key_lock_pool import KEY_LOCK_SHARDS
 from app.core.resource_uri import file_uri_child, parse_attachment_uri
 from app.schemas.internal_v2.text_mutation import PatchText
@@ -90,15 +91,14 @@ async def test_last_detach_during_data_access_is_processed_when_holder_exits(acc
         monkeypatch.setattr(service, "_scan_directory", listing)
         operation = service.list_files(path=ref.directory_uri)
     else:
-        read_bytes = Path.read_bytes
+        open_file = Path.open
 
-        def media(path: Path) -> bytes:
-            result = read_bytes(path)
-            if path == directory / "original/content":
+        def media(path: Path, *args, **kwargs):
+            if path == directory / "original/content" and args == ("rb",):
                 pause()
-            return result
+            return open_file(path, *args, **kwargs)
 
-        monkeypatch.setattr(Path, "read_bytes", media)
+        monkeypatch.setattr(Path, "open", media)
         operation = asyncio.to_thread(store.read, session, ref.file_id)
     pending = asyncio.create_task(operation)
     try:
@@ -129,12 +129,11 @@ async def test_queued_reader_handoff_does_not_lose_pending_detach(access_case, m
     allow_first, allow_second = threading.Event(), threading.Event()
     state_lock = threading.Lock()
     reads = settlements = 0
-    read_bytes, settle = Path.read_bytes, store._settle_directory_access
+    open_file, settle = Path.open, store._settle_directory_access
 
-    def read(path: Path) -> bytes:
+    def read(path: Path, *args, **kwargs):
         nonlocal reads
-        result = read_bytes(path)
-        if path == directory / "original/content":
+        if path == directory / "original/content" and args == ("rb",):
             with state_lock:
                 reads += 1
                 order = reads
@@ -142,7 +141,7 @@ async def test_queued_reader_handoff_does_not_lose_pending_detach(access_case, m
             entered.set()
             if not release.wait(10):
                 raise TimeoutError("排队读取屏障未释放")
-        return result
+        return open_file(path, *args, **kwargs)
 
     def settle_in_order(identity: str) -> None:
         nonlocal settlements
@@ -155,7 +154,7 @@ async def test_queued_reader_handoff_does_not_lose_pending_detach(access_case, m
         if order == 1:
             first_done.set()
 
-    monkeypatch.setattr(Path, "read_bytes", read)
+    monkeypatch.setattr(Path, "open", read)
     monkeypatch.setattr(store, "_settle_directory_access", settle_in_order)
     first = asyncio.create_task(asyncio.to_thread(store.read, session, ref.file_id))
     second = None
@@ -216,8 +215,7 @@ async def test_restoring_observed_directories_does_not_reopen_released_working_c
     store, service = case.runner.container.attachment_blob_store, case.runner.container.workspace_service
     await service.start()
     try:
-        await service.list_files(path=ref.directory_uri)
-        assert service.file_operations.store.observed_directories()
+        assert (await service.list_files(path=ref.directory_uri)).directory_revision > 0
         await case.tracker.close(session_id=session)
         assert store._catalog.get_directory(aid).availability == "released" and not directory.exists()
         references = await service.file_references([ref.file_id])
@@ -242,7 +240,7 @@ async def test_last_detach_during_watch_initialization_finishes_without_body_hol
 
     def watch_reference(*args, **kwargs):
         nonlocal watch_thread_id
-        if kwargs.get("require_directory"):
+        if kwargs.get("materialize") is False:
             watch_thread_id = threading.get_ident()
         return resolve(*args, **kwargs)
 
@@ -277,20 +275,35 @@ async def test_last_detach_during_watch_initialization_finishes_without_body_hol
 
 
 @pytest.mark.skipif(os.name == "nt", reason="验证 POSIX 原生 Shell 的目录替换")
-async def test_watch_rejects_fixed_layout_path_replaced_by_native_shell_file(access_case) -> None:
+async def test_watch_existing_attachment_path_after_native_directory_becomes_file(access_case) -> None:
     case, _session, ref, aid, directory = access_case
     container = case.runner.container
     assert ref.directory_uri is not None
     await asyncio.to_thread(subprocess.run, "rmdir derived && printf result > derived", shell=True,
         cwd=directory, check=True, capture_output=True, timeout=5)
     derived_uri = file_uri_child(ref.directory_uri, "derived")
-    with pytest.raises(HTTPException) as rejected:
-        await stream_workspace_file_events(WorkspaceFileWatchRequest(paths=[derived_uri]),
+    await container.workspace_service.start()
+    try:
+        response = await stream_workspace_file_events(WorkspaceFileWatchRequest(paths=[derived_uri]),
             _="local", watch_service=container.workspace_file_watch_service, workspace_service=container.workspace_service)
-    assert rejected.value.status_code == 400
-    assert isinstance(rejected.value.__cause__, NotADirectoryError)
-    assert rejected.value.detail == f"文件监听路径不是目录: {derived_uri}"
-    assert (directory / "derived").read_bytes() == b"result"
+        stream = cast(AsyncGenerator[str, None], response.body_iterator)
+        try:
+            async with asyncio.timeout(5):
+                first = json.loads(await anext(stream))
+                assert first["event"] == "ready"
+                (directory / "derived").write_text("updated", encoding="utf-8")
+                async for line in stream:
+                    frame = json.loads(line)
+                    if frame.get("event") == "changes" and frame["data"]["changes"]:
+                        assert {change["path"] for change in frame["data"]["changes"]} == {derived_uri}
+                        break
+                else:
+                    pytest.fail("附件文件变更未送达")
+        finally:
+            await stream.aclose()
+    finally:
+        await container.workspace_service.stop()
+    assert (directory / "derived").read_bytes() == b"updated"
     assert (directory / "original/content").read_bytes() == b"runtime original"
     record = container.attachment_blob_store._catalog.get_directory(aid)
     assert record.availability == "available" and record.release_pending == 0
@@ -311,14 +324,8 @@ async def test_watch_released_attachment_uses_locator_and_only_publishes_selecte
         await service.list_files(path=ref.directory_uri)
         await case.tracker.close(session_id=session)
         assert store._catalog.get_directory(aid).availability == "released" and not directory.exists()
-        for path, status in [(ref.file_id, 400), (file_uri_child(ref.directory_uri, "derived", "missing"), 404)]:
-            with pytest.raises(HTTPException) as invalid:
-                await stream_workspace_file_events(WorkspaceFileWatchRequest(paths=[path]),
-                    _="local", watch_service=watcher, workspace_service=service)
-            assert invalid.value.status_code == status
-        assert store._catalog.get_directory(aid).availability == "released" and not directory.exists()
         response = await stream_workspace_file_events(
-            WorkspaceFileWatchRequest(paths=[ref.directory_uri, file_uri_child(ref.directory_uri, "derived")]),
+            WorkspaceFileWatchRequest(paths=[ref.directory_uri, ref.file_id, file_uri_child(ref.directory_uri, "derived", "missing")]),
             _="local", watch_service=watcher, workspace_service=service,
         )
         stream = cast(AsyncGenerator[str, None], response.body_iterator)
@@ -531,8 +538,9 @@ async def test_download_holds_original_until_asgi_send_finishes(access_case, dis
         if disconnect:
             with pytest.raises(OSError) as caught:
                 await pending
-            assert caught.value.__cause__ is failure and caught.value.errno == failure.errno
-            assert ref.file_id in str(caught.value) and "stage=文件传输" in str(caught.value)
+            assert caught.value is failure
+            detail = public_failure_message(caught.value)
+            assert detail and ref.file_id in detail and "stage=文件传输" in detail
         else:
             await pending
         assert b"".join(bodies) == b"runtime original"

@@ -6,9 +6,7 @@ import logging
 import os
 from base64 import urlsafe_b64encode
 from collections.abc import AsyncIterator
-from urllib.parse import quote
 
-from boxteam_plugin_sdk.request_context import get_current_request_id
 from httpx import AsyncClient, HTTPStatusError, RequestError, Timeout, TimeoutException
 
 from app.abstractions.browser_resources import (
@@ -21,16 +19,21 @@ from app.abstractions.workspace_resources import (
     ResourceTransportGrantRejected,
 )
 from app.core.failures import mark_public_failure
-from app.core.gateway_credentials import get_gateway_local_token
 from app.core.workspace_identity import validate_workspace_id
 from app.protocol.codecs.browser import browser_page_to_json, browser_page_to_proto
 from app.runtime.http_tls import auxiliary_service_tls_context
-from app.schemas.gateway.service_plugin import PluginBinding, PluginServiceReference
+from app.schemas.gateway.service_plugin import PluginBinding
 from app.services.infrastructure.config.workspace_plugins import (
     workspace_plugin_bindings,
 )
 from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.gateway_client_common import GatewayTransportConnection
+from app.services.infrastructure.gateway_plugin_transport import (
+    plugin_headers,
+    plugin_http_path,
+    plugin_query,
+    plugin_reply_service,
+)
 
 DEFAULT_BROWSER_REQUEST_TIMEOUT_SECONDS = 30
 BROWSER_RUN_REQUEST_GRACE_SECONDS = 10
@@ -43,7 +46,7 @@ _ACTION_METHODS = {
 }
 
 
-class BrowserManagerClient:
+class BrowserPluginClient:
     def __init__(
         self, *, workspace_id: str, config_service: ConfigService,
         gateway_url: str | None = None, binding: PluginBinding | None = None,
@@ -141,16 +144,14 @@ class BrowserManagerClient:
 
     async def changes(self) -> AsyncIterator[ResourceChanges]:
         binding = self._current_binding()
-        path = (f"/api/gateway/service-plugins/{quote(binding.package_id, safe='')}/"
-                f"{quote(binding.plugin_id, safe='')}/services/http/api/browsers/events")
+        path = plugin_http_path(binding, "/api/browsers/events")
         if self._http_client is None:
             self._http_client = AsyncClient(trust_env=False, follow_redirects=False,
                 verify=auxiliary_service_tls_context())
         async with self._http_client.stream(
             "GET", self._connection.resolve_gateway_url() + path,
-            params={"package_version": binding.package_version, "workspace_id": self._workspace_id},
-            headers={"accept": "application/x-ndjson", "X-Local-Token": get_gateway_local_token(),
-                "X-BoxTeam-Workspace-Id": self._workspace_id, "X-BoxTeam-Resource-Owner": "workspace-browser"},
+            params=plugin_query(binding),
+            headers=plugin_headers(binding, streaming=True),
             timeout=Timeout(45, connect=DEFAULT_BROWSER_REQUEST_TIMEOUT_SECONDS),
         ) as response:
             response.raise_for_status()
@@ -196,10 +197,10 @@ class BrowserManagerClient:
         self, browser_id: str, *, owner_revision: int, association: str | None,
     ) -> dict[str, object]:
         path = f"/api/browsers/{browser_id}/transport-grant"
-        service: list[PluginServiceReference] = []
         try:
-            grant = await self._request_data(
-                "POST", path, {"owner_revision": owner_revision, "association": association}, service=service,
+            return await self._request_data(
+                "POST", path, {"owner_revision": owner_revision, "association": association},
+                include_transport_services=True,
             )
         except BrowserRequestError as error:
             payload = error.payload
@@ -228,7 +229,6 @@ class BrowserManagerClient:
             ):
                 raise
             raise ResourceTransportGrantRejected(message, snapshot=browser_record) from error
-        return {**grant, "service": service[0].model_dump(mode="json")}
 
     def _normalize_browser_record(self, data: dict[str, object]) -> dict[str, object]:
         try:
@@ -246,15 +246,14 @@ class BrowserManagerClient:
 
     async def _request_data(
         self, method: str, path: str, payload: dict[str, object] | None = None,
-        *, actor: str | None = None, service: list[PluginServiceReference] | None = None,
+        *, actor: str | None = None, include_transport_services: bool = False,
         query: dict[str, str] | list[tuple[str, str]] | None = None, activity_source: object = None,
     ) -> dict[str, object]:
-        response = await self._json_request(method, path, payload, actor=actor, service=service, query=query, activity_source=activity_source)
+        response = await self._json_request(method, path, payload, actor=actor, query=query,
+            activity_source=activity_source, include_transport_services=include_transport_services)
         data = response.get("data")
         if not isinstance(data, dict):
-            raise self._protocol_error("record.data", response if service is None else None)
-        if service is not None and len(service) != 1:
-            raise self._protocol_error("grant.service", None)
+            raise self._protocol_error("record.data", None if include_transport_services else response)
         return data
 
     @staticmethod
@@ -274,36 +273,30 @@ class BrowserManagerClient:
         method: str,
         path: str,
         payload: dict[str, object] | None = None,
-        *, actor: str | None = None, service: list[PluginServiceReference] | None = None,
+        *, actor: str | None = None, include_transport_services: bool = False,
         query: dict[str, str] | list[tuple[str, str]] | None = None, activity_source: object = None,
     ) -> dict[str, object]:
         binding = self._current_binding()
-        base_path = (f"/api/gateway/service-plugins/{quote(binding.package_id, safe='')}/"
-                     f"{quote(binding.plugin_id, safe='')}/services/http")
+        url = self._connection.resolve_gateway_url() + plugin_http_path(binding, path)
         body = None if payload is None else json.dumps(payload).encode("utf-8")
         timeout_seconds = self._request_timeout_seconds(method, path, payload)
         try:
             if self._http_client is None:
                 self._http_client = AsyncClient(timeout=timeout_seconds, trust_env=False, follow_redirects=False,
                     verify=auxiliary_service_tls_context())
-            headers = {
-                "content-type": "application/json", "X-Local-Token": get_gateway_local_token(),
-                "X-BoxTeam-Workspace-Id": self._workspace_id,
-                "X-BoxTeam-Resource-Owner": "workspace-browser",
-                **({"X-BoxTeam-Actor": actor} if actor is not None else {}),
-            }
+            headers = plugin_headers(binding)
+            if actor is not None:
+                headers["X-BoxTeam-Actor"] = actor
             if activity_source is not None:
                 headers["X-BoxTeam-Browser-Activity"] = urlsafe_b64encode(
                     json.dumps(activity_source, separators=(",", ":")).encode(),
                 ).decode()
-            if request_id := get_current_request_id():
-                headers["X-Request-ID"] = request_id
             # 传输截止只表示回执未知，不能据此宣称服务端操作已经终止。
             async with asyncio.timeout(timeout_seconds):
                 response = await self._http_client.request(
-                    method, self._connection.resolve_gateway_url() + base_path + path, content=body,
+                    method, url, content=body,
                     params=[*(query.items() if isinstance(query, dict) else query or []),
-                            ("package_version", binding.package_version), ("workspace_id", self._workspace_id)],
+                            *plugin_query(binding)],
                     headers=headers, timeout=timeout_seconds,
                 )
                 response.raise_for_status()
@@ -361,19 +354,18 @@ class BrowserManagerClient:
         try:
             result = json.loads(response_body.decode("utf-8"))
         except ValueError as exc:
-            raise self._protocol_error("json", response_body if service is None else None, cause=exc) from exc
+            raise self._protocol_error("json", None if include_transport_services else response_body, cause=exc) from exc
         if not isinstance(result, dict):
-            raise self._protocol_error("response", result if service is None else None)
-        if service is not None:
-            instance_id = response.headers.get("X-BoxTeam-Plugin-Instance-Id")
-            gateway_id = response.headers.get("X-BoxTeam-Plugin-Gateway-Id")
-            if instance_id and gateway_id:
-                target_gateway = response.headers.get("X-BoxTeam-Target-Gateway-Id")
-                if target_gateway and target_gateway != gateway_id:
-                    raise self._protocol_error("grant.gateway", None)
-                service.append(PluginServiceReference(gateway_id=gateway_id, package_id=binding.package_id,
-                    package_version=binding.package_version, plugin_id=binding.plugin_id,
-                    instance_id=instance_id, service_id="socket", workspace_id=self._workspace_id))
+            raise self._protocol_error("response", None if include_transport_services else result)
+        if include_transport_services and isinstance(result.get("data"), dict):
+            try:
+                download = plugin_reply_service(binding, response.headers, service_id="http")
+            except ValueError as exc:
+                raise self._protocol_error("grant.service", None) from exc
+            result["data"].update(
+                service=download.model_copy(update={"service_id": "socket"}).model_dump(mode="json"),
+                download_service=download.model_dump(mode="json"),
+            )
         return result
 
     @staticmethod

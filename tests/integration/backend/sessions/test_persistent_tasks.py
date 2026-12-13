@@ -8,6 +8,7 @@ import sqlite3
 from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
+from time import perf_counter
 from typing import Literal
 
 import pytest
@@ -18,9 +19,11 @@ from app.core.resource_uri import thread_resource_uri
 from app.domain.itemized.epoch.prefix_epoch import EpochReason
 from app.domain.itemized.epoch.source_protocol import parse_source_blocks
 from app.domain.itemized.hashing import sha256_jcs
+from app.domain.persistent_task_storage import STORED_TASK_TRIGGER
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
+from tests.harness.performance.report import distribution
 from tests.integration.backend.sessions.test_runtime_source_pipeline import (
     ModelReplayCase,
     RestartRuntimeSourceCase,
@@ -216,7 +219,22 @@ async def test_context_only_task_is_saved_once_and_real_user_consumes_it(source_
         proof["execution_id"], proof["model_call_id"], proof["assembly_id"], proof["request_hash"],
     )]
     assert consumed["execution_outcome"] is None
-    case.write_actual("context-only-task", {"task": task, "run": actual, "request": case.request(call)})
+    samples = []
+    for _ in range(21):
+        started = perf_counter()
+        observed = await case.client.get(endpoint)
+        envelope = observed.json()
+        elapsed_ms = (perf_counter() - started) * 1000
+        assert observed.status_code == 200 and envelope["data"] == consumed
+        assert observed.headers["X-Request-ID"] == envelope["request_id"]
+        samples.append({"elapsed_ms": elapsed_ms, "response_bytes": len(observed.content),
+                        "request_id": envelope["request_id"]})
+    warm = distribution([sample["elapsed_ms"] for sample in samples[1:]])
+    case.write_actual("context-only-task", {
+        "task": task, "run": actual, "request": case.request(call),
+        "detail_first": samples[0], "detail_warm": samples[1:], "detail_distribution": warm,
+    })
+    assert warm["p95_ms"] <= 500 and warm["max_ms"] <= 1500, warm
 
 
 @pytest.mark.asyncio
@@ -404,7 +422,7 @@ async def test_busy_task_queues_without_fake_user_turn_and_cancels_unstarted_wor
     assert detail["consumption"] is None
     assert detail["execution_outcome"] == "cancelled"
     assert case.call_count(session_id, thread_id) == 1
-    task_turn, = case.sql(session_id, thread_id, "SELECT turn_id FROM turn_acceptances WHERE task_trigger='persistent_task'")
+    task_turn, = case.sql(session_id, thread_id, "SELECT turn_id FROM turn_acceptances WHERE task_trigger=?", (STORED_TASK_TRIGGER,))
     assert case.sql(session_id, thread_id, "SELECT execution_origin,turn_id FROM executions ORDER BY created_at") == [
         ("turn", user["turn_id"]), ("turn", task_turn[0]),
     ]
@@ -999,11 +1017,11 @@ async def test_persistent_task_root_survives_cross_protocol_fallback(source_case
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("source_case", [{"model_protocol": "responses"}], indirect=True)
-async def test_missing_native_task_body_does_not_dispatch(source_case: RuntimeSourceCase, monkeypatch) -> None:
+async def test_missing_native_task_body_does_not_dispatch(source_case: RuntimeSourceCase, monkeypatch: pytest.MonkeyPatch) -> None:
     from app.services.infrastructure.rollout_context.provider import native_request
 
     case = source_case
-    _session_id, _thread_id, target = await _target(case)
+    session_id, thread_id, target = await _target(case)
     task = await _create(case, _configuration(target, "context_and_run"))
     project = native_request.project_runtime_notice_content
 
@@ -1015,6 +1033,35 @@ async def test_missing_native_task_body_does_not_dispatch(source_case: RuntimeSo
     run = await _run(case, task, await _check(case, task))
     job = await _job(case, run["delivery"]["job_id"], "failed")
     assert "native task_input 缺少模型正文" in job["error_message"]
+    endpoint = f"{ROOT}/{task['task_id']}/runs/{run['run_id']}"
+    response = await case.client.get(endpoint)
+    assert response.status_code == 200, response.text
+    detail = response.json()["data"]
+    assert detail["execution_outcome"] == "failed" and detail["consumption"] is None
+    assert "task-original-private" in detail["action_content"]
+
+    store = case.container.persistent_task_service._store
+    read_run = store.run
+
+    def mismatched_execution(task_id: str, run_id: str):
+        original = read_run(task_id, run_id)
+        return original.model_copy(update={"delivery": original.delivery.model_copy(update={"execution_id": "other"})})
+
+    with monkeypatch.context() as fault:
+        fault.setattr(store, "run", mismatched_execution)
+        rejected = await case.client.get(endpoint)
+        assert rejected.status_code == 500 and "任务绑定执行与原投递准入不一致" in rejected.json()["message"]
+        assert rejected.headers["X-Request-ID"] == rejected.json()["request_id"]
+
+    # 删除末条投递会破坏提交边界，详情入口必须报告损坏且不补造正文。
+    item_id = run["delivery"]["item_id"]
+    index = case.container.checkpointer._storage.storage.root(session_id, thread_id=thread_id) / "index.sqlite"
+    with sqlite3.connect(index) as connection:
+        connection.execute("DELETE FROM item_catalog WHERE item_id = ?", (item_id,))
+    missing = await case.client.get(endpoint)
+    assert missing.status_code == 500 and "database_meta 与 item catalog 末尾边界不一致" in missing.json()["message"]
+    assert missing.headers["X-Request-ID"] == missing.json()["request_id"]
+    assert case.sql(session_id, thread_id, "SELECT COUNT(*) FROM item_catalog WHERE item_id = ?", (item_id,)) == [(0,)]
     assert case.requests() == []
 
 

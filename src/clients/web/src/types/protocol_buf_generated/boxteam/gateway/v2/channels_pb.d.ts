@@ -89,6 +89,37 @@ export declare type ChannelProviderIdentity = Message<"boxteam.gateway.v2.Channe
 export declare const ChannelProviderIdentitySchema: GenMessage<ChannelProviderIdentity>;
 
 /**
+ * @generated from message boxteam.gateway.v2.ChannelCredentialField
+ */
+export declare type ChannelCredentialField = Message<"boxteam.gateway.v2.ChannelCredentialField"> & {
+  /**
+   * @generated from field: string key = 1;
+   */
+  key: string;
+
+  /**
+   * @generated from field: string label = 2;
+   */
+  label: string;
+
+  /**
+   * @generated from field: bool required = 3;
+   */
+  required: boolean;
+
+  /**
+   * @generated from field: bool secret = 4;
+   */
+  secret: boolean;
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.ChannelCredentialField.
+ * Use `create(ChannelCredentialFieldSchema)` to create a new message.
+ */
+export declare const ChannelCredentialFieldSchema: GenMessage<ChannelCredentialField>;
+
+/**
  * @generated from message boxteam.gateway.v2.ChannelProviderDTO
  */
 export declare type ChannelProviderDTO = Message<"boxteam.gateway.v2.ChannelProviderDTO"> & {
@@ -143,6 +174,11 @@ export declare type ChannelProviderDTO = Message<"boxteam.gateway.v2.ChannelProv
    * @generated from field: optional boxteam.gateway.v2.ChannelFailureDTO failure = 10;
    */
   failure?: ChannelFailureDTO | undefined;
+
+  /**
+   * @generated from field: repeated boxteam.gateway.v2.ChannelCredentialField credential_fields = 11;
+   */
+  credentialFields: ChannelCredentialField[];
 };
 
 /**
@@ -594,6 +630,27 @@ export declare type ChannelSnapshotDTO = Message<"boxteam.gateway.v2.ChannelSnap
 export declare const ChannelSnapshotDTOSchema: GenMessage<ChannelSnapshotDTO>;
 
 /**
+ * @generated from message boxteam.gateway.v2.ChannelRegistrationReceiptDTO
+ */
+export declare type ChannelRegistrationReceiptDTO = Message<"boxteam.gateway.v2.ChannelRegistrationReceiptDTO"> & {
+  /**
+   * @generated from field: string flow_id = 1;
+   */
+  flowId: string;
+
+  /**
+   * @generated from field: boxteam.gateway.v2.ChannelSnapshotDTO snapshot = 2;
+   */
+  snapshot?: ChannelSnapshotDTO | undefined;
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.ChannelRegistrationReceiptDTO.
+ * Use `create(ChannelRegistrationReceiptDTOSchema)` to create a new message.
+ */
+export declare const ChannelRegistrationReceiptDTOSchema: GenMessage<ChannelRegistrationReceiptDTO>;
+
+/**
  * @generated from message boxteam.gateway.v2.ChannelSnapshotRequest
  */
 export declare type ChannelSnapshotRequest = Message<"boxteam.gateway.v2.ChannelSnapshotRequest"> & {
@@ -634,29 +691,6 @@ export declare type ChannelConfigMutation = Message<"boxteam.gateway.v2.ChannelC
  * Use `create(ChannelConfigMutationSchema)` to create a new message.
  */
 export declare const ChannelConfigMutationSchema: GenMessage<ChannelConfigMutation>;
-
-/**
- * 只有 begin + credentials 使用真实值；请求和错误不得回显 app_secret。
- *
- * @generated from message boxteam.gateway.v2.ChannelCredentials
- */
-export declare type ChannelCredentials = Message<"boxteam.gateway.v2.ChannelCredentials"> & {
-  /**
-   * @generated from field: string app_id = 1;
-   */
-  appId: string;
-
-  /**
-   * @generated from field: optional string app_secret = 2;
-   */
-  appSecret?: string | undefined;
-};
-
-/**
- * Describes the message boxteam.gateway.v2.ChannelCredentials.
- * Use `create(ChannelCredentialsSchema)` to create a new message.
- */
-export declare const ChannelCredentialsSchema: GenMessage<ChannelCredentials>;
 
 /**
  * @generated from message boxteam.gateway.v2.ChannelNetworkProxy
@@ -706,9 +740,9 @@ export declare type ChannelRegistrationFlowRequest = Message<"boxteam.gateway.v2
   registrationMethod?: string | undefined;
 
   /**
-   * @generated from field: optional boxteam.gateway.v2.ChannelCredentials credentials = 6;
+   * @generated from field: map<string, string> credentials = 10;
    */
-  credentials?: ChannelCredentials | undefined;
+  credentials: { [key: string]: string };
 
   /**
    * @generated from field: optional boxteam.gateway.v2.ChannelNetworkProxy network_proxy = 7;
@@ -857,6 +891,11 @@ export declare type ChannelProviderRegistration = Message<"boxteam.gateway.v2.Ch
    * @generated from field: boxteam.gateway.v2.ChannelTextLimits text_limits = 6;
    */
   textLimits?: ChannelTextLimits | undefined;
+
+  /**
+   * @generated from field: repeated boxteam.gateway.v2.ChannelCredentialField credential_fields = 7;
+   */
+  credentialFields: ChannelCredentialField[];
 };
 
 /**
@@ -964,9 +1003,9 @@ export declare type ChannelRegistrationFlowCallRequest = Message<"boxteam.gatewa
   registrationMethod?: string | undefined;
 
   /**
-   * @generated from field: optional boxteam.gateway.v2.ChannelCredentials credentials = 5;
+   * @generated from field: map<string, string> credentials = 7;
    */
-  credentials?: ChannelCredentials | undefined;
+  credentials: { [key: string]: string };
 
   /**
    * @generated from field: optional boxteam.gateway.v2.ChannelNetworkProxy network_proxy = 6;
@@ -997,9 +1036,9 @@ export declare type ChannelRegistrationMaterial = Message<"boxteam.gateway.v2.Ch
   parameters?: JsonObject | undefined;
 
   /**
-   * @generated from field: boxteam.gateway.v2.ChannelCredentials credentials = 3;
+   * @generated from field: map<string, string> credentials = 4;
    */
-  credentials?: ChannelCredentials | undefined;
+  credentials: { [key: string]: string };
 };
 
 /**
@@ -1077,9 +1116,9 @@ export declare type ChannelRuntimeAccountConfiguration = Message<"boxteam.gatewa
   parameters?: JsonObject | undefined;
 
   /**
-   * @generated from field: boxteam.gateway.v2.ChannelCredentials credentials = 9;
+   * @generated from field: map<string, string> credentials = 10;
    */
-  credentials?: ChannelCredentials | undefined;
+  credentials: { [key: string]: string };
 };
 
 /**

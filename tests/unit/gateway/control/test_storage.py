@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from app.core import file_permissions
+from app.core import atomic_fs, file_permissions
 from app.gateway.control import storage
 
 
@@ -78,7 +78,7 @@ def test_write_error_remains_primary_when_temporary_cleanup_fails(
     cleanup_paths: list[Path] = []
     original_unlink = Path.unlink
 
-    def fail_dump(*_args: object, **_kwargs: object) -> None:
+    def fail_write(*_args: object, **_kwargs: object) -> None:
         raise primary_error
 
     def fail_temporary_unlink(
@@ -86,13 +86,13 @@ def test_write_error_remains_primary_when_temporary_cleanup_fails(
         *,
         missing_ok: bool = False,
     ) -> None:
-        if path.parent == tmp_path and path.name.startswith(f".{target.name}."):
+        if path.parent == atomic_fs.native_io_path(tmp_path) and path.name.startswith(f".{target.name}."):
             cleanup_paths.append(path)
             raise cleanup_error
         original_unlink(path, missing_ok=missing_ok)
 
     with monkeypatch.context() as patch:
-        patch.setattr(storage.json, "dump", fail_dump)
+        patch.setattr(atomic_fs.os, "fsync", fail_write)
         patch.setattr(Path, "unlink", fail_temporary_unlink)
         with pytest.raises(ValueError) as caught:
             storage.atomic_write_json(target, {"value": "serializable"})
@@ -100,13 +100,13 @@ def test_write_error_remains_primary_when_temporary_cleanup_fails(
     assert caught.value is primary_error
     assert len(cleanup_paths) == 1
     assert primary_error.__notes__ == [
-        f"临时文件清理失败: {cleanup_paths[0]}: {cleanup_error!r}"
+        f"原子写入收尾失败: stage=cleanup, path={cleanup_paths[0]}, error={cleanup_error!r}"
     ]
     assert cleanup_paths[0].exists()
     cleanup_paths[0].unlink()
 
 
-def test_cleanup_error_after_replace_remains_visible(
+def test_no_temporary_cleanup_after_successful_replace(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -121,19 +121,16 @@ def test_cleanup_error_after_replace_remains_visible(
         *,
         missing_ok: bool = False,
     ) -> None:
-        if path.parent == tmp_path and path.name.startswith(f".{target.name}."):
+        if path.parent == atomic_fs.native_io_path(tmp_path) and path.name.startswith(f".{target.name}."):
             cleanup_paths.append(path)
             raise cleanup_error
         original_unlink(path, missing_ok=missing_ok)
 
     with monkeypatch.context() as patch:
         patch.setattr(Path, "unlink", fail_temporary_unlink)
-        with pytest.raises(PermissionError) as caught:
-            storage.atomic_write_json(target, payload)
+        storage.atomic_write_json(target, payload)
 
-    assert caught.value is cleanup_error
-    assert len(cleanup_paths) == 1
-    assert not cleanup_paths[0].exists()
+    assert cleanup_paths == []
     assert target.read_text(encoding="utf-8") == json.dumps(
         payload,
         ensure_ascii=False,

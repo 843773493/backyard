@@ -11,6 +11,7 @@ import time
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import cast
+from zipfile import ZipFile
 
 import commentjson
 import httpx
@@ -21,6 +22,7 @@ from tests.harness.python.run_context import TestRunContext
 from tests.support.channel_gateway import (
     ChannelGatewayCase,
     _channel_snapshot,
+    _configuration_mutation,
     _emit_fixture_message,
     _model_interactions,
     _mutate_fixture_account,
@@ -197,6 +199,7 @@ async def launcher_channel_case(
 @pytest.mark.asyncio
 async def test_gateway_generation_handoff_keeps_connection_and_tool_send(
     launcher_channel_case: ChannelGatewayCase,
+    prepared_channel_provider_package: Path,
 ) -> None:
     case = launcher_channel_case
     snapshot = await _channel_snapshot(case.client, case.gateway_id)
@@ -358,6 +361,47 @@ async def test_gateway_generation_handoff_keeps_connection_and_tool_send(
         assert len(receipts) == 1
         assert receipts[0]["text"] == case.expected_reply
         assert receipts[0]["source_message_id"] == "pending-across-generation"
+
+        provider = next(item for item in cast(list[dict], snapshot["providers"])
+                        if item["identity"]["provider_id"] == case.provider_id)
+        candidate = await case.client.post("/api/gateway/channels/registration-flows", json={
+            "target": {"gateway_id": case.gateway_id}, "action": "begin",
+            "provider": provider["identity"], "registration_method": "credentials",
+            "credentials": {"app_id": "old-candidate", "app_secret": "fixture-secret"},
+        })
+        candidate.raise_for_status()
+        receipt = candidate.json()["data"]
+        flow_id = receipt["flow_id"]
+        assert any(flow["flow_id"] == flow_id and flow["status"] == "save_ready"
+                   for flow in receipt["snapshot"]["flows"])
+
+        replacement_path = case.context.artifacts_dir / "channel-provider-replacement.zip"
+        with ZipFile(prepared_channel_provider_package) as source, ZipFile(replacement_path, "x") as target:
+            for member in source.infolist():
+                content = source.read(member)
+                if member.filename == "plugin.jsonc":
+                    manifest = json.loads(content)
+                    manifest["version"] = "1.0.1"
+                    content = json.dumps(manifest).encode()
+                target.writestr(member, content)
+        await install_plugin_async(lambda path, payload: case.client.post(path, json=payload),
+            gateway_id=case.gateway_id, path=str(replacement_path))
+        await _set_channel_plugin_enabled(case.client, case.gateway_id, package_version="1.0.1", enabled=True)
+        await _wait_for_channel_plugin(case.client, case.gateway_id)
+        snapshot = await _channel_snapshot(case.client, case.gateway_id)
+        replacement = next(item for item in cast(list[dict], snapshot["providers"])
+                           if item["identity"]["provider_id"] == case.provider_id)
+        assert replacement["identity"]["package_version"] == "1.0.1"
+        assert replacement["instance_id"] != provider["instance_id"]
+        stale = next(flow for flow in cast(list[dict], snapshot["flows"]) if flow["flow_id"] == flow_id)
+        assert stale["status"] == "failed" and stale["provider"] == provider["identity"]
+        save = await case.client.post("/api/gateway/channels/registration-flows", json={
+            "target": {"gateway_id": case.gateway_id}, "action": "save", "flow_id": flow_id,
+            "config": _configuration_mutation(snapshot, "save-old-candidate"),
+        })
+        assert save.status_code == 409 and "已结清" in save.json()["detail"]
+        assert all(item["platform_identity"] != "old-candidate" for item in
+                   cast(list[dict], (await _channel_snapshot(case.client, case.gateway_id))["accounts"]))
         (case.context.artifacts_dir / "handoff-evidence.json").write_text(
             json.dumps(
                 {
@@ -367,6 +411,7 @@ async def test_gateway_generation_handoff_keeps_connection_and_tool_send(
                     "connections_after": after,
                     "delivery": delivery,
                     "receipts": receipts,
+                    "replaced_registration": {"before": provider, "after": replacement, "old_flow": stale},
                 },
                 ensure_ascii=False,
                 indent=2,

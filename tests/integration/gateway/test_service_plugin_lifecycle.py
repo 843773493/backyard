@@ -28,19 +28,16 @@ from tests.support.processes.workspace import resolve_workspace_python_executabl
 from tests.support.workspaces import clear_test_provider_api_keys
 
 _PLUGIN_SOURCE = '''
-import asyncio, json, os, sys
-sys.path.insert(0, os.environ['BOXTEAM_PROJECT_ROOT'])
+import asyncio, json, os
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 import uvicorn
 from boxteam_plugin_sdk.logging import configure_application_logging
-from app.core.trace_middleware import TraceMiddleware
 from boxteam_plugin_sdk.commands import plugin_command_router
 
 configure_application_logging(service='lifecycle-probe')
 async def shutdown(): server.should_exit = True
 app = FastAPI()
-app.add_middleware(TraceMiddleware)
 app.include_router(plugin_command_router({}, shutdown=shutdown))
 reject_warning = False
 @app.post('/services/probe/reject-logging')

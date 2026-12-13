@@ -9,7 +9,7 @@ import pytest
 
 from app.core.mounted_workspaces import MountedWorkspace
 from app.services.business.workspace_resources.owner import ResourceConflict
-from app.services.infrastructure.browser_manager_client import BrowserManagerClient
+from app.services.infrastructure.browser_plugin_client import BrowserPluginClient
 from tests.harness.python.run_context import TestRunContext
 from tests.support.browser_plugin_runtime import (
     browser_client as browser_client,  # noqa: PLC0414
@@ -22,7 +22,7 @@ from tests.support.workspace_tool_runtime import workspace_tool_runtime
 
 @pytest.mark.parametrize("transition", ["stop", "external_stop"])
 async def test_slow_browser_list_keeps_peer_usable_and_rejects_stale_observation(
-    browser_client: tuple[BrowserManagerClient, Path, TestRunContext],
+    browser_client: tuple[BrowserPluginClient, Path, TestRunContext],
     owner_mount: MountedWorkspace, monkeypatch: pytest.MonkeyPatch, transition: str,
 ) -> None:
     client, root, run = browser_client

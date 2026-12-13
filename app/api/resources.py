@@ -12,7 +12,7 @@ from urllib.error import URLError
 import httpx
 from boxteam_plugin_sdk.http import get_request_id
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 
 from app.abstractions.browser_resources import (
     BrowserPluginDisabled,
@@ -37,7 +37,8 @@ from app.api.deps import (
     get_workspace_service,
     verify_local_token,
 )
-from app.api.errors import state_conflict_error
+from app.api.errors import forbidden_http_error, state_conflict_error
+from app.api.workspace_file_response import WorkspaceFileResponse
 from app.core.exceptions import ForbiddenError
 from app.core.execution_identity import require_current_gateway_id
 from app.core.resource_uri import (
@@ -73,9 +74,11 @@ from app.schemas.internal_v2.text_mutation import (
     TextMutationTransferDTO,
 )
 from app.schemas.internal_v2.workspace_resource import (
+    BrowserCapturePageDTO,
     BrowserResourceCreateRequest,
     BrowserResourceOperationRequest,
     ResourceTransportGrantDTO,
+    TerminalAppearanceRequest,
     TerminalResourceCreateRequest,
     WorkspaceResourceChangesDTO,
     WorkspaceResourceCommandRequest,
@@ -123,6 +126,55 @@ from app.services.infrastructure.workspace_files.text_transfer import (
 from app.services.infrastructure.workspace_service import WorkspaceService
 
 router = APIRouter(prefix="/resources", tags=["resources"])
+
+
+@contextmanager
+def _capture_errors() -> Iterator[None]:
+    try:
+        yield
+    except FileNotFoundError as error:
+        raise HTTPException(404, detail="已发布的浏览器产物不存在") from error
+    except ForbiddenError as error:
+        raise forbidden_http_error(error) from error
+    except ValueError as error:
+        raise HTTPException(400, detail=str(error)) from error
+
+
+@router.get("/browser-captures", response_model=APIResponse[BrowserCapturePageDTO])
+async def browser_capture_page(
+    _: Annotated[str, Depends(verify_local_token)],
+    owner: Annotated[BrowserResourceOwner, Depends(get_browser_resource_owner)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    before: str | None = None, limit: Annotated[int, Query(ge=1, le=100)] = 50,
+) -> APIResponse[BrowserCapturePageDTO]:
+    with _capture_errors():
+        page = await asyncio.to_thread(owner.capture_page, require_current_gateway_id("浏览器产物"),
+                                       before=before, limit=limit)
+        return APIResponse(data=page, request_id=request_id)
+
+
+@router.get("/browser-captures/download", response_class=Response)
+async def browser_capture_download(
+    uri: Annotated[str, Query(min_length=1)],
+    _: Annotated[str, Depends(verify_local_token)],
+    owner: Annotated[BrowserResourceOwner, Depends(get_browser_resource_owner)],
+    check_only: bool = Query(default=False, include_in_schema=False),
+) -> Response:
+    with _capture_errors():
+        download = await asyncio.to_thread(owner.capture_download, require_current_gateway_id("浏览器产物"), uri)
+        return Response(status_code=204) if check_only else WorkspaceFileResponse(download, disposition="attachment")
+
+
+@router.delete("/browser-captures", status_code=204)
+async def delete_browser_capture(
+    uri: Annotated[str, Query(min_length=1)],
+    _: Annotated[str, Depends(verify_local_token)],
+    owner: Annotated[BrowserResourceOwner, Depends(get_browser_resource_owner)],
+) -> Response:
+    with _capture_errors():
+        await asyncio.to_thread(owner.delete_capture, require_current_gateway_id("浏览器产物"), uri)
+        return Response(status_code=204)
+
 
 @router.get("/events", response_class=StreamingResponse, responses=event_responses("工作区资源变更", {"resources_changed": WorkspaceResourceChangesDTO}))
 async def workspace_resource_events(
@@ -427,6 +479,19 @@ async def browser_operation(
         raise HTTPException(403, detail=str(error)) from error
     result["browser"] = WorkspaceResourceDTO.from_owner(result["browser"])
     return APIResponse(data=result, request_id=request_id)
+
+
+@router.patch("/{resource_id}/terminal-appearance", response_model=APIResponse[WorkspaceResourceDTO])
+async def change_terminal_appearance(
+    *, resource_id: str, body: TerminalAppearanceRequest,
+    _: str = Depends(verify_local_token), request_id: str = Depends(get_request_id),
+    owner: Annotated[TerminalResourceOwner, Depends(get_terminal_resource_owner)],
+) -> APIResponse[WorkspaceResourceDTO]:
+    with _owner_errors():
+        result = await owner.set_appearance(
+            resource_id, expected_revision=body.expected_revision, title=body.title, icon=body.icon,
+        )
+    return APIResponse(data=WorkspaceResourceDTO.from_owner(result), request_id=request_id)
 
 
 @router.get("/{resource_id}", response_model=APIResponse[WorkspaceResourceDTO])

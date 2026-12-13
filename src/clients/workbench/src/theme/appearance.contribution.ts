@@ -28,7 +28,7 @@ import './pluginTheme.css';
 import './productTheme.css';
 import { resolveColorOverlay } from './colors.js';
 import { readWorkbenchBackground } from './appearanceConfiguration.js';
-import { getTerminalTheme } from './terminalColors.js';
+import { getTerminalResourceAppearance } from './terminalColors.js';
 import { SceneWallpaper, publishMainSceneStatus, type SceneBackground, type SceneWallpaperStatus } from './sceneWallpaper.js';
 import { wallpaperAssetUrl } from './wallpaperLibrary.js';
 import { auxiliaryWindowConfiguration, onDidChangeAuxiliaryWindowConfiguration } from '../shell/auxiliaryWindowConfiguration.js';
@@ -112,7 +112,7 @@ class AppearanceContribution extends Disposable {
     }));
     this._register(this.layout.onDidAddContainer(({ container }) => {
       this.paint(container);
-      publishResourceAppearance(container.ownerDocument, getTerminalTheme(this.themes.getColorTheme()));
+      publishResourceAppearance(container.ownerDocument, getTerminalResourceAppearance(this.themes.getColorTheme()));
       this.publishWindowControls(container);
     }));
     this._register(this.themes.onDidColorThemeChange(() => {
@@ -127,8 +127,8 @@ class AppearanceContribution extends Disposable {
       }
       // 扩展窗口在 MutationObserver 中同步宿主样式，随后从所属文档读取有效外观。
       queueMicrotask(() => {
-        const terminal = getTerminalTheme(this.themes.getColorTheme());
-        for (const container of this.layout.containers) publishResourceAppearance(container.ownerDocument, terminal);
+        const appearance = getTerminalResourceAppearance(this.themes.getColorTheme());
+        for (const container of this.layout.containers) publishResourceAppearance(container.ownerDocument, appearance);
       });
     }));
     const forcedColorsChanged = () => {
@@ -138,7 +138,7 @@ class AppearanceContribution extends Disposable {
     this.forcedColors.addEventListener('change', forcedColorsChanged);
     this._register(toDisposable(() => this.forcedColors.removeEventListener('change', forcedColorsChanged)));
     this.accessible = this.forcedColors.matches || isHighContrast(this.themes.getColorTheme().type);
-    publishResourceAppearance(this.layout.mainContainer.ownerDocument, getTerminalTheme(this.themes.getColorTheme()));
+    publishResourceAppearance(this.layout.mainContainer.ownerDocument, getTerminalResourceAppearance(this.themes.getColorTheme()));
     this.publishWindowControls(this.layout.mainContainer);
     this._register(toDisposable(workspaceContext.subscribe(() => {
       const gatewayId = workspaceContext.getSnapshot().gatewayId;

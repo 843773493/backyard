@@ -119,3 +119,37 @@ async def test_cancelable_stream_closes_when_reader_task_is_cancelled(
 
     assert stream.read_cancelled is True
     assert stream.close_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("close_fails", [False, True])
+async def test_repeated_cancel_waits_for_the_only_upstream_close(close_fails: bool) -> None:
+    stream = BlockingAsyncStream()
+    closing, release = asyncio.Event(), asyncio.Event()
+    failure = RuntimeError("原流关闭失败")
+
+    async def close() -> None:
+        closing.set()
+        await release.wait()
+        await stream.aclose()
+        if close_fails:
+            raise failure
+
+    reader = CancelableStream(stream, None, close_upstream_stream=close)
+    first = asyncio.create_task(reader.close())
+    await closing.wait()
+    second = asyncio.create_task(reader.close())
+    for index in range(2):
+        first.cancel(f"cancel-{index}")
+        await asyncio.sleep(0)
+        assert not first.done() and not second.done()
+    release.set()
+    with pytest.raises(asyncio.CancelledError, match="cancel-0") as cancelled:
+        await first
+    if close_fails:
+        with pytest.raises(RuntimeError) as second_error:
+            await second
+        assert cancelled.value.__cause__ is second_error.value is failure
+    else:
+        await second
+    assert stream.closed.is_set() and stream.close_count == 1

@@ -22,6 +22,7 @@ from app.services.infrastructure.rollout_context.storage.catalog.history_scope i
 )
 from app.services.infrastructure.rollout_context.storage.primitives import (
     RolloutNotMaterializedError,
+    RolloutReadSnapshot,
 )
 from app.services.mapping.itemized.carrier_dedup import superseded_item_ids
 
@@ -106,12 +107,12 @@ class RuntimeWakeupStorageMixin:
         return wakeup
 
     def runtime_wakeup_for_admission(
-        self, session_id: str, thread_id: str, admission_idempotency_key: str,
+        self, session_id: str, thread_id: str, admission_idempotency_key: str, *,
+        snapshot: RolloutReadSnapshot | None = None,
     ) -> RuntimeExecutionWakeup | None:
         """按准入键读取首次冻结的 wakeup，不从当前配置补造执行参数。"""
         try:
-            with self._storage.read_connection(session_id, thread_id, "") as connection:
-                self._storage._require_current_rollout_format(connection)
+            with self._storage.read_connection(session_id, thread_id, snapshot=snapshot) as connection:
                 row = connection.execute(
                     f"SELECT {','.join(_COLUMNS)} FROM runtime_execution_wakeups "
                     "WHERE session_id=? AND thread_id=? AND admission_idempotency_key=?",
@@ -247,11 +248,18 @@ class RuntimeWakeupStorageMixin:
             result.append({"job_id": job_id, "execution_id": execution_id, "state": state, "revision": f"{execution_id}:{outcome}:{updated_at}:{last_model_call_id}"})
         return result
 
-    def runtime_execution_outcome(self, session_id: str, thread_id: str, execution_id: str) -> str:
-        return self.runtime_execution_state(session_id, thread_id, execution_id)[0]
+    def runtime_execution_outcome(
+        self, session_id: str, thread_id: str, execution_id: str, *, snapshot: RolloutReadSnapshot | None = None,
+    ) -> str:
+        return self.runtime_execution_state(session_id, thread_id, execution_id, snapshot=snapshot)[0]
 
-    def runtime_execution_state(self, session_id: str, thread_id: str, execution_id: str) -> tuple[str, str | None]:
-        with self._storage._connect(thread_id, "", session_id=session_id, read_only=True) as connection:
+    def runtime_execution_state(
+        self, session_id: str, thread_id: str, execution_id: str, *, snapshot: RolloutReadSnapshot | None = None,
+    ) -> tuple[str, str | None]:
+        if snapshot is None:
+            with self._storage._connect(thread_id, "", session_id=session_id, read_only=True) as connection:
+                return self._execution_outcome_row(connection, session_id, thread_id, execution_id)
+        with self._storage.read_connection(session_id, thread_id, snapshot=snapshot) as connection:
             return self._execution_outcome_row(connection, session_id, thread_id, execution_id)
 
     @staticmethod

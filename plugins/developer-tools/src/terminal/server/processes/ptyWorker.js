@@ -132,7 +132,7 @@ function handleStart(message) {
     const byteCount = Buffer.byteLength(data, "utf8");
     unacknowledgedBytesByOutputPacketId.set(outputPacketId, byteCount);
     unacknowledgedOutputBytes += byteCount;
-    send({ type: "output", messageId: outputPacketId, data });
+    send({ type: "output", messageId: outputPacketId, data, cols: activePty.cols, rows: activePty.rows });
     if (!ptyOutputPaused && unacknowledgedOutputBytes > OUTPUT_HIGH_WATERMARK_BYTES) {
       ptyOutputPaused = true;
       ptyProcess.pause();

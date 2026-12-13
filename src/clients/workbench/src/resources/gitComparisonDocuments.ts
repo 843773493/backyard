@@ -13,7 +13,7 @@ import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
 import type { WorkspaceRouteOwner } from '../../../web/src/api/workspaceIdentity.js';
 import type { WorkspaceGitComparisonDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
 import { resourceFileRootUri } from '../../../web/src/utils/workspaceFileReferences.js';
-import { workspaceFileRequestKey } from '../workspace/workspaceFiles.js';
+import { withWorkspaceFileConnection, workspaceComparisonResources, workspaceFileRequestKey } from '../workspace/workspaceFiles.js';
 import { gateway } from '../workspace/agentApi.js';
 import { workspaceFileUri } from '../workspace/workspaceFiles.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
@@ -51,9 +51,9 @@ export function gitComparisonUri(spec: GitComparison, side: Side): URI {
   if (spec.baseCommit) query.set('base_commit', spec.baseCommit);
   if (spec.worktreeFile) query.set('worktree_file', '1');
   if (spec.baseline) query.set('baseline', String(spec.baseline.version) + (spec.baseline.indexOnly ? 'I' : ''));
-  return URI.from({ scheme: gitComparisonScheme, authority: spec.gatewayId,
+  return withWorkspaceFileConnection(URI.from({ scheme: gitComparisonScheme, authority: spec.gatewayId,
     path: `/${spec.workspaceId}/${spec.repositoryId}/${spec.group}/${side}/${relative}`,
-    query: query.toString() });
+    query: query.toString() }), spec.gatewayConnectionId);
 }
 
 export function gitComparisonSource(resource: URI): GitComparison & { side: Side } {
@@ -87,10 +87,10 @@ export function gitRepositoryPath(source: GitComparison): string {
 }
 
 export function gitDiffResources(spec: GitComparison, file?: URI) {
-  return {
-    original: gitComparisonUri({ ...spec, worktreeFile: !!file }, 'original'),
-    modified: file ?? gitComparisonUri(spec, 'modified'),
-  };
+  const [original, modified] = workspaceComparisonResources(spec, [
+    gitComparisonUri({ ...spec, worktreeFile: !!file }, 'original'), file ?? gitComparisonUri(spec, 'modified'),
+  ]);
+  return { original, modified };
 }
 
 /** 两侧和并发分屏共用同一次查询；完成后存活正文只由原生编辑器引用。 */
@@ -108,16 +108,16 @@ export class GitComparisonDocuments extends Disposable implements ITextModelCont
     this._register(resolver.registerTextModelContentProvider(gitComparisonScheme, this));
   }
 
-  private load(spec: GitComparison): Promise<WorkspaceGitComparisonDTO> {
-    const key = gitComparisonUri(spec, spec.group === 'conflict' ? 'base' : 'original').toString();
+  private load(spec: GitComparison, workspaceKey: string): Promise<WorkspaceGitComparisonDTO> {
+    const key = JSON.stringify([workspaceKey, gitComparisonUri(spec, spec.group === 'conflict' ? 'base' : 'original').toString()]);
     const current = this.pending.get(key);
     if (current) return current;
-    const task = this.read(spec).finally(() => { this.pending.delete(key); });
+    const task = this.read(spec, workspaceKey).finally(() => { this.pending.delete(key); });
     this.pending.set(key, task);
     return task;
   }
 
-  private async read(spec: GitComparison): Promise<WorkspaceGitComparisonDTO> {
+  private async read(spec: GitComparison, workspaceKey: string): Promise<WorkspaceGitComparisonDTO> {
     const controller = new AbortController();
     const { signal } = controller;
     const invalidate = () => controller.abort(new Error(t('quickAccess.resource.identityChanged')));
@@ -145,7 +145,7 @@ export class GitComparisonDocuments extends Disposable implements ITextModelCont
       if (spec.originalRepositoryPath !== undefined) query.set('original_repository_path', spec.originalRepositoryPath);
       if (spec.worktreeFile || spec.baseline?.indexOnly) query.set('original_only', 'true');
       const data = await gateway.request<WorkspaceGitComparisonDTO>(
-        `/api/v1/workspace/git/${endpoint}?${query}`, { signal }, workspaceFileRequestKey(spec));
+        `/api/v1/workspace/git/${endpoint}?${query}`, { signal }, workspaceKey);
       signal.throwIfAborted();
       if (data.workspace_id !== spec.workspaceId || data.repository_id !== spec.repositoryId || data.path !== spec.path
         || data.comparison !== spec.group || (data.original_repository_path ?? undefined) !== spec.originalRepositoryPath
@@ -160,7 +160,7 @@ export class GitComparisonDocuments extends Disposable implements ITextModelCont
     const { original, modified } = gitDiffResources(spec, file);
     const existing = [this.models.getModel(original), file ? null : this.models.getModel(modified)] as const;
     if (existing.some(Boolean)) {
-      const result = await this.load({ ...spec, worktreeFile: !!file });
+      const result = await this.load({ ...spec, worktreeFile: !!file }, workspaceFileRequestKey(spec, original));
       for (const [index, model] of existing.entries()) {
         if (model && !model.isDisposed()) {
           const content = result[index ? 'modified' : 'original'] ?? '';
@@ -176,9 +176,12 @@ export class GitComparisonDocuments extends Disposable implements ITextModelCont
 
   mergeInput(spec: GitComparison, result: URI, preserveFocus: boolean, rebasing: boolean,
     labels: { current: string; incoming: string }): IResourceMergeEditorInput {
-    const current = { resource: gitComparisonUri(spec, 'current'), label: labels.current };
-    const incoming = { resource: gitComparisonUri(spec, 'incoming'), label: labels.incoming };
-    return { base: { resource: gitComparisonUri(spec, 'base') }, result: { resource: result },
+    const [base, output, currentResource, incomingResource] = workspaceComparisonResources(spec, [
+      gitComparisonUri(spec, 'base'), result, gitComparisonUri(spec, 'current'), gitComparisonUri(spec, 'incoming'),
+    ]);
+    const current = { resource: currentResource, label: labels.current };
+    const incoming = { resource: incomingResource, label: labels.incoming };
+    return { base: { resource: base }, result: { resource: output },
       input1: rebasing ? current : incoming, input2: rebasing ? incoming : current, options: { preserveFocus } };
   }
 
@@ -186,7 +189,7 @@ export class GitComparisonDocuments extends Disposable implements ITextModelCont
     const spec = gitComparisonSource(resource);
     const existing = this.models.getModel(resource);
     if (existing) return existing;
-    const result = await this.load(spec).catch(error => {
+    const result = await this.load(spec, workspaceFileRequestKey(spec, resource)).catch(error => {
       throw createEditorOpenError(error instanceof Error ? error : String(error), [], { forceMessage: true });
     });
     const existingAfterLoad = this.models.getModel(resource);

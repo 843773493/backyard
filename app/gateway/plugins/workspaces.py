@@ -20,15 +20,22 @@ from app.schemas.gateway.plugin_private_inputs import (
 )
 from app.schemas.gateway.service_plugin import (
     PluginBinding,
+    PluginSlotStatusDTO,
     WorkspacePluginConfigurationDTO,
 )
 from app.schemas.gateway.service_plugin_workspace import (
+    WorkspacePluginApplyIdentity,
+    WorkspacePluginApplyReceipt,
     WorkspacePluginCreation,
     WorkspacePluginSnapshot,
 )
 from app.schemas.internal_v2.common import APIResponse
 
 logger = logging.getLogger(__name__)
+
+
+class WorkspacePluginPrepareUnknown(RuntimeError):
+    """已越过准备提交边界，调用方只能读取同一次的实际回执。"""
 
 
 class WorkspacePluginBindings:
@@ -43,6 +50,9 @@ class WorkspacePluginBindings:
         self._signatures: dict[str, tuple[object, ...]] = {}
         self._changed = asyncio.Event()
         self._handoff_lock = asyncio.Lock()
+        self._preparations: dict[
+            tuple[str, str, str | None], tuple[WorkspacePluginApplyIdentity, WorkspacePluginApplyReceipt | None]
+        ] = {}
         self._pending: set[str] = set()
         self._task: asyncio.Task[None] | None = None
 
@@ -85,32 +95,46 @@ class WorkspacePluginBindings:
         await self._refresh(target, startup_generation=backend_generation)
         return self.states[workspace_id]
 
+    def candidate_receipt(self, operation: WorkspacePluginApplyIdentity) -> WorkspacePluginApplyReceipt | None:
+        result = self._preparations.get(self.runtime.key(operation.binding))
+        return result[1] if result is not None and result[0] == operation else None
+
     async def apply_candidate(
-        self, *, binding: PluginBinding, candidate_revision: str,
-        expected_revision: str, expected_binding: PluginBinding | None,
-        bindings: list[PluginBinding],
-        parameters: dict[str, JsonValue], delivered_parameters: dict[str, JsonValue],
-    ) -> dict[str, object]:
-        """串行应用原 Workspace claim 交付的单插件候选；密参只传给本次启动。"""
+        self, *, operation: WorkspacePluginApplyIdentity, expected_revision: str,
+        expected_binding: PluginBinding | None, parameters: dict[str, JsonValue],
+        delivered_parameters: dict[str, JsonValue],
+    ) -> WorkspacePluginApplyReceipt | None:
+        """串行交接；每个绑定只保留最近一次原配置准备结果。"""
+        binding = operation.binding
         if binding.workspace_id is None:
             raise ValueError("插件参数候选缺少原生 Workspace 身份")
+        key = self.runtime.key(binding)
         async with self._handoff_lock:
+            original = self._preparations.get(key)
+            if original is not None and original[0] == operation:
+                return original[1]
             async with self.registry.backend_topology_lock:
                 target = self.registry.resolve((self.registry.gateway_id, binding.workspace_id))
                 if target.connection_kind != "local":
                     raise ValueError("插件参数候选必须属于原生 Workspace")
                 snapshot = await self.read(target)
-                active_binding = next((item for item in snapshot.bindings if (
-                    item.package_id, item.plugin_id, item.workspace_id,
-                ) == (binding.package_id, binding.plugin_id, binding.workspace_id)), None)
+                active_binding = next((item for item in snapshot.bindings if self.runtime.key(item) == key), None)
                 if snapshot.revision != expected_revision or active_binding != expected_binding:
                     raise ValueError("插件候选的原绑定或 Workspace revision 已失效")
-                if binding not in bindings or not binding.enabled:
+                if not binding.enabled:
                     raise ValueError("插件候选必须是已开启的精确绑定")
-            return await self.runtime.apply_binding(
-                binding, revision=candidate_revision, parameters=parameters,
-                delivered_parameters=delivered_parameters,
-            )
+            self._preparations[key] = (operation, None)
+            # 这里以后的异常不能报告为无副作用拒绝。
+            try:
+                status = await self.runtime.apply_binding(
+                    binding, revision=operation.candidate_revision, parameters=parameters,
+                    delivered_parameters=delivered_parameters,
+                )
+            except (OSError, LookupError, ValueError, RuntimeError, httpx.HTTPError) as error:
+                raise WorkspacePluginPrepareUnknown("插件候选在运行准备期间异常，实际结果待核实") from error
+            receipt = WorkspacePluginApplyReceipt(operation=operation, status=PluginSlotStatusDTO.model_validate(status))
+            self._preparations[key] = (operation, receipt)
+            return receipt
 
     def start(self) -> None:
         self.registry.add_commit_observer(self._on_commit)
@@ -171,6 +195,9 @@ class WorkspacePluginBindings:
                 removed = (set(self._signatures) | set(self.snapshots)
                            | {slot.binding.workspace_id for slot in self.runtime.slots.values()
                               if slot.binding.workspace_id is not None}) - targets.keys()
+                for key in tuple(self._preparations):
+                    if key[2] not in targets:
+                        del self._preparations[key]
                 for workspace_id in removed:
                     await self.runtime.apply_scope([], revision="workspace-removed", workspace_id=workspace_id)
                     if self._stop_failure(workspace_id, revision="workspace-removed"):

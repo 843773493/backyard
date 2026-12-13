@@ -77,14 +77,11 @@ class FederationChannelOwner:
             if not connection.enabled:
                 continue
             try:
-                url = self._registry.remote_gateway_url(connection.connection_id)
+                route = self._registry.remote_gateway_route(connection.connection_id, check_health=True)
             except LookupError as error:
                 # registry 恢复隧道后会再次提交；未连接状态必须可诊断，不伪造 channel。
                 logger.warning("联邦 channel 等待现有 SSH 隧道恢复: %s", error)
                 continue
-            runtime = self._registry._remote_gateway_runtimes[connection.connection_id]
-            try:
-                runtime.assert_healthy()
             except RuntimeError as error:
                 self._registry.mark_remote_gateway_error(connection.connection_id, str(error))
                 continue
@@ -95,7 +92,10 @@ class FederationChannelOwner:
                 continue
             if credential.peer_gateway_id != self._service.gateway_id:
                 raise PermissionError("outbound federation credential 不属于当前 hub")
-            desired[connection.connection_id] = HubDialRequest(url, credential.token, connection.remote_gateway_id, connection.connection_id)
+            desired[connection.connection_id] = HubDialRequest(
+                route.base_url, credential.token, route.connection.remote_gateway_id, route.connection.connection_id,
+                route.generation,
+            )
         for connection_id in tuple(self._tasks):
             if not self._tasks[connection_id].done() and self._requests[connection_id] == desired.get(connection_id):
                 continue

@@ -61,7 +61,7 @@ async def test_published_export_preserves_pending_cancellation_and_periodic_retr
     production_fork_container: AppContainer,
     remote_fork_target: tuple[AppContainer, SourceForkOwnerTransport],
     fork_execution_source: SessionDTO,
-    fork_diagnostic_sink: tuple[Path, list[BaseException]] | None,
+    fork_diagnostic_sink: tuple[Path, list[str]] | None,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     inprocess_model_replay,
@@ -160,14 +160,20 @@ async def test_published_export_preserves_pending_cancellation_and_periodic_retr
                 assert "/private/export/snapshot.sqlite" in "\n".join(connection.iterdump())
         errors = [first_error, retry_error, worker_error]
         if fork_diagnostic_sink is None:
-            assert all(any(record.exc_info and record.exc_info[1] is error for record in caplog.records) for error in errors)
+            logged = [record.getMessage() for record in caplog.records
+                      if f"operation_id={key}" in record.getMessage() and "stage=source_export_release" in record.getMessage()]
         else:
             blocked, logged = fork_diagnostic_sink
-            assert logged == errors
             assert "diagnostic_sink_error=NotADirectoryError" in (result.export_release.error or "")
             assert "diagnostic_sink_error=NotADirectoryError" in detail
             for error in errors:
                 assert str(blocked) in "\n".join(error.__notes__)
+        assert len(logged) == len(errors)
+        for diagnosis, error in zip(logged, errors, strict=True):
+            assert f"error={type(error).__name__}" in diagnosis
+            assert "/private/export/snapshot.sqlite" in diagnosis
+            if isinstance(error, OSError):
+                assert f"errno={error.errno}" in diagnosis
         assert first_error.filename == worker_error.filename == "/private/export/snapshot.sqlite"
         if isinstance(retry_error, ConnectionError):
             assert retry_error.filename == "/private/export/snapshot.sqlite" and retry_error.errno == 5

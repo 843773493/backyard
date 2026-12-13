@@ -5384,6 +5384,16 @@ class TerminalResourceCreateRequest(_message.Message):
     rows: int
     def __init__(self, session_id: _Optional[str] = ..., thread_id: _Optional[str] = ..., retention_scope: _Optional[str] = ..., title: _Optional[str] = ..., cwd_relative: _Optional[str] = ..., cols: _Optional[int] = ..., rows: _Optional[int] = ...) -> None: ...
 
+class TerminalAppearanceRequest(_message.Message):
+    __slots__ = ("expected_revision", "title", "icon")
+    EXPECTED_REVISION_FIELD_NUMBER: _ClassVar[int]
+    TITLE_FIELD_NUMBER: _ClassVar[int]
+    ICON_FIELD_NUMBER: _ClassVar[int]
+    expected_revision: int
+    title: str
+    icon: str
+    def __init__(self, expected_revision: _Optional[int] = ..., title: _Optional[str] = ..., icon: _Optional[str] = ...) -> None: ...
+
 class WorkspaceResourceCommandRequest(_message.Message):
     __slots__ = ("expected_revision", "thread")
     EXPECTED_REVISION_FIELD_NUMBER: _ClassVar[int]
@@ -5393,20 +5403,22 @@ class WorkspaceResourceCommandRequest(_message.Message):
     def __init__(self, expected_revision: _Optional[int] = ..., thread: _Optional[_Union[ResourceThreadRef, _Mapping]] = ...) -> None: ...
 
 class ResourceTransportGrantDTO(_message.Message):
-    __slots__ = ("resource_id", "owner_revision", "grant_token", "expires_at", "resource", "service")
+    __slots__ = ("resource_id", "owner_revision", "grant_token", "expires_at", "resource", "service", "download_service")
     RESOURCE_ID_FIELD_NUMBER: _ClassVar[int]
     OWNER_REVISION_FIELD_NUMBER: _ClassVar[int]
     GRANT_TOKEN_FIELD_NUMBER: _ClassVar[int]
     EXPIRES_AT_FIELD_NUMBER: _ClassVar[int]
     RESOURCE_FIELD_NUMBER: _ClassVar[int]
     SERVICE_FIELD_NUMBER: _ClassVar[int]
+    DOWNLOAD_SERVICE_FIELD_NUMBER: _ClassVar[int]
     resource_id: str
     owner_revision: int
     grant_token: str
     expires_at: str
     resource: WorkspaceResourceDTO
     service: _service_plugin_pb2.PluginServiceReference
-    def __init__(self, resource_id: _Optional[str] = ..., owner_revision: _Optional[int] = ..., grant_token: _Optional[str] = ..., expires_at: _Optional[str] = ..., resource: _Optional[_Union[WorkspaceResourceDTO, _Mapping]] = ..., service: _Optional[_Union[_service_plugin_pb2.PluginServiceReference, _Mapping]] = ...) -> None: ...
+    download_service: _service_plugin_pb2.PluginServiceReference
+    def __init__(self, resource_id: _Optional[str] = ..., owner_revision: _Optional[int] = ..., grant_token: _Optional[str] = ..., expires_at: _Optional[str] = ..., resource: _Optional[_Union[WorkspaceResourceDTO, _Mapping]] = ..., service: _Optional[_Union[_service_plugin_pb2.PluginServiceReference, _Mapping]] = ..., download_service: _Optional[_Union[_service_plugin_pb2.PluginServiceReference, _Mapping]] = ...) -> None: ...
 
 class BrowserResourceCreateRequest(_message.Message):
     __slots__ = ("session_id", "thread_id", "retention_scope", "title", "url", "viewport", "device_profile", "device_orientation")

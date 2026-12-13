@@ -99,7 +99,7 @@ async def test_manage_runtime_resources_without_opening_details(
     assert result["phase"] == "complete" and result["pageErrors"] == []
     assert all(result[key] for key in ("browseOnly", "cancelOnly", "directStop", "detachedWithoutDelete",
                                       "deletedSeparately", "originalReact", "revisionConflict", "ownerB",
-                                      "focusOtherWorkspace", "focusExactTerminal", "focusBrowserWithoutAttach",
+                                      "focusOtherWorkspace", "focusExactTerminal", "terminalAppearance", "focusBrowserWithoutAttach",
                                       "attachSelectionCancelled", "attachUnopenedThread", "detachSelectedThreadOnly",
                                       "sessionOwnerConflict", "sessionDetach", "sessionStopConflict",
                                       "sessionStopTerminal", "sessionStopBrowser", "sessionStopUnknown"))

@@ -6,6 +6,7 @@ import { t } from "../../../../../shared/core/i18n/index.js";
 import { getWorkspaceResource } from "../../../api/workspaceResources";
 import { loadTerminalRuntime } from "../../../runtime/terminal";
 import { errorMessage } from "../../../utils/errorMessage";
+import { replayTerminalSnapshot } from "../../../../../shared/web-ui/attach/terminal/terminalSnapshot.js";
 
 export const TerminalThemeContext = createContext<ITheme>({});
 
@@ -30,7 +31,7 @@ function historyOutput(text: string): string {
       index = end - 1;
     }
     return foreground.length ? csi + foreground.join(";") + "m" : "";
-  }) + "\x1b[?25l";
+  });
 }
 
 /** 只读回放终端快照，不连接 PTY，也不向后台发送输入或尺寸变更。 */
@@ -50,8 +51,11 @@ export function TerminalOutput({ apiPort, workspaceId, resourceId }: {
     let resizeObserver: ResizeObserver | undefined;
     setState("loading");
     void getWorkspaceResource(apiPort, workspaceId, resourceId, abort.signal).then(async resource => {
-      const text = resource.metadata?.display_buffer;
-      if (typeof text !== "string") { if (!abort.signal.aborted) setState("ready"); return; }
+      const metadata = resource.metadata;
+      if (!metadata || typeof metadata.display_buffer !== "string") {
+        if (!abort.signal.aborted) setState("ready");
+        return;
+      }
       const runtime = await loadTerminalRuntime();
       if (abort.signal.aborted) return;
       const owner = container.ownerDocument;
@@ -59,10 +63,12 @@ export function TerminalOutput({ apiPort, workspaceId, resourceId }: {
       stylesheet.textContent = runtime.stylesheet;
       container.append(stylesheet);
       terminal = new runtime.Terminal({
-        cols: typeof resource.metadata?.cols === "number" ? resource.metadata.cols : undefined,
-        rows: typeof resource.metadata?.rows === "number" ? resource.metadata.rows : undefined,
-        disableStdin: true, cursorInactiveStyle: "none", convertEol: true, allowProposedApi: true, allowTransparency: true,
+        cols: typeof metadata.cols === "number" ? metadata.cols : undefined,
+        rows: typeof metadata.rows === "number" ? metadata.rows : undefined,
+        disableStdin: true, cursorInactiveStyle: "none", convertEol: true,
+        allowProposedApi: true, allowTransparency: true,
         minimumContrastRatio: 4.5,
+        scrollbar: { width: 10 },
         fontFamily: owner.defaultView!.getComputedStyle(container).fontFamily, fontSize: 14,
         theme: themeRef.current,
       });
@@ -72,14 +78,14 @@ export function TerminalOutput({ apiPort, workspaceId, resourceId }: {
       terminal.loadAddon(new runtime.Unicode11Addon());
       terminal.unicode.activeVersion = "11";
       terminal.open(container);
+      await replayTerminalSnapshot(terminal, metadata, metadata.display_buffer, { signal: abort.signal, transform: historyOutput });
+      if (abort.signal.aborted) return;
+      terminal.write("\x1b[?25l");
       fitAddon.fit();
       resizeObserver = new ResizeObserver(() => fitAddon.fit());
       resizeObserver.observe(container);
-      terminal.write(historyOutput(text), () => {
-        if (abort.signal.aborted) return;
-        terminal!.scrollToBottom();
-        setState("ready");
-      });
+      terminal.scrollToBottom();
+      setState("ready");
     }).catch((error: unknown) => { if (!abort.signal.aborted) setState({ error: errorMessage(error) }); });
     return () => { abort.abort(); resizeObserver?.disconnect(); terminalRef.current = undefined; terminal?.dispose(); container.replaceChildren(); };
   }, [apiPort, workspaceId, resourceId]);

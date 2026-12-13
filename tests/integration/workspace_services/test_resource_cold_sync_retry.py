@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from app.core.mounted_workspaces import MountedWorkspace
-from app.services.infrastructure.browser_manager_client import BrowserManagerClient
+from app.services.infrastructure.browser_plugin_client import BrowserPluginClient
 from app.services.infrastructure.external_resource_leases import (
     ExternalResourceLeaseLedger,
 )
@@ -28,7 +28,7 @@ from tests.support.workspace_tool_runtime import workspace_tool_runtime
 @pytest.mark.parametrize("kind", ["terminal", "browser"])
 @pytest.mark.parametrize("accepted", [False, True])
 async def test_real_failed_cold_sync_keeps_unknown_discoverable_and_management_retryable(
-    resource_client: tuple[BrowserManagerClient, Path, TestRunContext], resource_owner_mount: MountedWorkspace,
+    resource_client: tuple[BrowserPluginClient, Path, TestRunContext], resource_owner_mount: MountedWorkspace,
     resource_api, monkeypatch: pytest.MonkeyPatch, kind: str, accepted: bool,
 ) -> None:
     _client, root, run = resource_client

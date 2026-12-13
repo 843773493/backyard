@@ -401,7 +401,7 @@ async def test_cleanup_uses_management_stop_to_verify_old_exited_resource(
     resource = await bundle.create()
     rid = str(resource["resource_id"])
     old = bundle.leases.acquire_operation(
-        resource_id=rid, turn_stream_id="old-holder", operation_id="old-operation",
+        resource_id=rid, holder_id="old-holder", operation_id="old-operation",
         lease_id="old-lease", holder_session_id=SESSION_A, holder_thread_id=THREAD_A,
     )
     bundle.transport.records[rid].update(status="exited", reconciliation_status="reconcile_required")

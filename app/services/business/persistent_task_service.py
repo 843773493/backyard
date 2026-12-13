@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping
 from dataclasses import asdict
 
 from boxteam_plugin_sdk.request_context import get_current_request_id
 
 from app.core.execution_identity import get_current_gateway_id
-from app.core.resource_uri import parse_session_thread_uri, thread_resource_uri
-from app.domain.itemized.records import RuntimeNoticePayload, task_input_notice
+from app.core.resource_uri import (
+    parse_resource_uri,
+    parse_session_thread_uri,
+    thread_resource_uri,
+)
+from app.core.shielded_cleanup import run_sync_shielded
 from app.schemas.internal_v2.persistent_task import (
     PersistentTaskChangedDTO,
     PersistentTaskCheckRequest,
@@ -28,15 +33,23 @@ from app.schemas.internal_v2.persistent_task import (
     TaskThreadTargetDTO,
 )
 from app.services.business.session_service import SessionService
+from app.services.infrastructure.rollout_context.checkpoint.saver import (
+    RolloutCheckpointSaver,
+)
 from app.services.orchestration.persistent_tasks.conditions import condition_input
 from app.services.orchestration.persistent_tasks.runtime import PersistentTaskRuntime
 
+logger = logging.getLogger(__name__)
+
 
 class PersistentTaskService:
-    def __init__(self, *, runtime: PersistentTaskRuntime, sessions: SessionService) -> None:
+    def __init__(
+        self, *, runtime: PersistentTaskRuntime, sessions: SessionService, history: RolloutCheckpointSaver,
+    ) -> None:
         self.runtime = runtime
         self._sessions = sessions
         self._store = runtime.store
+        self._history = history
 
     async def _validate_thread_uri(self, uri: str) -> str:
         resource, session_id, thread_id = parse_session_thread_uri(uri)
@@ -117,6 +130,25 @@ class PersistentTaskService:
         self.runtime.advancement_changed()
         return self.get(task.task_id)
 
+    def validate_fork_copy_scope(self, source_uri: str, target_uri: str) -> None:
+        source, _, _ = parse_session_thread_uri(source_uri, local_gateway_id=get_current_gateway_id())
+        target = parse_resource_uri(target_uri, local_gateway_id=get_current_gateway_id())
+        if (source.scope_id, source.gateway_authority) != (target.scope_id, target.gateway_authority):
+            raise ValueError("自动化任务只能复制到同一工作区")
+
+    async def settle_fork_copies(
+        self, key: str, definitions: Mapping[str, object], *, source_uri: str, target_uri: str,
+    ) -> dict[str, str]:
+        pending: dict[str, str] = {}
+        for task_id, definition in definitions.items():
+            try:
+                await self._copy_fork_definition(key, task_id, definition, source_uri=source_uri, target_uri=target_uri)
+            except (KeyError, ValueError, RuntimeError) as error:
+                logger.warning("分支 %s 的持续任务 %s 尚未复制: %s", target_uri, task_id, error)
+                name = definition.get("name", task_id) if isinstance(definition, Mapping) else task_id
+                pending[task_id] = f"{name} · {error}"
+        return pending
+
     def fork_definitions(self, task_ids: list[str], source_uri: str) -> dict[str, object]:
         source, session_id, thread_id = parse_session_thread_uri(source_uri, local_gateway_id=get_current_gateway_id())
         definitions = {}
@@ -133,13 +165,16 @@ class PersistentTaskService:
             definitions[task_id] = configuration.model_dump(mode="json")
         return definitions
 
-    def fork_copy_pending(self, key: str, task_id: str) -> bool:
+    def pending_fork_copy_names(self, key: str, definitions: Mapping[str, dict]) -> list[str]:
+        return [definition["name"] for task_id, definition in definitions.items() if self._fork_copy_pending(key, task_id)]
+
+    def _fork_copy_pending(self, key: str, task_id: str) -> bool:
         return not self._store.has_creation_key(f"fork:{key}:{task_id}")
 
-    async def copy_fork_definition(
+    async def _copy_fork_definition(
         self, key: str, task_id: str, definition: object, *, source_uri: str, target_uri: str,
     ) -> None:
-        if not self.fork_copy_pending(key, task_id):
+        if not self._fork_copy_pending(key, task_id):
             return
         configuration = PersistentTaskConfigurationDTO.model_validate(definition)
         trigger = configuration.trigger
@@ -214,32 +249,19 @@ class PersistentTaskService:
             work_target=work_target,
             evaluation_target=self._thread_target(run.evaluation.thread_uri) if run.evaluation is not None else None,
         )
-        if run.delivery is None or work_target is None:
+        delivery = run.delivery
+        if delivery is None:
             return detail
-        session_id, thread_id = work_target.session_id, work_target.thread_id
-        saver = self.runtime._saver
-        async with self._sessions.session_read_admission(session_id):
-            self._sessions.path_resolver.resolve_thread_node(session_id, thread_id)
-            if run.delivery.item_id is None:
-                raise RuntimeError("任务发布回执缺少canonical输入身份")
-            item = saver.get_canonical_item(session_id, thread_id=thread_id, item_id=run.delivery.item_id)
-            if item is None:
-                raise RuntimeError("任务发布的canonical正文缺失")
-            payload = task_input_notice(item.payload) if item.semantic_kind == "task_input" else item.payload
-            if isinstance(payload, str):
-                content = payload
-            elif isinstance(payload, Mapping):
-                content = RuntimeNoticePayload.from_dict(payload).prompt
-            else:
-                raise TypeError("任务发布的canonical正文类型无效")
-            consumption = saver.runtime_input_consumption(
-                session_id, thread_id, item_id=item.item_id, source_id=run.delivery.source_id,
-                source_revision=run.delivery.source_revision if configuration.context.mode == "state" else None,
-            )
-            outcome = None if run.delivery.execution_id is None else saver.runtime_execution_outcome(
-                session_id, thread_id, run.delivery.execution_id,
+        if delivery.source_id != f"persistent-task:{task_id}":
+            raise RuntimeError("任务投递回执来源与当前任务不一致")
+        async with self._sessions.session_read_admission(work_target.session_id):
+            projection = await run_sync_shielded(
+                self._history.runtime_delivery_detail, work_target.session_id, work_target.thread_id,
+                operation_id=run.run_id, source_id=delivery.source_id, item_id=delivery.item_id,
+                source_revision=delivery.source_revision, state_context=configuration.context.mode == "state",
+                execution_id=delivery.execution_id, job_id=delivery.job_id,
             )
         return detail.model_copy(update={
-            "action_content": content, "execution_outcome": outcome,
-            "consumption": TaskInputConsumptionDTO(**asdict(consumption)) if consumption is not None else None,
+            "action_content": projection.content, "execution_outcome": projection.execution_outcome,
+            "consumption": TaskInputConsumptionDTO(**asdict(projection.consumption)) if projection.consumption is not None else None,
         })

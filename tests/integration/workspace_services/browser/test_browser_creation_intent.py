@@ -75,7 +75,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 
-if (path.basename(process.argv[1] || '') === 'backend.js') {
+if (path.basename(process.argv[1] || '') === 'entry.js') {
   const control = process.env.BOXTEAM_TEST_BROWSER_CREATION_CONTROL;
   const server = path.dirname(process.argv[1]);
   if (!control) throw new Error('Browser创建屏障缺少显式控制目录');

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
@@ -9,20 +10,15 @@ from app.core.env import get_project_root
 
 router = APIRouter()
 
-def _terminal_asset(path: str) -> FileResponse:
-    """Gateway 直接发布产品 attach 资产，不再启动第二个静态服务。"""
-    root = get_project_root(os.environ.get("BOXTEAM_FRONTEND_ROOT"))
-    client = root / "src/clients/shared/web-ui/attach/terminal"
-    fixed = {
-        "": client / "index.html", "index.html": client / "index.html",
-        "main.js": client / "main.js", "styles.css": client / "styles.css",
+
+def _terminal_assets(root: Path, client: Path) -> dict[str, Path]:
+    return {
         "terminalUserActions.js": client / "terminalUserActions.js",
         "terminalConnection.js": client / "terminalConnection.js",
         "terminalShortcuts.js": client / "terminalShortcuts.js",
+        "terminalSnapshot.js": client / "terminalSnapshot.js",
         "shared/commandText.js": root / "node_modules/@boxteam/plugin-sdk/dist/terminal-command-markers.js",
         "shared/realtime.js": root / "src/shared/realtime.js",
-        "shared/resourceAppearance.js": root / "src/shared/resourceAppearance.js",
-        "shared/resourceAppearance.css": root / "src/shared/resourceAppearance.css",
         "shared/streamReader.js": root / "src/shared/streamReader.js",
         "shared/sseRuntime.js": root / "src/shared/sseRuntime.js",
         "shared/sseRuntimeValidators.js": root / "src/shared/sseRuntimeValidators.js",
@@ -33,45 +29,11 @@ def _terminal_asset(path: str) -> FileResponse:
         "vendor/xterm/addon-fit.js": root / "node_modules/@xterm/addon-fit/lib/addon-fit.js",
         "vendor/xterm/addon-search.js": root / "node_modules/@xterm/addon-search/lib/addon-search.js",
         "vendor/xterm/addon-unicode11.js": root / "node_modules/@xterm/addon-unicode11/lib/addon-unicode11.js",
-        "vendor/codicon/codicon.css": root / "src/clients/web/node_modules/@vscode/codicons/dist/codicon.css",
-        "vendor/codicon/codicon.ttf": root / "src/clients/web/node_modules/@vscode/codicons/dist/codicon.ttf",
     }
-    target = fixed.get(path)
-    if target is None:
-        if path.startswith("protocol/generated/"):
-            source = root / "node_modules/@boxteam/plugin-sdk/dist/generated"
-            relative = path.removeprefix("protocol/generated/")
-        elif path.startswith("@bufbuild/protobuf/"):
-            source = root / "node_modules/@bufbuild/protobuf/dist/esm"
-            relative = path.removeprefix("@bufbuild/protobuf/")
-            if not relative or "." not in relative.rsplit("/", 1)[-1]:
-                relative = relative.rstrip("/") + "/index.js"
-                relative = relative.lstrip("/")
-        else:
-            raise HTTPException(404, "未知 Terminal attach 资产")
-        target = (source / relative).resolve()
-        if not target.is_relative_to(source.resolve()) or target.suffix != ".js":
-            raise HTTPException(404, "Terminal attach 资产越界或类型不支持")
-    if not target.is_file():
-        raise HTTPException(404, f"Terminal attach 资产缺失: {path}")
-    return FileResponse(target)
 
 
-def _proxy_attach_frontend(*, kind: str, path: str):
-    if kind == "terminal":
-        return _terminal_asset(path)
-    if kind == "browser":
-        return _browser_asset(path)
-    raise HTTPException(status_code=404, detail=f"未知 attach 前端: {kind}")
-
-
-def _browser_asset(path: str) -> FileResponse:
-    """Gateway 直接发布 Browser attach 页面及固定产品资源。"""
-    root = get_project_root(os.environ.get("BOXTEAM_FRONTEND_ROOT"))
-    client = root / "src/clients/shared/web-ui/attach/browser"
-    fixed = {
-        "": client / "index.html", "index.html": client / "index.html",
-        "main.js": client / "main.js", "styles.css": client / "styles.css",
+def _browser_assets(root: Path, client: Path) -> dict[str, Path]:
+    return {
         "browserClientUtils.js": client / "browserClientUtils.js",
         "browserCollaborationUi.js": client / "browserCollaborationUi.js",
         "browserDebugElementTree.js": client / "browserDebugElementTree.js",
@@ -83,12 +45,26 @@ def _browser_asset(path: str) -> FileResponse:
         "browserToolbarEvents.js": client / "browserToolbarEvents.js",
         "browserNativeWindow.js": client / "browserNativeWindow.js",
         "vendor/novnc.js": root / "node_modules/.cache/boxteam/browser-window/rfb.js",
+        "protocol/messages.js": root / "node_modules/@boxteam/plugin-sdk/dist/browser-protocol.js",
+    }
+
+
+def _attach_asset(*, kind: str, path: str) -> FileResponse:
+    if kind not in {"terminal", "browser"}:
+        raise HTTPException(status_code=404, detail=f"未知 attach 前端: {kind}")
+    root = get_project_root(os.environ.get("BOXTEAM_FRONTEND_ROOT"))
+    client = root / "src/clients/shared/web-ui/attach" / kind
+    fixed = _terminal_assets(root, client) if kind == "terminal" else _browser_assets(root, client)
+    fixed.update({
+        "": client / "index.html", "index.html": client / "index.html",
+        "main.js": client / "main.js", "styles.css": client / "styles.css",
+        "serviceAddress.js": client.parent / "serviceAddress.js",
         "shared/resourceAppearance.js": root / "src/shared/resourceAppearance.js",
         "shared/resourceAppearance.css": root / "src/shared/resourceAppearance.css",
         "vendor/codicon/codicon.css": root / "src/clients/web/node_modules/@vscode/codicons/dist/codicon.css",
         "vendor/codicon/codicon.ttf": root / "src/clients/web/node_modules/@vscode/codicons/dist/codicon.ttf",
-        "protocol/messages.js": root / "node_modules/@boxteam/plugin-sdk/dist/browser-protocol.js",
-    }
+    })
+    label = kind.capitalize()
     target = fixed.get(path)
     if target is None:
         if path.startswith("protocol/generated/"):
@@ -101,17 +77,17 @@ def _browser_asset(path: str) -> FileResponse:
                 relative = relative.rstrip("/") + "/index.js"
                 relative = relative.lstrip("/")
         else:
-            raise HTTPException(404, "未知 Browser attach 资产")
+            raise HTTPException(404, f"未知 {label} attach 资产")
         target = (source / relative).resolve()
         if not target.is_relative_to(source.resolve()) or target.suffix != ".js":
-            raise HTTPException(404, "Browser attach 资产越界或类型不支持")
+            raise HTTPException(404, f"{label} attach 资产越界或类型不支持")
     if not target.is_file():
-        raise HTTPException(404, f"Browser attach 资产缺失: {path}")
-    return FileResponse(target, headers={"Cache-Control": "no-store"})
+        raise HTTPException(404, f"{label} attach 资产缺失: {path}")
+    return FileResponse(target, headers={"Cache-Control": "no-store"} if kind == "browser" else None)
 
 
 @router.get("/api/gateway/attach/protocol/{path:path}")
-async def proxy_protocol_attach_asset(path: str):
+async def serve_attach_protocol_asset(path: str) -> FileResponse:
     if path.startswith("generated/boxteam/terminal/"):
         kind = "terminal"
     elif path.startswith("generated/boxteam/browser/"):
@@ -127,9 +103,9 @@ async def proxy_protocol_attach_asset(path: str):
                 f"仅支持 terminal/browser generated namespace: {path}"
             ),
         )
-    return _proxy_attach_frontend(kind=kind, path=f"protocol/{path}")
+    return _attach_asset(kind=kind, path=f"protocol/{path}")
 
 
 @router.get("/api/gateway/attach/{kind}/{path:path}")
-async def proxy_attach_frontend(kind: str, path: str):
-    return _proxy_attach_frontend(kind=kind, path=path)
+async def serve_attach_asset(kind: str, path: str) -> FileResponse:
+    return _attach_asset(kind=kind, path=path)

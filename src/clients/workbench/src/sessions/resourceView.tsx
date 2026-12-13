@@ -15,7 +15,7 @@ import { resourceThreadAssociations } from '../../../web/src/state/display/works
 import { createSessionConnection } from '../../../web/src/api/gateway/sessionConnections.js';
 import { buildGatewayAttachUrl } from '../../../web/src/utils/attachUrls.js';
 import { resourceFileRootUri } from '../../../web/src/utils/workspaceFileReferences.js';
-import { bindWorkspaceFileConnection, workspaceFileUri } from '../workspace/workspaceFiles.js';
+import { withWorkspaceFileConnection, workspaceFileUri } from '../workspace/workspaceFiles.js';
 import { ThreadInput, threadOpenOptions } from './threadInput.js';
 import type { AttachmentRef } from '../../../web/src/types/backend.js';
 import type { ChildThreadForkPoint } from '../../../web/src/components/panels/sessionPanels/ChildThreadConversation.js';
@@ -175,7 +175,7 @@ export function ResourceView({ input, runtime, editors, groupId, commands, activ
       onOpenInEditor={(path, selection) => {
         const root = resourceFileRootUri(path);
         if (!root) { onError(t('workbench.fileMenu.rootMissing')); return; }
-        void editors.openEditor({ resource: bindWorkspaceFileConnection(workspaceFileUri(owner, path, root), owner.gatewayConnectionId), options: {
+        void editors.openEditor({ resource: withWorkspaceFileConnection(workspaceFileUri(owner, path, root), owner.gatewayConnectionId), options: {
           pinned: true, sourceGroup: groupId, sideBySideDirection: 'right',
           selection: selection ? { startLineNumber: selection.startLine, startColumn: selection.startColumn ?? 1,
             endLineNumber: selection.endLine } : undefined,

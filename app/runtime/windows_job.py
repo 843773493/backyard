@@ -82,13 +82,14 @@ def _stop_job(job: object, process: object) -> None:
 def run_windows_job(
     command: list[str],
     *,
-    memory_bytes: int,
+    memory_bytes: int | None,
     timeout_seconds: float | None = None,
     timeout_message: str = "Windows 受管进程树超时",
     memory_limit_message: str = "Windows 受管进程树内存超限",
     cancel_file: Path | None = None,
+    timeout_marker: Path | None = None,
 ) -> int:
-    if not command or memory_bytes <= 0:
+    if not command or (memory_bytes is not None and memory_bytes <= 0):
         raise ValueError("Windows Job Object 需要非空命令和正内存上限")
     deadline = None if timeout_seconds is None else time.monotonic() + timeout_seconds
     if cancel_file is not None and cancel_file.exists():
@@ -99,11 +100,10 @@ def run_windows_job(
         limits = win32job.QueryInformationJobObject(
             job, win32job.JobObjectExtendedLimitInformation
         )
-        limits["BasicLimitInformation"]["LimitFlags"] = (
-            win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-            | win32job.JOB_OBJECT_LIMIT_JOB_MEMORY
-        )
-        limits["JobMemoryLimit"] = memory_bytes
+        limits["BasicLimitInformation"]["LimitFlags"] = win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if memory_bytes is not None:
+            limits["BasicLimitInformation"]["LimitFlags"] |= win32job.JOB_OBJECT_LIMIT_JOB_MEMORY
+            limits["JobMemoryLimit"] = memory_bytes
         win32job.SetInformationJobObject(
             job, win32job.JobObjectExtendedLimitInformation, limits
         )
@@ -151,7 +151,10 @@ def run_windows_job(
             if deadline is not None:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    print(timeout_message, file=sys.stderr, flush=True)
+                    if timeout_marker is None:
+                        print(timeout_message, file=sys.stderr, flush=True)
+                    else:
+                        timeout_marker.touch()
                     return 124
                 wait_ms = min(100, max(1, int(remaining * 1000)))
             else:
@@ -170,14 +173,18 @@ def run_windows_job(
 
 def main(arguments: list[str]) -> int:
     parser = argparse.ArgumentParser(allow_abbrev=False)
-    parser.add_argument("--memory-limit-kb", type=int, required=True)
+    parser.add_argument("--memory-limit-kb", type=int)
     parser.add_argument("--timeout-seconds", type=float)
     parser.add_argument("--cancel-file", type=Path)
+    parser.add_argument("--timeout-marker", type=Path)
     parser.add_argument("command", nargs=argparse.REMAINDER)
     options = parser.parse_args(arguments)
     command = options.command[1:] if options.command[:1] == ["--"] else options.command
-    return run_windows_job(command, memory_bytes=options.memory_limit_kb * 1024,
-                           timeout_seconds=options.timeout_seconds, cancel_file=options.cancel_file)
+    memory_bytes = None if options.memory_limit_kb is None else options.memory_limit_kb * 1024
+    return run_windows_job(
+        command, memory_bytes=memory_bytes, timeout_seconds=options.timeout_seconds,
+        cancel_file=options.cancel_file, timeout_marker=options.timeout_marker,
+    )
 
 
 if __name__ == "__main__":

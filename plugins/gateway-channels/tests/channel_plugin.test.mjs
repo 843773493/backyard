@@ -13,6 +13,7 @@ import {
   FeishuAccountConnection,
   createFeishuHttp,
   parseTextMessage,
+  verifyFeishuCredentials,
 } from "../src/platforms/feishu.mjs";
 import {
   QqAccountConnection,
@@ -189,6 +190,56 @@ test("两平台单次发送取消贯通 HTTP，不取消同账号兄弟调用，
     second.abort(new Error("回执已取得后取消"));
     assert.equal(await succeeded, "receipt");
     assert.equal(connection.controller.signal.aborted, false);
+  }
+});
+
+test("QQ 和飞书手工凭据交给各自 SDK，平台身份保留且失败不回显秘密", async () => {
+  const raw = { appId: "test-app", appSecret: "test-app-private-secret" };
+  const options = { credentials: raw, signal: new AbortController().signal, runtimeLogger: runtimeLogger() };
+  let platformError;
+  const qqSdk = { QQBot: class {
+    constructor({ appId, appSecret }) {
+      assert.deepEqual({ appId, appSecret }, raw);
+      this.api = { get: async path => {
+        assert.equal(path, "/users/@me");
+        if (platformError) throw platformError;
+        return { id: "qq-bot", username: "QQ test" };
+      } };
+    }
+  } };
+  const feishuSdk = {
+    Domain: { Feishu: "https://open.feishu.cn" },
+    LoggerLevel: { info: 1 },
+    Client: class {
+      constructor({ appId, appSecret, domain }) {
+        assert.deepEqual({ appId, appSecret }, raw);
+        assert.equal(domain, "https://open.feishu.cn");
+      }
+      async request(request) {
+        assert.deepEqual(request, { url: "/open-apis/bot/v3/info", method: "GET" });
+        if (platformError) throw platformError;
+        return { code: 0, bot: { open_id: "feishu-bot", app_name: "Feishu test", tenant_key: "tenant" } };
+      }
+    },
+  };
+  assert.deepEqual(await verifyQqCredentials({ ...options, sdk: qqSdk }), {
+    account: { platform_identity: "qq-bot", display_name: "QQ test" },
+    parameters: {},
+  });
+  assert.deepEqual(await verifyFeishuCredentials({ ...options, sdk: feishuSdk }), {
+    account: { platform_identity: "feishu-bot", display_name: "Feishu test", tenant_id: "tenant" },
+    parameters: { domain: "feishu" },
+  });
+  platformError = new Error(`invalid credential: ${raw.appSecret}`);
+  for (const [verify, sdk, code] of [
+    [verifyQqCredentials, qqSdk, "qq_authorization_failed"],
+    [verifyFeishuCredentials, feishuSdk, "feishu_authorization_failed"],
+  ]) {
+    await assert.rejects(verify({ ...options, sdk }), error => {
+      assert.equal(error.code, code);
+      assert.doesNotMatch(error.message, /test-app-private-secret/);
+      return true;
+    });
   }
 });
 

@@ -10,7 +10,7 @@ import pytest
 
 from app.core.mounted_workspaces import MountedWorkspace
 from app.services.business.workspace_resources import owner as owner_module
-from app.services.infrastructure.browser_manager_client import BrowserManagerClient
+from app.services.infrastructure.browser_plugin_client import BrowserPluginClient
 from app.services.infrastructure.external_resource_leases import (
     ExternalResourceLeaseLedger,
 )
@@ -30,7 +30,7 @@ from tests.support.workspace_tool_runtime import workspace_tool_runtime
 @pytest.mark.parametrize("kind", ["terminal", "browser"])
 @pytest.mark.parametrize("stage", ["lock", "receipt"])
 async def test_real_detail_deadline_keeps_the_live_resource_and_original_lease_for_retry(
-    resource_client: tuple[BrowserManagerClient, Path, TestRunContext], resource_owner_mount: MountedWorkspace,
+    resource_client: tuple[BrowserPluginClient, Path, TestRunContext], resource_owner_mount: MountedWorkspace,
     monkeypatch: pytest.MonkeyPatch, resource_api, kind: str, stage: str,
 ) -> None:
     _client, root, run = resource_client

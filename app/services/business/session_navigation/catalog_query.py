@@ -9,12 +9,12 @@ from collections.abc import Callable, Iterator
 from heapq import nsmallest
 from typing import Literal
 
+from app.core.search_deadline import SearchDeadline
 from app.schemas.internal_v2.session_navigation import (
     SessionCatalogNodeDTO,
     SessionCatalogSearchResultDTO,
     SessionCatalogSearchResultsDTO,
 )
-from app.services.business.session_navigation.name_search_budget import NameSearchBudget
 from app.services.mapping.session_catalog_search import (
     CatalogSearchTerms,
     iter_catalog_matches,
@@ -51,7 +51,7 @@ class CatalogCursorError(ValueError):
 def search_catalog(
     *, nodes: list[SessionCatalogNodeDTO], nodes_by_id: dict[str, SessionCatalogNodeDTO],
     folded_search_terms: dict[str, CatalogSearchTerms], revision: str, catalog_revision: int,
-    query: str, limit: int, cursor: str | None, budget: NameSearchBudget,
+    query: str, limit: int, cursor: str | None, budget: SearchDeadline,
 ) -> SessionCatalogSearchResultsDTO:
     normalized_query = query.strip().casefold()
     if not normalized_query:

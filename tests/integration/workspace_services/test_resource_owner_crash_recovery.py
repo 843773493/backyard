@@ -22,9 +22,9 @@ from app.abstractions.workspace_resources import (
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.services.business.workspace_resources.owner import ResourceConflict
 from app.services.business.workspace_resources.records import ThreadRef
-from app.services.infrastructure.browser_manager_client import BrowserManagerClient
+from app.services.infrastructure.browser_plugin_client import BrowserPluginClient
 from app.services.infrastructure.config_service import ConfigService
-from app.services.infrastructure.terminal_manager_client import TerminalManagerClient
+from app.services.infrastructure.terminal_plugin_client import TerminalPluginClient
 from tests.support.processes.resource_recovery import (
     _assert_force_terminated,
     _publish_barrier,
@@ -172,8 +172,8 @@ async def _recover_worker(workspace: Path, barrier: Path, output: Path, kind: Re
                 result["cleanup_status"] = "deleted"
                 output.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
         finally:
-            await container.browser_manager_client.aclose()
-            await container.terminal_manager_client.aclose()
+            await container.browser_plugin_client.aclose()
+            await container.terminal_plugin_client.aclose()
             container.workspace_activity_service.store.close()
             container.session_catalog.close()
 
@@ -252,8 +252,8 @@ async def _recover_orphan_worker(workspace: Path, barrier: Path, output: Path, k
                 assert rid not in {item["resource_id"] for item in await owner.list_resources()}
                 output.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
         finally:
-            await container.browser_manager_client.aclose()
-            await container.terminal_manager_client.aclose()
+            await container.browser_plugin_client.aclose()
+            await container.terminal_plugin_client.aclose()
             container.workspace_activity_service.store.close()
             container.session_catalog.close()
 
@@ -299,7 +299,7 @@ async def test_force_termination_unknown_stop_new_process_preserves_owner_and_do
         assert killed_record == record
         assert read_lease_snapshot(workspace / ".boxteam" / "resources.sqlite") == ledger
         if kind == "terminal":
-            terminal = TerminalManagerClient(
+            terminal = TerminalPluginClient(
                 workspace_id=load_or_create_workspace_id(workspace),
                 config_service=ConfigService(workspace_root=workspace),
             )
@@ -308,7 +308,7 @@ async def test_force_termination_unknown_stop_new_process_preserves_owner_and_do
             finally:
                 await terminal.aclose()
         else:
-            browser = BrowserManagerClient(
+            browser = BrowserPluginClient(
                 workspace_id=load_or_create_workspace_id(workspace),
                 config_service=ConfigService(workspace_root=workspace),
             )

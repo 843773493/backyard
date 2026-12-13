@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { t } from "../../../../shared/core/i18n/index.js";
-import { controlWorkspaceResource, createWorkspaceBrowser, createWorkspaceTerminal, listWorkspaceResources, observeWorkspaceResources, openPersistentWorkspaceBrowser, setWorkspaceBrowserPolicy } from "../../api/workspaceResources";
-import type { BrowserResourcePolicy, ResourceAction, ResourceThreadRef, WorkspaceConnectionKind, WorkspaceResourceDTO } from "../../api/workspaceResources";
+import { controlWorkspaceResource, createWorkspaceBrowser, createWorkspaceTerminal, listWorkspaceResources, observeWorkspaceResources, openPersistentWorkspaceBrowser, setTerminalAppearance, setWorkspaceBrowserPolicy } from "../../api/workspaceResources";
+import type { BrowserResourcePolicy, ResourceAction, ResourceThreadRef, TerminalAppearanceChange, WorkspaceConnectionKind, WorkspaceResourceDTO } from "../../api/workspaceResources";
 import { gatewayWorkspaceKey, type WorkspaceRequestSelection } from "../../api/workspaceIdentity";
 import { errorMessage } from "../../utils/errorMessage";
 import { HttpRequestError } from "../../api/http";
@@ -11,7 +11,7 @@ const CREATE_RESOURCE = Symbol("createResource");
 const PERSISTENT_BROWSER = Symbol("persistentBrowser");
 type ResourceWriteKey = string | typeof CREATE_RESOURCE | typeof PERSISTENT_BROWSER;
 type RetentionScope = "thread" | "workspace";
-type WriteAction = ResourceAction | "create" | "openPersistentBrowser" | "setBrowserPolicy";
+type WriteAction = ResourceAction | "create" | "openPersistentBrowser" | "setBrowserPolicy" | "terminal-appearance";
 
 interface ResourceOperationError {
   version: number;
@@ -33,7 +33,10 @@ function applyResourceReceipts(items: WorkspaceResourceDTO[], receipts: Workspac
   const replacements = new Map(receipts.map(resource => [resource.resource_id, resource]));
   for (const resource of items) {
     const receipt = replacements.get(resource.resource_id);
-    if (receipt && receipt.owner_revision < resource.owner_revision) replacements.delete(resource.resource_id);
+    if (receipt && (receipt.owner_revision < resource.owner_revision
+      || (receipt.owner_revision === resource.owner_revision && receipt.updated_at < resource.updated_at))) {
+      replacements.delete(resource.resource_id);
+    }
   }
   if (!replacements.size) return items;
   return [
@@ -73,7 +76,7 @@ export function useWorkspaceResources(apiPort: number, workspaceId: WorkspaceReq
     try {
       const result = await listWorkspaceResources(apiPort, workspaceId, kind, scope.observer.signal, retentionScope);
       if (scopeRef.current === scope && scope.pending === read) {
-        // 只合并读取期间收到的回执，较旧的授权版本不能覆盖清单。
+        // 只合并读取期间收到的回执；同一授权版本下，外观按 owner 更新时间排序。
         setItems(applyResourceReceipts(result.items, [...read.receipts.values()].reverse(), retentionScope));
         setReadError(null);
         setOperationError(error => error?.version === batch.clearErrorVersion ? null : error);
@@ -196,11 +199,14 @@ export function useWorkspaceResources(apiPort: number, workspaceId: WorkspaceReq
   const setBrowserPolicy = useCallback((resource: WorkspaceResourceDTO, policy: BrowserResourcePolicy) =>
     writeResource(resourceWriteKey(resource), resource.resource_id, "setBrowserPolicy",
       () => setWorkspaceBrowserPolicy(apiPort, workspaceId!, resource, policy)), [apiPort, writeResource, workspaceId]);
+  const changeTerminalAppearance = useCallback((resource: WorkspaceResourceDTO, change: TerminalAppearanceChange) =>
+    writeResource(resourceWriteKey(resource), resource.resource_id, "terminal-appearance",
+      () => setTerminalAppearance(apiPort, workspaceId!, resource, change)), [apiPort, writeResource, workspaceId]);
   return { items, loading, error: [operationError?.message, readError].filter(Boolean).join("；") || null,
     isResourceBusy: (resource: WorkspaceResourceDTO) => pendingOperations.has(resourceWriteKey(resource)),
     isCreatePending: pendingOperations.has(CREATE_RESOURCE),
     isPersistentBrowserPending: pendingOperations.has(PERSISTENT_BROWSER),
-    refresh, runResourceAction, createResource, openPersistentBrowser, setBrowserPolicy };
+    refresh, runResourceAction, createResource, openPersistentBrowser, setBrowserPolicy, changeTerminalAppearance };
 }
 
 export type WorkspaceResourcesController = ReturnType<typeof useWorkspaceResources>;

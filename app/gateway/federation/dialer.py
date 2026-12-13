@@ -64,6 +64,7 @@ class HubDialRequest:
     credential_token: str
     expected_peer_gateway_id: str
     connection_id: str
+    route_generation: object | None = None
 
 
 async def dial_spoke_channel(

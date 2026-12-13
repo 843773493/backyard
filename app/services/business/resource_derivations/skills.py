@@ -7,11 +7,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import ClassVar, Literal
 
-from app.schemas.gateway.skill_sources import PluginSkillSourceDTO
-from app.services.business.resource_derivations.skill_frontmatter import (
+from app.domain.skill_frontmatter import (
     SkillFrontmatterError,
     parse_skill_frontmatter,
 )
+from app.schemas.gateway.skill_sources import PluginSkillSourceDTO
 from app.services.infrastructure.resource_platform.derivation.types import (
     SemanticInput,
     SemanticPayload,

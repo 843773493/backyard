@@ -212,7 +212,7 @@ async def test_tool_test_uses_public_schema_and_injects_runtime_only_at_executio
     assert model.bound_parameters is not None
     assert model.bound_parameters["properties"] == expected_parameters
     request_path = (
-        store.case_dir(case.tool_name, ModelReferenceDTO(provider_id="provider_only", model_id="general"), case.case_id) / "request.json"
+        store.attempt_dir(case.tool_name, result.run_id, result.attempts[0].attempt_id) / "request.json"
     )
     request_payload = json.loads(request_path.read_text(encoding="utf-8"))
     assert request_payload["tool"]["parameters"]["properties"] == expected_parameters
@@ -414,11 +414,11 @@ async def test_tool_tests_run_models_concurrently_and_each_model_serially(
     assert redacted_provider_count == 2
     assert read_run_calls <= 1
     assert (store.tool_dir("apply_patch") / "run.json").is_file()
-    case_dir = store.case_dir(
-        "apply_patch",
-        ModelReferenceDTO(provider_id="shared", model_id="model_a"),
-        "apply_patch_update_single_file",
+    stored_attempt = next(
+        attempt for attempt in result.attempts
+        if attempt.model_ref.model_id == "model_a" and attempt.case_id == "apply_patch_update_single_file"
     )
+    case_dir = store.attempt_dir("apply_patch", result.run_id, stored_attempt.attempt_id)
     assert (case_dir / "request.json").is_file()
     assert (case_dir / "response.json").is_file()
     assert (case_dir / "result.json").is_file()

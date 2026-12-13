@@ -1,17 +1,14 @@
 from __future__ import annotations
 
 import json
-import os
 import shutil
-import tempfile
 from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import asdict
-from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 from app.core.env import get_project_root
-from app.core.file_permissions import restrict_private_path_access
+from app.gateway.control.storage import atomic_write_json
 from app.gateway.federation import RemoteGatewayConnection
 from app.gateway.runtime.managed_backend import (
     ManagedBackendContract,
@@ -78,7 +75,7 @@ class RegistryPersistenceMixin:
             self._remote_gateway_connections[connection.connection_id] = connection
         targets = payload.get("targets", [])
         if not isinstance(targets, list):
-            raise ValueError(
+            raise ValueError(  # noqa: TRY004 — 保留注册表格式校验既有拒绝类型。
                 f"Gateway registry targets 必须是数组: {self._storage_path}"
             )
         if payload.get("gateway_id") != self.gateway_id:
@@ -169,6 +166,7 @@ class RegistryPersistenceMixin:
         targets: dict[WorkspaceKey, WorkspaceTarget] | None = None,
         backend_contracts: tuple[ManagedBackendContract, ...] | None = None,
         publish: Callable[[], None] | None = None,
+        notify: bool = True,
     ) -> None:
         previous_state = getattr(self, "_last_committed_snapshot", None)
         selected_targets = targets if targets is not None else self._targets
@@ -222,26 +220,8 @@ class RegistryPersistenceMixin:
                 )
             else:
                 payload["registry_revision"] = self._registry_revision + 1
-                self._storage_path.parent.mkdir(parents=True, exist_ok=True)
-                descriptor, temporary_name = tempfile.mkstemp(
-                    prefix=f".{self._storage_path.name}.",
-                    dir=self._storage_path.parent,
-                )
-                temporary_path = Path(temporary_name)
-                try:
-                    with os.fdopen(descriptor, "w", encoding="utf-8") as file:
-                        restrict_private_path_access(
-                            temporary_path,
-                            descriptor=descriptor,
-                        )
-                        json.dump(payload, file, ensure_ascii=False, indent=2)
-                        file.write("\n")
-                        file.flush()
-                        os.fsync(file.fileno())
-                    os.replace(temporary_path, self._storage_path)
-                    self._registry_revision = int(payload["registry_revision"])
-                finally:
-                    temporary_path.unlink(missing_ok=True)
+                atomic_write_json(self._storage_path, payload)
+                self._registry_revision = int(payload["registry_revision"])
         except Exception:
             if publish is None and previous_state is not None:
                 self._restore_registry_state(previous_state)
@@ -251,7 +231,8 @@ class RegistryPersistenceMixin:
             publish()
         self._active_workspace = selected_active
         self._last_committed_snapshot = self._capture_registry_state()
-        self._notify_commit_observers()
+        if notify:
+            self._notify_commit_observers()
     def _capture_registry_state(self) -> dict[str, object]:
         return {
             "targets": deepcopy(self._targets),

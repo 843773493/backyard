@@ -13,6 +13,7 @@ import commentjson
 import jsonschema
 import pytest
 
+from app.core import atomic_fs
 from configs import installer
 from configs.boxteam import (
     SSH_BLOCK_BEGIN,
@@ -29,6 +30,24 @@ from configs.plugin_versions import (
     follows_bundled,
     resolve_plugin_version,
 )
+
+
+def test_workspace_configuration_reports_sync_failure_after_replace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    failure = OSError("目录同步失败")
+
+    def fail_directory_sync(_path: Path) -> None:
+        raise failure
+
+    monkeypatch.setattr(atomic_fs, "fsync_directory", fail_directory_sync)
+    with pytest.raises(OSError) as caught:
+        installer.install_workspace_configuration(workspace_root=tmp_path)
+    assert caught.value is failure
+    assert any("文件已替换" in note and "stage=sync_directory" in note for note in caught.value.__notes__)
+    target = tmp_path / ".boxteam" / "workspace.jsonc"
+    assert json.loads(target.read_bytes())["extends"] == "user:workspace_local"
+    assert list(target.parent.iterdir()) == [target]
 
 
 def _load_jsonc_object(path: Path) -> dict[str, object]:

@@ -14,8 +14,8 @@ from app.services.infrastructure.attachment_blob_catalog.maintenance import (
     AttachmentMaintenanceBusyError,
     AttachmentMaintenanceLock,
 )
-from app.services.infrastructure.browser_manager_client import BrowserManagerClient
-from app.services.infrastructure.terminal_manager_client import TerminalManagerClient
+from app.services.infrastructure.browser_plugin_client import BrowserPluginClient
+from app.services.infrastructure.terminal_plugin_client import TerminalPluginClient
 from app.services.infrastructure.workspace_state_store import WorkspaceActivityService
 from app.services.orchestration.thread_residency import ThreadResidencyTracker
 from tests.support.resource_owners.workspace_lifespan import (
@@ -71,14 +71,14 @@ def residency_scan_boundary(
         else:
             await original_sleep(delay)
 
-    async def empty_snapshot(_client: TerminalManagerClient | BrowserManagerClient, **query) -> list[dict[str, object]]:
+    async def empty_snapshot(_client: TerminalPluginClient | BrowserPluginClient, **query) -> list[dict[str, object]]:
         return []
 
     monkeypatch.setattr(ThreadResidencyTracker, "sweep", sweep)
     monkeypatch.setattr(asyncio, "sleep", sleep)
     # 外设传输不访问共享debug；扫描、原关闭owner、Session及存储仍用真实实现。
-    monkeypatch.setattr(TerminalManagerClient, "list_resources", empty_snapshot)
-    monkeypatch.setattr(BrowserManagerClient, "list_resources", empty_snapshot)
+    monkeypatch.setattr(TerminalPluginClient, "list_resources", empty_snapshot)
+    monkeypatch.setattr(BrowserPluginClient, "list_resources", empty_snapshot)
     return entered, finish, failures, calls
 
 

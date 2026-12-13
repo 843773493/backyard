@@ -12,7 +12,7 @@ from app.gateway.credentials import FederationCredentialStore
 from app.gateway.federation import RemoteGatewayConnection
 from app.gateway.runtime.workspace import WorkspaceRuntime
 
-from .core import WorkspaceTarget
+from .core import RemoteGatewayRoute, WorkspaceTarget
 
 if TYPE_CHECKING:
     from . import GatewayWorkspaceRegistry
@@ -112,14 +112,20 @@ class RegistryRemoteMixin:
             error = LookupError(f"未知远程 Gateway 连接: {connection_id}")
             raise LookupError(failure_detail(error, stage="gateway-remote-connection", label="未知远程 Gateway 连接")) from error
         return connection
-    def remote_gateway_url(self, connection_id: str) -> str:
-        if not self.remote_gateway_connection(connection_id).enabled:
+    def remote_gateway_route(self, connection_id: str, *, check_health: bool = False) -> RemoteGatewayRoute:
+        connection = self.remote_gateway_connection(connection_id)
+        if not connection.enabled:
             raise LookupError("远程 Gateway 连接已停用")
         runtime = self._remote_gateway_runtimes.get(connection_id)
         if runtime is None:
             error = LookupError(f"远程 Gateway 隧道尚未连接: {connection_id}")
             raise LookupError(failure_detail(error, stage="gateway-remote-url", label="远程 Gateway 隧道尚未连接")) from error
-        return runtime.service_urls["workspace_api"]
+        if check_health:
+            runtime.assert_healthy()
+        return RemoteGatewayRoute(connection, runtime.service_urls["workspace_api"], runtime.route_generation)
+
+    def remote_gateway_url(self, connection_id: str) -> str:
+        return self.remote_gateway_route(connection_id).base_url
     def remote_gateway_connections(self) -> tuple[RemoteGatewayConnection, ...]:
         return tuple(self._remote_gateway_connections.values())
 

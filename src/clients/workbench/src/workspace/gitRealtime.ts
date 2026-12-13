@@ -1,6 +1,7 @@
-import { workspaceRequestKey } from "../../../web/src/api/workspaceIdentity.js";
 import { t } from '../../../shared/core/i18n/index.js';
 import { getConfigSourceDocument, preflightConfigSource, saveConfigSource } from '../../../web/src/api/configSources.js';
+import { workspaceRequestKey } from '../../../web/src/api/workspaceIdentity.js';
+import type { ConfigSourceEditRequest } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
 import { resourceFileRootUri } from '../../../web/src/utils/workspaceFileReferences.js';
 import { parse } from '../../upstream/src/vs/base/common/json.js';
 import { applyEdits, setProperty } from '../../upstream/src/vs/base/common/jsonEdit.js';
@@ -22,7 +23,7 @@ export async function configureGitRealtime(accessor: ServicesAccessor, provider:
   const target = browser.state.target;
   const repository = () => {
     const state = browser.state;
-    const repo = state.selectedKey === key && state.target?.backend_generation === target?.backend_generation
+    const repo = state.requestKey === key && state.target?.backend_generation === target?.backend_generation
       ? state.status?.repositories.find(repo => repo.repository_id === provider.repositoryId) : undefined;
     if (!repo?.watch_native_root) throw new Error(t('workbench.git.ownerMismatch'));
     return repo;
@@ -54,8 +55,9 @@ export async function configureGitRealtime(accessor: ServicesAccessor, provider:
     ? decodeURIComponent(current.root_uri.slice(fileRoot.length + 1)) || '.'
     : root;
   const next = intended ? [...new Set([...entries, value])] : entries.filter(entry => !configured.includes(entry));
-  const intent = {
-    ...route, source_key: sourceKey, idempotency_key: crypto.randomUUID(),
+  const intent: ConfigSourceEditRequest = {
+    gateway_id: route.gateway_id, workspace_id: route.workspace_id,
+    source_key: sourceKey, idempotency_key: crypto.randomUUID(),
     jsonc: applyEdits(jsonc, setProperty(jsonc, settingPath, next, {
       insertSpaces: true, tabSize: 2, eol: jsonc.includes('\r\n') ? '\r\n' : '\n',
     })),

@@ -44,7 +44,7 @@ import { resourceFileRootUri } from '../../../web/src/utils/workspaceFileReferen
 import type { WorkspaceGitBranchesDTO, WorkspaceGitChangeDTO, WorkspaceGitLocalActionRequest, WorkspaceGitRepositoryDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
 import { GitComparisonDocuments, gitComparisonUri, gitDiffResources, type GitComparison, type GitGroup } from '../resources/gitComparisonDocuments.js';
 import { IWorkspaceBrowser } from './browseWorkspace.js';
-import { workspaceFileSource, workspaceFileUri } from './workspaceFiles.js';
+import { workspaceFileConnection, workspaceFileSource, workspaceFileUri } from './workspaceFiles.js';
 import { gitDecoration, gitRepositoryForFile, gitResourceStatus } from './gitDecorations.js';
 import { closeGitDiffEditors } from './gitDiffActions.js';
 import { gitProtectedBranch, gitProviderForUri, gitResourcesForUri, readCommitTemplate, registerLocalGitCommands, runLocalGitAction } from './gitLocalActions.js';
@@ -432,7 +432,8 @@ export class WorkspaceGitProvider extends Disposable implements ISCMProvider {
     const entry = this.snapshot.get()?.changes.find(change => change.path === path);
     if (forQuickDiff && (entry?.conflicted || entry?.untracked && !entry.staged || side === 'head' && !entry?.staged)) return null;
     const originalRepositoryPath = entry?.staged === 'R' || entry?.staged === 'C' ? entry.original_repository_path ?? undefined : undefined;
-    return gitComparisonUri({ ...this.owner, repositoryId: this.repositoryId, repositoryRoot: this.root,
+    return gitComparisonUri({ ...this.owner, gatewayConnectionId: workspaceFileConnection(this.owner, resource),
+      repositoryId: this.repositoryId, repositoryRoot: this.root,
       path, group: 'baseline', originalRepositoryPath, baseline: { version: this.baselineVersion,
         indexOnly: side === 'index' && !entry?.staged } }, side === 'index' ? 'modified' : 'original');
   }

@@ -9,7 +9,7 @@ import pytest
 
 from app.abstractions.browser_resources import BrowserRequestError
 from app.core.mounted_workspaces import MountedWorkspace
-from app.services.infrastructure.browser_manager_client import BrowserManagerClient
+from app.services.infrastructure.browser_plugin_client import BrowserPluginClient
 from app.services.infrastructure.external_resource_leases import (
     ExternalResourceLeaseLedger,
 )
@@ -29,7 +29,7 @@ from tests.support.workspace_tool_runtime import workspace_tool_runtime
 @pytest.mark.parametrize("entry", ["tool", "http"])
 @pytest.mark.parametrize("fault", ["revision", "record"])
 async def test_failed_real_action_keeps_its_lease_until_explicit_verified_stop(
-    browser_client: tuple[BrowserManagerClient, Path, TestRunContext], owner_mount: MountedWorkspace,
+    browser_client: tuple[BrowserPluginClient, Path, TestRunContext], owner_mount: MountedWorkspace,
     resource_api, monkeypatch: pytest.MonkeyPatch, entry: str, fault: str,
 ) -> None:
     transport, root, run = browser_client

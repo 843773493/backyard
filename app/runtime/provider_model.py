@@ -120,17 +120,14 @@ def build_model_from_provider(
         request_overrides,
         protocol=api_mode.protocol,
     )
-    account_id = None
-    chatgpt_auth_directory = None
+    chatgpt_account = None
     if provider["custom_llm_provider"] == "chatgpt":
         from app.runtime.chatgpt_auth import (
-            configure_litellm_chatgpt_auth_directory,
+            bind_chatgpt_account,
             ensure_litellm_chatgpt_model_capabilities,
-            prepare_chatgpt_oauth,
         )
 
-        chatgpt_auth_directory = configure_litellm_chatgpt_auth_directory()
-        account_id = prepare_chatgpt_oauth(chatgpt_auth_directory, routes=provider["auth_proxy_routes"]).account_id
+        chatgpt_account = bind_chatgpt_account(routes=provider["auth_proxy_routes"])
         ensure_litellm_chatgpt_model_capabilities(provider["model"])
 
     validate_reasoning_effort_supported(
@@ -145,7 +142,7 @@ def build_model_from_provider(
             extra_headers=request_options["default_headers"],
             prompt_cache_key=prompt_cache_key,
             invocation_purpose=invocation_purpose,
-            chatgpt_auth_directory=chatgpt_auth_directory,
+            chatgpt_account=chatgpt_account,
         )
     else:
         from app.agents.providers.litellm_chat import build_litellm_chat_model
@@ -157,7 +154,7 @@ def build_model_from_provider(
             prompt_cache_key=prompt_cache_key,
             invocation_purpose=invocation_purpose,
         )
-    authentication = _authentication_identity(provider, account_id)
+    authentication = _authentication_identity(provider, chatgpt_account.account_id if chatgpt_account else None)
     model.cooldown_identity = _cooldown_identity(provider, api_mode, authentication)
     source_gateway = gateway_id or get_current_gateway_id()
     if source_gateway and authentication and provider.get("endpoint"):

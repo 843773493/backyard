@@ -10,7 +10,7 @@ import pytest
 
 from app.core.mounted_workspaces import MountedWorkspace
 from app.services.business.workspace_resources.recovery import RecoveryVersion
-from app.services.infrastructure.browser_manager_client import BrowserManagerClient
+from app.services.infrastructure.browser_plugin_client import BrowserPluginClient
 from app.services.infrastructure.external_resource_leases import (
     ExternalResourceLeaseLedger,
 )
@@ -30,7 +30,7 @@ from tests.support.workspace_tool_runtime import workspace_tool_runtime
 
 @pytest.mark.parametrize("kind", ["terminal", "browser"])
 async def test_cold_peer_recovers_while_first_real_listing_receipt_is_pending(
-    resource_client: tuple[BrowserManagerClient, Path, TestRunContext], resource_owner_mount: MountedWorkspace,
+    resource_client: tuple[BrowserPluginClient, Path, TestRunContext], resource_owner_mount: MountedWorkspace,
     resource_api, monkeypatch: pytest.MonkeyPatch, kind: str,
 ) -> None:
     _client, root, run = resource_client
@@ -128,7 +128,7 @@ async def test_cold_peer_recovers_while_first_real_listing_receipt_is_pending(
 
 @pytest.mark.parametrize("action", ["stop", "delete"])
 async def test_cold_management_can_close_context_after_cancelled_recovery(
-    resource_client: tuple[BrowserManagerClient, Path, TestRunContext], resource_owner_mount: MountedWorkspace,
+    resource_client: tuple[BrowserPluginClient, Path, TestRunContext], resource_owner_mount: MountedWorkspace,
     resource_api, action: str,
 ) -> None:
     client, root, run = resource_client

@@ -38,7 +38,7 @@ export function receiveResourceAppearance(kind, resourceId, apply) {
       if (message.colors?.[role]) root.style.setProperty(property, message.colors[role]);
       else root.style.removeProperty(property);
     }
-    apply?.(message.terminal);
+    apply?.(message.terminal, message.terminalSearch);
   });
   return () => { ready = true; announce(); };
 }

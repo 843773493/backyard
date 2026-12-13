@@ -28,7 +28,6 @@ from app.api.deps import (
     get_attachment_blob_store,
     get_job_service,
     get_message_service,
-    get_rollout_checkpoint_saver,
     get_session_communication_service,
     get_session_orchestrator,
     get_session_service,
@@ -93,9 +92,6 @@ from app.services.business.job.service import JobAdmissionClosedError
 from app.services.business.message_service import MessageService
 from app.services.infrastructure.attachment_blob_catalog.store import (
     AttachmentBlobStore,
-)
-from app.services.infrastructure.rollout_context.checkpoint.saver import (
-    RolloutCheckpointSaver,
 )
 from app.services.infrastructure.workspace_service import WorkspaceService
 from app.services.orchestration.communication.service import SessionCommunicationService
@@ -574,11 +570,10 @@ async def discard_thread_attachment(
     _: Annotated[str, Depends(verify_local_token)],
     request_id: Annotated[str, Depends(get_request_id)],
     attachment_store: Annotated[AttachmentBlobStore, Depends(get_attachment_blob_store)],
-    messages: Annotated[RolloutCheckpointSaver, Depends(get_rollout_checkpoint_saver)],
     file_id: str = Query(min_length=1),
 ) -> APIResponse[None]:
     try:
-        await attachment_store.discard_upload(session_id, thread_id, file_id, messages=messages)
+        await attachment_store.discard_upload(session_id, thread_id, file_id)
     except FileNotFoundError as error:
         raise not_found_http_error(error) from error
     except SessionDeletionPendingError as error:
@@ -616,27 +611,19 @@ async def get_session_attachment_content(
     session_id: CanonicalSessionId,
     _: Annotated[str, Depends(verify_local_token)],
     attachment_store: Annotated[AttachmentBlobStore, Depends(get_attachment_blob_store)],
-    job_service: Annotated[JobServiceProtocol, Depends(get_job_service)],
+    sessions: Annotated[SessionThreadReaderProtocol, Depends(get_session_service)],
     file_id: str = Query(min_length=1),
     variant: str = Query(default="original", pattern="^(original|thumbnail)$"),
     max_edge: int = Query(default=512, ge=64, le=1024),
 ) -> Response:
-    async def read_content():
-        return (
-            attachment_store.read_thumbnail(
-                session_id,
-                file_id,
-                max_edge=max_edge,
-            )
-            if variant == "thumbnail"
-            else attachment_store.read(session_id, file_id)
-        )
-
     try:
-        content = await job_service.run_session_preparation(
-            session_id,
-            read_content,
-        )
+        async with sessions.session_read_admission(session_id):
+            content = await run_sync_shielded(
+                attachment_store.read_session_content, session_id, file_id,
+                thumbnail_edge=max_edge if variant == "thumbnail" else None,
+            )
+    except (KeyError, NotFoundError) as error:
+        raise not_found_http_error(error) from error
     except FileNotFoundError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
     except ValueError as error:

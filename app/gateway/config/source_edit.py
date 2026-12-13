@@ -255,13 +255,14 @@ class GatewaySourceEditMixin:
         )
 
     def _candidate_identity(self, candidate: GatewayConfig, idempotency_key: str | None, source_edit: dict[str, object] | None) -> tuple[str, str]:
-        service = cast("GatewayConfigReloadService", self)
-        _, generation, _, _ = service._source_baseline(candidate)
         if source_edit is not None:
             if idempotency_key is None:
                 raise ValueError("Gateway 来源提交必须绑定原幂等键")
             return "candidate_source_" + sha256(idempotency_key.encode()).hexdigest(), idempotency_key
-        return f"candidate_{generation}_{candidate.revision}", idempotency_key or f"reload:{generation}:{candidate.revision}"
+        if idempotency_key is not None:
+            return "candidate_" + sha256(idempotency_key.encode()).hexdigest(), idempotency_key
+        _, generation, _, _ = self._source_baseline(candidate)
+        return f"candidate_{generation}_{candidate.revision}", f"reload:{generation}:{candidate.revision}"
 
     def _prepare_candidate(self, candidate: GatewayConfig, *, idempotency_key: str | None = None, source_edit: dict[str, object] | None = None) -> ConfigPendingCandidateRecord:
         service = cast("GatewayConfigReloadService", self)

@@ -93,9 +93,9 @@ export function WallpaperLibrarySetting({ gatewayId, scene, inventory: sharedInv
       <label className="appearance-field"><span>{t('appearance.wallpaperDirectory')}</span>
         <input name="directory" type="text" required autoComplete="off" />
       </label>
-      <button type="submit" className="button-with-icon" disabled={loading}>{t('appearance.configureWallpaperDirectory')}</button>
+      <button type="submit" className="button-with-icon appearance-wallpaper-action" disabled={loading}>{t('appearance.configureWallpaperDirectory')}</button>
     </form>}
-    {source !== 'installed' && <button className="button-with-icon" type="button" disabled={loading}
+    {source !== 'installed' && <button className="button-with-icon appearance-wallpaper-action" type="button" disabled={loading}
       onClick={() => loadLibrary()}>{t('appearance.refreshWallpaperLibrary')}</button>}
     {source === 'installed' && inventoryError ? <p className="bt-error-notice" role="alert">{errorSummary(inventoryError)}</p> : null}
     {source !== 'installed' && libraryError ? <p className="bt-error-notice" role="alert">{errorSummary(libraryError)}</p> : null}

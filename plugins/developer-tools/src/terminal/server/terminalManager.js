@@ -197,7 +197,17 @@ export class TerminalManager {
     const sessions = resourceIds === undefined ? [...this.terminalsById.values()]
       : [...new Set(resourceIds)].flatMap(id => this.terminalsById.has(id) ? [this.terminalsById.get(id)] : []);
     return sessions
-      .map((session) => session.summary())
+      .map((session) => {
+        const summary = session.summary();
+        const committed = this.stateStore.getCommittedRecord(session.id);
+        // 只从已提交的原始启动记录补发回执；内存中的 running 可能尚未完成写入。
+        if (summary.status === "running" && summary.reconciliation_status === "verified"
+          && committed?.status === "running" && committed.reconciliation_status === "verified"
+          && committed.started_at && committed.transport_owner_revision === summary.transport_owner_revision) {
+          return { ...summary, creation_receipt: true };
+        }
+        return summary;
+      })
       .sort((left, right) => right.updated_at.localeCompare(left.updated_at));
   }
 

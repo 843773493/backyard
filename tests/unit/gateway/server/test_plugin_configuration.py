@@ -20,11 +20,11 @@ from app.gateway.auth import GatewayAuthContext, verify_gateway_access
 from app.gateway.federation.policy import FederationPolicyStore
 from app.gateway.federation.ports import principal_ref_for_gateway
 from app.gateway.plugins import extension_points
+from app.gateway.plugins.package_retention import BundledPackageRetention
 from app.gateway.plugins.packages import PluginPackageStore
 from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceTarget
 from app.gateway.runtime.service_plugins.runtime import GatewayPluginRuntime
 from app.gateway.runtime.skill_sources import GatewaySkillSourceOwner
-from app.gateway.server.plugin_package_retention import BundledPackageRetention
 from app.gateway.server.service_plugins import router
 
 GATEWAY_ID = "gateway_" + "a" * 32

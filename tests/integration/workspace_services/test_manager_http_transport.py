@@ -19,8 +19,8 @@ import pytest
 
 from app.runtime.http_tls import auxiliary_service_tls_context
 from app.schemas.gateway.service_plugin import PluginBinding
-from app.services.infrastructure.browser_manager_client import BrowserManagerClient
-from app.services.infrastructure.terminal_manager_client import TerminalManagerClient
+from app.services.infrastructure.browser_plugin_client import BrowserPluginClient
+from app.services.infrastructure.terminal_plugin_client import TerminalPluginClient
 from tests.harness.python.run_context import TestRunContext
 from tests.support.resource_owners.sessions import WORKSPACE_ID
 
@@ -83,10 +83,10 @@ async def test_shared_tls_context_preserves_owner_headers_and_tcp_cancellation(
     native_http: HttpProbe, tls_loads: list[ssl.SSLContext], request: pytest.FixtureRequest,
 ) -> None:
     clients = (
-        TerminalManagerClient(workspace_id=WORKSPACE_ID, gateway_url=native_http.url,
+        TerminalPluginClient(workspace_id=WORKSPACE_ID, gateway_url=native_http.url,
             binding=PluginBinding(package_id="boxteam.developer-tools", package_version="0.1.0",
                 plugin_id="terminal", enabled=True, workspace_id=WORKSPACE_ID)),
-        BrowserManagerClient(workspace_id=WORKSPACE_ID, config_service=Mock(), gateway_url=native_http.url,
+        BrowserPluginClient(workspace_id=WORKSPACE_ID, config_service=Mock(), gateway_url=native_http.url,
             binding=PluginBinding(package_id="boxteam.developer-tools", package_version="0.1.0",
                 plugin_id="browser", enabled=True, workspace_id=WORKSPACE_ID)),
     )

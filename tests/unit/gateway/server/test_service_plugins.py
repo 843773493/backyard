@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
@@ -18,6 +19,7 @@ from pydantic import Secret
 
 from app.core.trace_middleware import TraceMiddleware
 from app.gateway.auth import GatewayAuthContext, verify_gateway_access
+from app.gateway.federation import FEDERATION_PROTOCOL_VERSION, RemoteGatewayConnection
 from app.gateway.main import gateway_http_exception_handler
 from app.gateway.plugins.packages import PluginPackageStore
 from app.gateway.plugins.workspaces import WorkspacePluginBindings
@@ -29,8 +31,9 @@ from app.gateway.server import service_plugins as management_plugins
 from app.gateway.server.service_plugin_proxy import (
     _ServiceResponse,
     _ServiceRoute,
-    router,
+    register_service_plugin_proxy,
 )
+from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
 from app.schemas.gateway.plugin_installation import (
     FrozenPluginInstallArtifact,
     InstallPluginRequest,
@@ -75,7 +78,7 @@ async def plugin_proxy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
     app = FastAPI()
     app.add_middleware(TraceMiddleware)
     app.add_exception_handler(HTTPException, gateway_http_exception_handler)
-    app.include_router(router)
+    register_service_plugin_proxy(app, {})
     app.state.service_plugins = owner
     from app.gateway.registry import GatewayWorkspaceRegistry
     app.state.registry = GatewayWorkspaceRegistry(storage_path=tmp_path / "registry.json", gateway_id=owner.gateway_id)
@@ -116,6 +119,38 @@ async def test_service_unexpected_group_is_not_hidden_as_connection_failure(
     assert response.status_code == 500
     assert "业务错误不能归为断网" in caplog.text
     assert len(calls) == 1
+
+
+async def test_plugin_service_rejects_connection_to_same_gateway_without_workspace(
+    plugin_proxy: tuple[FastAPI, list[httpx.Request]],
+) -> None:
+    app, calls = plugin_proxy
+    registry = app.state.registry
+    gateway_id = "gateway_" + "b" * 32
+    workspace_id = "12345678-1234-5678-1234-567812345678"
+    first = RemoteGatewayConnection(
+        connection_id="rgw_workspace", name="Workspace route", host="example.com", port=22,
+        username="test", private_key_path=None, ssh_config_host=None, remote_gateway_port=8014,
+        remote_gateway_id=gateway_id, protocol_version=FEDERATION_PROTOCOL_VERSION, source_owner="manual",
+    )
+    second = replace(first, connection_id="rgw_unrelated")
+    registry.apply_remote_projection_snapshot(connection=first, projections=(WorkspaceTarget(
+        gateway_id=gateway_id, workspace_id=workspace_id, name="Original", root_path=None,
+        backend_url="http://target", connection_kind="remote_gateway", owner="remote_projection",
+        remote_gateway_connection_ids=(first.connection_id,),
+    ),))
+    registry.apply_remote_projection_snapshot(connection=second, projections=())
+    assert registry.remote_gateway_connection(second.connection_id).remote_gateway_id == gateway_id
+    async with httpx.AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get(
+            "/api/gateway/service-plugins/boxteam.developer-tools/terminal/instances/original/services/http/api/terminals/events",
+            params={"workspace_id": workspace_id, "package_version": "1.0.0"},
+            headers={TARGET_GATEWAY_ID_HEADER: gateway_id, "X-BoxTeam-Gateway-Connection-Id": second.connection_id,
+                     "X-Request-ID": "terminal-unassociated"},
+        )
+    assert response.status_code == 409 and "明确 Gateway 连接不属于所选工作区" in response.text
+    assert response.headers["X-Request-ID"] == "terminal-unassociated"
+    assert calls == []
 
 
 async def test_install_authorization_is_decided_before_operation_acceptance(

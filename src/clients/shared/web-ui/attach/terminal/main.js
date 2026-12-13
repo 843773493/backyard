@@ -1,6 +1,8 @@
+import { attachServiceUrl } from "./serviceAddress.js";
 import { stripCommandMarkerLines } from "@boxteam/plugin-sdk/terminal-command-markers";
 import { installTerminalUserActions } from "./terminalUserActions.js";
 import { TerminalConnection } from "./terminalConnection.js";
+import { replayTerminalSnapshot } from "./terminalSnapshot.js";
 import { openRealtimeSubscription, consumeRealtimeEvents, defineRealtimeEvent, runWithRealtimeReconnect, REALTIME_IDLE_TIMEOUT_MS, RealtimeDisconnectedError, RealtimeTransportError } from "./shared/realtime.js";
 import { validateResourceChanges } from "./shared/sseRuntime.js";
 import { receiveResourceAppearance } from "./shared/resourceAppearance.js";
@@ -50,31 +52,24 @@ const terminal = new window.Terminal({
   minimumContrastRatio: 4.5,
   cursorBlink: true,
   convertEol: true,
-  reflowRows: true,
+  scrollbar: { width: 10 },
   fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace',
   fontSize: 14,
-  theme: platformTheme(),
 });
+const applyTheme = theme => {
+  terminal.options.theme = { overviewRulerBorder: "#0000", ...theme };
+};
 const fitAddon = new window.FitAddon.FitAddon();
 const searchAddon = new window.SearchAddon.SearchAddon();
 terminal.loadAddon(fitAddon);
 terminal.loadAddon(searchAddon);
 terminal.open(terminalContainer);
 fitAddon.fit();
-let hostPalette = false;
-const announceAppearance = receiveResourceAppearance("terminal", terminalId, theme => {
-  if (!theme) return;
-  hostPalette = true;
-  terminal.options.theme = theme;
-});
-platformDark.addEventListener("change", () => {
-  if (!hostPalette) terminal.options.theme = platformTheme();
-});
 
 let intersecting = false;
 let visible = false;
 let deleted = false;
-let snapshotDisplay = "";
+let snapshotRender = null;
 let currentTerminalStatus = null;
 let statusObservation = null;
 let statusSyncRetryTimer = null;
@@ -98,20 +93,9 @@ function setAttachButtonMode(mode) {
 }
 
 function backendWsUrl(service) {
-  if (!service || service.workspace_id !== workspaceId || service.gateway_id !== targetGatewayId
-    || !service.package_id || !service.plugin_id || !service.package_version || !service.instance_id
-    || service.service_id !== "socket") {
-    throw new Error("Terminal 传输授权缺少原目标的精确插件服务身份");
-  }
-  const parts = [service.package_id, service.plugin_id].map(encodeURIComponent);
-  const url = new URL(`/api/gateway/service-plugins/${parts.join("/")}/instances/${encodeURIComponent(service.instance_id)}/services/socket/terminal`, window.location.origin);
-  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-  url.searchParams.set("token", gatewayToken);
-  if (gatewayConnectionId) url.searchParams.set("gateway_connection_id", gatewayConnectionId);
-  url.searchParams.set("workspace_id", workspaceId);
-  url.searchParams.set("target_gateway_id", service.gateway_id);
-  url.searchParams.set("package_version", service.package_version);
-  return url.toString();
+  return attachServiceUrl(service, { workspaceId, targetGatewayId, gatewayConnectionId }, {
+    pluginId: "terminal", serviceId: "socket", path: "terminal", socketToken: gatewayToken,
+  }).href;
 }
 
 async function initializeGatewayAuth() {
@@ -172,7 +156,7 @@ function updateTerminalTitle(snapshot) {
   terminalIdElement.textContent = `${snapshot.terminal_id} · ${statusLabel(snapshot.status)}`;
 }
 
-function markDeleted(message = "终端已删除或不存在", snapshot = null) {
+function markDeleted(message = "终端已删除或不存在") {
   deleted = true;
   stopStatusObservation();
   connection.desiredAttached = false;
@@ -180,9 +164,6 @@ function markDeleted(message = "终端已删除或不存在", snapshot = null) {
   connection.disconnect();
   if (terminalId) {
     terminalIdElement.textContent = `${terminalId} · ${statusLabel("deleted")}`;
-  }
-  if (snapshot) {
-    renderSnapshot(snapshotDisplayBuffer(snapshot));
   }
   setStatus(message);
   updateControls();
@@ -197,19 +178,95 @@ function describeSnapshot(snapshot) {
   return `终端: ${statusLabel(snapshot.status)} · ${commandStatus} · cwd: ${snapshot.cwd_relative}`;
 }
 
-function snapshotDisplayBuffer(snapshot) {
-  return snapshot.display_buffer ?? stripCommandMarkerLines(String(snapshot.buffer || ""));
-}
-
-function renderSnapshot(display, onRendered) {
-  snapshotDisplay = display;
-  // clear() 会保留当前行和终端模式；RIS 与快照一起排队，避免旧输出污染重放。
-  terminal.write(`\x1bc${display}`, onRendered);
+function renderSnapshot(snapshot) {
+  const previous = snapshotRender;
+  const rendering = (async () => {
+    await previous;
+    // 等已经交给 xterm 的增量先处理完，避免 resize 改变前一帧的光标含义。
+    await new Promise(resolve => terminal.write("", resolve));
+    const display = snapshot.display_buffer ?? stripCommandMarkerLines(String(snapshot.buffer || ""));
+    await replayTerminalSnapshot(terminal, snapshot, display);
+    fitAddon.fit();
+  })().finally(() => {
+    if (snapshotRender === rendering) {
+      snapshotRender = null;
+      resizeRemote();
+    }
+  });
+  snapshotRender = rendering;
+  return rendering;
 }
 
 function isTerminalVisible() {
   // 切走工作区时 iframe 可能已失去布局，内页的观察回调尚未送达。
   return visible && (window.frameElement?.getClientRects().length ?? 1) > 0;
+}
+
+// 折行前锚定逻辑行首与列偏移；xterm marker 负责跟踪行插删及滚出历史。
+function trackReadingCell(buffer, row, column) {
+  const wrappedWidth = (line, next, cols) => {
+    const last = line.getCell(cols - 1);
+    // 宽字符挪到下一行时，上一行末的占位格不属于逻辑文本。
+    return last?.getWidth() === 1 && !last.getChars() && next.getCell(0)?.getWidth() === 2 ? cols - 1 : cols;
+  };
+  let start = Math.min(row, buffer.length - 1);
+  let offset = row > start ? terminal.cols : column;
+  while (start > 0 && buffer.getLine(start).isWrapped) {
+    offset += wrappedWidth(buffer.getLine(start - 1), buffer.getLine(start), terminal.cols);
+    start--;
+  }
+  const marker = terminal.registerMarker(start - buffer.baseY - buffer.cursorY);
+  return {
+    resolve() {
+      if (marker?.isDisposed) return null;
+      let row = marker?.line ?? start;
+      let next = buffer.getLine(row + 1);
+      while (next?.isWrapped) {
+        const width = wrappedWidth(buffer.getLine(row), next, terminal.cols);
+        if (offset < width) break;
+        offset -= width;
+        next = buffer.getLine(++row + 1);
+      }
+      return buffer.getLine(row) ? { row, column: Math.min(offset, terminal.cols) } : null;
+    },
+    dispose() { marker?.dispose(); },
+  };
+}
+
+function fitReadingPosition() {
+  const dimensions = fitAddon.proposeDimensions();
+  if (!dimensions || (dimensions.cols === terminal.cols && dimensions.rows === terminal.rows)) return;
+  const buffer = terminal.buffer.active;
+  const viewport = buffer.viewportY < buffer.baseY ? trackReadingCell(buffer, buffer.viewportY, 0) : null;
+  const selection = terminal.getSelectionPosition();
+  // 固定的 xterm 版本在这里返回从 0 开始的缓冲区坐标。
+  const start = selection && trackReadingCell(buffer, selection.start.y, selection.start.x);
+  const end = selection && trackReadingCell(buffer, selection.end.y, selection.end.x);
+  try {
+    fitAddon.fit();
+    const first = start?.resolve();
+    const last = end?.resolve();
+    if (first && last) {
+      const length = (last.row - first.row) * terminal.cols + last.column - first.column;
+      if (length > 0) terminal.select(first.column, first.row, length);
+    }
+  } finally {
+    start?.dispose();
+    end?.dispose();
+    if (viewport) {
+      // 等 xterm 更新滚动区域尺寸，再恢复阅读位置。
+      window.requestAnimationFrame(() => {
+        const top = viewport.resolve();
+        viewport.dispose();
+        if (!top || terminal.buffer.active !== buffer) return;
+        const row = Math.min(top.row, buffer.baseY);
+        terminal.scrollToLine(row);
+        // xterm 用缓冲区行号计算位移，却把位移加到滚动条仍保存的旧像素位置。
+        // 首次滚动把两者对齐，随后可按新位置补足偏差。
+        if (buffer.viewportY !== row) terminal.scrollToLine(row);
+      });
+    }
+  }
 }
 
 function resizeRemote() {
@@ -218,35 +275,8 @@ function resizeRemote() {
   }
   resizeFrame = window.requestAnimationFrame(() => {
     resizeFrame = null;
-    if (!isTerminalVisible()) return;
-    fitAddon.fit();
-    const terminalElement = terminal.element;
-    const terminalParent = terminalElement?.parentElement;
-    const measureElement = terminalElement?.querySelector(
-      ".xterm-char-measure-element",
-    );
-    const measureTextLength = measureElement?.textContent?.length || 0;
-    const cellWidth = measureTextLength > 0
-      ? measureElement.getBoundingClientRect().width / measureTextLength
-      : 0;
-    const cellHeight = measureElement?.getBoundingClientRect().height || 0;
-    if (terminalParent && cellWidth > 0 && cellHeight > 0) {
-      const parentStyle = window.getComputedStyle(terminalParent);
-      const paddingWidth =
-        parseFloat(parentStyle.paddingLeft) + parseFloat(parentStyle.paddingRight);
-      const paddingHeight =
-        parseFloat(parentStyle.paddingTop) + parseFloat(parentStyle.paddingBottom);
-      const availableWidth = terminalParent.clientWidth - paddingWidth;
-      const availableHeight = terminalParent.clientHeight - paddingHeight;
-      const cols = Math.max(2, Math.floor(availableWidth / cellWidth));
-      const rows = Math.max(1, Math.floor(availableHeight / cellHeight));
-      if (terminal.cols !== cols || terminal.rows !== rows) {
-        terminal.resize(cols, rows);
-        if (deleted && snapshotDisplay) {
-          renderSnapshot(snapshotDisplay);
-        }
-      }
-    }
+    if (!isTerminalVisible() || snapshotRender) return;
+    fitReadingPosition();
     connection.resize(terminal.cols, terminal.rows);
   });
 }
@@ -260,7 +290,7 @@ async function ownerRequest(suffix = "", body = undefined) {
   }).catch(error => { throw Object.assign(error, { retryable: true }); });
   if (!response.ok) throw Object.assign(
     new Error(`终端 owner 请求失败 ${response.status}: ${await response.text()}`),
-    { retryable: response.status >= 500 || response.status === 409 || response.status === 429 },
+    { status: response.status, retryable: response.status >= 500 || response.status === 409 || response.status === 429 },
   );
   const payload = await response.json();
   if (!payload.data) throw new Error("终端 owner 响应缺少完整 data");
@@ -278,15 +308,17 @@ function acceptOwnerResource(resource) {
   currentTerminalStatus = snapshot.status;
   updateTerminalTitle(snapshot);
   updateControls();
-  if (resource.status === "deleted") markDeleted("终端已删除", snapshot);
+  if (resource.status === "deleted") markDeleted("终端已删除");
   return snapshot;
 }
 
 async function loadSnapshot() {
   if (!terminalId) throw new Error("URL 缺少 terminalId 参数");
   const snapshot = acceptOwnerResource(await ownerRequest());
-  connection.rememberSequence(snapshot.sequence || 0);
-  renderSnapshot(snapshotDisplayBuffer(snapshot));
+  if (!connection.attached || snapshot.sequence >= connection.lastSequence) {
+    connection.rememberSequence(snapshot.sequence || 0);
+    await renderSnapshot(snapshot);
+  }
   if (!lastActionError) setStatus(describeSnapshot(snapshot));
   return snapshot;
 }
@@ -310,7 +342,7 @@ async function ownerCommand(action) {
     const resource = await ownerRequest(`/${action}`, { expected_revision: ownerResource.owner_revision });
     lastActionError = null;
     const snapshot = acceptOwnerResource(resource);
-    renderSnapshot(snapshotDisplayBuffer(snapshot));
+    if (snapshot.display_buffer !== undefined) await renderSnapshot(snapshot);
     setStatus(describeSnapshot(snapshot));
   } catch (error) {
     let message = error instanceof Error ? error.message : String(error);
@@ -412,7 +444,7 @@ async function startStatusObservation() {
 async function requestTransportGrant() {
   let grant;
   try {
-    acceptOwnerResource(await ownerRequest("?include_output=false"));
+    if (ownerResource === null) acceptOwnerResource(await ownerRequest("?include_output=false"));
     const querySession = params.get("sessionId");
     const queryThread = params.get("threadId");
     if (Boolean(querySession) !== Boolean(queryThread)) throw new Error("Terminal 传输 Thread 参数不完整");
@@ -425,6 +457,10 @@ async function requestTransportGrant() {
     lastActionError = null;
   } catch (error) {
     lastActionError = error instanceof Error ? error.message : String(error);
+    if (error.status === 409) {
+      try { await requestStatusSync(); }
+      catch (refreshError) { lastActionError += `；刷新失败: ${refreshError.message}`; }
+    }
     setStatus(lastActionError, true);
     throw error;
   }
@@ -432,13 +468,15 @@ async function requestTransportGrant() {
 }
 
 function handleTerminalMessage(message) {
+  const socket = connection.socket;
+  const acknowledge = sequence => {
+    if (connection.socket === socket) connection.acknowledge(sequence);
+  };
   if (message.type === "attached") {
     currentTerminalStatus = message.snapshot?.status || currentTerminalStatus;
     if (message.replayMode !== "incremental") {
-      renderSnapshot(
-        message.snapshot ? snapshotDisplayBuffer(message.snapshot) : "",
-        () => connection.acknowledge(message.snapshot?.sequence || 0),
-      );
+      void renderSnapshot(message.snapshot ?? {})
+        .then(() => acknowledge(message.snapshot?.sequence || 0), reportRenderError);
     }
     setStatus(message.snapshot ? `已 attach · ${describeSnapshot(message.snapshot)}` : "已 attach");
     updateControls();
@@ -450,19 +488,21 @@ function handleTerminalMessage(message) {
     return;
   }
   if (message.type === "output") {
-    if (message.sequence <= connection.lastSequence) {
-      connection.acknowledge(message.sequence);
-      return;
-    }
-    terminal.write(stripCommandMarkerLines(String(message.data || "")), () => {
-      connection.acknowledge(message.sequence);
-    });
+    const write = () => {
+      if (connection.socket !== socket) return;
+      if (message.sequence <= connection.lastSequence) {
+        acknowledge(message.sequence);
+        return;
+      }
+      terminal.write(stripCommandMarkerLines(String(message.data || "")), () => acknowledge(message.sequence));
+    };
+    if (snapshotRender) void snapshotRender.then(write, reportRenderError);
+    else write();
     return;
   }
   if (message.type === "resync") {
-    renderSnapshot(snapshotDisplayBuffer(message.snapshot), () => {
-      connection.acknowledge(message.snapshot.sequence || 0);
-    });
+    void renderSnapshot(message.snapshot)
+      .then(() => acknowledge(message.snapshot.sequence || 0), reportRenderError);
     return;
   }
   if (message.type === "exit") {
@@ -472,12 +512,17 @@ function handleTerminalMessage(message) {
     return;
   }
   if (message.type === "deleted") {
-    markDeleted("终端已删除", message.snapshot ?? null);
+    markDeleted("终端已删除");
+    if (message.snapshot) void renderSnapshot(message.snapshot).catch(reportRenderError);
     return;
   }
   if (message.type === "error") {
     setStatus(message.message, true);
   }
+}
+
+function reportRenderError(error) {
+  setStatus(error instanceof Error ? error.message : String(error), true);
 }
 
 const connection = new TerminalConnection({
@@ -486,9 +531,16 @@ const connection = new TerminalConnection({
   socketUrl: backendWsUrl,
   isVisible: isTerminalVisible,
   canReconnect: () => !deleted && currentTerminalStatus === "running",
-  getSize() { fitAddon.fit(); return { cols: terminal.cols, rows: terminal.rows }; },
+  getSize() {
+    if (!snapshotRender) fitReadingPosition();
+    return fitAddon.proposeDimensions() ?? { cols: terminal.cols, rows: terminal.rows };
+  },
   onMessage: handleTerminalMessage,
-  onMode(mode) { setAttachButtonMode(mode); updateControls(); },
+  onMode(mode) {
+    setAttachButtonMode(mode);
+    updateControls();
+    if (mode === "attached") focusEmbeddedInput();
+  },
   onStatus: setStatus,
   onRevoked() {
     lastActionError = "终端资源关联或版本已变化，请刷新后重新连接";
@@ -496,6 +548,14 @@ const connection = new TerminalConnection({
     void syncTerminalState().catch(error => setStatus(error.message, true));
   },
 });
+connection.desiredAttached = !embedded || params.get("autoAttach") !== "0";
+
+function focusEmbeddedInput() {
+  if (embedded && connection.attached && document.hasFocus() && document.activeElement === document.body) {
+    terminal.focus();
+  }
+}
+if (embedded) window.addEventListener("focus", focusEmbeddedInput);
 
 terminal.onData((data) => {
   if (!connection.attached) {
@@ -521,6 +581,29 @@ const userActions = installTerminalUserActions({
   resizeTerminal: resizeRemote,
 });
 
+function applyPlatformAppearance() {
+  const theme = platformTheme();
+  applyTheme(theme);
+  userActions.setSearchColors({
+    matchBackground: theme.selectionBackground,
+    matchOverviewRuler: theme.selectionBackground,
+    activeMatchBorder: theme.cursor,
+    activeMatchColorOverviewRuler: theme.cursor,
+  });
+}
+
+let hostPalette = false;
+const announceAppearance = receiveResourceAppearance("terminal", terminalId, (theme, searchColors) => {
+  if (!theme) return;
+  hostPalette = true;
+  applyTheme(theme);
+  userActions.setSearchColors(searchColors);
+});
+applyPlatformAppearance();
+platformDark.addEventListener("change", () => {
+  if (!hostPalette) applyPlatformAppearance();
+});
+
 // 嵌入时由工作台的终端行菜单发起；沿用本页唯一的连接、搜索与快照逻辑。
 window.addEventListener("message", event => {
   if (!embedded || event.source !== window.parent || event.origin !== window.location.origin
@@ -541,7 +624,7 @@ async function resumeVisibleTerminal() {
   try {
     if (ownerResource === null) {
       const snapshot = await loadSnapshot();
-      connection.desiredAttached = snapshot.status === "running";
+      if (snapshot.status !== "running") connection.desiredAttached = false;
     } else {
       await syncTerminalState();
     }

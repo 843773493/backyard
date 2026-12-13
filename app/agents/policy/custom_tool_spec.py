@@ -8,7 +8,7 @@ from boxteam_plugin_sdk.tool_ui import ToolUi
 
 from app.agents.builtin_tool_registry import resolve_builtin_tool_factory
 from app.agents.policy.tool_groups import TERMINAL_EXTENSION_TOOL_IDS
-from app.services.business.resource_derivations.skill_frontmatter import (
+from app.domain.skill_frontmatter import (
     SKILL_NAME_PATTERN,
 )
 

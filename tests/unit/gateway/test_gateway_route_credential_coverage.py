@@ -125,7 +125,7 @@ def test_every_gateway_route_mounts_a_credential_dependency() -> None:
         if endpoint_name in _DELIBERATELY_UNPROTECTED_ENDPOINTS:
             continue
         if path.startswith("/api/gateway/attach/"):
-            # attach 静态前端资源与协议资源按设计无鉴权（见 auxiliary_proxy）。
+            # attach 静态前端资源与协议资源按设计无鉴权（见 server/attach_assets.py）。
             continue
         if path in {
             "/api/gateway/openapi.json",
@@ -138,7 +138,8 @@ def test_every_gateway_route_mounts_a_credential_dependency() -> None:
         names = _dependant_dependency_names(route)
         if not (
             names
-            & {"verify_gateway_token", "verify_gateway_access", "verify_federation_token", "verify_gateway_content_access"}
+            & {"verify_gateway_token", "verify_gateway_access", "verify_federation_token",
+               "verify_gateway_content_access", "verify_gateway_download_access"}
         ):
             unprotected.append(f"{','.join(sorted(methods))} {path}")
 

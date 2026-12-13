@@ -260,6 +260,11 @@ class AgentExecutionService(JobStepExecutor):
         snapshot = self._config_service.get_snapshot()
         with self._config_service.use_snapshot(snapshot):
             credentials = await self._config_service.prepare_llm_credentials(model_plan["models"])
+        oauth_account = None
+        if any(model.get("custom_llm_provider") == "chatgpt" for model in model_plan["models"]):
+            from app.runtime.chatgpt_auth import installed_chatgpt_account
+
+            oauth_account = await asyncio.to_thread(installed_chatgpt_account)
         mcp_owner = self._dependency_provider.get_mcp_catalog_owner()
         publication = mcp_owner.publication_snapshot()
         mcp_tools = tuple(publication.tools.values())
@@ -274,6 +279,7 @@ class AgentExecutionService(JobStepExecutor):
             snapshot.revision,
             snapshot.network_revision,
             tuple(sorted((key, value.revision) for key, value in credentials.items())),
+            oauth_account,
             agent_id,
             # MCP target 的开关由 dispatch 读取，固定信封不因此重新编译。
             tuple(sorted((name, enabled) for name, enabled in execution_overrides.items() if not name.startswith("mcp__"))),

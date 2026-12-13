@@ -5,7 +5,7 @@ from __future__ import annotations
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.schemas.gateway.plugin_private_inputs import PluginParameterDelivery
-from app.schemas.gateway.service_plugin import PluginBinding
+from app.schemas.gateway.service_plugin import PluginBinding, PluginSlotStatusDTO
 from configs.plugin_parameters import PluginParameters
 
 
@@ -21,17 +21,33 @@ class WorkspacePluginValidation(WorkspacePluginCandidate):
     delivery: PluginParameterDelivery
 
 
+class WorkspacePluginApplyIdentity(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+    apply_id: str = Field(min_length=1)
+    attempt_id: str = Field(min_length=1)
+    candidate_id: str = Field(min_length=1)
+    candidate_revision: str = Field(min_length=1)
+    binding: PluginBinding
+
+
+class WorkspacePluginApplyReceipt(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+    operation: WorkspacePluginApplyIdentity
+    status: PluginSlotStatusDTO
+
+
 class WorkspacePluginCandidateApply(WorkspacePluginValidation):
     """原 Workspace claim 内对一个插件执行一次性参数替换。"""
 
     expected_revision: str = Field(min_length=1)
-    candidate_revision: str = Field(min_length=1)
+    operation: WorkspacePluginApplyIdentity
     expected_binding: PluginBinding | None = None
-    binding: PluginBinding
 
     @model_validator(mode="after")
     def candidate_binding_is_current(self) -> WorkspacePluginCandidateApply:
-        if self.binding not in self.bindings:
+        if self.operation.binding not in self.bindings:
             raise ValueError("插件参数替换必须绑定当前候选中的精确插件")
         return self
 
@@ -74,4 +90,7 @@ class WorkspacePluginSnapshot(WorkspacePluginCandidate):
         return self
 
 
-__all__ = ["WorkspacePluginCandidate", "WorkspacePluginCandidateApply", "WorkspacePluginCreation", "WorkspacePluginSnapshot"]
+__all__ = [
+    "WorkspacePluginApplyIdentity", "WorkspacePluginApplyReceipt", "WorkspacePluginCandidate",
+    "WorkspacePluginCandidateApply", "WorkspacePluginCreation", "WorkspacePluginSnapshot",
+]

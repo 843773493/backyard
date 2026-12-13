@@ -68,7 +68,7 @@
       },
       "runtime": "node",
       "entrypoint": [
-        "src/terminal/server/backend.js"
+        "src/terminal/server/entry.js"
       ],
       "management_protocol_version": 1
     },
@@ -258,7 +258,7 @@
       },
       "runtime": "node",
       "entrypoint": [
-        "src/browser/server/backend.js"
+        "src/browser/server/entry.js"
       ],
       "management_protocol_version": 1
     },
@@ -552,7 +552,7 @@
       },
       "runtime": "node",
       "entrypoint": [
-        "src/debug/server/backend.js"
+        "src/debug/server/entry.js"
       ],
       "management_protocol_version": 1
     }

@@ -47,7 +47,7 @@ from app.services.infrastructure.workspace_files.attachment_transfers import (
 from app.services.infrastructure.workspace_files.filesystem import (
     PreparedFileDownload,
 )
-from app.services.infrastructure.workspace_files.git_status import WorkspaceGitStatus
+from app.services.infrastructure.workspace_files.git_workspace import WorkspaceGit
 from app.services.infrastructure.workspace_files.mutation_lock import (
     workspace_file_mutation_lock,
 )
@@ -119,7 +119,7 @@ class WorkspaceService:
         self._attachment_uploads = attachment_uploads
         self._file_operations: WorkspaceFileOperations | None = None
         self.file_paths = WorkspaceFilePaths(workspace=self._workspace_root, workspace_id=self.workspace_id, bindings=native_directories, attachments=attachments)
-        self.git = WorkspaceGitStatus(self.file_paths)
+        self.git = WorkspaceGit(self.file_paths)
 
     @property
     def file_operations(self) -> WorkspaceFileOperations:

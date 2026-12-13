@@ -110,7 +110,7 @@ from app.services.infrastructure.attachment_blob_catalog.store import (
     AttachmentBlobStore,
 )
 from app.services.infrastructure.background_work_store import BackgroundWorkStore
-from app.services.infrastructure.browser_manager_client import BrowserManagerClient
+from app.services.infrastructure.browser_plugin_client import BrowserPluginClient
 from app.services.infrastructure.config import WorkspaceSourceOwner
 from app.services.infrastructure.config.workspace_plugins import (
     workspace_plugin_bindings_for_root,
@@ -172,7 +172,7 @@ from app.services.infrastructure.rollout_context.checkpoint.saver import (
 from app.services.infrastructure.session_trace.recorder import TraceEventRecorder
 from app.services.infrastructure.session_trace.store import TraceEventStore
 from app.services.infrastructure.team.store import TeamStore
-from app.services.infrastructure.terminal_manager_client import TerminalManagerClient
+from app.services.infrastructure.terminal_plugin_client import TerminalPluginClient
 from app.services.infrastructure.tool_output_store import ToolOutputStore
 from app.services.infrastructure.tool_selection_store import ToolSelectionStore
 from app.services.infrastructure.workspace_file_watch_service import (
@@ -427,9 +427,9 @@ class AppContainer:
     workspace_session_context_transport: GatewaySessionContextClient
     session_resource_service: SessionResourceService
     terminal_resource_owner: TerminalResourceOwner
-    terminal_manager_client: TerminalManagerClient
+    terminal_plugin_client: TerminalPluginClient
     browser_resource_owner: BrowserResourceOwner
-    browser_manager_client: BrowserManagerClient
+    browser_plugin_client: BrowserPluginClient
     context_compaction_service: ContextCompactionService
     compaction_policy_catalog_service: CompactionPolicyCatalogService
     summarization_compactor: AgentSummarizationCompactor
@@ -728,11 +728,11 @@ def _build_app_container(
     )
     attachment_blob_store.bind_file_operations(workspace_service.file_operations)
     construction.callback(workspace_service.close)
-    terminal_manager_client = TerminalManagerClient(
+    terminal_plugin_client = TerminalPluginClient(
         config_service=config_service,
         workspace_id=workspace_id,
     )
-    browser_manager_client = BrowserManagerClient(workspace_id=workspace_id, config_service=config_service)
+    browser_plugin_client = BrowserPluginClient(workspace_id=workspace_id, config_service=config_service)
     workspace_session_context_transport = GatewaySessionContextClient(
         gateway_url=os.environ.get("BOXTEAM_GATEWAY_URL"),
         config_service=config_service,
@@ -753,6 +753,7 @@ def _build_app_container(
         tool_outputs=artifact_outputs,
     )
     checkpointer = rollout_checkpoint_runtime.saver
+    attachment_blob_store.bind_message_reader(checkpointer)
     resource_activation_body = ResourceActivationBodyStore(
         checkpointer._storage, checkpointer._detail_store,
     )
@@ -926,13 +927,13 @@ def _build_app_container(
         working_directories=attachment_blob_store,
         file_paths=workspace_service.file_paths,
         sessions=session_service, threads=session_path_resolver,
-        transport=terminal_manager_client, leases=external_resource_leases,
+        transport=terminal_plugin_client, leases=external_resource_leases,
         thread_release_fence=thread_residency_tracker.is_unloading_generation,
     )
     browser_resource_owner = BrowserResourceOwner(
         workspace_root=resolved_workspace_root, workspace_id=workspace_id,
         sessions=session_service, threads=session_path_resolver,
-        transport=browser_manager_client, leases=external_resource_leases,
+        transport=browser_plugin_client, leases=external_resource_leases,
         thread_release_fence=thread_residency_tracker.is_unloading_generation,
     )
     session_context_fork_service = SessionContextForkService(
@@ -940,8 +941,7 @@ def _build_app_container(
         checkpointer=checkpointer,
         thread_creation_factory=thread_creation_factory,
         goal_service=goal_service,
-        terminal_resource_owner=terminal_resource_owner,
-        browser_resource_owner=browser_resource_owner,
+        resource_owners={"terminal": terminal_resource_owner, "browser": browser_resource_owner},
         transport=workspace_session_context_transport,
         persistent_tasks=lambda: persistent_task_service,
         offer_published_name=lambda *args: session_title_service.fork_published(*args),
@@ -1100,7 +1100,7 @@ def _build_app_container(
         publish_thread_settled=message_stream_store.publish_thread_settled,
     )
     job_service.bind_thread_handoff_observer(persistent_task_runtime.observe_thread_handoff)
-    persistent_task_service = PersistentTaskService(runtime=persistent_task_runtime, sessions=session_service)
+    persistent_task_service = PersistentTaskService(runtime=persistent_task_runtime, sessions=session_service, history=checkpointer)
     dependency_provider.set_persistent_task_service(persistent_task_service)
 
     session_interrupt_service = SessionInterruptService(
@@ -1321,9 +1321,9 @@ def _build_app_container(
         derived_execution_service=derived_execution_service,
         session_title_service=session_title_service,
         terminal_resource_owner=terminal_resource_owner,
-        terminal_manager_client=terminal_manager_client,
+        terminal_plugin_client=terminal_plugin_client,
         browser_resource_owner=browser_resource_owner,
-        browser_manager_client=browser_manager_client,
+        browser_plugin_client=browser_plugin_client,
         session_service=session_service,
         session_orchestrator=session_orchestrator,
         session_communication_service=session_communication_service,

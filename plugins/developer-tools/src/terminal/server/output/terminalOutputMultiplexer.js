@@ -133,7 +133,7 @@ export class TerminalOutputMultiplexer {
     clientFlow.sentSequence = canReplay ? requestedSequence : currentSequence;
     const snapshot = this.getSnapshot();
     const attachedSnapshot = canReplay
-      ? { ...snapshot, buffer: "", display_buffer: "" }
+      ? { ...snapshot, buffer: "", display_buffer: "", display_dimensions: [] }
       : snapshot;
     if (!client.sendJson({
       type: "attached",

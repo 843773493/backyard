@@ -41,6 +41,7 @@ function mount(item: WorkspaceResourceDTO, thread: ResourceThreadRef | null = cu
   const controller: WorkspaceResourcesController = {
     items: [item], loading: false, isResourceBusy: () => false, isCreatePending: false, isPersistentBrowserPending: false, error: null,
     openPersistentBrowser: async () => { throw new Error("本场景不得打开持久 Chromium"); },
+    changeTerminalAppearance: async () => { throw new Error("浏览器不支持终端外观操作"); },
     setBrowserPolicy: async (target, policy) => {
       policies.push({ resource: target, policy });
       return target;

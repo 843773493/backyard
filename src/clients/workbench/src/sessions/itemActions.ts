@@ -6,7 +6,7 @@ import type { LLMRequestLogMatchDTO, ThreadItemInspectionDTO, ThreadItemInspecti
 import type { ThreadOwner } from '../workspace/agentApi.js';
 import { gateway } from '../workspace/agentApi.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
-import { bindWorkspaceFileConnection } from "../workspace/workspaceFiles.js";
+import { withWorkspaceFileConnection } from "../workspace/workspaceFiles.js";
 import { contextContentUri, itemContentUri } from '../resources/itemDocuments.js';
 import { resourceReference } from '../resources/resourceActions.js';
 import { ThreadInput } from './threadInput.js';
@@ -87,7 +87,7 @@ export class ChatItemActions extends Disposable {
       if (target.contextSources) {
         const source = await this.selectContextSource(target.contextSources);
         check();
-        if (source) await this.editors.openEditor({ resource: bindWorkspaceFileConnection(contextContentUri(owner, source.reference), owner.gatewayConnectionId), label: source.name,
+        if (source) await this.editors.openEditor({ resource: withWorkspaceFileConnection(contextContentUri(owner, source.reference), owner.gatewayConnectionId), label: source.name,
           options: { pinned: true, sourceGroup: groupId } });
         return;
       }
@@ -124,7 +124,7 @@ export class ChatItemActions extends Disposable {
         const options: ResourceOpenOptions = { openExternal: false, boxteamResourceOwner: owner, editorOptions: { sourceGroup: groupId } };
         await this.opener.open(content.uri, options); return;
       }
-      const resource = bindWorkspaceFileConnection(itemContentUri(owner, result.location!.item_id, pick.index, content), owner.gatewayConnectionId);
+      const resource = withWorkspaceFileConnection(itemContentUri(owner, result.location!.item_id, pick.index, content), owner.gatewayConnectionId);
       const label = decodeURIComponent(resource.path.slice(resource.path.lastIndexOf('/') + 1));
       await this.editors.openEditor({ resource, label, options: { pinned: true, sourceGroup: groupId,
         override: content.language === 'markdown' ? pick.preview ? 'vscode.markdown.preview.editor' : 'default' : undefined } });

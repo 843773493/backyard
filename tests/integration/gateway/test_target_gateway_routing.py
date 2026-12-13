@@ -142,14 +142,34 @@ def test_real_gateways_keep_same_uuid_owners_and_target_carrier_distinct(
         assert same_source["workspace_id"] == network.workspace_id
         connection_ids = {item["gateway_connection_id"] for item in same_source["remote_gateways"]}
         assert first_connection in connection_ids and len(connection_ids) == 2
-        assert same_source["status"] == same_source["services"]["workspace_api"]["status"] == "offline"
+        assert same_source["status"] == "ready"
+        assert same_source["services"]["workspace_api"]["status"] == "unavailable"
         ambiguous = request(local, "GET", canonical, "req_target_ambiguous_connection",
                             headers={TARGET_GATEWAY_ID_HEADER: gateway_b})
-        assert ambiguous.status_code == 500, ambiguous.text
+        assert ambiguous.status_code == 404 and "不能唯一确定" in ambiguous.json()["detail"], ambiguous.text
         for role in ("gateway-b", "backend-a", "backend-b"):
             assert read_http_observations(network.observation_paths[role], "req_target_ambiguous_connection") == []
 
-        # 请求没有取得占用时，管理入口仍可解除歧义；资源 owner 与 UUID 不变。
+        owner = {"gateway_id": gateway_b, "workspace_id": native_b}
+        for index, connection_id in enumerate(sorted(connection_ids)):
+            request_id = f"req_target_catalog_link_{index}"
+            query = local.post("/api/gateway/search", headers={
+                "X-Request-ID": request_id, "X-BoxTeam-Gateway-Connection-Id": connection_id,
+            }, json={"scope": {"mode": "selected", "owners": [owner]},
+                     "queries": [{"category": "catalog", "query": "原生 Gateway", "limit": 5}]})
+            assert query.status_code == 200 and query.headers["X-Request-ID"] == request_id, query.text
+            events = [json.loads(line[6:]) for line in query.text.splitlines() if line.startswith("data: ")]
+            assert events[0]["type"] == "scope" and events[-1]["type"] == "end"
+            assert all(event["request_id"] == request_id for event in events)
+            page, = [event["page"]["catalog"] for event in events if event["type"] == "page"]
+            assert [item["node"]["node_id"] for item in page["items"]] == [session_ids[1]]
+            hop, = read_http_observations(network.observation_paths["gateway-b"], request_id)
+            assert hop["sender_gateway_id"] == gateway_a and hop["target_gateway_id"] == gateway_b
+            assert hop["response_request_id"] == request_id
+            assert read_http_observations(network.observation_paths["backend-a"], request_id) == []
+            evidence.append({"request_id": request_id, "connection_id": connection_id, "events": events})
+
+        # 搜索完整结算后，管理入口仍可解除歧义；资源 owner 与 UUID 不变。
         unbound = request(local, "DELETE", f"/api/gateway/remote-gateways/{first_connection}", "req_target_unbind")
         assert unbound.status_code == 200, unbound.text
         retained, = [item for item in unbound.json()["data"]["items"] if item["gateway_id"] == gateway_b]

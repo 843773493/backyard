@@ -15,7 +15,7 @@ export function useChannelSnapshot(target: ChannelGatewayTarget, refreshRevision
   const accept = useCallback((next: ChannelSnapshotDTO) => {
     if (next.gateway_id !== target.gateway_id) throw new Error(t('channels.identityChanged'));
     const value = BigInt(next.revision);
-    if (value >= revision.current) { revision.current = value; setSnapshot(next); }
+    if (value > revision.current) { revision.current = value; setSnapshot(next); }
   }, [target.gateway_id]);
   useEffect(() => {
     const controller = new AbortController(); scope.current = controller;
@@ -37,13 +37,13 @@ export function useChannelSnapshot(target: ChannelGatewayTarget, refreshRevision
       if (!current.signal.aborted) { accept(next); setError(undefined); }
     }).catch(cause => { if (!current.signal.aborted) setError(errorMessage(cause)); });
   }, [refreshRevision, target.gateway_id, target.gateway_connection_id, accept]);
-  const mutate = useCallback(async (operation: (signal: AbortSignal) => Promise<ChannelSnapshotDTO>) => {
+  const mutate = useCallback(async <T extends ChannelSnapshotDTO | { snapshot: ChannelSnapshotDTO }>(operation: (signal: AbortSignal) => Promise<T>) => {
     const current = scope.current;
     if (!current || current.signal.aborted) throw new Error(t('channels.identityChanged'));
     setError(undefined);
     try {
       const next = await operation(current.signal);
-      current.signal.throwIfAborted(); accept(next);
+      current.signal.throwIfAborted(); accept('snapshot' in next ? next.snapshot : next);
       return next;
     } catch (cause) {
       if (current.signal.aborted) throw cause;

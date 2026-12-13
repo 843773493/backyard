@@ -32,6 +32,7 @@ export function buildGatewayChannelsDirectory(options) {
   const sdk = options.sdk ?? buildPluginSdk({ projectRoot, language: "node", bunExecutable, nodeExecutable });
   return assemble({
     ...options, sdk,
+    bunPreparer: path.join(projectRoot, "scripts/plugins/prepare-bun-dependencies.mjs"),
     packageRoot: path.join(projectRoot, "plugins/gateway-channels"),
     cacheRoot: path.join(projectRoot, "out/plugin-dependencies/gateway-channels"),
   });

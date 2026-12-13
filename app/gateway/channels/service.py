@@ -30,7 +30,7 @@ from app.gateway.channels.workspace import (
     ChannelWorkspaceBridge,
     WorkspaceSubmissionResult,
 )
-from app.gateway.runtime.service_plugins.runtime import PluginSlot
+from app.gateway.runtime.service_plugins.runtime import PluginRuntimeView
 from app.schemas.gateway.channels import (
     ChannelAccountDTO,
     ChannelAccountMutationRequest,
@@ -44,10 +44,10 @@ from app.schemas.gateway.channels import (
     ChannelOutboundSegment,
     ChannelProviderDTO,
     ChannelProviderIdentity,
-    ChannelProviderRegistration,
     ChannelRegistrationFlowDTO,
     ChannelRuntimeConversation,
     ChannelRuntimeEventDTO,
+    ChannelRuntimeTarget,
     ChannelSnapshotDTO,
     ChannelThreadContextDTO,
     ChannelThreadContextRequest,
@@ -66,7 +66,7 @@ def _provider_key(identity: ChannelProviderIdentity) -> tuple[str, str, str]:
     return identity.stable_key
 
 
-def _slot_provider_key(slot: PluginSlot, provider_id: str) -> tuple[str, str, str]:
+def _slot_provider_key(slot: PluginRuntimeView, provider_id: str) -> tuple[str, str, str]:
     return slot.binding.package_id, slot.binding.plugin_id, provider_id
 
 
@@ -132,7 +132,7 @@ class ChannelService(ChannelRegistrationMixin):
             raise RuntimeError("通道插件 runtime 尚未装配")
         return self.runtime
 
-    def _provider_identity(self, slot: PluginSlot, provider_id: str) -> ChannelProviderIdentity:
+    def _provider_identity(self, slot: PluginRuntimeView, provider_id: str) -> ChannelProviderIdentity:
         return ChannelProviderIdentity(
             package_id=slot.binding.package_id,
             package_version=slot.binding.package_version,
@@ -205,15 +205,16 @@ class ChannelService(ChannelRegistrationMixin):
         task.add_done_callback(finished)
 
     def _providers(self) -> list[ChannelProviderDTO]:
-        runtime = self._require_runtime().runtime
+        runtime = self._require_runtime()
         providers: list[ChannelProviderDTO] = []
-        for slot in runtime.slots.values():
+        for slot in runtime.bindings():
             declaration = slot.declaration
-            if slot.binding.workspace_id is not None or declaration is None:
+            if declaration is None:
                 continue
+            registrations = runtime.registrations(slot)
             for contributed in declaration.contributes.channels:
                 identity = self._provider_identity(slot, contributed.id)
-                registration = slot.channel_registrations.get(contributed.id)
+                registration = registrations.get(contributed.id)
                 failure = self._runtime_failures.get(identity.stable_key)
                 if failure is None and slot.error:
                     failure = channel_failure("plugin_runtime_failed", slot.error)
@@ -229,13 +230,11 @@ class ChannelService(ChannelRegistrationMixin):
                     service_id=contributed.service_id,
                     contract_version=contributed.contract_version,
                     registration_methods=list(contributed.registration_methods),
+                    credential_fields=contributed.credential_fields,
                     capabilities=list(contributed.capabilities),
                     runtime_state=state,
-                    instance_id=slot.receipt.instance_id if slot.receipt is not None else None,
-                    registration_id=(
-                        registration.registration_id
-                        if isinstance(registration, ChannelProviderRegistration) else None
-                    ),
+                    instance_id=slot.instance_id,
+                    registration_id=registration.registration_id if registration is not None else None,
                     failure=failure,
                 ))
         providers.sort(key=lambda item: item.identity.stable_key)
@@ -333,7 +332,7 @@ class ChannelService(ChannelRegistrationMixin):
         if request.action == "delete":
             await self.configuration.delete(account=account, mutation=request.config)
             self.state.remove_account(account_id=account.account_id)
-            cancelled_flows: list[ChannelRegistrationFlowDTO] = []
+            cancelled_flows: list[tuple[ChannelRegistrationFlowDTO, ChannelRuntimeTarget]] = []
             poll_tasks: list[asyncio.Task[None]] = []
             async with self._lock:
                 self._account_statuses.pop(account.account_id, None)
@@ -345,7 +344,7 @@ class ChannelService(ChannelRegistrationMixin):
                     if (record.account_id != account.account_id
                             or record.flow.status in _TERMINAL_FLOW_STATES):
                         continue
-                    cancelled_flows.append(record.flow)
+                    cancelled_flows.append((record.flow, record.target))
                     if record.poll_task is not None:
                         record.poll_task.cancel()
                         poll_tasks.append(record.poll_task)
@@ -362,9 +361,11 @@ class ChannelService(ChannelRegistrationMixin):
                 self._touch()
             if poll_tasks:
                 await asyncio.gather(*poll_tasks, return_exceptions=True)
-            for flow in cancelled_flows:
+            for flow, target in cancelled_flows:
                 try:
-                    settled = await self._cancel_flow_candidate(flow)
+                    settled = await self._cancel_flow_candidate(flow, target)
+                except LookupError:
+                    continue
                 except asyncio.CancelledError:
                     raise
                 except Exception as error:  # noqa: BLE001 — 删除已提交，候选释放失败必须留在 flow 中。
@@ -393,6 +394,11 @@ class ChannelService(ChannelRegistrationMixin):
                             self._touch()
             return await self.snapshot()
         enabled = request.action == "start"
+        if enabled:
+            provider = self._provider_for_account(account, self._providers())
+            if provider is None:
+                raise ConfigConflictError("账号所属通道 provider 当前不可用")
+            self._require_runtime().registration(provider.identity)
         await self.configuration.set_connect_enabled(
             account=account,
             enabled=enabled,
@@ -482,7 +488,7 @@ class ChannelService(ChannelRegistrationMixin):
 
     async def on_statuses(
         self,
-        slot: PluginSlot,
+        slot: PluginRuntimeView,
         provider_id: str,
         statuses: tuple[ChannelAccountRuntimeStatus, ...],
     ) -> None:
@@ -501,7 +507,7 @@ class ChannelService(ChannelRegistrationMixin):
             self._runtime_failures.pop(_slot_provider_key(slot, provider_id), None)
             self._touch()
 
-    async def on_runtime_change(self, slot: PluginSlot, detail: str | None) -> None:
+    async def on_runtime_change(self, slot: PluginRuntimeView, detail: str | None) -> None:
         providers = (
             [item.id for item in slot.declaration.contributes.channels]
             if slot.declaration is not None else []
@@ -532,9 +538,7 @@ class ChannelService(ChannelRegistrationMixin):
                     )
                     self._cancel_terminal_delivery_tasks(account_id=account.account_id)
                 for record in self._flows.values():
-                    if record.flow.provider.stable_key[:2] == (
-                        slot.binding.package_id, slot.binding.plugin_id,
-                    ) and record.flow.status not in _TERMINAL_FLOW_STATES:
+                    if record.target.instance_id == slot.instance_id and record.flow.status not in _TERMINAL_FLOW_STATES:
                         if record.poll_task is not None:
                             record.poll_task.cancel()
                         record.flow = record.flow.model_copy(update={
@@ -547,7 +551,7 @@ class ChannelService(ChannelRegistrationMixin):
                         })
             self._touch()
 
-    async def on_event(self, slot: PluginSlot, event: ChannelRuntimeEventDTO) -> None:
+    async def on_event(self, slot: PluginRuntimeView, event: ChannelRuntimeEventDTO) -> None:
         if event.kind == "account_status":
             assert event.account_status is not None
             try:
@@ -795,7 +799,7 @@ class ChannelService(ChannelRegistrationMixin):
         runtime = self._require_runtime()
         try:
             self._require_send_account(chat)
-            _, registration = runtime.registration(chat.provider)
+            target, registration = runtime.registration(chat.provider)
         except (LookupError, TypeError, ConfigConflictError) as error:
             item, _ = self.state.settle_without_send(operation_id=operation_id, status="failed",
                 failure=channel_failure("channel_unavailable", failure_message(error)))
@@ -808,6 +812,7 @@ class ChannelService(ChannelRegistrationMixin):
         for index, chunk in enumerate(chunks):
             try:
                 self._require_send_account(chat)
+                runtime.require_target(target)
                 item, _ = self.state.qualify_segment(operation_id=operation_id,
                     segment_index=index, total_segments=len(chunks))
             except (LookupError, ConfigConflictError) as error:
@@ -822,7 +827,7 @@ class ChannelService(ChannelRegistrationMixin):
                 # 单次平台调用有界；SDK started 仅证明开始，不是平台成功回执。
                 async with asyncio.timeout(30):
                     _, terminal = await runtime.send_segment(
-                        identity=chat.provider, account_id=chat.account_id, conversation=conversation,
+                        target=target, account_id=chat.account_id, conversation=conversation,
                         source_message_id=item.delivery.source_message_id,
                         segment=ChannelOutboundSegment(delivery_id=operation_id, segment_index=index, text=chunk,
                             source_sequence=item.source_sequence),

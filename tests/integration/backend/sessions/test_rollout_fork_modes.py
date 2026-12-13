@@ -546,7 +546,9 @@ def production_fork_container(request: pytest.FixtureRequest,
 
     monkeypatch.setattr(httpx.AsyncClient, "post", post_with_fork_deadline)
     request.addfinalizer(fork_deadlines.close)
-    _isolate_non_navigation_services(container, monkeypatch)
+    _isolate_non_navigation_services(
+        container, monkeypatch, keep_persistent_tasks=getattr(request, "param", None) == "persistent_tasks",
+    )
     # 默认场景无外设；live 用例另行提供真实 owner 所消费的完整传输事实。
     for kind in ("terminal", "browser"):
         provider = container.session_resource_service._provider_registry.get(kind)
@@ -8296,7 +8298,7 @@ async def test_live_fork_explicit_attach_reuses_instance_and_frozen_retry(
         update={"resources": [_fork_live_choice(resource)]},
     )
     source_ref = owner._store.get(rid).source_thread
-    lease = owner._leases.acquire_operation(resource_id=rid, turn_stream_id="live-source-turn", operation_id="live-source-use",
+    lease = owner._leases.acquire_operation(resource_id=rid, holder_id="live-source-turn", operation_id="live-source-use",
         holder_session_id=source_ref.session_id, holder_thread_id=source_ref.thread_id)
     try:
         result = await context.forks.fork(request)
@@ -8457,7 +8459,6 @@ async def test_live_fork_published_startup_preserves_dispatch_and_commit_facts(
     fork_gateway_request_context: None,
     monkeypatch: pytest.MonkeyPatch, kind: ResourceKind, creation_kind: SessionForkCreationKind, crash_phase: str,
 ) -> None:
-    from app.services.business import session_context_fork_service as fork_module
     from app.services.business.workspace_resources import owner as owner_module
 
     context = _production_fork_context(production_fork_container)
@@ -8469,8 +8470,7 @@ async def test_live_fork_published_startup_preserves_dispatch_and_commit_facts(
         update={"resources": [_fork_live_choice(resource)]},
     )
     key = context.forks._creation_key(request.idempotency_key)
-    boundary = fork_module if crash_phase == "before_attach" else owner_module
-    original_observer = boundary.observe_phase
+    original_observer = owner_module.observe_phase
 
     async def crash(operation_id: str, phase: str, **kwargs: object) -> None:
         if operation_id == key and phase == f"fork.live.{crash_phase}.{kind}":
@@ -8481,10 +8481,10 @@ async def test_live_fork_published_startup_preserves_dispatch_and_commit_facts(
     if crash_phase == "committed":
         # 模拟已提交后进程退出，原 finally 没有执行；不手造 owner 回执或关联。
         monkeypatch.setattr(owner._leases, "release", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(boundary, "observe_phase", crash)
+    monkeypatch.setattr(owner_module, "observe_phase", crash)
     with pytest.raises(asyncio.CancelledError, match="发布后模拟进程退出"):
         await context.forks.fork(request)
-    monkeypatch.setattr(boundary, "observe_phase", original_observer)
+    monkeypatch.setattr(owner_module, "observe_phase", original_observer)
     monkeypatch.setattr(owner._leases, "release", original_release)
     if creation_kind == 'new_session_main':
         frozen = context.sessions.path_resolver.catalog_store.get_creation_record(key)
@@ -8503,8 +8503,9 @@ async def test_live_fork_published_startup_preserves_dispatch_and_commit_facts(
     unrelated = None
     if crash_phase == "committed":
         assert owner._leases.get_lease(receipt.lease_id).status == "active"
-        unrelated = owner._leases.acquire_operation(resource_id=rid, turn_stream_id="unrelated-live-operation", operation_id="other",
+        unrelated = owner._leases.acquire_operation(resource_id=rid, holder_id="unrelated-live-operation", operation_id="other",
             holder_session_id=source.session_id, holder_thread_id=resource["source_thread"]["thread_id"])
+    await production_fork_container.summarization_compactor.close()
     production_fork_container.workspace_activity_service.store.close()
     production_fork_container.session_catalog.close()
     restarted = _build_owned_container(context.workspace, monkeypatch)
@@ -8561,7 +8562,7 @@ async def test_http_live_fork_serializes_complete_owner_and_partial_failure_with
     fork_gateway_request_context: None, monkeypatch: pytest.MonkeyPatch,
     kind: ResourceKind, creation_kind: SessionForkCreationKind,
 ) -> None:
-    from app.services.business import session_context_fork_service as fork_module
+    from app.services.business.workspace_resources import owner as owner_module
 
     context = _production_fork_context(production_fork_container)
     external = live_resource_transport_factory(production_fork_container, kind)
@@ -8592,7 +8593,7 @@ async def test_http_live_fork_serializes_complete_owner_and_partial_failure_with
         assert expected in live["owner_resource"]["thread_associations"]
         assert live["owner_resource"]["resource_id"] == resource["resource_id"]
         assert live["owner_resource"]["owner_revision"] == live["committed_revision"] == resource["owner_revision"] + 1
-        original = fork_module.observe_phase
+        original = owner_module.observe_phase
         conflicted = request.model_copy(update={"idempotency_key": "http-live-conflict-" + uuid4().hex,
             "resources": [_fork_live_choice(await owner.get_resource(resource["resource_id"]))]})
         conflict_key = context.forks._creation_key(conflicted.idempotency_key)
@@ -8605,7 +8606,7 @@ async def test_http_live_fork_serializes_complete_owner_and_partial_failure_with
                     holder_id="http-concurrent", operation_id="http-concurrent")
             await original(operation_id, phase, **kwargs)
 
-        monkeypatch.setattr(fork_module, "observe_phase", advance_after_publication)
+        monkeypatch.setattr(owner_module, "observe_phase", advance_after_publication)
         failure = await client.post(f"/api/v1/sessions/{source.session_id}/fork-context", json=conflicted.model_dump(mode="json"))
         assert failure.status_code == 200, failure.text
         failed_result = failure.json()["data"]
@@ -8613,13 +8614,80 @@ async def test_http_live_fork_serializes_complete_owner_and_partial_failure_with
         assert failed_live["availability"] == "unavailable" and failed_live["operation_state"] == "rejected"
         assert "版本冲突" in failed_live["reason"] and failed_live["owner_resource"]["resource_id"] == resource["resource_id"]
         assert failed_result["thread_id"] != result["thread_id"]
-        monkeypatch.setattr(fork_module, "observe_phase", original)
+        monkeypatch.setattr(owner_module, "observe_phase", original)
         revisions = list(external.revisions)
         retry = await client.post(f"/api/v1/sessions/{source.session_id}/fork-context", json=conflicted.model_dump(mode="json"))
         assert retry.status_code == 200, retry.text
         assert retry.json()["data"]["thread_id"] == failed_result["thread_id"]
         assert retry.json()["data"]["resources"] == failed_result["resources"]
         assert external.revisions == revisions and external.creates == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("production_fork_container", ["persistent_tasks"], indirect=True)
+async def test_http_live_fork_retries_task_copy_after_publication_and_attachment(
+    production_fork_container: AppContainer, fork_execution_source: SessionDTO,
+    live_resource_transport_factory, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    container = production_fork_container
+    source = fork_execution_source
+    context = _production_fork_context(container)
+    external = live_resource_transport_factory(container, "terminal")
+    _, resource = await _create_fork_live_resource(container, "terminal", source.session_id)
+    request = await _fork_request(context, source.session_id, creation_kind="new_session_main",
+                                  mode="last_completed_turn_fork")
+    task_path = "/api/v1/persistent-tasks"
+    fork_path = f"/api/v1/sessions/{source.session_id}/fork-context"
+    async with main.lifespan(main.app) as lifespan, httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=main.app), base_url="http://workspace",
+        headers={"X-Local-Token": "local-dev-token", "X-BoxTeam-Workspace-Id": source.workspace_id,
+                 "X-BoxTeam-Gateway-Id": "gateway_6c8b2f9317a5a2c6c4569958b1e23d84"},
+    ) as client:
+        await lifespan["after_http_startup"]()
+        created = await client.post(task_path, json={
+            "idempotency_key": "live-fork-source-task", "enabled": False,
+            "configuration": {
+                "name": "分支任务", "trigger": {"type_id": "builtin.manual", "version": "1"},
+                "condition": {"type_id": "builtin.always", "version": "1"},
+                "context": {"type_id": "builtin.literal", "version": "1", "content": "分支上下文"},
+                "action": {"type_id": "builtin.runtime_source", "version": "1", "target_uri": request.source_uri,
+                           "delivery_mode": "context_only"},
+            },
+        })
+        assert created.status_code == 200, created.text
+        task_id = created.json()["data"]["task_id"]
+        payload = request.model_copy(update={
+            "resources": [_fork_live_choice(resource)], "persistent_task_ids": [task_id],
+        }).model_dump(mode="json")
+
+        with monkeypatch.context() as fault:
+            fault.setattr(container.persistent_task_service, "_copy_fork_definition",
+                          AsyncMock(side_effect=RuntimeError("任务复制中断")))
+            first = await client.post(fork_path, json=payload)
+        assert first.status_code == 200, first.text
+        result = first.json()["data"]
+        assert result["pending_persistent_tasks"] == {task_id: "分支任务 · 任务复制中断"}
+        live = next(item for item in result["resources"] if "owner_reference" in item)
+        assert live["operation_state"] == "committed" and live["availability"] == "available"
+        session_id, thread_id = result["session"]["session_id"], result["thread_id"]
+        assert {"session_id": session_id, "thread_id": thread_id} in live["owner_resource"]["thread_associations"]
+        origin = await client.get(f"/api/v1/sessions/{session_id}/threads/{thread_id}/fork-origin")
+        assert origin.status_code == 200, origin.text
+        assert origin.json()["data"]["pending_persistent_tasks"] == ["分支任务"]
+
+        revisions = list(external.revisions)
+        for _ in range(2):
+            retry = await client.post(fork_path, json=payload)
+            assert retry.status_code == 200, retry.text
+            replay = retry.json()["data"]
+            assert (replay["session"]["session_id"], replay["thread_id"]) == (session_id, thread_id)
+            assert replay["resources"] == result["resources"] and not replay["pending_persistent_tasks"]
+        assert external.revisions == revisions and external.creates == 1
+        tasks = await client.get(task_path, params={"session_id": session_id})
+        assert tasks.status_code == 200, tasks.text
+        [copied] = tasks.json()["data"]["items"]
+        assert copied["task_id"] != task_id and copied["lifecycle"] == "paused"
+        assert parse_session_thread_uri(copied["configuration"]["action"]["target_uri"])[1:] == (session_id, thread_id)
 
 
 

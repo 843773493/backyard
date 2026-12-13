@@ -9,6 +9,7 @@ from time import monotonic
 import pytest
 
 from app.core.resource_uri import thread_resource_uri
+from app.core.search_deadline import SearchDeadline
 from app.gateway.search.scheduler import (
     SearchBranchError,
     SearchJob,
@@ -34,7 +35,6 @@ from app.schemas.search_federation import (
     FederatedSearchRequest,
     FederatedSearchSourceDTO,
 )
-from app.services.business.session_navigation.name_search_budget import NameSearchBudget
 
 
 def test_file_roots_keep_local_options_and_independent_continuations(scope: GatewaySearchScopeResolutionDTO) -> None:
@@ -77,7 +77,7 @@ async def test_file_page_counts_domain_units_and_rejects_wrong_root(scope: Gatew
             }),
         ))
 
-    events = [event async for event in search_events(jobs, scope, request_id="files", query=query, budget=NameSearchBudget.create(None))]
+    events = [event async for event in search_events(jobs, scope, request_id="files", query=query, budget=SearchDeadline.create(None))]
     branch, = events[-1].summary.branches
     assert branch.returned_results == 1 and branch.cursor == "original-root-cursor"
 
@@ -86,7 +86,7 @@ async def test_file_page_counts_domain_units_and_rejects_wrong_root(scope: Gatew
         result.result.files = result.result.files.model_copy(update={"node": result.result.files.node.model_copy(update={"uri": root + "/wrong"})})
         return result
 
-    invalid = [event async for event in search_events(jobs, scope, request_id="wrong-root", query=wrong_root, budget=NameSearchBudget.create(None))]
+    invalid = [event async for event in search_events(jobs, scope, request_id="wrong-root", query=wrong_root, budget=SearchDeadline.create(None))]
     assert not any(event.type == "page" for event in invalid)
     assert invalid[-1].summary.branches[0].code == "invalid_response" and invalid[-1].summary.branches[0].cursor is None
 
@@ -133,7 +133,7 @@ async def test_info_and_warning_survive_terminal_and_summary_without_changing_co
 
     jobs = plan_search(request_body, scope)
     events = [event async for event in search_events(jobs, scope, request_id="notices", query=query,
-                                                     budget=NameSearchBudget.create(None))]
+                                                     budget=SearchDeadline.create(None))]
     for event in events:
         assert event.request_id == "notices"
         if event.branch is not None:
@@ -160,7 +160,7 @@ async def test_fast_page_precedes_slow_branch_and_terminal_is_unique(
             raise SearchBranchError("target_unavailable", "B 离线", retryable=True)
         return page(job, cursor="owner-cursor")
 
-    events = search_events(plan_search(request_body, scope), scope, request_id="req-1", query=query, budget=NameSearchBudget.create(None))
+    events = search_events(plan_search(request_body, scope), scope, request_id="req-1", query=query, budget=SearchDeadline.create(None))
     first = await anext(events)
     assert first.type == "scope" and entered == []
     received = [first]
@@ -208,7 +208,7 @@ async def test_local_diagnostics_separate_queue_from_owner_and_keep_actual_sourc
         return result
 
     jobs = plan_search(request_body, scope)
-    events = search_events(jobs, scope, request_id="local-diagnostics", query=query, budget=NameSearchBudget.create(None))
+    events = search_events(jobs, scope, request_id="local-diagnostics", query=query, budget=SearchDeadline.create(None))
     assert (await anext(events)).type == "scope"
     next_event = asyncio.create_task(anext(events))
     while len(entered) < 3:
@@ -258,7 +258,7 @@ async def test_local_diagnostics_do_not_fabricate_page_metrics_after_failure(
 
     job = plan_search(request_body, scope)[0]
     events = [event async for event in search_events([job], scope, request_id="failed-diagnostics", query=query,
-                                                    budget=NameSearchBudget.create(None))]
+                                                    budget=SearchDeadline.create(None))]
     record, = [record.args for record in caplog.records
                if record.name == "app.gateway.search.scheduler" and isinstance(record.args, dict)]
     assert record["branch"] == job.key and record["request_id"] == "failed-diagnostics"
@@ -275,7 +275,7 @@ async def test_local_diagnostics_do_not_fabricate_page_metrics_after_failure(
     caplog.clear()
     skipped = replace(job, request=job.request.model_copy(update={"limit": 0}))
     events = [event async for event in search_events([skipped], scope, request_id="not-dispatched", query=query,
-                                                    budget=NameSearchBudget.create(None))]
+                                                    budget=SearchDeadline.create(None))]
     assert not any(record.name == "app.gateway.search.scheduler" for record in caplog.records)
     summary = events[-1].summary
     assert summary is not None and summary.branches[0].code == "output_limit"
@@ -298,7 +298,7 @@ async def test_deadline_includes_queue_and_waits_for_cancelled_owner_cleanup(
 
     events = [event async for event in search_events(
         plan_search(request_body, scope), scope, request_id="deadline", query=query,
-        budget=NameSearchBudget(monotonic() + 0.03),
+        budget=SearchDeadline(monotonic() + 0.03),
     )]
     assert len(entered) == len(cleaned) == 3
     assert all(branch.code == "deadline" for branch in events[-1].summary.branches)
@@ -324,7 +324,7 @@ async def test_closing_stream_cancels_inflight_and_does_not_dispatch_queue(
             settled.set()
         return page(job)
 
-    events = search_events(plan_search(request_body, scope), scope, request_id="cancel", query=query, budget=NameSearchBudget.create(None))
+    events = search_events(plan_search(request_body, scope), scope, request_id="cancel", query=query, budget=SearchDeadline.create(None))
     assert (await anext(events)).type == "scope"
     assert (await anext(events)).type == "page"
     await started.wait()
@@ -344,7 +344,7 @@ async def test_allocation_precedes_dispatch_and_zero_never_calls_owner(
         seen.append(job.request.limit)
         return page(job)
 
-    result = [event async for event in search_events(jobs, scope, request_id="quota", query=query, budget=NameSearchBudget.create(None))]
+    result = [event async for event in search_events(jobs, scope, request_id="quota", query=query, budget=SearchDeadline.create(None))]
     assert seen == [item for item in expected if item]
     assert [branch.code for branch in result[-1].summary.branches] == [None if item else "output_limit" for item in expected]
 
@@ -420,7 +420,7 @@ async def test_content_order_preserves_distinct_owners_and_original_page_order(
         return True
 
     events = [event async for event in search_events(jobs, selected, request_id="content-order", query=query,
-                                                     budget=NameSearchBudget.create(None), publish=publish)]
+                                                     budget=SearchDeadline.create(None), publish=publish)]
     pages = [event for event in events if event.type == "page"]
     assert pages[0].branch is not None and pages[0].branch.branch != jobs[0].key
     assert len(pages) == 4
@@ -476,7 +476,7 @@ async def test_diagnostic_order_and_quota_follow_first_gateway_in_frozen_scope()
         return True
 
     events = [event async for event in search_events(jobs, scope, request_id="frozen-log-order", query=query,
-                                                     budget=NameSearchBudget.create(None), publish=publish)]
+                                                     budget=SearchDeadline.create(None), publish=publish)]
     pages = [event for event in events if event.type == "page"]
     first = pages[0].branch
     assert first is not None and first.branch.diagnostics is not None
@@ -507,7 +507,7 @@ async def test_owner_ignoring_deadline_cancellation_cannot_publish_late_page(
         except asyncio.CancelledError:
             return page(job, cursor="late-cursor")
 
-    result = [event async for event in search_events([job], scope, request_id="late", query=query, budget=NameSearchBudget(monotonic() + 0.01))]
+    result = [event async for event in search_events([job], scope, request_id="late", query=query, budget=SearchDeadline(monotonic() + 0.01))]
     assert not any(event.type == "page" for event in result)
     branch = result[-1].summary.branches[0]
     assert branch.code == "deadline" and branch.cursor == "original-cursor"
@@ -530,7 +530,7 @@ async def test_invalid_page_never_publishes_or_advances_cursor(
             }) for index in range(job.request.limit + 1)]
         return result
 
-    result = [event async for event in search_events([job], scope, request_id="invalid", query=query, budget=NameSearchBudget.create(None))]
+    result = [event async for event in search_events([job], scope, request_id="invalid", query=query, budget=SearchDeadline.create(None))]
     assert not any(event.type == "page" for event in result)
     assert result[-1].summary.state == "incomplete"
     branch = result[-1].summary.branches[0]
@@ -568,7 +568,7 @@ async def test_content_page_counts_domain_hits_and_preserves_owner_continuation(
             operation="content", contract_version=1, state="limited", limited_reason="byte_limit", messages=domain,
         ))
 
-    events = [event async for event in search_events([job], scope, request_id="body", query=query, budget=NameSearchBudget.create(None))]
+    events = [event async for event in search_events([job], scope, request_id="body", query=query, budget=SearchDeadline.create(None))]
     branch, = events[-1].summary.branches
     if exceeds_quota:
         assert not any(event.type == "page" for event in events)

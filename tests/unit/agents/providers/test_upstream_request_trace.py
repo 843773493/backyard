@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
@@ -701,11 +702,13 @@ async def test_provider_source_redacts_current_bare_key_before_all_error_consume
         attempts = end_upstream_capture(token)
     assert caught.value is error and error.__cause__ is cause
     assert error.args == (original_message,)
-    source_logs = [record for record in caplog.records if record.name.startswith("app.agents.providers.")]
+    source_logs = [record for record in caplog.records
+                   if record.name.startswith("app.agents.providers.") and record.levelno >= logging.ERROR]
     assert len(source_logs) == 1 and source_logs[0].exc_info is None
     # 再次捕获同一对象既不重录原诊断，也不需要重新携带凭据。
     assert mark_provider_failure(error) is error
-    assert len([record for record in caplog.records if record.name.startswith("app.agents.providers.")]) == 1
+    assert [record for record in caplog.records
+            if record.name.startswith("app.agents.providers.") and record.levelno >= logging.ERROR] == source_logs
     failure = public_error(error, code="execution_error", stage="agent_execution")
     assert failure["details"]["error_type"] == "RuntimeError"
     assert failure["details"]["cause"]["details"]["error_type"] == "ValueError"

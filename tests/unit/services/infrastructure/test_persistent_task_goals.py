@@ -9,6 +9,7 @@ from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -327,7 +328,7 @@ async def test_goal_observer_recovers_failed_commit_notification_in_scope(goal_c
         def recovering(self, _task_id):
             return False
 
-    service = PersistentTaskService(runtime=Runtime(), sessions=SimpleNamespace(workspace_id=workspace.workspace_id))
+    service = PersistentTaskService(runtime=Runtime(), sessions=SimpleNamespace(workspace_id=workspace.workspace_id), history=Mock())
     snapshot = service.snapshot
 
     def record_read(session):

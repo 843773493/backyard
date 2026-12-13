@@ -120,7 +120,7 @@ async def debug_gateway(
 
     app = FastAPI()
     app.add_middleware(TraceMiddleware)
-    app.include_router(service_plugin_proxy.router)
+    service_plugin_proxy.register_service_plugin_proxy(app, {})
     app.state.registry = registry
     app.state.service_plugins = SimpleNamespace(
         key=lambda _: key, slots={key: slot}, service=service,

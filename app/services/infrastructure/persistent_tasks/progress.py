@@ -8,7 +8,10 @@ from contextlib import closing
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from app.domain.persistent_task_storage import STORED_TASK_APPLICATION_TYPE
+from app.domain.persistent_task_storage import (
+    STORED_TASK_APPLICATION_TYPE,
+    TASK_APPLICATION_TYPE,
+)
 from app.schemas.internal_v2.task_usage import (
     TaskDispatchDTO,
     TaskExecutionReferenceDTO,
@@ -69,11 +72,13 @@ class TaskProgress:
 
     def execution_owners(self, job_id: str) -> list[tuple[str, str]]:
         with closing(self._store.connection()) as connection:
-            return [(row[0], row[1]) for row in connection.execute(
+            rows = connection.execute(
                 "SELECT t.task_id,t.application_type FROM persistent_tasks t,json_each(t.application_json,'$.accounted_jobs') job "
                 "WHERE t.workspace_id=? AND (t.retired_at IS NULL OR (t.application_type='goal' "
                 "AND NOT COALESCE(json_extract(job.value,'$.settled'),0))) AND job.key=? "
-                "AND json_extract(job.value,'$.execution') IS NOT NULL", (self.workspace_id, job_id))]
+                "AND json_extract(job.value,'$.execution') IS NOT NULL", (self.workspace_id, job_id))
+            return [(task_id, TASK_APPLICATION_TYPE if application == STORED_TASK_APPLICATION_TYPE else application)
+                    for task_id, application in rows]
 
     def retired_goals_with_pending_usage(self) -> list[tuple[str, str]]:
         with closing(self._store.connection()) as connection:

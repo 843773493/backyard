@@ -12,7 +12,7 @@ import pytest
 import websockets
 
 from app.core.workspace_identity import load_or_create_workspace_id
-from app.services.infrastructure.browser_manager_client import BrowserManagerClient
+from app.services.infrastructure.browser_plugin_client import BrowserPluginClient
 from app.services.infrastructure.config_service import ConfigService
 from tests.harness.python.developer_tools_gateway import (
     DeveloperToolsGateway,
@@ -27,7 +27,7 @@ async def browser_service(
     request: pytest.FixtureRequest, unused_tcp_port: int,
     monkeypatch: pytest.MonkeyPatch,
     prepared_developer_tools_package: Path,
-) -> AsyncIterator[tuple[DeveloperToolsGateway, BrowserManagerClient, TestRunContext, Path]]:
+) -> AsyncIterator[tuple[DeveloperToolsGateway, BrowserPluginClient, TestRunContext, Path]]:
     with TestRunContext.from_test_file(Path(request.path)) as run:
         runtime = run.runtime_root_for_node(request.node.nodeid)
         runtime.mkdir(parents=True, exist_ok=True)
@@ -43,14 +43,14 @@ async def browser_service(
             root, run.artifacts_dir, unused_tcp_port, home,
             plugin_id="browser", prepared_package_root=prepared_developer_tools_package,
         ) as gateway:
-            client = BrowserManagerClient(workspace_id=load_or_create_workspace_id(root),
+            client = BrowserPluginClient(workspace_id=load_or_create_workspace_id(root),
                 config_service=ConfigService(workspace_root=root), gateway_url=gateway.gateway_url,
                 binding=gateway.binding)
             yield gateway, client, run, root
 
 
 async def test_rejected_inputs_keep_connection_usable_without_creating_resources(
-    browser_service: tuple[DeveloperToolsGateway, BrowserManagerClient, TestRunContext, Path],
+    browser_service: tuple[DeveloperToolsGateway, BrowserPluginClient, TestRunContext, Path],
 ) -> None:
     gateway, client, run, root = browser_service
     browser_id = f"browser_{uuid4().hex}"

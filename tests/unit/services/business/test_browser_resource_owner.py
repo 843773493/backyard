@@ -362,7 +362,7 @@ async def test_due_orphan_reclaim_waits_for_real_active_lease_then_converges(
         rid, action="detach", expected_revision=1, thread=ThreadRef(SESSION_A, THREAD_A),
     )
     lease = browser_owner.leases.acquire_operation(
-        resource_id=rid, turn_stream_id="actual-orphan-holder", operation_id="actual-operation",
+        resource_id=rid, holder_id="actual-orphan-holder", operation_id="actual-operation",
         holder_session_id=SESSION_A, holder_thread_id=THREAD_A,
     )
     browser_owner.now += timedelta(seconds=1800)

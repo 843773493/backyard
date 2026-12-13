@@ -127,6 +127,8 @@ async def test_management_observers_share_baseline_and_read_only_changed_connect
     connection_case: ConnectionCase,
 ) -> None:
     case = connection_case
+    case.operations.active.return_value = ()
+    case.service.start()
     case.owner.server_ids.return_value = ("remote",)
     catalog = McpManagementSnapshot("initial", 1, tuple(case.owner.list_servers()))
     case.owner.management_snapshot.return_value = catalog
@@ -148,3 +150,43 @@ async def test_management_observers_share_baseline_and_read_only_changed_connect
         assert await asyncio.gather(anext(left), anext(right)) == [advanced, advanced]
         case.owner.management_snapshot.assert_called_once_with()
         case.operations.latest.assert_called_once_with((advanced.connection_id,))
+
+
+async def test_management_baseline_settles_cancelled_waiters_failure_and_owner_close(
+    connection_case: ConnectionCase,
+) -> None:
+    case = connection_case
+    case.operations.active.return_value = ()
+    case.service.start()
+    catalog = McpManagementSnapshot("initial", 1, tuple(case.owner.list_servers()))
+    case.owner.server_ids.return_value = ("remote",)
+    case.owner.management_snapshot.return_value = catalog
+    case.operations.latest.return_value = [case.operation]
+    loop = asyncio.get_running_loop()
+    async with aclosing(case.service.changes()) as left, aclosing(case.service.changes()) as right:
+        abandoned = asyncio.create_task(anext(left))
+        retained = asyncio.create_task(anext(right))
+        loop.call_soon(abandoned.cancel)
+        with pytest.raises(asyncio.CancelledError):
+            await abandoned
+        assert await retained == catalog
+        assert await anext(right) == [case.operation]
+    case.owner.management_snapshot.assert_called_once_with()
+    case.operations.latest.assert_called_once()
+
+    case.owner.management_snapshot.side_effect = [OSError("读取 MCP 基线失败"), catalog]
+    async with aclosing(case.service.changes()) as failed:
+        with pytest.raises(OSError, match="读取 MCP 基线失败"):
+            await anext(failed)
+    async with aclosing(case.service.changes()) as retry:
+        assert await anext(retry) == catalog
+
+    case.owner.management_snapshot.reset_mock(side_effect=True)
+    async with aclosing(case.service.changes()) as stopping:
+        pending = asyncio.create_task(anext(stopping))
+        await asyncio.sleep(0)
+        await case.service.close()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+    case.owner.management_snapshot.assert_not_called()
+    assert not case.service._baseline_reads

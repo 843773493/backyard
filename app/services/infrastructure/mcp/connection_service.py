@@ -18,6 +18,7 @@ from boxteam_plugin_sdk.failures import failure_message
 from boxteam_plugin_sdk.lifecycle import LifetimeScope
 
 from app.core.failures import report_failure
+from app.core.in_flight_read import start_in_flight_read
 from app.domain.itemized.hashing import sha256_jcs
 from app.schemas.internal_v2.mcp import (
     McpAuthorizationDTO,
@@ -72,7 +73,7 @@ class McpConnectionService:
             name=channel_name("mcp.management", "workspace"), max_queue_size=64,
         ))
         self._stop_catalog_observer: Callable[[], None] | None = None
-        self._baseline_read: asyncio.Task[_ManagementBaseline] | None = None
+        self._baseline_reads: dict[int, asyncio.Task[_ManagementBaseline]] = {}
         self._started = False
 
     @property
@@ -154,20 +155,15 @@ class McpConnectionService:
         return stop
 
     async def _management_baseline(self) -> _ManagementBaseline:
-        pending = self._baseline_read
-        if pending is None:
-            async def read() -> _ManagementBaseline:
-                sequence = self._management.last_sequence
-                catalog = self._owner.management_snapshot()
-                return sequence, catalog, self.list_operations(server.server_id for server in catalog.servers)
+        if not self._started:
+            raise RuntimeError("MCP 连接操作服务尚未启动或正在关闭")
 
-            def release(task: asyncio.Task[_ManagementBaseline]) -> None:
-                self._baseline_read = None
-                if not task.cancelled():
-                    task.exception()
+        async def read() -> _ManagementBaseline:
+            sequence = self._management.last_sequence
+            catalog = self._owner.management_snapshot()
+            return sequence, catalog, self.list_operations(server.server_id for server in catalog.servers)
 
-            pending = self._baseline_read = asyncio.create_task(read())
-            pending.add_done_callback(release)
+        pending = start_in_flight_read(self._baseline_reads, self._management.last_sequence, read, name="mcp-management-baseline")
         return await asyncio.shield(pending)
 
     async def changes(self) -> AsyncIterator[McpManagementSnapshot | list[McpConnectionOperationDTO] | McpConnectionOperationDTO]:
@@ -238,6 +234,10 @@ class McpConnectionService:
 
     async def close(self) -> None:
         self._started = False
+        pending = tuple(self._baseline_reads.values())
+        for baseline in pending:
+            baseline.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
         await self._scope.close()
 
     async def submit(self, request: McpConnectionRequestDTO) -> McpConnectionOperationDTO:

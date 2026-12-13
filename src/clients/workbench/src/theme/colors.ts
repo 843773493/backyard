@@ -137,6 +137,7 @@ export function resolveColorOverlay(base: IColorTheme, colors: IColorMap): IColo
   for (const [key, source] of [
     ['editorHoverWidget.background', 'editorWidget.background'],
     ['editorHoverWidget.foreground', 'editorWidget.foreground'],
+    ['quickInputTitle.background', 'quickInput.background'],
     ['textLink.foreground', 'boxteam.linkForeground'],
     ['textLink.activeForeground', 'textLink.foreground'],
     ['textPreformat.background', 'boxteam.codeBackground'],
@@ -147,6 +148,7 @@ export function resolveColorOverlay(base: IColorTheme, colors: IColorMap): IColo
     ['settings.dropdownBorder', 'dropdown.border'],
     ['list.hoverForeground', 'foreground'],
     ['menu.selectionForeground', 'list.activeSelectionForeground'],
+    ['actionBar.toggledBackground', 'list.inactiveSelectionBackground'],
     ['settings.headerForeground', 'editorWidget.foreground'],
     ['settings.settingsHeaderHoverForeground', 'settings.headerForeground'],
   ]) {

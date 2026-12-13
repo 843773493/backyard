@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import cached_property
@@ -12,10 +13,13 @@ import httpx
 
 from app.core.failures import report_failure
 from app.core.identifier import create_prefixed_id
+from app.core.in_flight_read import start_in_flight_read
+from app.core.search_deadline import SearchDeadline
 from app.core.shielded_cleanup import run_sync_shielded
 from app.gateway.control.storage import atomic_write_json, read_json_object
 from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceTarget
 from app.gateway.registry.owners import workspace_owner
+from app.gateway.registry.routes import WorkspaceQueryRoute
 from app.gateway.runtime.consumer_protocol import GatewayRuntimeHealthProof
 from app.schemas.gateway.search import GatewaySearchWorkspaceOwnerDTO
 from app.schemas.internal_v2.session_navigation import (
@@ -34,7 +38,6 @@ from app.services.business.session_navigation.catalog_query import (
     encode_catalog_cursor,
     search_catalog,
 )
-from app.services.business.session_navigation.name_search_budget import NameSearchBudget
 from app.services.mapping.session_catalog_search import (
     CatalogSearchTerms,
     catalog_search_terms,
@@ -71,7 +74,6 @@ class GatewaySessionCatalogSearchService:
         registry: GatewayWorkspaceRegistry,
         http_client: httpx.AsyncClient,
         cache_dir: Path,
-        gateway_id: str,
         refresh_interval_seconds: float = 30,
         max_concurrency: int = 8,
         request_timeout_seconds: float = 30,
@@ -79,14 +81,13 @@ class GatewaySessionCatalogSearchService:
         self._registry = registry
         self._http_client = http_client
         self._cache_dir = cache_dir
-        self._gateway_id = gateway_id
         self._refresh_interval_seconds = refresh_interval_seconds
         self._max_concurrency = max_concurrency
         self._request_timeout_seconds = request_timeout_seconds
         self._snapshots: dict[GatewaySearchWorkspaceOwnerDTO, _CatalogSnapshot] = {}
         self._workspace_errors: dict[tuple[str, str], str] = {}
         self._confirmed_at: dict[GatewaySearchWorkspaceOwnerDTO, datetime] = {}
-        self._in_flight: dict[GatewaySearchWorkspaceOwnerDTO, asyncio.Task[_CatalogSnapshot]] = {}
+        self._in_flight: dict[tuple[GatewaySearchWorkspaceOwnerDTO, object], asyncio.Task[_CatalogSnapshot]] = {}
         self._stop_event = asyncio.Event()
         self._wake_event = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
@@ -209,7 +210,7 @@ class GatewaySessionCatalogSearchService:
         confirmed_at = self._confirmed_at.get(owner)
         if (snapshot is None or snapshot.catalog_revision < minimum or projection_changed or confirmed_at is None
             or (datetime.now(UTC) - confirmed_at).total_seconds() >= self._refresh_interval_seconds):
-            self._request_sync(target, request_id=request_id)
+            self._get_or_start_catalog_sync(target, request_id=request_id)
         if snapshot is None or snapshot.catalog_revision < minimum or projection_changed:
             return None
         sync = SessionCatalogSyncDTO(
@@ -263,7 +264,7 @@ class GatewaySessionCatalogSearchService:
             nodes=list(snapshot.nodes_by_id.values()), nodes_by_id=snapshot.nodes_by_id,
             folded_search_terms=snapshot.folded_search_terms,
             revision=snapshot.revision, catalog_revision=snapshot.catalog_revision,
-            query=query, limit=limit, cursor=cursor, budget=NameSearchBudget.create(deadline_at),
+            query=query, limit=limit, cursor=cursor, budget=SearchDeadline.create(deadline_at),
         )
         return page, snapshot.updated_at
 
@@ -326,14 +327,29 @@ class GatewaySessionCatalogSearchService:
             self._confirmed_at.pop(owner, None)
             raise RuntimeError(f"会话目录同步期间登记归属已改变: {target.workspace_id}")
 
-    def _request_sync(self, target: WorkspaceTarget, *, request_id: str) -> asyncio.Task[_CatalogSnapshot]:
+    def _get_or_start_catalog_sync(self, target: WorkspaceTarget, *, request_id: str) -> asyncio.Task[_CatalogSnapshot]:
         owner = workspace_owner(target)
-        pending = self._in_flight.get(owner)
-        if pending is not None:
+        reference = ExitStack()
+        route_error: Exception | None = None
+        try:
+            route = reference.enter_context(self._registry.workspace_query_route(target, request_id=request_id))
+        except (LookupError, OSError, RuntimeError, ValueError) as error:
+            route = None
+            route_error = error
+        key = (owner, route.read_scope if route is not None else None)
+        pending = self._in_flight.get(key)
+        if pending is not None and not pending.done():
+            reference.close()
             return pending
+        previous_confirmation = self._confirmed_at.get(owner)
+
         async def sync() -> _CatalogSnapshot:
             try:
-                return await self._read_authoritative_version(target, request_id=request_id)
+                with reference:
+                    if route_error is not None:
+                        raise route_error
+                    assert route is not None
+                    return await self._confirm_catalog(target, route)
             except Exception as error:
                 message = (
                     f"会话目录同步失败: workspace_id={target.workspace_id}, request_id={request_id}, "
@@ -343,28 +359,36 @@ class GatewaySessionCatalogSearchService:
                     message += f", status={error.response.status_code}"
                 elif isinstance(error, OSError) and error.errno is not None:
                     message += f", errno={error.errno}"
-                self._workspace_errors[target.key] = report_failure(error, detail=message)
-                if isinstance(error, httpx.HTTPStatusError) and error.response.status_code in {401, 403, 404}:
-                    self._snapshots.pop(owner, None)
-                    self._confirmed_at.pop(owner, None)
-                    await run_sync_shielded(self._cache_path(owner).unlink, missing_ok=True)
+                diagnostic = report_failure(error, detail=message)
+                # 原读取仍向等待者报告失败，迟到结算不能撤销另一条有效路由已经完成的确认。
+                current_confirmation = self._confirmed_at.get(owner)
+                if current_confirmation is None or current_confirmation == previous_confirmation:
+                    self._workspace_errors[target.key] = diagnostic
+                    if isinstance(error, httpx.HTTPStatusError) and error.response.status_code in {401, 403, 404}:
+                        self._snapshots.pop(owner, None)
+                        self._confirmed_at.pop(owner, None)
+                        await run_sync_shielded(self._cache_path(owner).unlink, missing_ok=True)
                 raise
-            finally:
-                self._in_flight.pop(owner, None)
-        task = asyncio.create_task(sync(), name=f"catalog-confirm:{target.workspace_id}")
-        # 请求可先返回镜像，后台失败仍写入原错误面并消费 task 异常。
-        task.add_done_callback(lambda done: None if done.cancelled() else done.exception())
-        self._in_flight[owner] = task
+
+        try:
+            task = start_in_flight_read(self._in_flight, key, sync, name=f"catalog-confirm:{target.workspace_id}")
+        except BaseException:
+            reference.close()
+            raise
+        # 若刚调度即被取消，协程尚未进入，仍须释放原引用。
+        task.add_done_callback(lambda _: reference.close())
         return task
 
     async def _sync_workspace(self, target: WorkspaceTarget, *, request_id: str) -> _CatalogSnapshot:
-        return await asyncio.shield(self._request_sync(target, request_id=request_id))
+        return await asyncio.shield(self._get_or_start_catalog_sync(target, request_id=request_id))
 
-    async def _read_authoritative_version(self, target: WorkspaceTarget, *, request_id: str) -> _CatalogSnapshot:
+    async def _confirm_catalog(self, target: WorkspaceTarget, route: WorkspaceQueryRoute) -> _CatalogSnapshot:
         owner = workspace_owner(target)
         self._require_owner(target, owner)
-        url, headers = self._target_request(target, request_id=request_id)
-        response = await self._http_client.get(url.removesuffix("/export") + "/version", headers=headers, timeout=self._request_timeout_seconds)
+        base = f"{route.base_url}/api/v1/session-catalog"
+        response = await route.read(lambda: self._http_client.get(
+            f"{base}/version", headers=route.headers, timeout=self._request_timeout_seconds,
+        ))
         response.raise_for_status()
         version = SessionCatalogVersionDTO.model_validate(response.json()["data"])
         if version.workspace_id != owner.workspace_id:
@@ -377,9 +401,10 @@ class GatewaySessionCatalogSearchService:
             return cached
         if cached is not None and cached.catalog_revision > version.catalog_revision:
             raise RuntimeError("会话目录权威版本回退")
-        response = await self._http_client.get(
-            url, headers=headers, params={"minimum_catalog_revision": version.catalog_revision}, timeout=self._request_timeout_seconds,
-        )
+        response = await route.read(lambda: self._http_client.get(
+            f"{base}/export", headers=route.headers,
+            params={"minimum_catalog_revision": version.catalog_revision}, timeout=self._request_timeout_seconds,
+        ))
         response.raise_for_status()
         exported = await run_sync_shielded(lambda: SessionCatalogExportDTO.model_validate(response.json()["data"]))
         if (not exported.complete or exported.catalog_revision < version.catalog_revision
@@ -392,12 +417,14 @@ class GatewaySessionCatalogSearchService:
         nodes_by_id = {node.node_id: node for node in exported.items}
         if len(nodes_by_id) != len(exported.items):
             raise RuntimeError(f"工作区目录导出包含重复 node_id: {target.workspace_id}")
+        route.require_active()
         self._require_owner(target, owner)
         snapshot = _CatalogSnapshot(
             owner=owner, catalog_revision=exported.catalog_revision, revision=exported.revision,
             updated_at=datetime.now(UTC), nodes_by_id=nodes_by_id,
         )
         await run_sync_shielded(self._save_snapshot, snapshot)
+        route.require_active()
         self._require_owner(target, owner)
         self._snapshots[owner] = snapshot
         self._confirmed_at[owner] = datetime.now(UTC)
@@ -442,26 +469,3 @@ class GatewaySessionCatalogSearchService:
         digest = hashlib.sha256(f"{owner.gateway_id}\n{owner.workspace_id}".encode()).hexdigest()
         # 归档改变了普通候选集，新镜像从工作区权威目录重建。
         return self._cache_dir / f"owner-v{_CATALOG_CACHE_SCHEMA_VERSION}" / f"{digest}.json"
-
-    def _target_request(
-        self,
-        target: WorkspaceTarget,
-        *,
-        request_id: str,
-    ) -> tuple[str, dict[str, str]]:
-        headers = self._registry.target_request_headers(target)
-        headers["X-BoxTeam-Gateway-Id"] = self._gateway_id
-        headers["X-Request-ID"] = request_id
-        if target.connection_kind == "remote_gateway":
-            assert self._registry.remote_connection_for_target(target).connection_id is not None
-            return (
-                (f"{self._registry.remote_gateway_url(self._registry.remote_connection_for_target(target).connection_id)}"
-                 "/api/v1/session-catalog/export"),
-                headers,
-            )
-        if not target.backend_url.strip():
-            raise RuntimeError(f"工作区后端尚未连接: {target.workspace_id}")
-        return (
-            f"{target.backend_url.rstrip('/')}/api/v1/session-catalog/export",
-            headers,
-        )

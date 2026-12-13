@@ -7,7 +7,7 @@ import { t } from '../../../shared/core/i18n/index.js';
 import type { WorkspaceRouteOwner } from '../../../web/src/api/workspaceIdentity.js';
 import { requireGatewayWorkspaceRequestTarget, workspaceRequestTargetFromKey } from '../../../web/src/api/workspaceIdentity.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
-import { managementGateway, onDidChangePanelManagementTarget, panelManagementSelection, selectManagementTarget, type ManagementTarget } from '../workspace/managementTarget.js';
+import { onDidChangePanelManagementTarget, panelManagementSelection, selectManagementTarget, type ManagementTarget } from '../workspace/managementTarget.js';
 
 interface PanelSelection { target: ManagementTarget; workspaceId?: string }
 
@@ -15,14 +15,10 @@ interface PanelSelection { target: ManagementTarget; workspaceId?: string }
 export function selectPanelWorkspace(owner: WorkspaceRouteOwner): void {
   const workspace = requireGatewayWorkspaceRequestTarget(workspaceContext.getSnapshot().workspaces, owner);
   const connection = workspace.remote_gateways.find(item => item.gateway_connection_id === owner.gatewayConnectionId);
-  const target = owner.gatewayConnectionId ? {
+  selectManagementTarget('panel', {
     gateway_id: workspace.gateway_id, connection_kind: workspace.connection_kind,
-    gateway_connection_id: owner.gatewayConnectionId, name: connection?.name ?? owner.gatewayConnectionId,
-  } : managementGateway('panel', workspace.gateway_id);
-  if (!target.gateway_connection_id && workspace.remote_gateways.length === 1) {
-    target.gateway_connection_id = workspace.remote_gateways[0].gateway_connection_id;
-  }
-  selectManagementTarget('panel', target, workspace.workspace_id);
+    gateway_connection_id: owner.gatewayConnectionId, name: connection?.name ?? owner.gatewayConnectionId ?? workspace.name,
+  }, workspace.workspace_id);
 }
 
 /** 只持久化面板的范围选择；显隐、标签、尺寸沿用原生 Workbench 布局存储。 */

@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import os
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import (
@@ -610,6 +609,8 @@ def _record_owned_gateway_startup_failure(
     gateway_state: GatewayStateStore,
     gateway_id: str,
     candidate_ref: str,
+    target_generation: str | None,
+    fencing_token: str | None,
     error: BaseException,
 ) -> bool:
     """仅记录当前 Gateway、未过期且 token 完整匹配的启动早期失败。"""
@@ -621,12 +622,10 @@ def _record_owned_gateway_startup_failure(
         return False
     if intent.expires_at is None or intent.expires_at <= datetime.now(UTC):
         return False
-    generation = os.environ.get("BOXTEAM_CONFIG_GENERATION")
-    fencing_token = os.environ.get("BOXTEAM_CONFIG_FENCING_TOKEN")
     if (
-        not generation
+        not target_generation
         or not fencing_token
-        or intent.target_generation != generation
+        or intent.target_generation != target_generation
         or intent.fencing_token != fencing_token
     ):
         return False
@@ -635,7 +634,7 @@ def _record_owned_gateway_startup_failure(
         candidate_ref=candidate_ref,
         error=error,
         gateway_id=gateway_id,
-        target_generation=generation,
+        target_generation=target_generation,
         fencing_token=fencing_token,
     )
     return True

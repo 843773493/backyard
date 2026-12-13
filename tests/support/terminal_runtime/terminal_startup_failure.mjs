@@ -9,7 +9,7 @@ import { pathToFileURL } from "node:url";
 
 const controlRoot = process.env.BOXTEAM_TEST_TERMINAL_CONTROL;
 // 原诊断writer制造真实ENOTDIR；观察日志尝试，不接管状态写入或资源结算。
-if (path.basename(process.argv[1] || "") === "backend.js") {
+if (path.basename(process.argv[1] || "") === "entry.js") {
   const write = process.stderr.write.bind(process.stderr);
   process.stderr.write = (chunk, ...args) => {
     if (typeof chunk === "string" && chunk.includes("[terminal-session]")) {

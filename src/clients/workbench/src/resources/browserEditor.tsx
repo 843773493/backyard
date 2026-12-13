@@ -27,7 +27,6 @@ import { gatewayWorkspaceKey, type GatewayWorkspaceRequestTarget, type Workspace
 import { getWorkspaceResource, type ResourceThreadRef } from '../../../web/src/api/workspaceResources.js';
 import type { APIResponse } from '../../../web/src/types/backend.js';
 import { requestJson, unwrapApiData, workspaceHeader } from '../../../web/src/api/http.js';
-import { createWorkspaceFileDownloadRequest } from '../../../web/src/api/workspaceFilesystem.js';
 import WorkspaceRuntimePreviewArea, { type WorkspaceRuntimePreviewTab } from '../../../web/src/components/workspace/WorkspaceRuntimePreviewArea.js';
 import { buildGatewayAttachUrl } from '../../../web/src/utils/attachUrls.js';
 import { getFileTransferHost } from '../../../web/src/utils/fileTransferHost.js';
@@ -78,20 +77,28 @@ CommandsRegistry.registerCommand(BROWSE_BROWSER_CAPTURES, async (accessor, owner
   } catch (error) { notifications.error(String(error)); }
 });
 
+interface BrowserCapture { id: string; uri: string; media_type: 'image/jpeg' | 'video/webm' }
+interface BrowserCapturePage { items: BrowserCapture[]; before: string | null }
+
 async function browseBrowserCaptures(quick: IQuickInputService, dialogs: IDialogService, workspace: WorkspaceRequestSelection): Promise<void> {
   const pick = quick.createQuickPick<IQuickPickItem>();
   const abort = new AbortController();
-  const endpoint = '/api/v1/workspace/files/browser-captures';
+  const endpoint = '/api/v1/resources/browser-captures';
   const headers = workspaceHeader(workspace);
-  let before: string | undefined;
+  let before: string | null = null;
+  let pageBefore: string | null = null;
+  let captures = new Map<string, BrowserCapture>();
+  const workspaceKey = typeof workspace === 'string' ? workspace : gatewayWorkspaceKey(workspace);
   const remove = { iconClass: ThemeIcon.asClassName(ThemeIcon.fromId('trash')), tooltip: '删除产物' };
   const read = async () => {
-    const items = unwrapApiData(await requestJson<APIResponse<string[]>>(0, before ? `${endpoint}?before=${encodeURIComponent(before)}` : endpoint,
+    const page = unwrapApiData(await requestJson<APIResponse<BrowserCapturePage>>(0, before ? `${endpoint}?before=${encodeURIComponent(before)}` : endpoint,
       { headers, signal: abort.signal }));
     if (abort.signal.aborted) return;
+    captures = new Map(page.items.map(item => [item.id, item]));
+    pageBefore = page.before;
     pick.items = [
-      ...items.map(id => ({ id, label: id, description: id.endsWith('.webm') ? '录制' : '截图', buttons: [remove] })),
-      ...(items.length === 50 ? [{ label: '下一页…', id: ':next', alwaysShow: true }] : []),
+      ...page.items.map(item => ({ id: item.id, label: item.id, description: item.media_type === 'video/webm' ? '录制' : '截图', buttons: [remove] })),
+      ...(pageBefore ? [{ label: '下一页…', id: ':next', alwaysShow: true }] : []),
     ];
     pick.placeholder = pick.items.length ? '选择产物下载' : '没有更多截图或录制';
   };
@@ -109,17 +116,23 @@ async function browseBrowserCaptures(quick: IQuickInputService, dialogs: IDialog
       const id = pick.selectedItems[0]?.id;
       if (!id) return;
       perform(async () => {
-        if (id === ':next') { before = pick.items.at(-2)?.id; await read(); return; }
-        await getFileTransferHost().downloadWorkspaceFile(createWorkspaceFileDownloadRequest(0, `browser-capture:${id}`, id, workspace));
+        if (id === ':next') { before = pageBefore; await read(); return; }
+        const item = captures.get(id);
+        if (!item) throw new Error('浏览器产物已离开当前页');
+        await getFileTransferHost().downloadWorkspaceFile({
+          port: 0, path: `${endpoint}/download?${new URLSearchParams({ uri: item.uri })}`,
+          headers, suggestedName: item.id, workspace: workspaceKey,
+        });
         pick.hide();
       });
     });
     pick.onDidTriggerItemButton(({ item }) => {
       const id = item.id;
-      if (!id) return;
+      const capture = id ? captures.get(id) : undefined;
+      if (!capture) return;
       perform(async () => {
-        if (!(await dialogs.confirm({ type: 'warning', message: '删除此浏览器产物？', detail: id, primaryButton: '删除' })).confirmed) return;
-        await requestJson<void>(0, `${endpoint}/${encodeURIComponent(id)}`, { method: 'DELETE', headers });
+        if (!(await dialogs.confirm({ type: 'warning', message: '删除此浏览器产物？', detail: capture.id, primaryButton: '删除' })).confirmed) return;
+        await requestJson<void>(0, `${endpoint}?${new URLSearchParams({ uri: capture.uri })}`, { method: 'DELETE', headers });
         if (!abort.signal.aborted) await read();
       });
     });

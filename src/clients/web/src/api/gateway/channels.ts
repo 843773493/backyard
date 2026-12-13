@@ -6,6 +6,7 @@ import {
   ChannelSnapshotDTO,
   type ChannelGatewayTarget,
   type ChannelRegistrationFlowRequest,
+  type ChannelRegistrationReceiptDTO,
   type ChannelAccountMutationRequest,
   type ChannelBindingMutationRequest,
 } from '../../types/protocol_generated/boxteam/gateway/v2/channels.js';
@@ -31,7 +32,19 @@ async function post(path: string, body: { target?: ChannelGatewayTarget }, signa
 }
 
 export const getChannelSnapshot = (target: ChannelGatewayTarget, signal?: AbortSignal) => post('/snapshot', { target }, signal);
-export const changeChannelRegistration = (body: ChannelRegistrationFlowRequest, signal?: AbortSignal) => post('/registration-flows', body, signal);
+export async function changeChannelRegistration(body: ChannelRegistrationFlowRequest, signal?: AbortSignal): Promise<ChannelRegistrationReceiptDTO & { snapshot: ChannelSnapshotDTO }> {
+  if (!body.target) throw new Error('通道注册缺少目标 Gateway');
+  const response = await requestJson<APIResponse<unknown>>(0, base + '/registration-flows', {
+    method: 'POST', body: JSON.stringify(body), signal,
+  });
+  const receipt = unwrapApiData(response);
+  if (!receipt || typeof receipt !== 'object' || !('flow_id' in receipt) || !('snapshot' in receipt)
+      || typeof receipt.flow_id !== 'string' || !receipt.flow_id
+      || body.flow_id !== undefined && body.flow_id !== receipt.flow_id) {
+    throw new Error('通道注册回执与本次操作或当前协议版本不匹配');
+  }
+  return { flow_id: receipt.flow_id, snapshot: snapshot(receipt.snapshot, body.target) };
+}
 export const changeChannelAccount = (body: ChannelAccountMutationRequest, signal?: AbortSignal) => post('/accounts', body, signal);
 export const changeChannelBinding = (body: ChannelBindingMutationRequest, signal?: AbortSignal) => post('/bindings', body, signal);
 

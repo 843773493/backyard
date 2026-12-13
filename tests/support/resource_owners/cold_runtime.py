@@ -20,7 +20,7 @@ async def cold_resource_workspace(mount: MountedWorkspace) -> AsyncIterator[AppC
         container = registry.get(mount.workspace_id)
         async with AsyncExitStack() as owners:
             owners.callback(container.workspace_activity_service.close)
-            owners.push_async_callback(container.browser_manager_client.aclose)
-            owners.push_async_callback(container.terminal_manager_client.aclose)
+            owners.push_async_callback(container.browser_plugin_client.aclose)
+            owners.push_async_callback(container.terminal_plugin_client.aclose)
             owners.push_async_callback(container.summarization_compactor.close)
             yield container

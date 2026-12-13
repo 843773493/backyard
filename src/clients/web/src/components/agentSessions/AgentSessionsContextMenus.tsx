@@ -19,6 +19,7 @@ export interface SessionContextMenu {
 
 export interface WorkspaceContextMenu {
   workspaceId: string;
+  gatewayConnectionId?: string;
   name: string;
   removable: boolean;
   canManageBackend: boolean;
@@ -34,7 +35,7 @@ interface AgentSessionsContextMenusProps {
   sessionMenu: SessionContextMenu | null;
   workspaceMenu: WorkspaceContextMenu | null;
   onArchiveSession?: (workspaceId: string, sessionId: string) => Promise<void>;
-  onOpenArchivedSessions?: (workspaceId: string) => void;
+  onOpenArchivedSessions?: (workspaceId: string, gatewayConnectionId?: string) => void;
   onCloseSessionMenu: () => void;
   onCloseWorkspaceMenu: () => void;
   onRenameSession: (sessionId: string, title: string, workspaceId: string) => void;
@@ -350,7 +351,7 @@ export default function AgentSessionsContextMenus({
             <span className="agent-sessions-menu-item-label">{t('gateway.workspaceDetails.title')}</span>
           </button>
           {onOpenArchivedSessions ? <button type="button" role="menuitem"
-            onClick={() => { onCloseWorkspaceMenu(); onOpenArchivedSessions(workspaceMenu.workspaceId); }}>
+            onClick={() => { onCloseWorkspaceMenu(); onOpenArchivedSessions(workspaceMenu.workspaceId, workspaceMenu.gatewayConnectionId); }}>
             <span className="codicon codicon-archive agent-sessions-menu-item-icon" aria-hidden="true" />
             <span className="agent-sessions-menu-item-label">{t('thread.archive.sessions')}</span>
           </button> : null}

@@ -15,7 +15,9 @@ from app.gateway.channels.values import channel_failure, parse_channel_deadline
 from app.schemas.gateway.channels import (
     ChannelRegistrationFlowDTO,
     ChannelRegistrationFlowRequest,
-    ChannelSnapshotDTO,
+    ChannelRegistrationReceiptDTO,
+    ChannelRuntimeTarget,
+    check_channel_credentials,
 )
 from app.services.infrastructure.config.state import ConfigConflictError
 
@@ -29,6 +31,7 @@ _CANCEL_FLOW_STATES = frozenset({"expired", "rejected", "cancelled", "failed"})
 @dataclass(slots=True)
 class _FlowRecord:
     flow: ChannelRegistrationFlowDTO
+    target: ChannelRuntimeTarget
     account_id: str | None
     poll_task: asyncio.Task[None] | None = None
 
@@ -75,9 +78,10 @@ class ChannelRegistrationMixin:
     async def _cancel_flow_candidate(
         self,
         flow: ChannelRegistrationFlowDTO,
+        target: ChannelRuntimeTarget,
     ) -> ChannelRegistrationFlowDTO:
         result = await self._require_runtime().registration_flow(
-            identity=flow.provider,
+            target=target,
             action="cancel",
             flow_id=flow.flow_id,
         )
@@ -107,13 +111,17 @@ class ChannelRegistrationMixin:
     async def _fail_flow_and_release_candidate(
         self,
         flow: ChannelRegistrationFlowDTO,
+        target: ChannelRuntimeTarget,
         *,
         code: str,
         error: Exception,
     ) -> None:
         message = failure_message(error)
         try:
-            await self._cancel_flow_candidate(flow)
+            await self._cancel_flow_candidate(flow, target)
+        except LookupError:
+            # 原实例已失效，候选由原插件关闭结清。
+            pass
         except asyncio.CancelledError:
             raise
         except Exception as release_error:  # noqa: BLE001 — 失败终态也必须显示候选释放失败。
@@ -153,6 +161,7 @@ class ChannelRegistrationMixin:
             async with self._lock:
                 record = self._flow_owner(flow_id)
                 flow = record.flow
+                target = record.target
                 if flow.status != "waiting" or flow.next_action != "poll":
                     return
                 next_poll = parse_channel_deadline(flow.next_poll_at)
@@ -160,7 +169,7 @@ class ChannelRegistrationMixin:
             now = datetime.now(UTC)
             if expires is not None and now >= expires:
                 try:
-                    await self._cancel_flow_candidate(flow)
+                    await self._cancel_flow_candidate(flow, target)
                 except asyncio.CancelledError:
                     raise
                 except Exception as error:  # noqa: BLE001 — 本地到期必须显式释放插件候选。
@@ -173,6 +182,8 @@ class ChannelRegistrationMixin:
                 else:
                     async with self._lock:
                         current = self._flow_owner(flow_id)
+                        if current.flow is not flow:
+                            return
                         current.flow = current.flow.model_copy(update={
                             "status": "expired",
                             "next_action": "done",
@@ -187,7 +198,7 @@ class ChannelRegistrationMixin:
             await asyncio.sleep(delay)
             try:
                 result = await self._require_runtime().registration_flow(
-                    identity=flow.provider,
+                    target=target,
                     action="poll",
                     flow_id=flow_id,
                 )
@@ -198,12 +209,15 @@ class ChannelRegistrationMixin:
                 report_failure(error, detail="通道注册轮询失败", diagnostic_logger=logger)
                 await self._fail_flow_and_release_candidate(
                     flow,
+                    target,
                     code="registration_poll_failed",
                     error=error,
                 )
                 return
             async with self._lock:
                 current = self._flow_owner(flow_id)
+                if current.flow is not flow:
+                    return
                 current.flow = result.flow
                 self._touch()
                 if result.flow.status != "waiting":
@@ -212,7 +226,7 @@ class ChannelRegistrationMixin:
     async def registration(
         self,
         request: ChannelRegistrationFlowRequest,
-    ) -> ChannelSnapshotDTO:
+    ) -> ChannelRegistrationReceiptDTO:
         runtime = self._require_runtime()
         if request.action == "begin":
             assert request.provider is not None and request.registration_method is not None
@@ -230,8 +244,11 @@ class ChannelRegistrationMixin:
                 ) != request.provider.stable_key:
                     raise ValueError("更换凭据账号不属于所选 provider")
             flow_id = "flow_" + uuid4().hex
+            target, registration = runtime.registration(request.provider)
+            if request.registration_method == "credentials":
+                check_channel_credentials(registration.credential_fields, set(request.credentials or ()))
             result = await runtime.registration_flow(
-                identity=request.provider,
+                target=target,
                 action="begin",
                 flow_id=flow_id,
                 registration_method=request.registration_method,
@@ -243,7 +260,7 @@ class ChannelRegistrationMixin:
             except Exception:
                 try:
                     await runtime.registration_flow(
-                        identity=request.provider,
+                        target=target,
                         action="cancel",
                         flow_id=flow_id,
                     )
@@ -255,12 +272,13 @@ class ChannelRegistrationMixin:
                     )
                 raise
             async with self._lock:
-                record = _FlowRecord(flow=result.flow, account_id=request.account_id)
+                runtime.require_target(target)
+                record = _FlowRecord(flow=result.flow, target=target, account_id=request.account_id)
                 self._flows[flow_id] = record
                 self._prune_flows()
                 self._schedule_poll(record)
                 self._touch()
-            return await self.snapshot()
+            return ChannelRegistrationReceiptDTO(flow_id=flow_id, snapshot=await self.snapshot())
 
         assert request.flow_id is not None
         if request.action == "poll":
@@ -269,6 +287,7 @@ class ChannelRegistrationMixin:
         async with self._lock:
             record = self._flow_owner(request.flow_id)
             flow = record.flow
+            target = record.target
             account_id = record.account_id
             if flow.status in _TERMINAL_FLOW_STATES:
                 raise ConfigConflictError("通道注册 flow 已结清")
@@ -302,11 +321,11 @@ class ChannelRegistrationMixin:
         if poll_task is not None:
             await asyncio.gather(poll_task, return_exceptions=True)
         if expired:
-            return await self.snapshot()
+            return ChannelRegistrationReceiptDTO(flow_id=flow.flow_id, snapshot=await self.snapshot())
 
         if request.action == "cancel":
             try:
-                cancelled = await self._cancel_flow_candidate(flow)
+                cancelled = await self._cancel_flow_candidate(flow, target)
             except asyncio.CancelledError:
                 raise
             except Exception as error:
@@ -318,14 +337,18 @@ class ChannelRegistrationMixin:
                 )
                 raise
             async with self._lock:
-                self._flow_owner(flow.flow_id).flow = cancelled
-                self._touch()
-            return await self.snapshot()
+                current = self._flow_owner(flow.flow_id)
+                if current.flow is flow:
+                    current.flow = cancelled
+                    self._touch()
+            return ChannelRegistrationReceiptDTO(flow_id=flow.flow_id, snapshot=await self.snapshot())
 
         assert request.config is not None
         try:
+            instance = runtime.require_target(target)
+            registration = runtime.registrations(instance)[target.provider_id]
             result = await runtime.registration_flow(
-                identity=flow.provider,
+                target=target,
                 action="confirm",
                 flow_id=flow.flow_id,
             )
@@ -337,13 +360,16 @@ class ChannelRegistrationMixin:
             await self.configuration.save_registration(
                 provider=flow.provider,
                 material=result.material,
+                credential_fields=registration.credential_fields,
                 registration_method=flow.registration_method,
                 mutation=request.config,
                 expected_account_id=account_id,
+                require_original=lambda: runtime.require_target(target),
             )
         except Exception as error:
             await self._fail_flow_and_release_candidate(
                 flow,
+                target,
                 code="registration_save_failed",
                 error=error,
             )
@@ -351,4 +377,4 @@ class ChannelRegistrationMixin:
         async with self._lock:
             self._flow_owner(flow.flow_id).flow = result.flow
             self._touch()
-        return await self.snapshot()
+        return ChannelRegistrationReceiptDTO(flow_id=flow.flow_id, snapshot=await self.snapshot())

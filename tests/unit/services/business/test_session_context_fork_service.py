@@ -80,7 +80,7 @@ def fork_boundary(monkeypatch: pytest.MonkeyPatch) -> Iterator[_ForkBoundary]:
     transport = _ForkTransport()
     service = SessionContextForkService(
         session_service=sessions, checkpointer=Mock(), thread_creation_factory=Mock(),
-        goal_service=Mock(), terminal_resource_owner=Mock(), browser_resource_owner=Mock(),
+        goal_service=Mock(), resource_owners={},
         transport=transport,
     )
     main_owner = AsyncMock(side_effect=AssertionError("远端目标不得调用本地创建 owner"))

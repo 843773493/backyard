@@ -44,8 +44,7 @@ _NativeReply = TypeVar("_NativeReply", NativeDirectoryBindingDTO, NativeDirector
 
 
 class AttachmentDirectoryPaths(Protocol):
-    def resolve_directory_uri(self, parsed: ParsedResourceUri, *, for_write: bool = False, materialize: bool = True,
-                              require_directory: bool = False) -> Path: ...
+    def resolve_directory_uri(self, parsed: ParsedResourceUri, *, for_write: bool = False, materialize: bool = True) -> Path: ...
 
     def access_files(self, *attachment_ids: str, for_write: bool = False) -> AbstractContextManager[None]: ...
 
@@ -222,14 +221,13 @@ class WorkspaceFilePaths:
 
     def resolve(self, value: str, *, scope: str = "workspace", allow_empty: bool = True,
                 reject_symlink: bool = False, allow_external: bool = True, for_write: bool = False,
-                materialize: bool = True, require_directory: bool = False) -> tuple[Path, str]:
+                materialize: bool = True) -> tuple[Path, str]:
         if is_resource_uri_input(value):
             parsed = parse_resource_uri(value, local_gateway_id=get_current_gateway_id())
             if parsed.kind == "attachments":
                 if self.attachments is None:
                     raise RuntimeError("文件 owner 尚未装配附件目录解析")
-                return self.attachments.resolve_directory_uri(parsed, for_write=for_write, materialize=materialize,
-                                                              require_directory=require_directory), parsed.display_uri
+                return self.attachments.resolve_directory_uri(parsed, for_write=for_write, materialize=materialize), parsed.display_uri
             if parsed.kind != "files" or parsed.scope not in {"workspace", "gateway"}:
                 raise ValueError("文件入口必须指向 Workspace 或 Gateway files 资源")
             if parsed.gateway_authority is not None:

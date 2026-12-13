@@ -30,8 +30,8 @@ infrastructure/
 ├── workspace_state_store/     工作区 SQLite 状态库与迁移
 └── 根级模块（仍实际放在本层）
     ├── 外部服务客户端与资源租约
-    │   ├── browser_manager_client.py
-    │   └── terminal_manager_client.py
+    │   ├── browser_plugin_client.py
+    │   └── terminal_plugin_client.py
     ├── Gateway 通信客户端
     │   ├── gateway_client_common.py
     │   ├── gateway_communication_client.py

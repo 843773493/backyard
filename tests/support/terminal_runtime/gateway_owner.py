@@ -64,7 +64,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const entry = process.argv[1] ?? '';
-if (entry.split(path.sep).slice(-3).join('/') === 'terminal/server/backend.js') {
+if (entry.split(path.sep).slice(-3).join('/') === 'terminal/server/entry.js') {
   const { TerminalManager, MAX_ACTIVE_EXECUTIONS_PER_WORKSPACE } = await import(
     pathToFileURL(path.join(path.dirname(entry), 'terminalManager.js'))
   );

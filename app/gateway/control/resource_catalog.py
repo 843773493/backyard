@@ -6,7 +6,6 @@ import logging
 import httpx
 
 from app.core.failures import report_failure
-from app.gateway.proxy_upstream import load_proxy_gateway_id
 from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceTarget
 from app.schemas.gateway_control import (
     GatewayResourceDTO,
@@ -65,11 +64,19 @@ class GatewayResourceCatalogService:
             f"{self._gateway_name(target)} · {target.name}"
         )
         try:
-            connection_id = (
-                self._registry.remote_connection_for_target(target).connection_id
-                if target.connection_kind == "remote_gateway" else None
-            )
-            data = await self._get_data(target, "resources", request_id=request_id)
+            with self._registry.workspace_query_route(target, request_id=request_id) as route:
+                connection_id = route.connection_id
+                response = await route.read(lambda: self._http_client.get(
+                    f"{route.base_url}/api/v1/resources", headers=route.headers,
+                    timeout=self._request_timeout_seconds,
+                ))
+            response.raise_for_status()
+            payload = response.json()
+            if not isinstance(payload, dict):
+                raise TypeError("工作区 API 响应不是对象: resources")
+            data = payload.get("data")
+            if data is None:
+                raise ValueError(f"工作区 API 响应缺少 data: resources, message={payload.get('message', '')}")
             resources = WorkspaceResourceListDTO.model_validate(data)
             if resources.workspace_id != target.workspace_id:
                 raise ValueError(
@@ -96,54 +103,6 @@ class GatewayResourceCatalogService:
             )
             for resource in resources.items
         ], []
-
-    async def _get_data(
-        self,
-        target: WorkspaceTarget,
-        path: str,
-        *,
-        request_id: str,
-        params: dict[str, str] | None = None,
-    ) -> object:
-        url, headers = self.target_request(target, path, request_id=request_id)
-        response = await self._http_client.get(
-            url,
-            headers=headers,
-            params=params,
-            timeout=self._request_timeout_seconds,
-        )
-        response.raise_for_status()
-        payload = response.json()
-        if not isinstance(payload, dict):
-            raise TypeError(f"工作区 API 响应不是对象: {path}")
-        data = payload.get("data")
-        if data is None:
-            raise ValueError(
-                f"工作区 API 响应缺少 data: {path}, message={payload.get('message', '')}"
-            )
-        return data
-
-    def target_request(
-        self,
-        target: WorkspaceTarget,
-        path: str,
-        *,
-        request_id: str,
-    ) -> tuple[str, dict[str, str]]:
-        headers = self._registry.target_request_headers(target)
-        headers["X-BoxTeam-Gateway-Id"] = load_proxy_gateway_id()
-        headers["X-Request-ID"] = request_id
-        if target.connection_kind == "remote_gateway":
-            connection_id = self._registry.remote_connection_for_target(target).connection_id
-            assert connection_id is not None
-            return (
-                f"{self._registry.remote_gateway_url(connection_id).rstrip('/')}/api/v1/{path}",
-                headers,
-            )
-        return (
-            f"{target.backend_url.rstrip('/')}/api/v1/{path}",
-            headers,
-        )
 
     def _gateway_name(self, target: WorkspaceTarget) -> str:
         if target.connection_kind != "remote_gateway":

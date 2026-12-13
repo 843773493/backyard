@@ -11,8 +11,8 @@ import sys
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from functools import partial
 from os import PathLike
-from pathlib import Path
 from typing import Any, TypeAlias, cast
 from uuid import uuid4
 
@@ -25,12 +25,12 @@ from boxteam_plugin_sdk.http import (
     verify_local_control_request,
     verify_runtime_control_token,
 )
-from boxteam_plugin_sdk.logging import (
-    runtime_log_file_identity,
-    runtime_log_path_identity,
+from boxteam_plugin_sdk.logging import require_runtime_log_sink
+from boxteam_plugin_sdk.management import (
+    PluginRuntimeIdentity,
+    plugin_management_router,
 )
-from boxteam_plugin_sdk.observation import plugin_observation_router
-from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from mcp import StdioServerParameters, types
 from mcp.client.stdio import get_default_environment
@@ -546,43 +546,17 @@ def _stdio_parameters() -> StdioServerParameters:
 
 def create_app() -> FastAPI:
     bridge = _Bridge()
-    server: uvicorn.Server | None = None
-    identity = json.loads(os.environ["BOXTEAM_PLUGIN_INSTANCE"])
-
-    def runtime_identity() -> dict[str, object]:
-        sink = json.loads(os.environ["BOXTEAM_RUNTIME_LOG_SINK"])
-        fields = {"path", "owner_id", "role", "source", "device", "inode"}
-        if not isinstance(sink, dict) or set(sink) != fields or sink["role"] != "service-plugin":
-            raise RuntimeError("受管进程日志去向非法")
-        expected = (sink["device"], sink["inode"])
-        descriptor_ids = [runtime_log_file_identity(descriptor) for descriptor in (1, 2)]
-        if any(value != expected for value in descriptor_ids):
-            raise RuntimeError("受管进程日志描述符与冻结去向不一致")
-        if runtime_log_path_identity(Path(sink["path"])) != expected:
-            raise RuntimeError("受管进程日志文件与冻结去向不一致")
-        return {**identity, "status": "ready", "process_id": os.getpid(),
-                "capabilities": ["status", "shutdown", "observation"], "log_sink": sink}
 
     async def shutdown() -> None:
         if app.state.server is not None:
             app.state.server.should_exit = True
 
     app = FastAPI(lifespan=bridge.lifespan)
-    app.state.server = server
-    router = APIRouter(dependencies=[Depends(verify_local_control_request), Depends(verify_runtime_control_token)])
-    router.include_router(plugin_observation_router(instance_id=identity["instance_id"], service=identity["plugin_id"],
-        verify_local=verify_local_control_request, verify_token=verify_runtime_control_token))
-
-    @router.get("/internal/plugin/status")
-    async def status() -> dict[str, object]:
-        return runtime_identity()
-
-    @router.post("/internal/plugin/shutdown")
-    async def stop(background: BackgroundTasks) -> dict[str, object]:
-        background.add_task(shutdown)
-        return {"accepted": True, "process_id": os.getpid(), "instance_id": identity["instance_id"]}
-
-    app.include_router(router)
+    app.state.server = None
+    app.include_router(plugin_management_router(
+        PluginRuntimeIdentity.from_environment(), shutdown=shutdown,
+        log_sink=partial(require_runtime_log_sink, role="service-plugin"),
+    ))
     app.mount("/services/mcp", _McpServiceApp(bridge))
     return app
 

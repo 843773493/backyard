@@ -89,7 +89,9 @@ async def test_unknown_write_failure_keeps_original_dispatch_through_all_cleanup
     if restart:
         owner = bundle.restart()
     current = await owner.get_resource(rid)
-    assert current["reconciliation_status"] != "verified" and current["available_actions"] == ["stop"]
+    assert current["reconciliation_status"] != "verified"
+    # 终端外观仅编辑工作区元数据，外部实例仍只能显式停止并核实。
+    assert current["available_actions"] == (["stop", "terminal-appearance"] if isinstance(bundle, TerminalOwnerFixture) else ["stop"])
     retained = bundle.leases.get_lease(lease.lease_id)
     assert retained is not None and retained.status in {"dispatching", "reconcile_required"}
     assert (retained.lease_id, retained.resource_id, retained.operation_id, retained.holder_thread_id) == (
@@ -311,7 +313,7 @@ async def test_queued_preparation_does_not_write_or_dispatch_after_interruption(
     loop, occupied, free = asyncio.get_running_loop(), asyncio.Event(), Event()
     before, records = path.read_bytes(), owner._store.path.read_bytes()
     marked: list[str] = []
-    mark = bundle.leases.mark_operation_dispatched
+    mark = bundle.leases.record_operation_dispatch_intent
 
     def tracked(lease_id: str) -> None:
         marked.append(lease_id)
@@ -321,7 +323,7 @@ async def test_queued_preparation_does_not_write_or_dispatch_after_interruption(
         loop.call_soon_threadsafe(occupied.set)
         assert free.wait(5), "测试未释放派发准备前的原线程池占用"
 
-    monkeypatch.setattr(bundle.leases, "mark_operation_dispatched", tracked)
+    monkeypatch.setattr(bundle.leases, "record_operation_dispatch_intent", tracked)
     with ThreadPoolExecutor(max_workers=1) as executor, monkeypatch.context() as patch:
         patch.setattr(loop, "_default_executor", executor)
         occupying_task = loop.run_in_executor(None, occupying)

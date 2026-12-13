@@ -26,7 +26,7 @@ import type { ShowFileTreeMenu } from '../../../web/src/components/workspace/fil
 import { showFileTreeMenu } from '../resources/fileOpenMenu.js';
 import { IWorkspaceBrowser, selectBrowseWorkspace } from './browseWorkspace.js';
 import { gitFileTreeDecorations } from './gitDecorations.js';
-import { bindWorkspaceFileConnection, workspaceFileUri, workspaceFileEditorInput, workspaceFileSource } from './workspaceFiles.js';
+import { withWorkspaceFileConnection, workspaceFileUri, workspaceFileEditorInput, workspaceFileSource } from './workspaceFiles.js';
 import workspaceStyles from '../../../web/src/styles/workspace/workspace.css?text';
 import layoutStyles from '../../../web/src/styles/foundation/workbenchLayout.css?text';
 import surfaceStyles from '../../../web/src/styles/foundation/panelShared.css?text';
@@ -146,7 +146,7 @@ export class WorkspaceFilesView extends ViewPane {
         const root = resourceFileRootUri(path);
         if (!owner || !root) return this.notifications.error(t('workbench.fileMenu.rootMissing'));
         const group = this.groups.activeGroup.id;
-        void workspaceFileEditorInput({ resource: bindWorkspaceFileConnection(workspaceFileUri(owner, path, root), owner.gatewayConnectionId), options: { pinned, sourceGroup: group } }, this.resolver)
+        void workspaceFileEditorInput({ resource: withWorkspaceFileConnection(workspaceFileUri(owner, path, root), owner.gatewayConnectionId), options: { pinned, sourceGroup: group } }, this.resolver)
           .then(input => { if (this.groups.getGroup(group)) return this.editors.openEditor(input, group); })
           .catch(error => this.notifications.error(error));
       },

@@ -2,17 +2,36 @@
 
 import os
 import secrets
+from collections.abc import AsyncIterator
 
 from fastapi import Header, HTTPException, Request
 from starlette.requests import HTTPConnection
 
+from boxteam_plugin_sdk.request_context import (
+    reset_current_request_id,
+    set_current_request_id,
+)
+
 
 def get_request_id(request: HTTPConnection) -> str:
-    """读取 TraceMiddleware 注入的权威 request_id。"""
+    """读取已绑定的权威 request_id。"""
     request_id = getattr(request.state, "request_id", None)
     if not isinstance(request_id, str) or not request_id:
-        raise RuntimeError("TraceMiddleware 未向当前请求注入 request_id")
+        raise RuntimeError("当前请求未绑定 request_id")
     return request_id
+
+
+async def bind_managed_request_id(request: Request) -> AsyncIterator[str]:
+    """由已认证的受管入口绑定 Gateway 的请求身份，直到响应结束。"""
+    request_id = request.headers.get("X-Request-ID", "").strip()
+    if not request_id:
+        raise HTTPException(status_code=400, detail="受管请求缺少有效的 X-Request-ID")
+    request.state.request_id = request_id
+    token = set_current_request_id(request_id)
+    try:
+        yield request_id
+    finally:
+        reset_current_request_id(token)
 
 
 def verify_runtime_control_token(x_local_token: str | None = Header(default=None)) -> str:
@@ -36,4 +55,6 @@ def verify_local_control_request(request: Request) -> None:
         raise HTTPException(status_code=403, detail="运行时控制只接受本机管理通道")
 
 
-__all__ = ["get_request_id", "verify_local_control_request", "verify_runtime_control_token"]
+__all__ = [
+    "bind_managed_request_id", "get_request_id", "verify_local_control_request", "verify_runtime_control_token",
+]

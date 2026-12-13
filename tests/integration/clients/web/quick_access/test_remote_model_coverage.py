@@ -29,17 +29,18 @@ from tests.support.workbench.file_identity import (
 
 
 def create_coverage_gateway_app() -> ASGIApp:
+    from app.gateway.registry.routes import WorkspaceQueryRoute
     from app.gateway.search import service
     from app.gateway.search.scheduler import SearchBranchError, SearchJob
     from app.gateway.search.transport import SearchTransport
     from app.schemas.internal_v2.search import WorkspaceSearchResultDTO
 
     class RetryReadFailure(SearchTransport):
-        async def _read(self, job: SearchJob, url: str, headers: dict[str, str]) -> WorkspaceSearchResultDTO:
+        async def _read(self, job: SearchJob, route: WorkspaceQueryRoute) -> WorkspaceSearchResultDTO:
             # 只在具名查询的本地出站边界失败；远端 B、匹配、调度和 SSE 仍走产品。
             if job.request.query == "retrycoverage" and job.key.owner is not None and job.key.owner.gateway_id == self.gateway_id:
                 raise SearchBranchError("owner_http_error", "模型代际验收的具名出站读取失败", retryable=True)
-            return await super()._read(job, url, headers)
+            return await super()._read(job, route)
 
     service.SearchTransport = RetryReadFailure
     return gateway_support.create_gateway_app()

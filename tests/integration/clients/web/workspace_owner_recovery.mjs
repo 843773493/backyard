@@ -279,7 +279,7 @@ try {
     await expect(parentPage.getByTestId('workspace-navigation-root-drop-target')).toBeVisible({ timeout: 30_000 });
     await parentCommand('workbench.view.scm');
     await Promise.all([parentCommand('boxteam.workspaceFiles.selectWorkspace'),
-      parentPage.locator('.quick-input-widget:visible').getByRole('option').filter({ hasText: targets[1].gateway_id }).click()]);
+      parentPage.locator('.quick-input-widget:visible').getByRole('option').filter({ hasText: targets[1].remote_gateways[0].name }).click()]);
     await parentPage.locator('.part.sidebar .welcome-view').getByRole('button', { name: '打开存储库' }).click();
     await parentPage.locator('.quick-input-widget:visible').getByRole('option').filter({ hasText: /peer/ }).click();
     await writeUserSettings({ page: parentPage, command: parentCommand }, { 'scm.alwaysShowRepositories': true });
@@ -334,7 +334,7 @@ try {
   const firstDiffAt = performance.now();
   await page.getByRole('menuitem', { name: /^(打开更改|Open Changes?)$/ }).click({ delay: 160 });
   await expect(page.locator('.monaco-diff-editor:visible .editor.original .view-lines')).toContainText('hunk first old');
-  await expect(page.locator('.monaco-diff-editor:visible .editor.modified .view-lines')).toContainText('hunk first new');
+  await expect(page.locator('.monaco-diff-editor:visible .editor.modified .view-lines[role="presentation"]')).toContainText('hunk first new');
   result.firstDiffMs = Math.round(performance.now() - firstDiffAt);
   await trackedRow.click({ button: 'right' });
   await page.getByRole('menuitem', { name: /^(打开文件|Open File)$/ }).click({ delay: 160 });
@@ -373,14 +373,18 @@ try {
     new URL(reply.url()).searchParams.get('path')?.endsWith('/scm-chunks.txt'));
   await command('files.openTimeline');
   expect((await timelineRead).request().headers()['x-boxteam-target-gateway-id']).toBe(targets[0].gateway_id);
+  // 在紧凑侧栏里收起文件树，给原生时间线留出实际可点击的空间。
+  await expect(filesHeader).toHaveAttribute('aria-expanded', 'true');
+  await filesHeader.click();
   const fileCommit = timeline.getByRole('treeitem').filter({ hasText: 'fixture' });
   await expect(fileCommit).toBeVisible();
-  await fileCommit.press('Enter');
-  await expect(page.locator('.monaco-diff-editor:visible .editor.modified .view-lines')).toContainText('hunk first old');
+  await fileCommit.click();
+  await expect(page.locator('.monaco-diff-editor:visible .editor.modified .view-lines[role="presentation"]')).toContainText('hunk first old');
   await command('workbench.action.closeActiveEditor');
   await command('timeline.showWorkspaceTimeline');
   const workspaceCommit = timeline.getByRole('treeitem').filter({ hasText: 'history parent' });
   await expect(workspaceCommit).toBeVisible();
+  await filesHeader.click();
   result.timeline = { fileCommit: true, pinnedWorkspaceHistory: true };
   await command('workbench.view.scm');
   await trackedRow.click({ button: 'right' });
@@ -990,7 +994,7 @@ try {
     expect(previousReply).toEqual({ status: 200, gatewayId: targets[0].gateway_id, workspaceId: targets[0].workspace_id });
     result.phase = 'native-scm-parent-picker';
     await Promise.all([command('boxteam.workspaceFiles.selectWorkspace'),
-      gitQuick.getByRole('option').filter({ hasText: targets[1].gateway_id }).click()]);
+      gitQuick.getByRole('option').filter({ hasText: targets[1].remote_gateways[0].name }).click()]);
     await expect(scm.getByRole('treeitem').filter({ hasText: 'only-owner-B.txt' })).toHaveCount(0);
     await expect(refresh).not.toBeVisible();
     await page.locator('.part.sidebar .welcome-view').getByRole('button', { name: '打开存储库' }).click();
@@ -1136,10 +1140,16 @@ try {
   result.phase = 'reload-original-owners';
   await page.reload({ waitUntil: 'domcontentloaded' });
   await expect(page.getByTestId(`workspace-node-${key(owners[1])}`)).toHaveAttribute('aria-current', 'location');
-  await expect(page.locator('.tabs-container .tab[data-resource-name="identity-owner.txt"]')).toHaveCount(2);
+  // 从原生已打开编辑器列表检查恢复，覆盖标签栏只显示活动编辑器的布局。
+  await command('workbench.action.showAllEditors');
+  const restoredEditors = page.locator('.quick-input-widget:visible').getByRole('option');
+  await expect(restoredEditors.filter({ hasText: 'identity-owner.txt' })).toHaveCount(2);
   for (const owner of owners) {
-    await expect(page.locator(`.tabs-container .tab[data-resource-name="${owner.threadId}"]`)).toHaveCount(1);
-    // 必须先证明原版恢复已建立标签，再打开同 URI 激活；不能以重新创建代替恢复。
+    await expect(restoredEditors.filter({ hasText: `身份恢复 ${owner.label}` })).toHaveCount(1);
+  }
+  await page.keyboard.press('Escape');
+  for (const owner of owners) {
+    // 确认原版编辑器已恢复后，再激活同 URI 检查正文归属和草稿。
     await open(threadUri(owner));
     await expect(thread(owner).getByTestId('composer-input')).toHaveValue(`仅 ${owner.label} 草稿`);
     await open(owner.fileUri);

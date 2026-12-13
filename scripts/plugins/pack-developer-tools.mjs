@@ -31,6 +31,7 @@ export function developerToolsSourceDigest(projectRoot) {
     const content = readFileSync(path.join(packageRoot, file));
     hash.update(JSON.stringify([file, content.length])).update(content);
   }
+  hash.update(readFileSync(path.join(projectRoot, "scripts/plugins/prepare-bun-dependencies.mjs")));
   return hash.digest("hex");
 }
 
@@ -53,6 +54,7 @@ export function buildDeveloperToolsDirectory(options) {
   const sdk = options.sdk ?? buildPluginSdk({ projectRoot, language: "node", bunExecutable, nodeExecutable });
   return assemble({
     ...options, sdk,
+    bunPreparer: path.join(projectRoot, "scripts/plugins/prepare-bun-dependencies.mjs"),
     packageRoot: path.join(projectRoot, "plugins/developer-tools"),
     cacheRoot: path.join(projectRoot, "out/plugin-dependencies/developer-tools"),
   });

@@ -15,7 +15,6 @@ from io import BytesIO
 from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
 
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, message_to_dict
@@ -315,8 +314,7 @@ def fork_source_point_service(attachment_tool_owner):
         session_service=SimpleNamespace(get=get_session, thread_selection=thread_selection),
         checkpointer=attachment_tool_owner.saver,
         thread_creation_factory=SimpleNamespace(), goal_service=SimpleNamespace(get=get_goal),
-        terminal_resource_owner=SimpleNamespace(list_resources=AsyncMock(return_value=[])),
-        browser_resource_owner=SimpleNamespace(list_resources=AsyncMock(return_value=[])),
+        resource_owners={},
     )
     token = set_current_gateway_id("gateway_332f92ee6191880e797569a47e22922b")
     try:

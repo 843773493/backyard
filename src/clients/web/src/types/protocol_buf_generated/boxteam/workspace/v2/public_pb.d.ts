@@ -13809,6 +13809,34 @@ export declare type TerminalResourceCreateRequest = Message<"boxteam.workspace.v
 export declare const TerminalResourceCreateRequestSchema: GenMessage<TerminalResourceCreateRequest>;
 
 /**
+ * @generated from message boxteam.workspace.v2.TerminalAppearanceRequest
+ */
+export declare type TerminalAppearanceRequest = Message<"boxteam.workspace.v2.TerminalAppearanceRequest"> & {
+  /**
+   * @generated from field: uint64 expected_revision = 1;
+   */
+  expectedRevision: bigint;
+
+  /**
+   * @generated from field: optional string title = 2;
+   */
+  title?: string | undefined;
+
+  /**
+   * 空字符串恢复终端的默认图标。
+   *
+   * @generated from field: optional string icon = 3;
+   */
+  icon?: string | undefined;
+};
+
+/**
+ * Describes the message boxteam.workspace.v2.TerminalAppearanceRequest.
+ * Use `create(TerminalAppearanceRequestSchema)` to create a new message.
+ */
+export declare const TerminalAppearanceRequestSchema: GenMessage<TerminalAppearanceRequest>;
+
+/**
  * @generated from message boxteam.workspace.v2.WorkspaceResourceCommandRequest
  */
 export declare type WorkspaceResourceCommandRequest = Message<"boxteam.workspace.v2.WorkspaceResourceCommandRequest"> & {
@@ -13862,6 +13890,11 @@ export declare type ResourceTransportGrantDTO = Message<"boxteam.workspace.v2.Re
    * @generated from field: optional boxteam.gateway.v2.PluginServiceReference service = 6;
    */
   service?: PluginServiceReference | undefined;
+
+  /**
+   * @generated from field: optional boxteam.gateway.v2.PluginServiceReference download_service = 7;
+   */
+  downloadService?: PluginServiceReference | undefined;
 };
 
 /**

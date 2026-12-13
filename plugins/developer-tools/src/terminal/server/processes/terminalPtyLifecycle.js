@@ -26,7 +26,7 @@ export class TerminalPtyLifecycle {
 
     const isolatedPty = new IsolatedPtyProcess();
     this.ptyProcess = isolatedPty;
-    isolatedPty.onData(data => this.session.handlePtyOutput(data));
+    isolatedPty.onData((data, cols, rows) => this.session.handlePtyOutput(data, cols, rows));
     isolatedPty.onExit((event) => this.handlePtyExit(event).catch(async (error) => {
       this.session.status = "exited";
       this.session.endedAt = nowIso();

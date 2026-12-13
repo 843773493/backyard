@@ -8,7 +8,6 @@ import mimetypes
 import os
 import shutil
 import sqlite3
-import stat
 import sys
 from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from contextlib import asynccontextmanager, contextmanager
@@ -25,7 +24,6 @@ from app.abstractions.resource_file_content import ResourceFileContent
 from app.core.atomic_fs import fsync_directory
 from app.core.exceptions import ForbiddenError
 from app.core.execution_identity import get_current_gateway_id
-from app.core.failures import mark_public_failure
 from app.core.file_permissions import restrict_private_path_access
 from app.core.path_utils import get_session_path_resolver
 from app.core.phase_observer import observe_phase, observe_phase_sync
@@ -102,6 +100,9 @@ from app.services.infrastructure.workspace_files.mutation_lock import (
 ATTACHMENT_ROOT_DIRECTORY_NAME = "attachments"
 
 if TYPE_CHECKING:
+    from app.services.infrastructure.attachment_blob_catalog.recovery import (
+        AttachmentMessageReader,
+    )
     from app.services.infrastructure.workspace_files.operations import (
         WorkspaceFileOperations,
     )
@@ -118,6 +119,7 @@ class AttachmentBlobStore(AttachmentUploadsMixin, WorkingCopiesMixin, ForkAttach
         self._clock = clock
         self._leases = leases
         self._file_operations: WorkspaceFileOperations | None = None
+        self._message_reader: AttachmentMessageReader | None = None
         self._sessions_root = self._workspace_root / ".boxteam/sessions"
         self._attachments_root = self._workspace_root / ".boxteam/attachments"
         self._catalog = AttachmentBlobCatalog(self._attachments_root / CATALOG_DATABASE_NAME, workspace_id=self.workspace_id)
@@ -133,6 +135,9 @@ class AttachmentBlobStore(AttachmentUploadsMixin, WorkingCopiesMixin, ForkAttach
 
     def bind_file_operations(self, operations: WorkspaceFileOperations) -> None:
         self._file_operations = operations
+
+    def bind_message_reader(self, messages: AttachmentMessageReader) -> None:
+        self._message_reader = messages
 
     def close(self) -> None:
         self._catalog.close()
@@ -201,6 +206,14 @@ class AttachmentBlobStore(AttachmentUploadsMixin, WorkingCopiesMixin, ForkAttach
         if not self._catalog.belongs_to_session(attachment_id, session_id, thread_id):
             raise FileNotFoundError("该会话没有此附件原件")
         return self.reference(attachment_id)
+
+    def read_session_content(self, session_id: str, file_id: str, *, thumbnail_edge: int | None) -> ResourceFileContent:
+        attachment_id, _ = self._resource_id(file_id, session_id=session_id)
+        if not self._catalog.belongs_to_session(attachment_id, session_id, None):
+            raise FileNotFoundError("该会话没有此附件")
+        if thumbnail_edge is not None:
+            return self.read_thumbnail(session_id, file_id, max_edge=thumbnail_edge)
+        return self.read(session_id, file_id)
 
     async def list_thread_attachments(self, session_id: str, thread_id: str, *, after: str = "", limit: int = 100) -> ThreadAttachmentListDTO:
         # 调用方的 Session 读取准入覆盖 worker；只读 catalog 快照不再反向取得上传 holder。
@@ -405,8 +418,7 @@ class AttachmentBlobStore(AttachmentUploadsMixin, WorkingCopiesMixin, ForkAttach
         observe_phase_sync(record.ingest_idempotency_key, "attachment.ingest.directory_renamed", details=details)
         verify_content(resolve_attachment_file(destination, ("original", "content")), record.digest, record.length, record.attachment_id)
 
-    def resolve_directory_uri(self, parsed: ParsedResourceUri, *, for_write: bool = False, materialize: bool = True,
-                              require_directory: bool = False) -> Path:
+    def resolve_directory_uri(self, parsed: ParsedResourceUri, *, for_write: bool = False, materialize: bool = True) -> Path:
         if parsed.kind != "attachments" or parsed.scope != "workspace" or parsed.scope_id != self.workspace_id or parsed.gateway_authority is not None:
             raise ValueError("附件目录 URI 不属于本机固定工作区")
         attachment_id = parsed.tail_segments[0]
@@ -420,23 +432,7 @@ class AttachmentBlobStore(AttachmentUploadsMixin, WorkingCopiesMixin, ForkAttach
             if record is None or record.availability == "tombstoned":
                 raise FileNotFoundError(f"附件资源不存在：attachment_id={attachment_id}")
             root = resolve_attachment_directory(self._attachments_root, record.relative_locator)
-        target = resolve_attachment_file(root, children)
-        if require_directory:
-            try:
-                mode = target.stat().st_mode
-            except FileNotFoundError:
-                # 缺失的固定布局保留虚拟目录语义；观察不占用正文或触发重建。
-                if children in {(), ("original",), ("preview",), ("derived",)}:
-                    return target
-                if self._catalog.file_version(attachment_id, "/".join(children)) is None:
-                    error = FileNotFoundError(f"文件监听路径不存在: {parsed.display_uri}")
-                    raise mark_public_failure(error, str(error))
-            else:
-                if stat.S_ISDIR(mode):
-                    return target
-            error = NotADirectoryError(f"文件监听路径不是目录: {parsed.display_uri}")
-            raise mark_public_failure(error, str(error))
-        return target
+        return resolve_attachment_file(root, children)
 
     def read(self, session_id: str | None, file_id: str, *, owner_thread_id: str | None = None, max_bytes: int | None = None) -> ResourceFileContent:
         attachment_id, children = self._resource_id(file_id, session_id=session_id, thread_id=owner_thread_id)

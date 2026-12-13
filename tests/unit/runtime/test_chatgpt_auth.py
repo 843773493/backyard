@@ -267,7 +267,7 @@ def auth_log_failure(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyP
     def call_handlers(logger: logging.Logger, record: logging.LogRecord) -> None:
         original(logger, record)
         if record.getMessage().startswith((
-            "OAuth 凭据访问失败:", "ChatGPT OAuth 凭据缺少 access_token:", "Codex 认证文件缺少 tokens 对象:",
+            "OAuth 凭据访问失败:", "ChatGPT OAuth 凭据缺少 access_token。artifact=", "Codex 认证文件缺少 tokens 对象: artifact=",
         )):
             raise failure
 
@@ -365,7 +365,8 @@ def test_auth_read_errors_keep_native_cause_and_retry(
     assert f"artifact={artifact}: stage=read" in str(error)
     assert native not in str(error) and str(source) not in str(error)
     assert str(source) in caplog.text and native in caplog.text
-    assert any(record.exc_info and record.exc_info[1] is failure for record in caplog.records)
+    assert f"{category.__name__}: {failure}" in caplog.text
+    assert all(record.exc_info is None for record in caplog.records)
     assert source.read_bytes() == source_before
     assert (target.read_bytes() if target.exists() else None) == target_before
     invoke()

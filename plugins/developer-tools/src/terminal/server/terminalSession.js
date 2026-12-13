@@ -7,12 +7,12 @@ import { normalizeExitCode } from "./terminalExitCode.js";
 import { TerminalOutputMultiplexer } from "./output/terminalOutputMultiplexer.js";
 import { TerminalPlainText } from "./output/terminalPlainText.js";
 import { splitTerminalOutputChunks, trimTerminalBuffer } from "./output/terminalUtf8Output.js";
+import { displayOutputSnapshot, recordOutputDimensions } from "./output/terminalReplayDimensions.js";
 import {
   commandMarkersFromInput,
   lastNonEmptyInputLine,
   latestCommandExitCode,
 } from "./commandText.js";
-import { stripCommandMarkerLines } from "@boxteam/plugin-sdk/terminal-command-markers";
 
 const logger = createRuntimeLogger("terminal", "terminal.terminalSession");
 
@@ -114,6 +114,8 @@ export class TerminalSession {
     this.completionNotificationDispatched = record.completion_notification_dispatched || false;
     this.completionEventId = record.completion_event_id || null;
     this.buffer = record.buffer || "";
+    // SQLite v1 记录的可选元数据。旧输出没有尺寸历史，保留原始正文。
+    this.bufferDimensions = record.buffer_dimensions ?? [];
     this.lastCommand = record.last_command || null;
     this.lastCommandStatus = record.last_command_status || null;
     this.lastCommandExitCode = record.last_command_exit_code ?? null;
@@ -140,8 +142,12 @@ export class TerminalSession {
     }
   }
 
-  handlePtyOutput(data) {
+  handlePtyOutput(data, cols, rows) {
+    const offset = this.buffer.length;
     this.buffer = trimTerminalBuffer(this.buffer + data);
+    this.bufferDimensions = recordOutputDimensions(
+      this.bufferDimensions, offset, cols, rows, offset + data.length - this.buffer.length,
+    );
     const outputReceivedAt = nowIso();
     for (const chunk of splitTerminalOutputChunks(data)) {
       this.outputSequence += 1;
@@ -494,6 +500,7 @@ export class TerminalSession {
       completion_notification_dispatched: this.completionNotificationDispatched,
       completion_event_id: this.completionEventId,
       buffer: this.buffer,
+      buffer_dimensions: this.bufferDimensions,
       last_command: this.lastCommand,
       last_command_status: this.lastCommandStatus,
       last_command_exit_code: this.lastCommandExitCode,
@@ -510,6 +517,7 @@ export class TerminalSession {
   summary() {
     const record = this.toRecord();
     delete record.buffer;
+    delete record.buffer_dimensions;
     return {
       ...record,
       reconciliation_status: this.creationCancellationPending ? "unknown" : this.reconciliationStatus,
@@ -522,7 +530,7 @@ export class TerminalSession {
     return {
       ...this.summary(),
       buffer: this.buffer,
-      display_buffer: stripCommandMarkerLines(this.buffer),
+      ...displayOutputSnapshot(this.buffer, this.bufferDimensions),
     };
   }
 }

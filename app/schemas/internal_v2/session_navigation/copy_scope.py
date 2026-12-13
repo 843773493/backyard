@@ -118,9 +118,23 @@ class WorkspaceCopyNodeRequest(BaseModel):
     plan: SessionCopyCapturePlan | None = None
 
 
+class WorkspaceCopyContinuation(BaseModel):
+    status: WorkspaceCopyStatus
+    pending_nodes: tuple[CanonicalSessionId | None, ...]
+
+
+class WorkspaceCopyStep(BaseModel):
+    action: Literal["capture", "publish", "done", "cancelled"]
+    source_revision: int | None = None
+
+
 class WorkspaceCopyFailure(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     source_node_id: CanonicalSessionId
     message: str = Field(min_length=1, max_length=2000)
     retryable: bool
+
+
+class WorkspaceCopyCapture(BaseModel):
+    result: SessionCopyCapturePlan | WorkspaceCopyFailure

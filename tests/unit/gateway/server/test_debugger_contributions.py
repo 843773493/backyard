@@ -12,6 +12,7 @@ from httpx import ASGITransport
 
 from app.core.trace_middleware import TraceMiddleware
 from app.gateway.auth import GatewayAuthContext, verify_gateway_access
+from app.gateway.runtime.service_plugins.runtime import GatewayPluginRuntime, PluginSlot
 from app.gateway.server import service_plugins
 from app.schemas.gateway.service_plugin import PluginBinding, PluginDebuggerContribution
 from app.schemas.internal_v2.node_debug import NodeDebugDebuggerContributionsDTO
@@ -35,22 +36,21 @@ def debugger_discovery(tmp_path: Path):
         instance_id="instance-original", services=[service],
     )
     process = SimpleNamespace(is_alive=lambda: True)
-    slot = SimpleNamespace(
+    slot = PluginSlot(
         binding=PluginBinding(
             package_id="boxteam.developer-tools", plugin_id="debugging",
             package_version="0.1.0", workspace_id=workspace_id, enabled=True,
         ),
-        state="ready", process=process, receipt=receipt, stopped=asyncio.Event(),
+        state="ready", process=process, receipt=receipt, stopped=asyncio.Event(), gateway_id=gateway_id,
+        package_digest="c" * 64,
         declaration=SimpleNamespace(
-            runtime="node", contributes=SimpleNamespace(debuggers=[debugger]),
+            runtime="node", contributes=SimpleNamespace(debuggers=[debugger], commands=[]),
         ),
         revision="workspace-revision-7",
     )
-    package = SimpleNamespace(digest="c" * 64)
-    owner = SimpleNamespace(
-        slots={("boxteam.developer-tools", "debugging", workspace_id): slot},
-        packages=SimpleNamespace(get=lambda _package_id, _version: package),
-    )
+    owner = GatewayPluginRuntime.__new__(GatewayPluginRuntime)
+    owner.gateway_id = gateway_id
+    owner.slots = {owner.key(slot.binding): slot}
     registry = SimpleNamespace(
         gateway_id=gateway_id,
         resolve=lambda key: SimpleNamespace(connection_kind="local")
@@ -62,13 +62,13 @@ def debugger_discovery(tmp_path: Path):
     app.state.registry = registry
     app.state.service_plugins = owner
     app.dependency_overrides[verify_gateway_access] = lambda: GatewayAuthContext(kind="local")
-    return app, gateway_id, workspace_id, debugger, package, slot
+    return app, gateway_id, workspace_id, debugger, slot
 
 
 async def test_debugger_discovery_returns_only_current_ready_workspace_instances(
     debugger_discovery,
 ) -> None:
-    app, gateway_id, workspace_id, debugger, package, slot = debugger_discovery
+    app, gateway_id, workspace_id, debugger, slot = debugger_discovery
     headers = {
         "X-Local-Token": "local-token",
         "X-BoxTeam-Workspace-Id": workspace_id,
@@ -101,7 +101,7 @@ async def test_debugger_discovery_returns_only_current_ready_workspace_instances
                 "package_id": "boxteam.developer-tools",
                 "plugin_id": "debugging",
                 "package_version": "0.1.0",
-                "package_digest": package.digest,
+                "package_digest": slot.package_digest,
                 "instance_id": "instance-original",
                 "contract_version": 1,
                 "declaration_revision": "workspace-revision-7",
@@ -125,7 +125,7 @@ async def test_debugger_discovery_returns_only_current_ready_workspace_instances
 async def test_debugger_discovery_rejects_workspace_or_gateway_mismatch(
     debugger_discovery,
 ) -> None:
-    app, gateway_id, workspace_id, _debugger, _package, _slot = debugger_discovery
+    app, gateway_id, workspace_id, _debugger, _slot = debugger_discovery
     async with httpx.AsyncClient(
         transport=ASGITransport(app=app, client=("127.0.0.1", 8000)),
         base_url="http://gateway.test",

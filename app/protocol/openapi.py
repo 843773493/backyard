@@ -127,7 +127,7 @@ HTTP_JSON_DESCRIPTORS: Mapping[str, str] = {
         "NodeDebugStateDTO", "NodeDebugConfigurationDTO",
         "NodeDebugBreakpointPatchRequest", "NodeDebugRunReferenceDTO",
         "NodeDebugConfigurationDraftRequest", "NodeDebugStartRequest",
-        "WorkspaceResourceDTO", "WorkspaceResourceListDTO", "TerminalResourceCreateRequest",
+        "WorkspaceResourceDTO", "WorkspaceResourceListDTO", "TerminalResourceCreateRequest", "TerminalAppearanceRequest",
         "BrowserResourceCreateRequest", "BrowserResourceOperationRequest",
         "WorkspaceResourceCommandRequest", "ResourceTransportGrantDTO",
         "SessionResourceDTO", "SessionResourceListDTO", "SessionResourceControlRequest", "SessionResourceControlResultDTO",
@@ -258,6 +258,7 @@ GATEWAY_HTTP_JSON_DESCRIPTORS = dict(GATEWAY_HTTP_JSON_DESCRIPTORS) | {
 GATEWAY_HTTP_JSON_DESCRIPTORS = dict(GATEWAY_HTTP_JSON_DESCRIPTORS) | {
     name: f"{channels_pb2.DESCRIPTOR.package}.{name}"
     for name in ("ChannelSnapshotRequest", "ChannelSnapshotDTO", "ChannelRegistrationFlowRequest",
+                 "ChannelRegistrationReceiptDTO",
                  "ChannelAccountMutationRequest", "ChannelBindingMutationRequest")
 }
 

@@ -114,7 +114,7 @@ class McpExecutionHandles:
                 if self._leases.get_lease(lease_id) is not None:
                     raise ExtensionTargetResolutionError("MCP 原封存资格已结算或失去 handle，不能重新发放")
                 self._leases.acquire_operation(
-                    resource_id=connection_ref, turn_stream_id=lease_id, operation_id=operation_id,
+                    resource_id=connection_ref, holder_id=lease_id, operation_id=operation_id,
                     lease_id=lease_id, holder_session_id=session_id, holder_thread_id=thread_id,
                     expires_at=reservation.deadline.isoformat(),
                 )
@@ -279,7 +279,7 @@ class McpExecutionHandles:
                 raise ExtensionTargetResolutionError("MCP 原连接的执行 handle 或调用资格不匹配")
             assert binding.connection_ref is not None
             self._leases.acquire_operation(
-                resource_id=binding.connection_ref, turn_stream_id=use.holder_id,
+                resource_id=binding.connection_ref, holder_id=use.holder_id,
                 operation_id=use.operation_id, lease_id=lease_id,
                 holder_session_id=use.session_id, holder_thread_id=use.thread_id,
             )

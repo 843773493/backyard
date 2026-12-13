@@ -4,6 +4,7 @@ import sqlite3
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 
 from app.core.atomic_fs import native_io_path
@@ -13,6 +14,10 @@ from app.core.sqlite_state import (
     sqlite_file_uri,
     utc_now_text,
     validate_sqlite_path_budget,
+)
+from app.services.infrastructure.config.diagnostics import (
+    config_source_projection,
+    inspect_config_database,
 )
 from app.services.infrastructure.config.state import (
     ConfigConflictError,
@@ -52,6 +57,17 @@ class WorkspaceSourceOwner:
         {"applied", "superseded", "conflict", "failed", "blocked"}
     )
 
+    @staticmethod
+    def _has_uri_schema(connection: sqlite3.Connection) -> bool:
+        columns = tuple(row[1] for row in connection.execute("PRAGMA table_info(config_source_journal)"))
+        return "uri" in columns and "source_path" not in columns
+
+    @classmethod
+    def inspect_configuration(cls, path: Path) -> dict[str, object]:
+        return inspect_config_database(
+            path, partial(config_source_projection, include_fanout=True), recognize=cls._has_uri_schema,
+        )
+
     def __init__(self, *, path: Path) -> None:
         self.path = path.expanduser().resolve()
         validate_sqlite_path_budget(self.path)
@@ -80,8 +96,7 @@ class WorkspaceSourceOwner:
     def _initialize(self) -> None:
         with closing(sqlite3.connect(sqlite_file_uri(self.path), uri=True, timeout=5)) as connection:
             connection.execute("BEGIN")
-            columns = tuple(row[1] for row in connection.execute("PRAGMA table_info(config_source_journal)"))
-            if "uri" in columns and "source_path" not in columns:
+            if self._has_uri_schema(connection):
                 return
             if connection.execute("SELECT 1 FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' LIMIT 1").fetchone():
                 raise ConfigConflictError(

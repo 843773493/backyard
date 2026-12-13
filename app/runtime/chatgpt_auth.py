@@ -71,6 +71,28 @@ class ChatGPTCredential:
     account_id: str | None
 
 
+@dataclass(frozen=True, slots=True)
+class ChatGPTAccountBinding:
+    """供模型封存、冷却和发送共用的账号绑定，只保留非秘密身份。"""
+
+    directory: Path
+    account_id: str
+
+    def read_for_send(self, *, routes: ProxyRoutes) -> ChatGPTCredential:
+        credential = prepare_chatgpt_oauth(self.directory, routes=routes)
+        if credential.account_id != self.account_id:
+            raise mark_public_failure(RuntimeError("ChatGPT OAuth 账号已切换，本次已封存的模型请求未发送"))
+        return credential
+
+
+def bind_chatgpt_account(*, routes: ProxyRoutes) -> ChatGPTAccountBinding:
+    directory = configure_litellm_chatgpt_auth_directory()
+    account_id = prepare_chatgpt_oauth(directory, routes=routes).account_id
+    if account_id is None:
+        raise mark_public_failure(RuntimeError("ChatGPT OAuth 凭据缺少可确认的账号身份"))
+    return ChatGPTAccountBinding(directory, account_id)
+
+
 def ensure_chatgpt_oauth_ready(token_directory: Path) -> str | None:
     """本地预检可采用有效 Codex 凭据，网络刷新和登录留给各自入口。"""
     return _ready_chatgpt_credential(token_directory, routes=None).account_id
@@ -83,6 +105,12 @@ def read_ready_chatgpt_account() -> str | None:
         return None
     auth_data = _read_auth_record(auth_file)
     return None if _expires_soon(auth_data) else _account_id(auth_data)
+
+
+def installed_chatgpt_account() -> str | None:
+    """Thread 运行代只按账号变化失效，令牌续期由发送入口处理。"""
+    auth_file = _resolve_litellm_auth_file(configure_litellm_chatgpt_auth_directory())
+    return _account_id(_read_auth_record(auth_file)) if auth_file.is_file() else None
 
 
 def prepare_chatgpt_oauth(token_directory: Path, *, routes: ProxyRoutes) -> ChatGPTCredential:
@@ -127,7 +155,7 @@ def _read_auth_record(auth_file: Path) -> dict[str, Any]:
         error = ValueError(reason)
         error.add_note(f"OAuth 凭据位置: {auth_file}")
         raise ValueError(failure_detail(
-            error, stage="validate", label=f"{reason}: artifact=chatgpt_auth",
+            error, stage="validate", label=f"{reason}。artifact=chatgpt_auth",
         )) from error
     return auth_data
 
@@ -236,7 +264,7 @@ def _auth_file_access(source: Path, *, artifact: str, stage: str) -> Iterator[No
     except (OSError, RuntimeError) as error:
         error.add_note(f"OAuth 凭据位置: {source}")
         detail = failure_detail(
-            error, stage=stage, label=f"OAuth 凭据访问失败: artifact={artifact}",
+            error, stage=stage, label=f"OAuth 凭据访问失败: artifact={artifact}", include_reason=False,
         )
         if isinstance(error, OSError):
             raise mark_public_failure(type(error)(error.errno, detail, None, getattr(error, "winerror", None))) from error

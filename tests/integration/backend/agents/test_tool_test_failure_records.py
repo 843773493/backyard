@@ -88,7 +88,7 @@ async def test_failure_records_keep_native_details_in_diagnostics(
         if failing and stage == current:
             raise original
 
-    prepare_directory = store.prepare_case_dir
+    prepare_directory = store.prepare_attempt_dir
 
     def directory(**kwargs: str) -> Path:
         fail_at("directory")
@@ -134,7 +134,7 @@ async def test_failure_records_keep_native_details_in_diagnostics(
         fail_at("model_build")
         return RuntimeInjectedArgumentModel()
 
-    monkeypatch.setattr(store, "prepare_case_dir", directory)
+    monkeypatch.setattr(store, "prepare_attempt_dir", directory)
     monkeypatch.setattr(RuntimeInjectedArgumentCase, "prepare", prepare_case)
     monkeypatch.setattr(RuntimeInjectedArgumentCase, "evaluate", evaluate_case)
     monkeypatch.setattr(RuntimeInjectedArgumentBoundModel, "ainvoke", invoke_model)

@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { HttpRequestError } from '../../../../web/src/api/http.js';
 import { errorMessage } from '../../../../web/src/utils/errorMessage.js';
 
 export function useArchiveFilter() {
@@ -12,7 +11,7 @@ export function useArchiveFilter() {
   return { filter, setFilter, query };
 }
 
-/** 归档范围变化后取消旧页，过期续点回到权威首页。 */
+/** 归档范围变化后取消旧页，保留原续页错误供用户重试。 */
 export function useArchivePage<T>(enabled: boolean, revision: string | number | undefined,
   fetchPage: (cursor: string | undefined, signal: AbortSignal) => Promise<{ items: T[]; cursor?: string }>) {
   const [page, setPage] = useState<{ items: T[]; cursor?: string }>({ items: [] });
@@ -26,14 +25,7 @@ export function useArchivePage<T>(enabled: boolean, revision: string | number | 
     setLoading(true);
     setError(undefined);
     try {
-      let next;
-      try {
-        next = await fetchPage(cursor, request.signal);
-      } catch (cause) {
-        if (!(cursor && cause instanceof HttpRequestError && (cause.status === 409 || cause.status === 410))) throw cause;
-        cursor = undefined;
-        next = await fetchPage(undefined, request.signal);
-      }
+      const next = await fetchPage(cursor, request.signal);
       if (!request.signal.aborted) setPage(previous => cursor ? { ...next, items: [...previous.items, ...next.items] } : next);
     } catch (cause) {
       if (!request.signal.aborted) setError(errorMessage(cause));

@@ -15,7 +15,7 @@ from app.core.execution_identity import get_current_gateway_id
 from app.core.mounted_workspaces import MountedWorkspace
 from app.core.resource_uri import parse_resource_uri
 from app.schemas.internal_v2.message import AttachmentRef, MessageCreateRequest
-from app.services.infrastructure.browser_manager_client import BrowserManagerClient
+from app.services.infrastructure.browser_plugin_client import BrowserPluginClient
 from tests.harness.python.run_context import TestRunContext
 from tests.support.browser_plugin_runtime import (
     resource_client as resource_client,  # noqa: PLC0414
@@ -31,7 +31,7 @@ from tests.support.workspace_tool_runtime import workspace_tool_runtime
 
 @pytest.mark.parametrize("stage", ["lookup", "available"])
 async def test_attachment_cwd_admission_keeps_peer_http_and_publishes_real_process_lease(
-    resource_client: tuple[BrowserManagerClient, Path, TestRunContext], resource_owner_mount: MountedWorkspace,
+    resource_client: tuple[BrowserPluginClient, Path, TestRunContext], resource_owner_mount: MountedWorkspace,
     monkeypatch: pytest.MonkeyPatch, resource_api, stage: str,
 ) -> None:
     _client, root, run = resource_client

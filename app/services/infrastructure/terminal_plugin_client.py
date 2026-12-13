@@ -5,9 +5,7 @@ import json
 import logging
 import os
 from collections.abc import AsyncIterator
-from urllib.parse import quote
 
-from boxteam_plugin_sdk.request_context import get_current_request_id
 from httpx import AsyncClient, HTTPStatusError, RequestError, Timeout, TimeoutException
 
 from app.abstractions.terminal.resources import (
@@ -20,7 +18,6 @@ from app.abstractions.workspace_resources import (
     ResourceRequestNotDispatched,
 )
 from app.core.failures import mark_public_failure
-from app.core.gateway_credentials import get_gateway_local_token
 from app.core.workspace_identity import validate_workspace_id
 from app.protocol.codecs.terminal import (
     terminal_session_to_json,
@@ -34,12 +31,18 @@ from app.services.infrastructure.config.workspace_plugins import (
 )
 from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.gateway_client_common import GatewayTransportConnection
+from app.services.infrastructure.gateway_plugin_transport import (
+    plugin_headers,
+    plugin_http_path,
+    plugin_query,
+    plugin_reply_service,
+)
 
 DEFAULT_TERMINAL_REQUEST_TIMEOUT_SECONDS = 10
 logger = logging.getLogger(__name__)
 
 
-class TerminalManagerClient:
+class TerminalPluginClient:
     def __init__(
         self, *, workspace_id: str, config_service: ConfigService | None = None,
         gateway_url: str | None = None, binding: PluginBinding | None = None,
@@ -124,18 +127,14 @@ class TerminalManagerClient:
 
     async def changes(self) -> AsyncIterator[ResourceChanges]:
         binding = self._current_binding()
-        path = (f"/api/gateway/service-plugins/{quote(binding.package_id, safe='')}/"
-                f"{quote(binding.plugin_id, safe='')}/services/http/api/terminals/events")
+        path = plugin_http_path(binding, "/api/terminals/events")
         if self._http_client is None:
             self._http_client = AsyncClient(timeout=DEFAULT_TERMINAL_REQUEST_TIMEOUT_SECONDS,
                 trust_env=False, follow_redirects=False, verify=auxiliary_service_tls_context())
-        headers = {
-            "accept": "application/x-ndjson", "X-Local-Token": get_gateway_local_token(),
-            "X-BoxTeam-Workspace-Id": self._workspace_id, "X-BoxTeam-Resource-Owner": "workspace-terminal",
-        }
+        headers = plugin_headers(binding, streaming=True)
         try:
             async with self._http_client.stream("GET", self._connection.resolve_gateway_url() + path,
-                params={"package_version": binding.package_version, "workspace_id": self._workspace_id},
+                params=plugin_query(binding),
                 headers=headers, timeout=Timeout(45, connect=DEFAULT_TERMINAL_REQUEST_TIMEOUT_SECONDS),
             ) as response:
                 if response.is_error:
@@ -325,24 +324,18 @@ class TerminalManagerClient:
         query: list[tuple[str, str]] | None = None,
     ) -> dict[str, object]:
         binding = self._current_binding()
-        base_path = (f"/api/gateway/service-plugins/{quote(binding.package_id, safe='')}/"
-                     f"{quote(binding.plugin_id, safe='')}/services/http")
+        url = self._connection.resolve_gateway_url() + plugin_http_path(binding, path)
         body = None if payload is None else json.dumps(payload).encode("utf-8")
         try:
             # 单次传输共用总预算，取消时关闭 socket，不遗留线程池请求。
             if self._http_client is None:
                 self._http_client = AsyncClient(timeout=DEFAULT_TERMINAL_REQUEST_TIMEOUT_SECONDS,
                     trust_env=False, follow_redirects=False, verify=auxiliary_service_tls_context())
-            headers = {
-                "content-type": "application/json", "X-Local-Token": get_gateway_local_token(),
-                "X-BoxTeam-Workspace-Id": self._workspace_id, "X-BoxTeam-Resource-Owner": "workspace-terminal",
-            }
-            if request_id := get_current_request_id():
-                headers["X-Request-ID"] = request_id
+            headers = plugin_headers(binding)
             async with asyncio.timeout(DEFAULT_TERMINAL_REQUEST_TIMEOUT_SECONDS):
                 response = await self._http_client.request(
-                    method, self._connection.resolve_gateway_url() + base_path + path, content=body,
-                    params=[("package_version", binding.package_version), ("workspace_id", self._workspace_id), *(query or [])],
+                    method, url, content=body,
+                    params=[*plugin_query(binding), *(query or [])],
                     headers=headers,
                 )
                 response.raise_for_status()
@@ -380,13 +373,10 @@ class TerminalManagerClient:
         except RequestError as exc:
             raise ConnectionError("终端管理器传输失败；请查看工作区终端服务日志") from exc
         if service is not None:
-            instance_id = response.headers.get("X-BoxTeam-Plugin-Instance-Id")
-            gateway_id = response.headers.get("X-BoxTeam-Plugin-Gateway-Id")
-            if not instance_id or not gateway_id:
-                raise self._protocol_error("grant.service", None)
-            service.append(PluginServiceReference(gateway_id=gateway_id, package_id=binding.package_id,
-                package_version=binding.package_version, plugin_id=binding.plugin_id,
-                instance_id=instance_id, service_id="socket", workspace_id=self._workspace_id))
+            try:
+                service.append(plugin_reply_service(binding, response.headers, service_id="socket"))
+            except ValueError as exc:
+                raise self._protocol_error("grant.service", None) from exc
         try:
             result = json.loads(response_body.decode("utf-8"))
         except ValueError as exc:

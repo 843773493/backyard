@@ -204,6 +204,23 @@ class CheckpointForkOwner:
             raise ValueError("fork_owner_overlap: target capture 与完整冻结 creation 请求不一致")
         return capture
 
+    def export_release_decision(
+        self, capture: ForkSourceCaptureRecord,
+    ) -> tuple[SessionCreationRecord | ThreadCreationRecord, bool] | None:
+        """只有目标已发布或中止的冻结回执才授权结算来源。"""
+        creation = self._capture_target_creation(capture)
+        if creation is None:
+            raise ValueError("fork export release 缺少精确本地 creation")
+        self.require_target_capture(capture, creation=creation)
+        state, _ = self._storage.forks._catalog_store().get_fork_export_release(capture.copy_operation_id)
+        if state in {None, "confirmed"} or creation.state == "preparing":
+            return None
+        committed = creation.state == "published"
+        if (state != "pending" or creation.state not in {"published", "aborted"}
+                or capture.state != ("materialized" if committed else "aborted")):
+            raise RuntimeError("fork export release 的 target capture、creation 或 journal 终态不一致")
+        return creation, committed
+
     def _capture_target_creation(self, capture: ForkSourceCaptureRecord) -> SessionCreationRecord | ThreadCreationRecord | None:
         """只按精确 target key 查找；远端 source export 没有本地 target creation。"""
         request = json.loads(capture.request_json)

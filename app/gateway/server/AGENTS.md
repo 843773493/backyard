@@ -7,6 +7,8 @@
 - Gateway 注册表和托管运行时的启动恢复流程
 - 工作区 API 的 HTTP、NDJSON 事件与有限 SSE 透明代理路由
 - 仅服务于 Gateway 入口装配的辅助函数
+- `attach_assets.py` 发布产品 Browser／Terminal attach 页面及共享协议资产。插件服务访问由服务代理按原权限处理。
+- `developer_tools_proxy_policy.py` 声明 Terminal／Browser 的 Gateway 服务代理权限及流式行为。服务代理和具名命令由运行管理组件解析原实例与端点。
 - `management_routes.py` 是扩展与 MCP 插件服务共用的目标路由解析；沿原登记和路由引用冻结 Gateway／Backend／显式连接，联邦入站不得再次 Relay。MCP 插件安装与运行使用 Gateway 的通用插件包 owner；外部 MCP 仍按工作区连接配置经 Gateway 代理。
 
 # 不可修改内容

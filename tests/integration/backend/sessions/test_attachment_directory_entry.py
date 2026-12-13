@@ -21,6 +21,7 @@ from boxteam.workspace.v2.public_pb2 import (
 from google.protobuf.json_format import ParseDict
 from PIL import Image
 
+from app.api.messages import download_session_attachment, get_session_attachment_content
 from app.container import AppContainer
 from app.core.execution_identity import (
     get_current_gateway_id,
@@ -209,23 +210,38 @@ async def test_preview_generation_releases_and_rebuilds_same_directory_after_run
     directory = resolve_attachment_directory(store._attachments_root, record.relative_locator)
     canonical = container.session_service.path_resolver.resolve_thread_node(session.session_id, accepted.thread_id) / "rollout/rollout.jsonl"
     history = canonical.read_bytes()
-    preview = store.read_thumbnail(session.session_id, ref.file_id)
-    assert preview.content_type == "image/webp"
-    with Image.open(BytesIO(preview.data)) as image:
+    container.job_service.close_admission()
+    try:
+        preview = await get_session_attachment_content(
+            session.session_id, "local", store, container.session_service, ref.file_id, variant="thumbnail", max_edge=512,
+        )
+        original_response = await get_session_attachment_content(
+            session.session_id, "local", store, container.session_service, ref.file_id, variant="original",
+        )
+        download = await download_session_attachment(
+            session.session_id, "local", container.session_service, store, container.workspace_service, ref.file_id,
+            thread_id=accepted.thread_id, check_only=True,
+        )
+        assert preview.media_type == "image/webp"
+        assert original_response.media_type == "image/png" and original_response.body == original
+        assert download.status_code == 204
+    finally:
+        container.job_service.open_admission()
+    with Image.open(BytesIO(preview.body)) as image:
         assert max(image.size) == min(512, max(size))
-    assert store.read_thumbnail(session.session_id, ref.file_id).data == preview.data
+    assert store.read_thumbnail(session.session_id, ref.file_id).data == preview.body
     assert store.read(session.session_id, ref.file_id).data == original
-    assert store.read(session.session_id, file_uri_child(ref.directory_uri, "preview", "512.webp")).data == preview.data
+    assert store.read(session.session_id, file_uri_child(ref.directory_uri, "preview", "512.webp")).data == preview.body
     preview_uri = file_uri_child(ref.directory_uri, "preview", "512.webp")
     await runtime_case.tracker.close(session_id=session.session_id)
     assert not directory.exists(), "系统生成的预览不属于用户处理结果"
-    for uri, expected_mime, expected_data in ((ref.file_id, "image/png", original), (preview_uri, "image/webp", preview.data)):
+    for uri, expected_mime, expected_data in ((ref.file_id, "image/png", original), (preview_uri, "image/webp", preview.body)):
         result = await container.resource_navigation.navigate(ResourceNavigationRequest(uri=uri, operation="read", read_format="auto"),
             local_gateway_id="gateway_6c8b2f9317a5a2c6c4569958b1e23d84")
         assert result.media_type == "image" and result.mime_type == expected_mime
         assert result.content is not None
         assert base64.b64decode(result.content) == expected_data
-    assert store.read_thumbnail(session.session_id, ref.file_id).data == preview.data
+    assert store.read_thumbnail(session.session_id, ref.file_id).data == preview.body
     assert store.describe_reference(ref, session_id=session.session_id) == ref
     assert directory.exists() and not store._catalog.runtime_bindings()
     assert canonical.read_bytes() == history

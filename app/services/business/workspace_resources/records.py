@@ -86,6 +86,9 @@ class OwnedResourceRecord:
     # 仅记录 Terminal 创建 intent 的受管 cwd；占用仍由原 lease 账本保存。
     working_directory_uri: str | None = None
     browser_profile: Literal["isolated", "persistent"] | None = None
+    # 原 Terminal 创建超时仍归这条 operation lease，普通运行快照不能代为结清。
+    pending_creation_lease_id: str | None = None
+    terminal_icon: str | None = None
 
     @property
     def uses_persistent_browser_profile(self) -> bool:

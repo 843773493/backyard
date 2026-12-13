@@ -35,6 +35,9 @@ from app.core.execution_identity import (
     require_current_navigation_actor,
 )
 from app.core.failures import report_failure
+from app.core.search_deadline import (
+    SEARCH_DEADLINE_HEADER,
+)
 from app.core.session_catalog_store.workspace_copy import WorkspaceCopyConflict
 from app.core.session_control_thread_catalog.search import (
     ThreadCatalogRevisionChangedError,
@@ -60,10 +63,13 @@ from app.schemas.internal_v2.session_navigation.copy_scope import (
     BeginWorkspaceCopy,
     SessionCopyCapturePlan,
     SessionCopyScope,
+    WorkspaceCopyCapture,
+    WorkspaceCopyContinuation,
     WorkspaceCopyFailure,
     WorkspaceCopyNodeRequest,
     WorkspaceCopyProgress,
     WorkspaceCopyStatus,
+    WorkspaceCopyStep,
 )
 from app.schemas.internal_v2.session_navigation.operations import (
     NavigationEventsPageDTO,
@@ -85,9 +91,6 @@ from app.services.business.session_navigation.copy_source import (
 )
 from app.services.business.session_navigation.copy_target import (
     WorkspaceSessionCopyOwner,
-)
-from app.services.business.session_navigation.name_search_budget import (
-    NAME_SEARCH_DEADLINE_HEADER,
 )
 from app.services.business.session_navigation.operations_service import (
     NavigationAuthScope,
@@ -120,7 +123,7 @@ async def search_workspace_threads(
     service: Annotated[WorkspaceSearchService, Depends(get_workspace_search_service)],
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
     cursor: Annotated[str | None, Query(max_length=4096)] = None,
-    deadline_at: Annotated[FiniteFloat | None, Header(alias=NAME_SEARCH_DEADLINE_HEADER)] = None,
+    deadline_at: Annotated[FiniteFloat | None, Header(alias=SEARCH_DEADLINE_HEADER)] = None,
 ):
     try:
         page = await service.search(
@@ -285,7 +288,7 @@ async def read_session_copy_scope(
     return APIResponse(data=scope, request_id=request_id)
 
 
-@workspace_copy_router.get("/session-catalog/copy-source/{session_id}", response_model=APIResponse[SessionCopyCapturePlan])
+@workspace_copy_router.get("/session-catalog/copy-source/{session_id}", response_model=APIResponse[WorkspaceCopyCapture])
 async def read_session_capture_plan(
     session_id: CanonicalSessionId,
     expected_node_revision: Annotated[int, Query(ge=1)],
@@ -293,32 +296,38 @@ async def read_session_capture_plan(
     sessions: Annotated[SessionService, Depends(get_session_service)],
     jobs: Annotated[JobServiceProtocol, Depends(get_job_service)],
     checkpoint: Annotated[RolloutCheckpointSaver, Depends(get_rollout_checkpoint_saver)],
-) -> APIResponse[SessionCopyCapturePlan]:
+) -> APIResponse[WorkspaceCopyCapture]:
+    outcome: SessionCopyCapturePlan | WorkspaceCopyFailure
     try:
-        plan = await read_session_copy_plan(
+        outcome = await read_session_copy_plan(
             sessions, jobs, checkpoint.forks.source, session_id=session_id, expected_node_revision=expected_node_revision,
         )
-    except (KeyError, NotFoundError) as error:
-        raise not_found_http_error(error) from error
-    except SessionCopySourceBusy as error:
-        raise HTTPException(409, detail={"code": "workspace_copy_source_busy", "message": str(error)}) from error
-    except ValueError as error:
-        # 冻结坐标或这个 Thread 的历史无效，只拒绝所属会话，不中断其余节点导入。
-        raise state_conflict_http_error(error) from error
-    return APIResponse(data=plan, request_id=request_id)
+    except (KeyError, NotFoundError, SessionCopySourceBusy, ValueError) as error:
+        outcome = WorkspaceCopyFailure(source_node_id=session_id, message=(str(error) or "无法捕获来源会话")[:2000],
+                                       retryable=isinstance(error, SessionCopySourceBusy))
+    return APIResponse(data=WorkspaceCopyCapture(result=outcome), request_id=request_id)
 
 
 CopyService = Annotated[SessionContextForkService, Depends(get_session_context_fork_service)]
 CopyTraceId = Annotated[str, Depends(get_request_id)]
 
 
-@workspace_copy_router.put("/session-catalog/copies/{operation_id}", response_model=APIResponse[WorkspaceCopyStatus])
+@workspace_copy_router.put("/session-catalog/copies/{operation_id}", response_model=APIResponse[WorkspaceCopyContinuation])
 async def begin_workspace_copy(operation_id: str, payload: BeginWorkspaceCopy, service: CopyService, request_id: CopyTraceId):
     try:
         status = await service.workspace_copy.begin(operation_id, payload)
     except (ValueError, RuntimeError) as error:
         raise state_conflict_http_error(error) from error
     return APIResponse(data=status, request_id=request_id)
+
+
+@workspace_copy_router.get("/session-catalog/copies/{operation_id}/continuation", response_model=APIResponse[WorkspaceCopyContinuation])
+async def read_workspace_copy_continuation(operation_id: str, service: CopyService, request_id: CopyTraceId):
+    try:
+        continuation = await service.workspace_copy.continuation(operation_id)
+    except KeyError as error:
+        raise not_found_http_error(error) from error
+    return APIResponse(data=continuation, request_id=request_id)
 
 
 @workspace_copy_router.get("/session-catalog/copies/{operation_id}", response_model=APIResponse[WorkspaceCopyStatus])
@@ -345,21 +354,15 @@ async def report_workspace_copy_failure(operation_id: str, payload: WorkspaceCop
     return APIResponse(data=True, request_id=request_id)
 
 
-@workspace_copy_router.post("/session-catalog/copies/{operation_id}/step/{step}", response_model=APIResponse[bool])
+@workspace_copy_router.post("/session-catalog/copies/{operation_id}/step/{step}", response_model=APIResponse[WorkspaceCopyStep])
 async def advance_workspace_copy(
-    operation_id: str, step: Literal["folder", "prepare", "publish"],
+    operation_id: str, step: Literal["advance", "publish"],
     payload: WorkspaceCopyNodeRequest, service: CopyService, request_id: CopyTraceId,
 ):
-    owner = service.workspace_copy
     try:
-        if step == "folder":
-            await owner.publish_folder(operation_id, payload.source_node_id or "")
-        elif payload.source_node_id is None:
-            raise ValueError("会话步骤必须绑定冻结的来源会话")
-        elif step == "prepare":
-            await owner.prepare(operation_id, payload.source_node_id, payload.plan, delivery_request_id=request_id)
-        else:
-            await owner.finish(operation_id, payload.source_node_id)
+        outcome = await service.workspace_copy.advance(
+            operation_id, payload.source_node_id, payload.plan, publish=step == "publish", delivery_request_id=request_id,
+        )
     except (KeyError, NotFoundError) as error:
         raise not_found_http_error(error) from error
     except WorkspaceCopyConflict as error:
@@ -371,7 +374,7 @@ async def advance_workspace_copy(
         raise state_conflict_http_error(error) from error
     except ValueError as error:
         raise state_conflict_http_error(error) from error
-    return APIResponse(data=True, request_id=request_id)
+    return APIResponse(data=outcome, request_id=request_id)
 
 
 @router.get("/session-catalog/version", response_model=APIResponse[SessionCatalogVersionDTO])
@@ -507,7 +510,7 @@ async def search_session_catalog(
     limit: int = Query(default=100, ge=1, le=500),
     cursor: str | None = None,
     request_id: str = Depends(get_request_id),
-    deadline_at: Annotated[FiniteFloat | None, Header(alias=NAME_SEARCH_DEADLINE_HEADER)] = None,
+    deadline_at: Annotated[FiniteFloat | None, Header(alias=SEARCH_DEADLINE_HEADER)] = None,
 ):
     try:
         page = await service.search(WorkspaceSearchRequest(

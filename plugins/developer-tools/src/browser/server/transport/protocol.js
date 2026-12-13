@@ -1,4 +1,5 @@
 import {
+  encodeBrowserBinaryFrame,
   encodeBrowserServerMessage,
   normalizeBrowserClientMessage,
 } from "@boxteam/plugin-sdk/browser-protocol";
@@ -369,25 +370,7 @@ const encodedFrames = new WeakMap();
 export function encodeBinaryFrame(frame) {
   const cached = encodedFrames.get(frame);
   if (cached) return cached;
-  const metadata = JSON.stringify({
-    type: "frame",
-    frameId: frame.frameId,
-    browserId: frame.browserId,
-    pageId: frame.pageId,
-    documentRevision: frame.documentRevision,
-    width: frame.width,
-    height: frame.height,
-    pixelWidth: frame.pixelWidth || frame.width,
-    pixelHeight: frame.pixelHeight || frame.height,
-    pageScaleFactor: frame.pageScaleFactor,
-    timestamp: frame.timestamp,
-  });
-  const metadataByteLength = Buffer.byteLength(metadata, "utf8");
-  const jpegOffset = 4 + metadataByteLength;
-  const encoded = Buffer.allocUnsafe(jpegOffset + frame.jpeg.byteLength);
-  encoded.writeUInt32BE(metadataByteLength, 0);
-  encoded.write(metadata, 4, metadataByteLength, "utf8");
-  encoded.set(frame.jpeg, jpegOffset);
+  const encoded = encodeBrowserBinaryFrame(frame);
   encodedFrames.set(frame, encoded);
   return encoded;
 }

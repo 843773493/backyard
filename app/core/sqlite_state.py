@@ -24,6 +24,31 @@ from app.core.failures import failure_detail
 SQLITE_BUSY_TIMEOUT_MS: Final = 5000
 
 
+@contextmanager
+def sqlite_transaction(
+    connection: sqlite3.Connection,
+    *,
+    begin: Callable[[], object],
+    isolate_connection: Callable[[BaseException], None],
+) -> Iterator[sqlite3.Connection]:
+    """在原 owner 持锁期间结算一次事务；开启失败时外层事务仍归原调用者。"""
+    begin()
+    try:
+        yield connection
+        connection.execute("COMMIT")
+    except BaseException as error:
+        try:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+        except BaseException as rollback_error:  # noqa: BLE001 — 回滚失败也要隔离连接并保留首错。
+            error.add_note(f"SQLite 事务回滚失败: {rollback_error!r}")
+            try:
+                isolate_connection(rollback_error)
+            except BaseException as close_error:  # noqa: BLE001 — 关闭次错附于事务首错。
+                error.add_note(f"SQLite 连接关闭失败: {close_error!r}")
+        raise
+
+
 def load_sql(package: str, resource: str) -> str:
     """读取随 owner 分发的 SQL；资产缺失或不可读时直接报错。"""
     return files(package).joinpath(resource).read_text(encoding="utf-8")
@@ -415,9 +440,9 @@ class SQLiteStateDatabase:
     def _check_current_schema(self) -> None:
         with closing(self._connect(read_only=True)) as connection:
             connection.execute("BEGIN")
-            if self._read_current_version(connection, path=self.path, target=self._schema_version) != self._schema_version:
+            if self.read_registered_schema_version(connection, path=self.path, target=self._schema_version) != self._schema_version:
                 raise RuntimeError(f"维护要求 SQLite 已处于当前结构，保留原件: {self.path}")
-            self._require_migrated_tables(connection, self._schema_version, path=self.path, migrations=self._migrations)
+            self.require_migrated_tables(connection, self._schema_version, path=self.path, migrations=self._migrations)
 
     @classmethod
     def preview_upgrade(cls, path: Path, migrations: tuple[Migration, ...]) -> int | None:
@@ -426,12 +451,12 @@ class SQLiteStateDatabase:
             return None
         with closing(sqlite3.connect(sqlite_file_uri(path) + "?mode=ro", uri=True)) as connection:
             connection.execute("BEGIN")
-            current = cls._read_current_version(connection, path=path, target=len(migrations))
-            cls._require_migrated_tables(connection, current, path=path, migrations=migrations)
+            current = cls.read_registered_schema_version(connection, path=path, target=len(migrations))
+            cls.require_migrated_tables(connection, current, path=path, migrations=migrations)
         return current if current < len(migrations) else None
 
     @staticmethod
-    def _read_current_version(connection: sqlite3.Connection, *, path: Path, target: int) -> int:
+    def read_registered_schema_version(connection: sqlite3.Connection, *, path: Path, target: int) -> int:
         ledger = connection.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations'"
         ).fetchone()
@@ -461,16 +486,16 @@ class SQLiteStateDatabase:
             # 来源版本错误须在修改 journal mode 或建立迁移账本前被拒绝。
             with closing(self._connect(read_only=True)) as source, _sqlite_access(self.path, "initialize"):
                 source.execute("BEGIN")
-                current = self._read_current_version(source, path=self.path, target=self._schema_version)
-                self._require_migrated_tables(source, current, path=self.path, migrations=self._migrations)
+                current = self.read_registered_schema_version(source, path=self.path, target=self._schema_version)
+                self.require_migrated_tables(source, current, path=self.path, migrations=self._migrations)
         connection = self._connect()
         try:
             with _sqlite_access(self.path, "initialize"):
                 connection.execute("BEGIN IMMEDIATE")
-                current = self._read_current_version(connection, path=self.path, target=self._schema_version)
+                current = self.read_registered_schema_version(connection, path=self.path, target=self._schema_version)
                 connection.execute(load_sql(__package__, "sqlite_state.sql"))
                 if current:
-                    self._require_migrated_tables(connection, current, path=self.path, migrations=self._migrations)
+                    self.require_migrated_tables(connection, current, path=self.path, migrations=self._migrations)
                 if current == self._schema_version:
                     connection.commit()
                     return
@@ -489,7 +514,7 @@ class SQLiteStateDatabase:
                             "INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)",
                             (version, utc_now_text()),
                         )
-                    self._require_migrated_tables(connection, self._schema_version, path=self.path, migrations=self._migrations)
+                    self.require_migrated_tables(connection, self._schema_version, path=self.path, migrations=self._migrations)
                     if backup is not None:
                         integrity = tuple(row[0] for row in connection.execute("PRAGMA integrity_check"))
                         foreign_keys = connection.execute("PRAGMA foreign_key_check").fetchall()
@@ -506,7 +531,7 @@ class SQLiteStateDatabase:
             self._close_connection(connection)
 
     @staticmethod
-    def _require_migrated_tables(
+    def require_migrated_tables(
         connection: sqlite3.Connection,
         current: int, *, path: Path, migrations: tuple[Migration, ...],
     ) -> None:

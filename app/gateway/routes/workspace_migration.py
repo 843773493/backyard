@@ -25,11 +25,13 @@ from app.schemas.gateway.workspaces import (
 from app.schemas.internal_v2.common import APIResponse
 from app.schemas.internal_v2.session_navigation.copy_scope import (
     BeginWorkspaceCopy,
-    SessionCopyCapturePlan,
     SessionCopyScope,
+    WorkspaceCopyCapture,
+    WorkspaceCopyContinuation,
     WorkspaceCopyFailure,
     WorkspaceCopyNodeRequest,
     WorkspaceCopyStatus,
+    WorkspaceCopyStep,
 )
 
 if TYPE_CHECKING:
@@ -122,7 +124,7 @@ class WorkspaceMigrationTransport:
         try:
             response = await self.client.request(
                 method, url, headers=self.headers, json=payload, params=query,
-                timeout=300 if path.endswith("/step/prepare") else self.client.timeout,
+                timeout=300 if path.endswith("/step/advance") else self.client.timeout,
             )
         except httpx.RequestError as error:
             raise HTTPException(502, "无法确认工作区执行结果；可使用原批次重试") from error
@@ -152,6 +154,9 @@ class WorkspaceMigrationTransport:
 
     async def status(self, route: MigrationRoute, path: str, source_id: str) -> WorkspaceCopyStatus:
         status = await self.call(route, "GET", path, WorkspaceCopyStatus)
+        return self.check_status(route, path, source_id, status)
+
+    def check_status(self, route: MigrationRoute, path: str, source_id: str, status: WorkspaceCopyStatus) -> WorkspaceCopyStatus:
         if (status.source_workspace_id, status.target_workspace_id, status.operation_id) != (
             source_id, route.target.workspace_id, path.rsplit("/", 1)[-1],
         ):
@@ -226,22 +231,22 @@ async def run_workspace_session_copy(
     path = f"/copies/{operation_id}"
     with transport.routes(target_workspace_id) as (target,):
         try:
-            status = await transport.status(target, path, source_id)
+            continuation = await transport.call(target, "GET", path + "/continuation", WorkspaceCopyContinuation)
         except HTTPException as error:
             if error.status_code != 404:
                 raise
-            status = None
-    if status is not None and confirmation is not None and status.source_catalog_revision != confirmation.source_catalog_revision:
-        raise HTTPException(409, "同一迁移批次不能改变已确认的来源范围")
-    if status is not None and (status.cancelled or not any(
-        row.status in {"pending", "retryable"} for row in (status.root, *status.entries)
-    )):
-        return APIResponse(data=status, request_id=transport.request_id)
+            continuation = None
+        if continuation is not None:
+            status = transport.check_status(target, path, source_id, continuation.status)
+            if confirmation is not None and status.source_catalog_revision != confirmation.source_catalog_revision:
+                raise HTTPException(409, "同一迁移批次不能改变已确认的来源范围")
+            if not continuation.pending_nodes:
+                return APIResponse(data=status, request_id=transport.request_id)
 
     with transport.routes(source_id, target_workspace_id) as routes:
         source, target = routes
         generations = (source.generation, target.generation)
-        if status is None:
+        if continuation is None:
             if confirmation is None:
                 raise HTTPException(409, "首次迁移前需要确认来源范围")
             transport.check_routes(routes, (
@@ -249,44 +254,37 @@ async def run_workspace_session_copy(
             ))
             scope = await transport.read_scope(source, confirmation.source_catalog_revision)
             transport.check_routes(routes, generations)
-            status = await transport.call(target, "PUT", path, WorkspaceCopyStatus, payload=BeginWorkspaceCopy(
+            continuation = await transport.call(target, "PUT", path, WorkspaceCopyContinuation, payload=BeginWorkspaceCopy(
                 source=scope, folder_name=f"{source.target.name[:480]} · 导入的会话",
             ).model_dump(mode="json"))
-    for row in (status.root, *status.entries):  # 目标 owner 按冻结的父级优先顺序返回。
-        if row.status not in {"pending", "retryable"}:
-            continue
+            transport.check_status(target, path, source_id, continuation.status)
+    for node_id in continuation.pending_nodes:
         with transport.routes(source_id, target_workspace_id) as routes:
             source, target = routes
             transport.check_routes(routes, generations)
-            input_data = WorkspaceCopyNodeRequest(source_node_id=row.source_node_id)
-            try:
-                if row.kind == "session":
-                    if not row.has_plan:
-                        input_data.plan = await transport.call(
-                            source, "GET", f"/copy-source/{row.source_node_id}", SessionCopyCapturePlan,
-                            query={"expected_node_revision": row.source_revision},
-                        )
-                    transport.check_routes(routes, generations)
-                    await transport.call(target, "POST", path + "/step/prepare", bool, payload=input_data.model_dump(mode="json"))
-                    transport.check_routes(routes, generations)
-                step = "folder" if row.kind == "folder" else "publish"
-                await transport.call(target, "POST", path + f"/step/{step}", bool,
-                                     payload={"source_node_id": row.source_node_id})
-            except HTTPException as error:
-                # 鉴权、链路异常和提交结果未知都中断本次传送；不要伪造单项终态。
-                detail = error.detail
-                if isinstance(detail, dict) and detail.get("code") == "workspace_copy_cancelled":
-                    break
-                if row.source_node_id is None or error.status_code not in {404, 409, 422}:
-                    raise
+            input_data = WorkspaceCopyNodeRequest(source_node_id=node_id)
+            step = await transport.call(target, "POST", path + "/step/advance", WorkspaceCopyStep,
+                                        payload=input_data.model_dump(mode="json"))
+            if step.action == "capture":
+                capture = await transport.call(source, "GET", f"/copy-source/{node_id}", WorkspaceCopyCapture,
+                                               query={"expected_node_revision": step.source_revision})
                 transport.check_routes(routes, generations)
-                message = detail.get("message") if isinstance(detail, dict) else detail
-                await transport.call(target, "POST", path + "/failure", bool, payload=WorkspaceCopyFailure(
-                    source_node_id=row.source_node_id, message=str(message or "无法复制此节点")[:2000],
-                    retryable=isinstance(detail, dict) and detail.get("code") in {
-                        "workspace_copy_source_busy", "workspace_copy_parent_pending",
-                    },
-                ).model_dump(mode="json"))
+                if isinstance(capture.result, WorkspaceCopyFailure):
+                    if capture.result.source_node_id != node_id:
+                        raise HTTPException(502, "来源会话失败回执归属不一致")
+                    await transport.call(target, "POST", path + "/failure", bool, payload=capture.result.model_dump(mode="json"))
+                    continue
+                input_data.plan = capture.result
+                step = await transport.call(target, "POST", path + "/step/advance", WorkspaceCopyStep,
+                                            payload=input_data.model_dump(mode="json"))
+            if step.action == "publish":
+                transport.check_routes(routes, generations)
+                step = await transport.call(target, "POST", path + "/step/publish", WorkspaceCopyStep,
+                                            payload={"source_node_id": node_id})
+            if step.action == "cancelled":
+                break
+            if step.action != "done":
+                raise HTTPException(502, "目标会话复制步骤未结算")
     with transport.routes(target_workspace_id) as (target,):
         status = await transport.status(target, path, source_id)
     return APIResponse(data=status, request_id=transport.request_id)

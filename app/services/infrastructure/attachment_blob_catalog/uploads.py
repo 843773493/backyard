@@ -92,8 +92,12 @@ class AttachmentUploadsMixin:
                             path.chmod(0o600)
                             path.unlink()
 
-    async def discard_upload(self, session_id: str, thread_id: str, file_id: str, *, messages: AttachmentMessageReader) -> None:
+    async def discard_upload(self, session_id: str, thread_id: str, file_id: str) -> None:
         """删除通知可迟到；已被任何消息使用的附件不随草稿删除。"""
+        messages = self._message_reader
+        if messages is None:
+            raise RuntimeError("附件草稿删除缺少原消息引用读取者")
+
         def discard() -> None:
             self._assert_session_active(session_id, thread_id)
             attachment_id, _ = self._resource_id(file_id, session_id=session_id, thread_id=thread_id)

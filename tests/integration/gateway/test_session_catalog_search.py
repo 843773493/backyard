@@ -12,7 +12,6 @@ from time import perf_counter
 
 import httpx
 import pytest
-from commentjson import loads as load_jsonc
 
 from app.gateway.control.gateway_state import GatewayStateStore
 from app.gateway.credentials import load_or_create_gateway_id
@@ -147,14 +146,14 @@ async def test_gateway_catalog_owner_and_offline_mirror_share_original_pages(cat
                 assert event["page"]["catalog"]["items"][0]["relative_path"].startswith("目录报告 ")
             assert (await client.get("/api/gateway/session-catalog/search", params={"query": "SCN"})).status_code == 404
             # 后台同步仍是原控制面职责；查询本身不负责填充镜像。
-            cache = network.home / "state/gateway/indexes/session-catalogs/owner-v4"
+            cache = network.home / "state/gateway/indexes/session-catalogs/owner-v5"
             for _ in range(100):
                 cached = [json.loads(path.read_text()) for path in cache.glob("*.json")]
                 if {item["owner"]["workspace_id"] for item in cached} == set(expected):
                     break
                 await asyncio.sleep(0.1)
             assert {item["owner"]["workspace_id"] for item in cached} == set(expected)
-            assert all(item["schema_version"] == 4 and item["catalog_revision"] >= 1 for item in cached)
+            assert all(item["schema_version"] == 5 and item["catalog_revision"] >= 1 for item in cached)
             # 普通浏览经真实 Gateway 使用原镜像；写后范围只向目标请求所需页。
             owner = owners[0]
             headers = {"X-BoxTeam-Workspace-Id": owner["workspace_id"], "X-BoxTeam-Target-Gateway-Id": owner["gateway_id"]}
@@ -166,20 +165,26 @@ async def test_gateway_catalog_owner_and_offline_mirror_share_original_pages(cat
                     started = perf_counter()
                     response = await client.get("/api/v1/session-catalog/children", headers=headers,
                         params={"parent_node_id": folder_id},)
+                    page = response.json()["data"]
                     elapsed_ms = (perf_counter() - started) * 1000
                     measured.update(response_bytes=len(response.content), http_status=response.status_code)
                 assert response.status_code == 200, response.text
-                page = response.json()["data"]
                 assert page["sync"]["source"] == "gateway_mirror" and not page["sync"]["stale"]
                 assert page["sync"]["gateway_id"] == owner["gateway_id"]
                 assert page["sync"]["workspace_id"] == owner["workspace_id"]
                 assert page["parent_node_id"] == folder_id
                 assert [item["node_id"] for item in page["items"]] == expected[owner["workspace_id"]]
                 assert response.headers["X-Request-ID"] == response.json()["request_id"]
-                samples.append({"elapsed_ms": elapsed_ms, "response_bytes": len(response.content)})
+                samples.append({"elapsed_ms": elapsed_ms, "response_bytes": len(response.content),
+                    "request_id": response.headers["X-Request-ID"]})
             assert {path: path.stat().st_mtime_ns for path in cache.glob("*.json")} == original_cache
             observations.append({"measurement": "warm_gateway_browse", "node_count": 4,
                 "first": samples[0], "samples": samples[1:], **distribution([sample["elapsed_ms"] for sample in samples[1:]])})
+            old_page = await client.get("/api/v1/session-catalog/children", headers=headers,
+                params={"parent_node_id": folder_id, "limit": 1})
+            assert old_page.status_code == 200, old_page.text
+            old_cursor = old_page.json()["data"]["cursor"]
+            assert old_cursor
             async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{network.backends[0].port}",
                 headers={**LOCAL_TOKEN_HEADERS, "X-BoxTeam-Workspace-Id": owner["workspace_id"],
                     "X-BoxTeam-Gateway-Id": owner["gateway_id"], "X-BoxTeam-Navigation-Actor": "guest"}, timeout=25, trust_env=False) as authoritative:
@@ -194,39 +199,19 @@ async def test_gateway_catalog_owner_and_offline_mirror_share_original_pages(cat
                     confirmed = response.json()["data"]
                     assert confirmed["catalog_revision"] >= minimum
                     assert confirmed["sync"]["workspace_id"] == owner["workspace_id"]
+                    assert confirmed["sync"]["source"] == "authoritative"
                     if path == "export":
                         assert confirmed["node_ids"] == [folder_id] and not confirmed["complete"]
                         assert confirmed["items"][0]["name"] == "写后目录"
                 response = await client.get("/api/v1/session-catalog/breadcrumb/missing", headers=headers,
                     params={"minimum_catalog_revision": minimum + 1})
                 assert response.status_code == 409, response.text
-                # 配置来源走原 CAS 保存入口；只变 UI 配置同样推进目录投影 token，不改 catalog 数字。
-                source_url = "/api/v1/config/sources/workspace_root_mutable_override"
-                source = await authoritative.get(source_url)
-                assert source.status_code == 200, source.text
-                document = source.json()["data"]
-                configuration = load_jsonc(document["jsonc"])
-                configuration.setdefault("ui", {})["ignored_paths"] = ["catalog-projection-probe"]
-                previous_version = (await authoritative.get("/api/v1/session-catalog/snapshot")).json()["data"]
-                saved = await authoritative.put(source_url, json={
-                    "gateway_id": document["gateway_id"], "workspace_id": document["workspace_id"],
-                    "source_key": document["source_key"], "jsonc": json.dumps(configuration, ensure_ascii=False),
-                    "base_file_digest": document["file_digest"], "base_layer_revision": document["layer_revision"],
-                    "base_layer_digest": document["layer_digest"], "expected_active_revision": document["active_revision"],
-                    "expected_active_digest": document["active_digest"], "idempotency_key": "catalog-projection-config",
+                expired = await client.get("/api/v1/session-catalog/children", headers=headers, params={
+                    "parent_node_id": folder_id, "cursor": old_cursor, "minimum_catalog_revision": minimum,
                 })
-                assert saved.status_code == 200, saved.text
-                version = (await authoritative.get("/api/v1/session-catalog/snapshot")).json()["data"]
-                assert version["catalog_revision"] == previous_version["catalog_revision"]
-                assert version["projection_revision"] != previous_version["projection_revision"]
-                for path, scope in (("children", {"parent_node_id": folder_id}),
-                    (f"breadcrumb/{folder_id}", {}), ("export", {"node_id": folder_id})):
-                    response = await client.get(f"/api/v1/session-catalog/{path}",
-                        headers={**headers, "X-BoxTeam-Catalog-Revision": version["projection_revision"]},
-                        params={**scope, "minimum_catalog_revision": version["catalog_revision"]})
-                    assert response.status_code == 200, response.text
-                    assert response.json()["data"]["revision"] == version["projection_revision"]
-                    assert response.headers["X-Request-ID"] == response.json()["request_id"]
+                assert expired.status_code == 409, expired.text
+                assert expired.json()["detail"]["code"] == "stale_catalog_cursor"
+                assert expired.headers["X-Request-ID"] == expired.json()["request_id"]
                 originals[owner["workspace_id"]] = (await authoritative.get("/api/v1/session-catalog/search", params={"query": "SCN", "limit": 1})).json()["data"]
             b_first = next(event for event in pages if event["page"]["workspace_id"] == owners[1]["workspace_id"])
             continuation = {"scope": {"mode": "resume", "scope": online[0]["scope"]["scope"]}, "queries": [query],
@@ -234,11 +219,14 @@ async def test_gateway_catalog_owner_and_offline_mirror_share_original_pages(cat
             await asyncio.to_thread(close_backend_process, network.backends[1])
             offline_owner = owners[1]
             offline_revision = next(item["catalog_revision"] for item in cached if item["owner"]["workspace_id"] == offline_owner["workspace_id"])
-            response = await client.get("/api/v1/session-catalog/children", headers={
+            offline_headers = {
                 "X-BoxTeam-Workspace-Id": offline_owner["workspace_id"],
                 "X-BoxTeam-Target-Gateway-Id": offline_owner["gateway_id"],
-                "X-Request-ID": "req_catalog_disconnected_minimum",
-            }, params={"parent_node_id": folders[offline_owner["workspace_id"]], "minimum_catalog_revision": offline_revision + 1})
+            }
+            offline_scope = {"parent_node_id": folders[offline_owner["workspace_id"]]}
+            response = await client.get("/api/v1/session-catalog/children",
+                headers={**offline_headers, "X-Request-ID": "req_catalog_disconnected_minimum"},
+                params={**offline_scope, "minimum_catalog_revision": offline_revision + 1})
             assert response.status_code == 502, response.text
             assert response.headers["X-Request-ID"] == response.json()["request_id"] == "req_catalog_disconnected_minimum"
             assert "无法连接工作区后端" in response.json()["detail"]
@@ -247,6 +235,15 @@ async def test_gateway_catalog_owner_and_offline_mirror_share_original_pages(cat
             assert b_next["source"]["kind"] == "gateway_catalog_mirror" and b_next["source"]["stale"]
             assert b_next["source"]["updated_at"] and b_next["source"]["unavailable_reason"]
             assert b_next["page"]["catalog"]["items"][0]["node"]["session_id"] == expected[owners[1]["workspace_id"]][1]
+            async with asyncio.timeout(40):
+                while True:
+                    cached_page = (await client.get("/api/v1/session-catalog/children", headers=offline_headers,
+                        params={**offline_scope, "minimum_catalog_revision": 0, "limit": 1})).raise_for_status().json()["data"]
+                    assert cached_page["sync"]["source"] == "gateway_mirror"
+                    if cached_page["sync"]["stale"]:
+                        break
+                    await asyncio.sleep(0.5)
+            assert cached_page["cursor"] and cached_page["items"][0]["node_id"] == expected[offline_owner["workspace_id"]][0]
             live_only = {**continuation, "queries": [{**query, "allow_catalog_mirror": False}]}
             failed = await search(live_only)
             assert not any(event["type"] == "page" for event in failed)
@@ -260,6 +257,13 @@ async def test_gateway_catalog_owner_and_offline_mirror_share_original_pages(cat
             online_a = await search({"scope": {"mode": "origin", "origin": owners[0]}, "queries": [query]})
             a, = [event for event in online_a if event["type"] == "page"]
             assert a["source"]["kind"] == "owner" and a["page"]["catalog"] == originals[owners[0]["workspace_id"]]
+            (await client.delete(f"/api/gateway/workspaces/{offline_owner['workspace_id']}",
+                headers=offline_headers)).raise_for_status()
+            for cursor in ({}, {"cursor": cached_page["cursor"], "limit": 1}):
+                denied = await client.get("/api/v1/session-catalog/children", headers=offline_headers,
+                    params={**offline_scope, **cursor})
+                assert denied.status_code == 404, denied.text
+                assert denied.headers["X-Request-ID"] == denied.json()["request_id"]
     finally:
         close_gateway_process(gateway)
         (network.artifacts / "catalog-federation-network.json").write_text(json.dumps(observations, ensure_ascii=False, indent=2) + "\n")

@@ -62,16 +62,21 @@ class ContextAssemblyReaderMixin:
     def runtime_input_consumption(
         self, session_id: str, thread_id: str, *, item_id: str,
         source_id: str, source_revision: str | None = None, model_call_id: str | None = None,
+        snapshot: RolloutReadSnapshot | None = None,
     ) -> RuntimeInputConsumption | None:
         """按精确 item 或来源版本查派发证据，候选索引仍须通过原 assembly 校验。"""
         if source_revision is None:
+            selection_source = "context_assembly_selections selection"
             predicate = "selection.ref_type='canonical_item' AND selection.ref_id=? AND selection.ref_thread_id=?"
             values = (item_id, thread_id)
         else:
+            selection_source = (
+                "context_assembly_contributions contribution JOIN context_assembly_selections selection "
+                "ON selection.assembly_id=contribution.assembly_id AND selection.contribution_id=contribution.contribution_id"
+            )
             predicate = "json_extract(contribution.binding_manifest_json,'$.source_binding.source_ref')=? AND contribution.source_revision=?"
             values = (source_id, source_revision)
-        with self._storage.open_read_snapshot(session_id, thread_id, "") as snapshot:
-            connection = snapshot.connection
+        with self._storage.read_connection(session_id, thread_id, snapshot=snapshot) as connection:
             call_filter = "AND call.model_call_id=? " if model_call_id is not None else ""
             call_values = (model_call_id,) if model_call_id is not None else ()
             selection_scope = (
@@ -88,9 +93,8 @@ class ContextAssemblyReaderMixin:
                 # 先按输入身份定位 selection，再核封存和派发状态；不能逐个历史请求重查同一输入。
                 # 保留 assembly/attempt 原序，失败重试可复用同一 assembly，不能只查其最新 call 指针。
                 "AND json_extract(assembly.snapshot_json,'$.selection_policy')<>'derived_request' AND assembly.assembly_id IN ("
-                "SELECT selection.assembly_id FROM context_assembly_selections selection LEFT JOIN context_assembly_contributions contribution "
-                "ON contribution.assembly_id=selection.assembly_id AND contribution.contribution_id=selection.contribution_id "
-                "WHERE selection.included=1 " + selection_scope + "AND " + predicate + ") "
+                "SELECT selection.assembly_id FROM " + selection_source +
+                " WHERE selection.included=1 " + selection_scope + "AND " + predicate + ") "
                 "ORDER BY assembly.rowid,call.attempt LIMIT 1", (session_id, thread_id, *call_values, *call_values, *values),
             ).fetchone()
             if row is None:

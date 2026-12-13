@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass
 
 
@@ -53,3 +54,14 @@ class RuntimeInputConsumption:
     model_call_id: str
     assembly_id: str
     request_hash: str
+
+
+def runtime_source_operation_digest(session_id: str, thread_id: str, operation_id: str) -> str:
+    return hashlib.sha256(f"runtime-source\0{session_id}\0{thread_id}\0{operation_id}".encode()).hexdigest()
+
+
+@dataclass(frozen=True, slots=True)
+class RuntimeDeliveryDetail:
+    content: str
+    consumption: RuntimeInputConsumption | None
+    execution_outcome: str | None

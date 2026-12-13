@@ -6,6 +6,7 @@
 
 /* eslint-disable */
 import { PluginServiceUi } from "../../common/v1/tool_ui.js";
+import { ChannelCredentialField } from "./channels.js";
 
 export const protobufPackage = "boxteam.gateway.v2";
 
@@ -106,6 +107,7 @@ export interface PluginChannelContribution {
   contract_version: number;
   registration_methods: string[];
   capabilities: string[];
+  credential_fields: ChannelCredentialField[];
 }
 
 /** 通道启动合同不消费展示名称，仍保留服务路由与能力版本。 */
@@ -115,6 +117,7 @@ export interface PluginChannelDescriptor {
   contract_version: number;
   registration_methods: string[];
   capabilities: string[];
+  credential_fields: ChannelCredentialField[];
 }
 
 export interface PluginThemeScene {
@@ -1063,7 +1066,15 @@ export const PluginDebuggerContribution: MessageFns<PluginDebuggerContribution> 
 };
 
 function createBasePluginChannelContribution(): PluginChannelContribution {
-  return { id: "", name: "", service_id: "", contract_version: 0, registration_methods: [], capabilities: [] };
+  return {
+    id: "",
+    name: "",
+    service_id: "",
+    contract_version: 0,
+    registration_methods: [],
+    capabilities: [],
+    credential_fields: [],
+  };
 }
 
 export const PluginChannelContribution: MessageFns<PluginChannelContribution> = {
@@ -1078,6 +1089,9 @@ export const PluginChannelContribution: MessageFns<PluginChannelContribution> = 
         : [],
       capabilities: globalThis.Array.isArray(object?.capabilities)
         ? object.capabilities.map((e: any) => globalThis.String(e))
+        : [],
+      credential_fields: globalThis.Array.isArray(object?.credential_fields)
+        ? object.credential_fields.map((e: any) => ChannelCredentialField.fromJSON(e))
         : [],
     };
   },
@@ -1102,6 +1116,9 @@ export const PluginChannelContribution: MessageFns<PluginChannelContribution> = 
     if (message.capabilities?.length) {
       obj.capabilities = message.capabilities;
     }
+    if (message.credential_fields?.length) {
+      obj.credential_fields = message.credential_fields.map((e) => ChannelCredentialField.toJSON(e));
+    }
     return obj;
   },
 
@@ -1116,12 +1133,20 @@ export const PluginChannelContribution: MessageFns<PluginChannelContribution> = 
     message.contract_version = object.contract_version ?? 0;
     message.registration_methods = object.registration_methods?.map((e) => e) || [];
     message.capabilities = object.capabilities?.map((e) => e) || [];
+    message.credential_fields = object.credential_fields?.map((e) => ChannelCredentialField.fromPartial(e)) || [];
     return message;
   },
 };
 
 function createBasePluginChannelDescriptor(): PluginChannelDescriptor {
-  return { id: "", service_id: "", contract_version: 0, registration_methods: [], capabilities: [] };
+  return {
+    id: "",
+    service_id: "",
+    contract_version: 0,
+    registration_methods: [],
+    capabilities: [],
+    credential_fields: [],
+  };
 }
 
 export const PluginChannelDescriptor: MessageFns<PluginChannelDescriptor> = {
@@ -1135,6 +1160,9 @@ export const PluginChannelDescriptor: MessageFns<PluginChannelDescriptor> = {
         : [],
       capabilities: globalThis.Array.isArray(object?.capabilities)
         ? object.capabilities.map((e: any) => globalThis.String(e))
+        : [],
+      credential_fields: globalThis.Array.isArray(object?.credential_fields)
+        ? object.credential_fields.map((e: any) => ChannelCredentialField.fromJSON(e))
         : [],
     };
   },
@@ -1156,6 +1184,9 @@ export const PluginChannelDescriptor: MessageFns<PluginChannelDescriptor> = {
     if (message.capabilities?.length) {
       obj.capabilities = message.capabilities;
     }
+    if (message.credential_fields?.length) {
+      obj.credential_fields = message.credential_fields.map((e) => ChannelCredentialField.toJSON(e));
+    }
     return obj;
   },
 
@@ -1169,6 +1200,7 @@ export const PluginChannelDescriptor: MessageFns<PluginChannelDescriptor> = {
     message.contract_version = object.contract_version ?? 0;
     message.registration_methods = object.registration_methods?.map((e) => e) || [];
     message.capabilities = object.capabilities?.map((e) => e) || [];
+    message.credential_fields = object.credential_fields?.map((e) => ChannelCredentialField.fromPartial(e)) || [];
     return message;
   },
 };

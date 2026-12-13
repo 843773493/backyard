@@ -47,7 +47,7 @@ from app.core.workspace_identity import load_or_create_workspace_id
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.main import workspace_http_exception_handler, workspace_routers
 from app.services.business.workspace_resources.records import ThreadRef
-from app.services.infrastructure.browser_manager_client import BrowserManagerClient
+from app.services.infrastructure.browser_plugin_client import BrowserPluginClient
 from app.services.infrastructure.tool_output_store import ToolOutputStore
 from tests.harness.python.developer_tools_gateway import (
     DeveloperToolsGateway,
@@ -82,8 +82,8 @@ def _json_tool_result(raw: object) -> dict[str, object]:
     return parsed
 
 
-def _browser_client(container: AppContainer, gateway: DeveloperToolsGateway) -> BrowserManagerClient:
-    return BrowserManagerClient(
+def _browser_client(container: AppContainer, gateway: DeveloperToolsGateway) -> BrowserPluginClient:
+    return BrowserPluginClient(
         workspace_id=container.workspace_id,
         config_service=container.config_service,
         gateway_url=gateway.gateway_url,
@@ -256,7 +256,7 @@ async def browser_plugin_gateway(
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-if (path.basename(process.argv[1] || '') === 'backend.js') {
+if (path.basename(process.argv[1] || '') === 'entry.js') {
   const server = path.dirname(process.argv[1]);
   const { BrowserMemoryPressureMonitor } = await import(
     pathToFileURL(path.join(server, 'resources/memoryPressure.js'))

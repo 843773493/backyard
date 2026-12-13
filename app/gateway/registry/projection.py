@@ -8,7 +8,13 @@ from app.gateway.federation import RemoteGatewayConnection
 from app.gateway.runtime.workspace import WorkspaceRuntime
 from app.services.infrastructure.config.state import ConfigConflictError
 
-from .core import GatewayRegistryBatchHandle, WorkspaceKey, WorkspaceTarget
+from .core import (
+    GatewayRegistryBatchHandle,
+    RemoteProjectionPublication,
+    RemoteProjectionPublishedError,
+    WorkspaceKey,
+    WorkspaceTarget,
+)
 
 if TYPE_CHECKING:
     from . import GatewayWorkspaceRegistry
@@ -116,7 +122,7 @@ class RegistryProjectionMixin:
         projections: tuple[WorkspaceTarget, ...],
         runtime: WorkspaceRuntime | None = None,
         activate: bool = False,
-    ) -> None:
+    ) -> RemoteProjectionPublication:
         """以一次 registry CAS 应用单个远程 Gateway 的完整快照。"""
 
         self.validate_remote_projection_cursor(
@@ -125,7 +131,6 @@ class RegistryProjectionMixin:
         )
         previous_snapshot = self._capture_registry_state()
         previous_signatures = dict(self._route_signatures)
-        previous_commit = self._last_committed_snapshot
         previous_runtime = self._remote_gateway_runtimes.get(
             connection.connection_id
         )
@@ -155,8 +160,6 @@ class RegistryProjectionMixin:
             self._active_workspace = next(iter(staged_targets))
         elif self._active_workspace not in self._targets:
             self._active_workspace = self._default_workspace_key()
-        self._validate_parent_graph()
-
         def publish_runtime() -> None:
             if runtime is not None:
                 self._remote_gateway_runtimes[connection.connection_id] = runtime
@@ -164,24 +167,45 @@ class RegistryProjectionMixin:
                 previous_signatures, {connection.connection_id} if replacing_runtime else set(),
             )
 
-        post_commit_error: BaseException | None = None
         try:
+            self._validate_parent_graph()
             self._save(
                 owner="remote_projection",
                 remote_gateway_connection_ids=(connection.connection_id,),
                 publish=publish_runtime,
+                notify=False,
             )
-        except BaseException as error:
-            if self._last_committed_snapshot is previous_commit:
-                self._restore_registry_state(previous_snapshot)
-                self._route_signatures = previous_signatures
-                raise
-            post_commit_error = error
+        except BaseException:
+            self._restore_registry_state(previous_snapshot)
+            self._route_signatures = previous_signatures
+            raise
 
+        publication = self._remote_projection_publication((connection.connection_id,), tuple(staged_targets))
         if replacing_runtime and previous_runtime is not None:
-            self._retire_remote_gateway_runtime(connection.connection_id, previous_runtime)
-        if post_commit_error is not None:
-            raise post_commit_error.with_traceback(post_commit_error.__traceback__)
+            self._register_retired_remote_gateway_runtime(connection.connection_id, previous_runtime)
+        try:
+            try:
+                self._notify_commit_observers()
+            except Exception as error:
+                try:
+                    self._close_retired_remote_gateway_runtimes(connection.connection_id)
+                except Exception as cleanup_error:  # noqa: BLE001 - 保留通知首错。
+                    error.add_note(f"旧 SSH 隧道释放也失败: {cleanup_error}")
+                raise
+            self._close_retired_remote_gateway_runtimes(connection.connection_id)
+        except Exception as error:
+            raise RemoteProjectionPublishedError(publication, error) from error
+        return publication
+
+    def _remote_projection_publication(
+        self, connection_ids: tuple[str, ...], targets: tuple[WorkspaceKey, ...],
+    ) -> RemoteProjectionPublication:
+        return RemoteProjectionPublication(
+            self._registry_revision,
+            tuple(self.remote_gateway_route(identity) for identity in connection_ids
+                  if identity in self._remote_gateway_runtimes and self._remote_gateway_connections[identity].enabled),
+            tuple(self._targets[key] for key in targets),
+        )
     def apply_remote_projection_batch(
         self,
         *,
@@ -216,7 +240,6 @@ class RegistryProjectionMixin:
 
         previous_snapshot = self._capture_registry_state()
         previous_signatures = dict(self._route_signatures)
-        previous_commit = self._last_committed_snapshot
         previous_remote_runtimes = dict(self._remote_gateway_runtimes)
         previous_retired_remote_runtimes = {
             connection_id: list(runtimes)
@@ -253,8 +276,6 @@ class RegistryProjectionMixin:
         self._active_workspace = self._select_batch_active_workspace(
             activate_connection_ids=activate_connection_ids,
         )
-        self._validate_parent_graph()
-
         def publish_runtimes() -> None:
             self._remote_gateway_runtimes = {
                 **{identity: runtime for identity, runtime in previous_remote_runtimes.items() if identity in manual_connections},
@@ -265,19 +286,20 @@ class RegistryProjectionMixin:
                 if previous_remote_runtimes.get(identity) is not runtimes[identity]
             })
 
-        post_commit_error: BaseException | None = None
         try:
-            self._save(owner="config_batch", publish=publish_runtimes)
-        except BaseException as error:
-            if self._last_committed_snapshot is previous_commit:
-                self._restore_registry_state(previous_snapshot)
-                self._route_signatures = previous_signatures
-                raise
-            post_commit_error = error
+            self._validate_parent_graph()
+            self._save(owner="config_batch", publish=publish_runtimes, notify=False)
+        except BaseException:
+            self._restore_registry_state(previous_snapshot)
+            self._route_signatures = previous_signatures
+            raise
 
+        publication = self._remote_projection_publication(
+            tuple(runtimes), tuple(dict.fromkeys(target.key for items in projections.values() for target in items)),
+        )
         for connection_id, previous_runtime in previous_remote_runtimes.items():
             if self._remote_gateway_runtimes.get(connection_id) is not previous_runtime:
-                self._retire_remote_gateway_runtime(connection_id, previous_runtime, defer=defer_retiring_runtimes)
+                self._register_retired_remote_gateway_runtime(connection_id, previous_runtime)
 
         retired_runtimes = tuple(
             (connection_id, runtime)
@@ -303,9 +325,14 @@ class RegistryProjectionMixin:
             committed_revision=self._registry_revision,
             deferred_retirement=defer_retiring_runtimes,
         )
-        if defer_retiring_runtimes:
-            cast("GatewayWorkspaceRegistry", self)._deferred_registry_batches[id(handle)] = handle
-        if post_commit_error is not None:
+        try:
+            if defer_retiring_runtimes:
+                cast("GatewayWorkspaceRegistry", self)._deferred_registry_batches[id(handle)] = handle
+            else:
+                for connection_id in dict.fromkeys(identity for identity, _runtime in retired_runtimes):
+                    self._close_retired_remote_gateway_runtimes(connection_id)
+            self._notify_commit_observers()
+        except Exception as error:
             try:
                 handle.promote()
             # 仅附加同步旧 runtime 的普通收尾错误，进程级异常继续直传。
@@ -314,10 +341,8 @@ class RegistryProjectionMixin:
                     "Gateway registry batch 已提交，但旧 remote runtime retirement "
                     f"未完成: {retirement_error}"
                 )
-                post_commit_error.add_note(note)
-            raise post_commit_error.with_traceback(
-                post_commit_error.__traceback__
-            )
+                error.add_note(note)
+            raise RemoteProjectionPublishedError(publication, error) from error
         return handle
     def _rollback_registry_batch(self, handle: GatewayRegistryBatchHandle) -> None:
         """补偿已提交 batch；CAS 失败时保留 recovery_required 所需证据。"""

@@ -11,19 +11,18 @@ import commentjson
 from tests.support.plugin_package import native_plugin_target
 
 PYTHON_COMMAND_SOURCE = '''
-import sys, os, asyncio, json
-sys.path.insert(0, os.environ['BOXTEAM_PROJECT_ROOT'])
+import os, asyncio, json
 from fastapi import FastAPI
 import uvicorn
 from boxteam_plugin_sdk.logging import configure_application_logging
-from app.core.trace_middleware import TraceMiddleware
 from boxteam_plugin_sdk.commands import plugin_command_router
+from boxteam_plugin_sdk.request_context import require_current_request_id
 configure_application_logging(service='command-proof')
 # 模拟同协议新增的可选展示字段，不改变执行合同。
 commands = json.loads(os.environ['BOXTEAM_PLUGIN_COMMANDS'])
 os.environ['BOXTEAM_PLUGIN_COMMANDS'] = json.dumps([{**command, 'future_optional': {'icon': 'inspect'}} for command in commands])
 async def execute(arguments, context):
-    await context.progress(1, 2, context.request_id + ':' + context.call.call_id)
+    await context.progress(1, 2, require_current_request_id('execute') + ':' + context.call.call_id)
     if arguments['mode'] == 'wait': await asyncio.Event().wait()
     if arguments['mode'] == 'error': raise ValueError('command-proof-error')
     if arguments['mode'] == 'bad-result': return {'wrong': True}
@@ -32,7 +31,6 @@ async def execute(arguments, context):
     return {'runtime': 'python', 'pid': os.getpid(), 'value': arguments['value']}
 async def shutdown(): server.should_exit = True
 app = FastAPI()
-app.add_middleware(TraceMiddleware)
 app.include_router(plugin_command_router({'execute': execute}, shutdown=shutdown))
 server = uvicorn.Server(uvicorn.Config(app, host='127.0.0.1', port=int(os.environ['BOXTEAM_PLUGIN_PORT']),
     log_config=None))

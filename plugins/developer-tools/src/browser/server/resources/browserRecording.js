@@ -187,7 +187,7 @@ export class BrowserRecording {
       await this.releaseEncoder();
       await this.target.publish();
       this.result = {
-        id: this.target.id, bytes: this.bytes, mediaType: "video/webm",
+        id: this.target.id, uri: this.target.uri, bytes: this.bytes, mediaType: "video/webm",
         frames: this.frames, droppedFrames: this.droppedFrames, reason: outcome?.reason ?? reason,
       };
       this.phase = "saved";

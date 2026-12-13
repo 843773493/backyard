@@ -3,13 +3,13 @@ from __future__ import annotations
 import json
 import os
 import secrets
-import tempfile
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import portalocker
 
+from app.core.atomic_fs import atomic_write_text
 from app.core.file_permissions import (
     require_private_file_access,
     restrict_private_path_access,
@@ -145,63 +145,18 @@ class FederationCredentialStore:
                 for item in credentials.values()
             ],
         }
-        descriptor: int | None = None
-        temporary_path: Path | None = None
-        primary_error: BaseException | None = None
-        stage = "prepare"
-        try:
-            self._storage_path.parent.mkdir(parents=True, exist_ok=True)
-            stage = "create_temp"
-            descriptor, temporary_name = tempfile.mkstemp(
-                prefix=f".{self._storage_path.name}.", dir=self._storage_path.parent,
-            )
-            temporary_path = Path(temporary_name)
-            stage = "open_stream"
-            file = os.fdopen(descriptor, "w", encoding="utf-8")
-            descriptor = None  # fdopen成功后由同一stream负责关闭；失败仍由本次finally持有。
-            with file:
-                stage = "permissions"
-                restrict_private_path_access(
-                    temporary_path,
-                    descriptor=file.fileno(),
+        def project_error(stage: str, error: BaseException) -> BaseException:
+            if isinstance(error, (OSError, ValueError, TypeError, RuntimeError)):
+                return credential_file_error(
+                    self._storage_path, "federation_credentials", "write", stage, error,
                 )
-                stage = "write"
-                json.dump(payload, file, ensure_ascii=False, indent=2)
-                file.write("\n")
-                stage = "flush"
-                file.flush()
-                stage = "fsync"
-                os.fsync(file.fileno())
-                stage = "close"
-            stage = "publish"
-            os.replace(temporary_path, self._storage_path)
-            temporary_path = None
-        except (OSError, ValueError, TypeError, RuntimeError) as error:
-            primary_error = credential_file_error(self._storage_path, "federation_credentials", "write", stage, error)
-            raise primary_error from error
-        except BaseException as error:
-            primary_error = error
-            raise
-        finally:
-            cleanup_errors: list[BaseException] = []
-            if descriptor is not None:
-                try:
-                    os.close(descriptor)
-                except OSError as error:
-                    cleanup_errors.append(credential_file_error(self._storage_path, "federation_credentials", "write", "close_descriptor", error))
-            if temporary_path is not None:
-                try:
-                    temporary_path.unlink(missing_ok=True)
-                except OSError as error:
-                    cleanup_errors.append(credential_file_error(self._storage_path, "federation_credentials", "write", "cleanup", error))
-            if cleanup_errors:
-                if primary_error is not None:
-                    cleanup_errors.insert(0, primary_error)
-                if len(cleanup_errors) == 1:
-                    raise cleanup_errors[0]
-                raise BaseExceptionGroup(
-                    "联邦凭据发布与收尾均失败: artifact=federation_credentials, stage=cleanup", cleanup_errors,
-                ) from primary_error
+            return error
+
+        atomic_write_text(
+            self._storage_path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+            prepare_file=lambda candidate, fd: restrict_private_path_access(candidate, descriptor=fd),
+            sync_directory=False, project_error=project_error,
+        )
 
 
 def load_or_create_gateway_id(storage_path: Path, *, read_only: bool = False) -> str:

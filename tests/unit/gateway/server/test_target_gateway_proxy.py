@@ -136,7 +136,7 @@ async def target_proxy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Async
     app.state.federation_rpc_service = relay
     async with httpx.AsyncClient(transport=httpx.MockTransport(receive)) as upstream:
         app.state.http_client = app.state.streaming_http_client = upstream
-        catalog = GatewaySessionCatalogSearchService(registry=registry, http_client=upstream, cache_dir=tmp_path / "catalog-index", gateway_id=gateway_id)
+        catalog = GatewaySessionCatalogSearchService(registry=registry, http_client=upstream, cache_dir=tmp_path / "catalog-index")
         app.state.session_catalog_search_service = catalog
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://gateway.test",
                                     headers={"X-Local-Token": get_gateway_local_token()}) as client:

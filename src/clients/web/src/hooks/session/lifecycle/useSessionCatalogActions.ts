@@ -84,20 +84,26 @@ export function useSessionCatalogActions(context: SessionLifecycleContext) {
     return { ...submitted, operation };
   }, [sessionCatalogOutboxRuntime, submitCatalogMutation]);
 
-  const setSessionArchived = useCallback(async (workspaceId: string, sessionId: string, archived: boolean) => {
+  const setSessionArchived = useCallback(async (
+    workspaceId: string, sessionId: string, archived: boolean,
+    observed?: { catalogRevision: number; nodeRevision: number },
+  ) => {
     const ownerKey = gatewayWorkspaceKey(workspaceOwnerFromKey(workspaceId));
     if (requireThreadAction && (requireThreadAction("archive").session_id !== sessionId
       || !currentSessionGatewayWorkspaceId
       || ownerKey !== gatewayWorkspaceKey(workspaceOwnerFromKey(currentSessionGatewayWorkspaceId)))) {
       throw new Error("归档目标与当前会话归属不一致");
     }
-    const breadcrumb = await getSessionCatalogBreadcrumb(apiPort, workspaceRequestTarget(workspaceId), sessionId);
-    const node = breadcrumb.items.find(item => item.node_id === sessionId);
-    if (!node || node.kind !== "session") throw new Error(t('navigation.catalog.sessionNodeNotFound', sessionId));
+    if (!observed) {
+      const breadcrumb = await getSessionCatalogBreadcrumb(apiPort, workspaceRequestTarget(workspaceId), sessionId);
+      const node = breadcrumb.items.find(item => item.node_id === sessionId);
+      if (!node || node.kind !== "session") throw new Error(t('navigation.catalog.sessionNodeNotFound', sessionId));
+      observed = { catalogRevision: breadcrumb.catalog_revision, nodeRevision: node.node_revision };
+    }
     requireThreadAction?.("archive");
     await commitCatalogMutation(workspaceId, {
       kind: archived ? "archive_session" : "restore_session", targetNodeId: sessionId,
-    }, breadcrumb.catalog_revision, node.node_revision);
+    }, observed.catalogRevision, observed.nodeRevision);
     invalidateWorkspaceSessionListSnapshot(apiPort, ownerKey);
   }, [apiPort, workspaceRequestTarget, commitCatalogMutation, requireThreadAction, currentSessionGatewayWorkspaceId]);
 

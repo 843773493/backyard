@@ -18,7 +18,13 @@ from app.abstractions.workspace_resources import (
     ResourceSnapshot,
     RetentionScope,
 )
+from app.core.atomic_fs import native_io_path
 from app.core.exceptions import ForbiddenError
+from app.schemas.internal_v2.workspace_resource import BrowserCapturePageDTO
+from app.services.business.browser_resources.captures import (
+    list_browser_captures,
+    resolve_browser_capture,
+)
 from app.services.business.browser_resources.html_preview import PreviewSource
 from app.services.business.browser_resources.operations import BrowserOperations
 from app.services.business.workspace_resources.creation import create_resource
@@ -35,6 +41,7 @@ from app.services.business.workspace_resources.owner import (
     WorkspaceResourceOwner,
 )
 from app.services.business.workspace_resources.records import ThreadRef
+from app.services.infrastructure.workspace_files.filesystem import PreparedFileDownload
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +52,15 @@ class BrowserResourceOwner(WorkspaceResourceOwner):
     _transport: BrowserTransport
     _runtime_observers = 0
     _runtime_changes_task: asyncio.Task[None] | None = None
+
+    def capture_page(self, gateway_id: str, *, before: str | None, limit: int) -> BrowserCapturePageDTO:
+        return list_browser_captures(self.workspace_root, self.workspace_id, gateway_id, before, limit)
+
+    def capture_download(self, gateway_id: str, uri: str) -> PreparedFileDownload:
+        return resolve_browser_capture(self.workspace_root, self.workspace_id, gateway_id, uri)
+
+    def delete_capture(self, gateway_id: str, uri: str) -> None:
+        native_io_path(self.capture_download(gateway_id, uri).path).unlink()
 
     async def changes(self) -> AsyncIterator[ResourceChanges]:
         self._runtime_observers += 1

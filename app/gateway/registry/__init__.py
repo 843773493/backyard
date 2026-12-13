@@ -47,6 +47,7 @@ from .core import _UNSET as _UNSET
 from .core import GatewayRegistryBatchHandle as GatewayRegistryBatchHandle
 from .core import RegistryCoreMixin
 from .core import RegistryTargetOwner as RegistryTargetOwner
+from .core import RemoteProjectionPublishedError as RemoteProjectionPublishedError
 from .core import WorkspaceIdentityConflictError as WorkspaceIdentityConflictError
 from .core import WorkspaceKey as WorkspaceKey
 from .core import WorkspaceRouteLease as WorkspaceRouteLease

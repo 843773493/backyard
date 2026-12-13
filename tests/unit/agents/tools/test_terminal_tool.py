@@ -53,7 +53,7 @@ from app.services.business.terminal_resources.owner import TerminalResourceOwner
 from app.services.infrastructure.external_resource_leases import (
     ExternalResourceLeaseLedger,
 )
-from app.services.infrastructure.terminal_manager_client import TerminalManagerClient
+from app.services.infrastructure.terminal_plugin_client import TerminalPluginClient
 from app.services.infrastructure.workspace_files.paths import WorkspaceFilePaths
 from app.services.mapping.tool_catalog import tools_to_catalog_definitions
 from tests.support.resource_owners.sessions import (
@@ -793,7 +793,7 @@ async def test_exec_command_pairs_terminal_service_failure_by_dispatch_stage(
     write = AsyncMock(side_effect=write_error)
     monkeypatch.setattr(terminal_env.client, "write_terminal", write)
     if stage == "disabled":
-        transport = TerminalManagerClient(
+        transport = TerminalPluginClient(
             workspace_id=WORKSPACE_ID, gateway_url="http://terminal.test",
             binding=PluginBinding(
                 workspace_id=WORKSPACE_ID, package_id="boxteam.developer-tools",

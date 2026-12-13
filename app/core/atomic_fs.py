@@ -9,11 +9,12 @@ from __future__ import annotations
 
 import os
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 
 from app.runtime import windows_fs
 
-__all__ = ["atomic_write_bytes", "fsync_directory", "fsync_file", "native_io_path"]
+__all__ = ["atomic_write_bytes", "atomic_write_text", "fsync_directory", "fsync_file", "native_io_path"]
 
 
 def native_io_path(path: Path) -> Path:
@@ -48,21 +49,89 @@ def fsync_file(path: Path) -> None:
         os.close(descriptor)
 
 
-def atomic_write_bytes(path: Path, payload: bytes) -> None:
-    """tempfile + fsync + os.replace 的原子写，并 fsync 目标目录项。"""
-    path = native_io_path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    descriptor, temporary_name = tempfile.mkstemp(
-        prefix=f".{path.name}.",
-        dir=path.parent,
+def atomic_write_bytes(
+    path: Path, payload: bytes, *, prepare_file: Callable[[Path, int], None] | None = None,
+) -> None:
+    """原子发布完整的二进制文件，同步文件与目录项。"""
+    _publish_file(path, payload, prepare_file=prepare_file, sync_directory=True, project_error=None)
+
+
+def atomic_write_text(
+    path: Path, text: str, *,
+    prepare_file: Callable[[Path, int], None],
+    sync_directory: bool,
+    project_error: Callable[[str, BaseException], BaseException] | None = None,
+) -> None:
+    """原子发布完整的 UTF-8 控制文件，由调用方指定文件权限与目录同步要求。"""
+    _publish_file(
+        path, text, prepare_file=prepare_file, sync_directory=sync_directory, project_error=project_error,
     )
-    temporary_path = Path(temporary_name)
+
+
+def _publish_file(
+    path: Path, payload: bytes | str, *,
+    prepare_file: Callable[[Path, int], None] | None,
+    sync_directory: bool,
+    project_error: Callable[[str, BaseException], BaseException] | None,
+) -> None:
+    path = native_io_path(path)
+    descriptor: int | None = None
+    temporary_path: Path | None = None
+    errors: list[BaseException] = []
+
+    def save_error(stage: str, error: BaseException) -> None:
+        if stage == "sync_directory":
+            error.add_note(f"文件已替换，目录同步失败: stage=sync_directory, path={path}")
+        if project_error is None and errors:
+            errors[0].add_note(f"原子写入收尾失败: stage={stage}, path={temporary_path}, error={error!r}")
+        else:
+            errors.append(error if project_error is None else project_error(stage, error))
+
+    stage = "prepare"
     try:
-        with os.fdopen(descriptor, "wb") as handle:
-            handle.write(payload)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary_path, path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stage = "create_temp"
+        descriptor, name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+        temporary_path = Path(name)
+        stage = "open_stream"
+        handle = (os.fdopen(descriptor, "w", encoding="utf-8") if isinstance(payload, str)
+                  else os.fdopen(descriptor, "wb"))
+        descriptor = None
+        with handle:
+            try:
+                stage = "permissions"
+                if prepare_file is not None:
+                    prepare_file(temporary_path, handle.fileno())
+                stage = "write"
+                handle.write(payload)
+                stage = "flush"
+                handle.flush()
+                stage = "fsync"
+                os.fsync(handle.fileno())
+            except BaseException as error:  # noqa: BLE001 — 保留原异常，仍须关闭临时文件。
+                save_error(stage, error)
+            stage = "close"
+        if not errors:
+            stage = "replace"
+            os.replace(temporary_path, path)
+            temporary_path = None
+            if sync_directory:
+                stage = "sync_directory"
+                fsync_directory(path.parent)
+    except BaseException as error:  # noqa: BLE001 — 继续收尾并交还首错。
+        save_error(stage, error)
     finally:
-        temporary_path.unlink(missing_ok=True)
-    fsync_directory(path.parent)
+        if descriptor is not None:
+            try:
+                os.close(descriptor)
+            except OSError as error:
+                save_error("close_descriptor", error)
+        if temporary_path is not None:
+            try:
+                temporary_path.unlink(missing_ok=True)
+            except OSError as error:
+                save_error("cleanup", error)
+    if len(errors) > 1:
+        raise BaseExceptionGroup("原子写入失败，且原发布或清理另有错误", errors)
+    if errors:
+        raise errors[0]

@@ -5,7 +5,6 @@ import copy
 import logging
 import time
 from collections.abc import AsyncIterator, Iterator, Sequence
-from pathlib import Path
 from typing import Any, ClassVar
 
 from langchain_core.callbacks import (
@@ -72,7 +71,7 @@ from app.agents.upstream_request_trace import (
     record_upstream_response,
 )
 from app.core.cancelable_stream import CancelableStream, close_async_stream
-from app.core.failures import mark_provider_failure
+from app.core.failures import mark_provider_failure, mark_public_failure
 from app.core.model_delta_context import (
     get_current_model_delta_sink,
     resolve_model_run_id,
@@ -81,6 +80,7 @@ from app.core.turn_execution_scope import (
     ScopeCancelledError,
     get_current_turn_execution_scope,
 )
+from app.runtime.chatgpt_auth import ChatGPTAccountBinding
 from app.runtime.litellm_runtime import (
     litellm,
     prepare_model_request,
@@ -105,7 +105,7 @@ DEFAULT_RESPONSES_STREAM_OPEN_TIMEOUT_SECONDS = 45.0
 class BoxteamOpenAIResponsesModel(BoxteamLiteLLMChatModel):
     """LiteLLM Responses API 包装层，保留加密 reasoning 和标准 content blocks。"""
 
-    chatgpt_auth_directory: Path | None = Field(default=None, exclude=True, repr=False)
+    chatgpt_account: ChatGPTAccountBinding | None = Field(default=None, exclude=True, repr=False)
     auth_proxy_routes: ProxyRoutes | None = Field(default=None, exclude=True, repr=False)
 
     _uses_http_handler: ClassVar[bool] = True
@@ -578,9 +578,9 @@ class BoxteamOpenAIResponsesModel(BoxteamLiteLLMChatModel):
 
     def _send_responses(self, payload: dict[str, Any], *, model_call_id: str | None = None) -> Any:
         self._prepare_responses_request(payload, asynchronous=False)
-        self._prepare_oauth_request(payload)
 
         def send() -> Any:
+            self._prepare_oauth_request(payload)
             self._record_responses_request(payload, asynchronous=False, model_call_id=model_call_id)
             try:
                 return litellm.responses(**payload)
@@ -595,10 +595,10 @@ class BoxteamOpenAIResponsesModel(BoxteamLiteLLMChatModel):
     async def _asend_responses(self, payload: dict[str, Any], *, stream: bool,
                                 model_call_id: str | None = None) -> Any:
         self._prepare_responses_request(payload, asynchronous=True)
-        if self.chatgpt_auth_directory is not None:
-            await asyncio.to_thread(self._prepare_oauth_request, payload)
 
         async def send() -> Any:
+            if self.chatgpt_account is not None:
+                await asyncio.to_thread(self._prepare_oauth_request, payload)
             self._record_responses_request(payload, asynchronous=True, model_call_id=model_call_id)
             try:
                 request = litellm.aresponses(**payload)
@@ -633,18 +633,19 @@ class BoxteamOpenAIResponsesModel(BoxteamLiteLLMChatModel):
             raise timeout_error from error
 
     def _prepare_oauth_request(self, payload: dict[str, Any]) -> None:
-        if self.chatgpt_auth_directory is None:
+        if self.chatgpt_account is None:
             return
-        from app.runtime.chatgpt_auth import prepare_chatgpt_oauth
-
         if self.auth_proxy_routes is None:
             raise ValueError("ChatGPT OAuth 缺少所属 Provider 的网络路由")
-        credential = prepare_chatgpt_oauth(self.chatgpt_auth_directory, routes=self.auth_proxy_routes)
+        credential = self.chatgpt_account.read_for_send(routes=self.auth_proxy_routes)
         headers = {key: value for key, value in (payload.get("extra_headers") or {}).items()
                    if key.casefold() not in {"authorization", "chatgpt-account-id"}}
         headers["Authorization"] = "Bearer " + credential.access_token
-        if credential.account_id:
-            headers["ChatGPT-Account-ID"] = credential.account_id
+        headers["ChatGPT-Account-ID"] = self.chatgpt_account.account_id
+        from litellm.llms.chatgpt.common_utils import get_chatgpt_client_credential
+
+        if get_chatgpt_client_credential(headers) is None:
+            raise mark_public_failure(ValueError("ChatGPT OAuth 令牌无法交给 LiteLLM 作为显式认证，本次模型请求未发送"))
         payload["api_key"], payload["extra_headers"] = credential.access_token, headers
 
     def _generate(
@@ -907,7 +908,7 @@ def build_openai_responses_model(
     extra_headers: dict[str, str],
     prompt_cache_key: str | None,
     invocation_purpose: ProviderInvocationPurpose = "agent",
-    chatgpt_auth_directory: Path | None = None,
+    chatgpt_account: ChatGPTAccountBinding | None = None,
 ) -> BoxteamOpenAIResponsesModel:
     api_mode = parse_provider_api_mode(provider)
     if api_mode.protocol != "responses":
@@ -954,6 +955,6 @@ def build_openai_responses_model(
         reasoning_items_encrypted_replay=api_mode.supports_reasoning.reasoning_items_encrypted_content,
         image_input_replay="image_input" in parse_provider_capabilities(provider),
         proxy_routes=provider["proxy_routes"],
-        chatgpt_auth_directory=chatgpt_auth_directory,
+        chatgpt_account=chatgpt_account,
         auth_proxy_routes=provider.get("auth_proxy_routes"),
     )

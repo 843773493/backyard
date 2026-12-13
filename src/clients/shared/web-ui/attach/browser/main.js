@@ -1,6 +1,7 @@
+import { attachServiceUrl } from "./serviceAddress.js";
 import { bindBrowserInputEvents } from "./browserInputEvents.js";
 import { receiveResourceAppearance } from "./shared/resourceAppearance.js";
-import { encodeBrowserClientMessage } from "@boxteam/plugin-sdk/browser-protocol";
+import { decodeBrowserBinaryFrame, encodeBrowserClientMessage } from "@boxteam/plugin-sdk/browser-protocol";
 import { bindBrowserToolbarEvents } from "./browserToolbarEvents.js";
 import { createBrowserModalUi } from "./browserModalUi.js";
 import { createBrowserCollaborationUi } from "./browserCollaborationUi.js";
@@ -29,7 +30,7 @@ const gatewayMode = Boolean(workspaceId);
 const ownerApiBase = window.location.origin;
 let ownerResource = null;
 let attachRequest = null;
-let browserService = null;
+let browserDownloadService = null;
 const participantStorageKey = `boxteam-browser-participant:${workspaceId || "local"}:${browserId || "unknown"}`;
 let participantId = window.sessionStorage.getItem(participantStorageKey);
 if (!participantId) {
@@ -325,32 +326,9 @@ async function initializeGatewayAuth() {
 }
 
 function backendWsUrl(service) {
-  if (!service || service.workspace_id !== workspaceId || service.gateway_id !== targetGatewayId
-    || service.package_id !== "boxteam.developer-tools" || service.plugin_id !== "browser"
-    || !service.package_version || !service.instance_id || service.service_id !== "socket") {
-    throw new Error("Browser 传输授权缺少原目标的精确插件服务身份");
-  }
-  const url = new URL(`/api/gateway/service-plugins/boxteam.developer-tools/browser/instances/${encodeURIComponent(service.instance_id)}/services/socket/browser`, window.location.origin);
-  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-  url.searchParams.set("token", gatewayToken);
-  if (gatewayConnectionId) url.searchParams.set("gateway_connection_id", gatewayConnectionId);
-  url.searchParams.set("workspace_id", workspaceId);
-  url.searchParams.set("target_gateway_id", service.gateway_id);
-  url.searchParams.set("package_version", service.package_version);
-  return url.toString();
-}
-
-function browserHttpUrl(service, path) {
-  if (!service || service.workspace_id !== workspaceId || service.gateway_id !== targetGatewayId
-    || service.package_id !== "boxteam.developer-tools" || service.plugin_id !== "browser"
-    || !service.package_version || !service.instance_id || service.service_id !== "socket") {
-    throw new Error("Browser HTTP 请求缺少原目标的精确插件服务身份");
-  }
-  const url = new URL(`/api/gateway/service-plugins/boxteam.developer-tools/browser/instances/${encodeURIComponent(service.instance_id)}/services/http/${path.replace(/^\/+/, "")}`, window.location.origin);
-  url.searchParams.set("workspace_id", workspaceId);
-  url.searchParams.set("target_gateway_id", service.gateway_id);
-  url.searchParams.set("package_version", service.package_version);
-  return url.toString();
+  return attachServiceUrl(service, { workspaceId, targetGatewayId, gatewayConnectionId }, {
+    pluginId: "browser", serviceId: "socket", path: "browser", socketToken: gatewayToken,
+  }).href;
 }
 
 function setAttachButtonMode(mode) {
@@ -798,7 +776,10 @@ function renderDownloads(snapshot) {
 
 async function saveDownloadToDevice(download) {
   const response = await fetch(
-    browserHttpUrl(browserService, `api/browsers/${encodeURIComponent(browserId)}/downloads/${encodeURIComponent(download.download_id)}`),
+    attachServiceUrl(browserDownloadService, { workspaceId, targetGatewayId, gatewayConnectionId }, {
+      pluginId: "browser", serviceId: "http",
+      path: `api/browsers/${encodeURIComponent(browserId)}/downloads/${encodeURIComponent(download.download_id)}`,
+    }),
     { headers: backendRequestHeaders },
   );
   if (!response.ok) {
@@ -911,6 +892,14 @@ async function ownerRequest(suffix = "", body = undefined, signal = undefined) {
   const payload = await response.json();
   if (!response.ok) throw new Error(`Browser owner 请求失败 ${response.status}: ${JSON.stringify(payload.detail ?? payload.error ?? payload)}`);
   if (!payload.data) throw new Error("Browser owner 响应缺少完整 data");
+  if (suffix === "/transport-grant") {
+    const { service, download_service: download } = payload.data;
+    if (!service || !download || download.service_id !== "http"
+        || ["gateway_id", "workspace_id", "package_id", "plugin_id", "package_version", "instance_id"]
+          .some(key => service[key] !== download[key])) {
+      throw new Error("Browser 附加回执不兼容：缺少同一实例的 HTTP 下载服务");
+    }
+  }
   return payload.data;
 }
 
@@ -1114,7 +1103,7 @@ async function attach() {
   if (attachRequest) return;
   const controller = new AbortController();
   attachRequest = controller;
-  let grant;
+  let grant, url;
   try {
     const resource = await ownerRequest("", undefined, controller.signal);
     if (attachRequest !== controller) return;
@@ -1127,7 +1116,8 @@ async function attach() {
       expected_revision: resource.owner_revision, thread: transportThread(),
     }, controller.signal);
     if (attachRequest !== controller) return;
-    browserService = grant.service;
+    url = new URL(backendWsUrl(grant.service));
+    browserDownloadService = grant.download_service;
     acceptOwnerResource(grant.resource);
   } catch (error) {
     if (controller.signal.aborted) return;
@@ -1143,7 +1133,6 @@ async function attach() {
     if (attachRequest === controller) attachRequest = null;
   }
   if (manualDetach || !visible || nativeMode) return;
-  const url = new URL(backendWsUrl(grant.service));
   if (persistentBrowser && retainedTab) {
     url.searchParams.set("tab_id", retainedTab.tabId);
     url.searchParams.set("runtime_generation", retainedTab.runtimeGeneration);
@@ -1163,25 +1152,15 @@ async function attach() {
   currentSocket.addEventListener("message", (event) => {
     if (socket !== currentSocket) return;
     if (event.data instanceof ArrayBuffer) {
-      const view = new DataView(event.data);
-      if (view.byteLength < 4) {
-        throw new Error("浏览器二进制画面缺少元数据头");
+      let frame;
+      try {
+        frame = decodeBrowserBinaryFrame(new Uint8Array(event.data));
+      } catch (error) {
+        setStatus(error instanceof Error ? error.message : String(error), true);
+        return;
       }
-      const metadataLength = view.getUint32(0);
-      if (metadataLength <= 0 || metadataLength > view.byteLength - 4) {
-        throw new Error(`浏览器二进制画面元数据长度非法: ${metadataLength}`);
-      }
-      const metadata = JSON.parse(new TextDecoder().decode(
-        new Uint8Array(event.data, 4, metadataLength),
-      ));
-      if (metadata.type !== "frame") {
-        throw new Error(`未知二进制浏览器消息类型: ${metadata.type}`);
-      }
-      viewportPresentation.receiveBytes(view.byteLength);
-      drawFrame({
-        ...metadata,
-        jpeg: new Blob([event.data.slice(4 + metadataLength)], { type: "image/jpeg" }),
-      });
+      viewportPresentation.receiveBytes(event.data.byteLength);
+      drawFrame({ ...frame, jpeg: new Blob([frame.jpeg], { type: "image/jpeg" }) });
       return;
     }
     const message = JSON.parse(event.data);
@@ -1366,7 +1345,7 @@ function captureScreenshot() {
 
 async function downloadSavedCapture(capture) {
   const binding = new URL("/api/gateway/files/download-binding", window.location.origin);
-  binding.searchParams.set("path", `browser-capture:${capture.id}`);
+  binding.searchParams.set("uri", capture.uri);
   const response = await fetch(binding, { headers: backendRequestHeaders });
   const payload = await response.json();
   if (!response.ok || typeof payload.data?.url !== "string") throw new Error("无法下载已保存的浏览器画面");

@@ -46,7 +46,7 @@ import { productStyles } from '../react/productStyles.js';
 import viewStyle from './chatView.css?text';
 import { WorkspaceFileReferenceProvider } from '../../../web/src/components/workspace/WorkspaceFileReferenceContext.js';
 import { resourceFileRootUri } from '../../../web/src/utils/workspaceFileReferences.js';
-import { bindWorkspaceFileConnection, workspaceFileUri } from '../workspace/workspaceFiles.js';
+import { withWorkspaceFileConnection, workspaceFileUri } from '../workspace/workspaceFiles.js';
 import { COPY_RESOURCE_URI } from '../resources/resourceActions.js';
 import { useWorkspacePreviewTabs } from '../../../web/src/hooks/workspace/useWorkspacePreviewTabs.js';
 import { resizeThreadResources } from '../../../web/src/layout/workbenchLayout.js';
@@ -130,7 +130,7 @@ function ThreadConversation({ input, seed, active, editors, groupId, commands, m
     openAttachment: async (attachment: { file_id: string; name?: string | null }) => {
       const root = resourceFileRootUri(attachment.file_id);
       if (!root) throw new Error(t('thread.host.referenceRootMissing'));
-      await editors.openEditor({ resource: bindWorkspaceFileConnection(workspaceFileUri(owner, attachment.file_id, root), owner.gatewayConnectionId),
+      await editors.openEditor({ resource: withWorkspaceFileConnection(workspaceFileUri(owner, attachment.file_id, root), owner.gatewayConnectionId),
         label: attachment.name ?? undefined, options: { sourceGroup: groupId, pinned: true } });
     },
     openCode: async (source: string, language?: string) => {
@@ -245,7 +245,7 @@ function ThreadConversation({ input, seed, active, editors, groupId, commands, m
     <WorkspaceFileReferenceProvider apiPort={0} workspaceId={requestKey} onOpen={async reference => {
       const root = resourceFileRootUri(reference.path);
       if (!root) throw new Error(t('thread.host.referenceRootMissing'));
-      await editors.openEditor({ resource: bindWorkspaceFileConnection(workspaceFileUri(owner, reference.path, root), owner.gatewayConnectionId), options: {
+      await editors.openEditor({ resource: withWorkspaceFileConnection(workspaceFileUri(owner, reference.path, root), owner.gatewayConnectionId), options: {
         sourceGroup: groupId,
         selection: reference.selection ? { startLineNumber: reference.selection.startLine, startColumn: reference.selection.startColumn ?? 1,
           endLineNumber: reference.selection.endLine, endColumn: 1 } : undefined,

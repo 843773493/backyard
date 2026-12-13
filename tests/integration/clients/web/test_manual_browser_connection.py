@@ -23,6 +23,9 @@ from PIL import Image
 from app.gateway.federation.ports import principal_ref_for_gateway
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
+    source_workbench_assets,
+)
+from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414 - 正式 Workbench 产物
 )
 from tests.support.communication.federation import open_communication_triad
@@ -46,7 +49,7 @@ def browser_workbench_assets(request: pytest.FixtureRequest) -> Path:
     """默认验证当前源码；也可单独验证指定的原生发行包 Workbench 资产。"""
     packaged = os.getenv("BOXTEAM_TEST_BROWSER_PACKAGED_WEB_ASSETS")
     if packaged is None:
-        return request.getfixturevalue("web_workbench_assets")
+        return source_workbench_assets(request, os.getenv("BOXTEAM_SOURCE_WEB_ASSETS"))
     path = Path(packaged).resolve(strict=True)
     assert (path / "index.html").is_file() and (path / "version.json").is_file()
     assert (path / "out/main.js").is_file()
@@ -312,7 +315,7 @@ async def test_manual_browser_creation_attaches_and_accepts_first_navigation(
         async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{gateway_port}", headers={
             **LOCAL_TOKEN_HEADERS, "X-BoxTeam-Workspace-Id": workspace_id, "X-BoxTeam-Target-Gateway-Id": gateway_id,
         }, timeout=20) as client:
-            for _ in range(20):
+            for _ in range(21):
                 started = time.perf_counter()
                 response = await client.get(f"/api/v1/resources/{browser_result['browser_id']}")
                 duration_ms = (time.perf_counter() - started) * 1000
@@ -321,13 +324,40 @@ async def test_manual_browser_creation_attaches_and_accepts_first_navigation(
                 assert request_id == response.json()["request_id"]
                 assert len(response.content) <= 512 * 1024
                 samples.append({"duration_ms": duration_ms, "request_id": request_id, "response_bytes": len(response.content)})
+        first, *samples = samples
         durations = sorted(sample["duration_ms"] for sample in samples)
         assert durations[18] <= 500 and durations[-1] <= 1500
         assert web_assets is not None
         (artifacts / "browser-resource-api.json").write_text(json.dumps({
             "asset_sha256": hashlib.sha256((web_assets / "out/main.js").read_bytes()).hexdigest(),
+            "first": first, "resource_count": 1, "http_requests_per_sample": 1,
             "samples": samples, "p50_ms": durations[9], "p95_ms": durations[18], "max_ms": durations[-1],
         }, indent=2) + "\n", encoding="utf-8")
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{gateway_port}", headers={
+            **LOCAL_TOKEN_HEADERS, "X-BoxTeam-Workspace-Id": workspace_id, "X-BoxTeam-Target-Gateway-Id": gateway_id,
+        }, timeout=20) as client:
+            resource_url = f"/api/v1/resources/{browser_result['browser_id']}"
+            resource = (await client.get(resource_url)).raise_for_status().json()["data"]
+            stopped = await client.post(f"{resource_url}/stop", json={"expected_revision": resource["owner_revision"]})
+            stopped.raise_for_status()
+            captures_url = "/api/v1/resources/browser-captures"
+            page = (await client.get(captures_url)).raise_for_status().json()["data"]
+            captures = {item["id"]: item["uri"] for item in page["items"]}
+            recording_id = next(event["capture"]["id"] for event in browser_result["recordingStates"]
+                                if event["phase"] == "saved" and event["capture"]["reason"] == "stopped")
+            retained = {
+                browser_result["capture"]["id"]: ("image/jpeg", artifacts / "browser-hover-capture.jpg"),
+                recording_id: ("video/webm", artifacts / "browser-recording.webm"),
+            }
+            assert retained.keys() <= captures.keys()
+            for capture_id, (media_type, original) in retained.items():
+                params = {"uri": captures[capture_id]}
+                downloaded = (await client.get(f"{captures_url}/download", params=params)).raise_for_status()
+                assert downloaded.headers["content-type"] == media_type
+                assert downloaded.content == original.read_bytes()
+                deleted = await client.delete(captures_url, params=params)
+                assert deleted.status_code == 204, deleted.text
+                assert (await client.get(f"{captures_url}/download", params=params)).status_code == 404
 
 
 @pytest.mark.asyncio
@@ -419,9 +449,24 @@ async def test_browser_html_and_bounded_recording_through_real_ssh(
         assert all("other-document.html" not in line for line in preview_reads)
         assert result["capture"]["hoverPreserved"] is True
         assert 0 < result["limitedRecordingBytes"] <= recording_limit
-        headers = {"X-BoxTeam-Target-Gateway-Id": target.gateway_id, "X-BoxTeam-Workspace-Id": target.workspace_id}
-        url = "/api/v1/workspace/files/browser-captures"
-        capture_ids = (await source.client.get(url, headers=headers)).raise_for_status().json()["data"]
+        session_download = result["sessionDownload"]
+        headers = {
+            "X-BoxTeam-Target-Gateway-Id": target.gateway_id,
+            "X-BoxTeam-Workspace-Id": target.workspace_id,
+            "X-BoxTeam-Gateway-Connection-Id": session_download["originalConnectionId"],
+        }
+        url = "/api/v1/resources/browser-captures"
+        page = (await source.client.get(url, headers=headers)).raise_for_status().json()["data"]
+        captures = {item["id"]: item for item in page["items"]}
+        capture_ids = list(captures)
+        def capture_uri(capture_id: str) -> str:
+            return f"boxteam://{target.gateway_id}/workspace/{target.workspace_id}/resources/browser-captures/{capture_id}"
+        assert all(item["uri"] == capture_uri(capture_id) for capture_id, item in captures.items())
+        first = (await source.client.get(url, headers=headers, params={"limit": 2})).raise_for_status().json()["data"]
+        second = (await source.client.get(url, headers=headers, params={
+            "limit": 2, "before": first["before"],
+        })).raise_for_status().json()["data"]
+        assert first["items"] + second["items"] == page["items"] and second["before"] is None
         published = target.workspace / ".boxteam/browser-manager/captures"
         assert set(capture_ids) == {path.name for path in published.iterdir() if path.is_file()}
         assert not list((published / ".pending").iterdir())
@@ -431,18 +476,57 @@ async def test_browser_html_and_bounded_recording_through_real_ssh(
         assert [record["reason"] for record in recordings] == ["stopped", "limit", "authorization_changed"]
         assert len(capture_ids) == 4
         assert set(capture_ids) == {result["capture"]["id"], *(record["id"] for record in recordings)}
-        download_url = "/api/v1/workspace/files/download"
+        download_url = url + "/download"
         pending_id = "2000-01-01-00000000-0000-0000-0000-000000000001.webm"
         pending_file = published / ".pending" / pending_id
         pending_file.write_bytes(b"private staging fixture")
-        for path in (f"browser-capture:{pending_id}", f".boxteam/browser-manager/captures/.pending/{pending_id}"):
-            pending_response = await source.client.get(download_url, headers=headers, params={"path": path})
-            assert pending_response.status_code in {403, 404}
-        assert pending_id not in (await source.client.get(url, headers=headers)).raise_for_status().json()["data"]
+        pending_response = await source.client.get(download_url, headers=headers, params={"uri": capture_uri(pending_id)})
+        assert pending_response.status_code == 404
+        ordinary_path = "browser-preview-test/browser-ssh-preview-fixture.html"
+        ordinary = (await source.client.get("/api/v1/workspace/files/download", headers=headers,
+            params={"path": ordinary_path})).raise_for_status()
+        assert ordinary.content == (target.workspace / ordinary_path).read_bytes()
+        assert pending_id not in {item["id"] for item in
+            (await source.client.get(url, headers=headers)).raise_for_status().json()["data"]["items"]}
         pending_file.unlink()
         async with httpx.AsyncClient(base_url=source.client.base_url, timeout=15) as revoked:
-            denied = await revoked.get(download_url, headers=headers, params={"path": f"browser-capture:{capture_ids[0]}"})
+            denied = await revoked.get(download_url, headers=headers, params={"uri": capture_uri(capture_ids[0])})
             assert denied.status_code == 401
+
+        source_key = "gateway_mutable_override"
+        source_path = f"/api/gateway/config/sources/{source_key}"
+        async def deny_capture_capabilities(*capabilities: str) -> None:
+            config = (await target.client.get(source_path)).raise_for_status().json()["data"]
+            document = commentjson.loads(config["jsonc"])
+            document.setdefault("settings", {}).setdefault("gateway", {}).setdefault("permissions", {})["federation"] = {
+                "default_effect": "allow", "rules": [{
+                    "capability": capability, "effect": "deny", "principal_ref": principal_ref_for_gateway(source.gateway_id),
+                } for capability in capabilities],
+            }
+            edited = (await target.client.put(source_path, json={
+                "gateway_id": target.gateway_id, "source_key": source_key, "jsonc": json.dumps(document),
+                "base_file_digest": config["file_digest"], "base_layer_revision": config["layer_revision"],
+                "base_layer_digest": config["layer_digest"], "expected_active_revision": config["active_revision"],
+                "expected_active_digest": config["active_digest"], "idempotency_key": f"browser-read-policy-{config['layer_revision']}",
+            })).raise_for_status().json()["data"]
+            assert edited["edit"]["state"] == "active", edited
+
+        assert session_download["requestId"]
+        assert session_download["bytes"] == len(b"boxteam-browser-session-download")
+        assert all(item.get("title") != "session-download.txt" for item in captures.values())
+        session_path = session_download["path"]
+        selected_headers = {**headers, "X-BoxTeam-Gateway-Connection-Id": session_download["connectionId"]}
+        session_bytes = (await source.client.get(session_path, headers=selected_headers)).raise_for_status().content
+        assert session_bytes == b"boxteam-browser-session-download"
+        await deny_capture_capabilities("read")
+        denied_session_file = await source.client.get(session_path, headers=selected_headers)
+        assert denied_session_file.status_code == 403, denied_session_file.text
+        await deny_capture_capabilities()
+        removed = await source.client.delete(f"/api/gateway/remote-gateways/{session_download['connectionId']}")
+        removed.raise_for_status()
+        disconnected = await source.client.get(session_path, headers=selected_headers)
+        assert disconnected.status_code in (404, 409), disconnected.text
+        assert (await source.client.get(session_path, headers=headers)).raise_for_status().content == session_bytes
 
         resource_url = f"/api/v1/resources/{result['browser_id']}"
         resource = (await source.client.get(resource_url, headers=headers)).raise_for_status().json()["data"]
@@ -454,35 +538,67 @@ async def test_browser_html_and_bounded_recording_through_real_ssh(
         assert deleted.is_success, deleted.text
         for capture_id in capture_ids:
             response = await source.client.get(download_url, headers=headers,
-                params={"path": f"browser-capture:{capture_id}"})
+                params={"uri": capture_uri(capture_id)})
             assert response.is_success and response.content == (published / capture_id).read_bytes()
-            not_source = await source.client.get(download_url, params={"path": f"browser-capture:{capture_id}"})
-            assert not_source.status_code == 404
+            not_source = await source.client.get(download_url, params={"uri": capture_uri(capture_id)})
+            assert not_source.status_code == 403
+            assert response.headers["content-type"] == captures[capture_id]["media_type"]
 
-        source_key = "gateway_mutable_override"
-        source_path = f"/api/gateway/config/sources/{source_key}"
-        config = (await target.client.get(source_path)).raise_for_status().json()["data"]
-        document = commentjson.loads(config["jsonc"])
-        document.setdefault("settings", {}).setdefault("gateway", {}).setdefault("permissions", {})["federation"] = {
-            "default_effect": "allow", "rules": [{
-                "capability": "read", "effect": "deny", "principal_ref": principal_ref_for_gateway(source.gateway_id),
-            }],
-        }
-        edited = (await target.client.put(source_path, json={
-            "gateway_id": target.gateway_id, "source_key": source_key, "jsonc": json.dumps(document),
-            "base_file_digest": config["file_digest"], "base_layer_revision": config["layer_revision"],
-            "base_layer_digest": config["layer_digest"], "expected_active_revision": config["active_revision"],
-            "expected_active_digest": config["active_digest"], "idempotency_key": "revoke-browser-capture-read",
-        })).raise_for_status().json()["data"]
-        assert edited["edit"]["state"] == "active", edited
-        async with asyncio.timeout(15):
-            while True:
-                status = (await target.client.get("/api/gateway/config/reload-status")).raise_for_status().json()["data"]
-                if status["healthy"] and status["revision"] != config["active_revision"]:
-                    break
-                await asyncio.sleep(0.05)
-        params = {"path": f"browser-capture:{capture_ids[0]}"}
+        recording = next(item for item in captures.values() if item["media_type"] == "video/webm")
+        bound = (await source.client.get("/api/gateway/files/download-binding", headers=headers,
+                                       params={"uri": recording["uri"]})).raise_for_status().json()["data"]["url"]
+        handoff = (await source.client.get(bound)).raise_for_status()
+        assert handoff.headers["content-type"] == "video/webm"
+        assert handoff.content == (published / recording["id"]).read_bytes()
+
+        screenshot_id = result["capture"]["id"]
+        params = {"uri": capture_uri(screenshot_id)}
+        await deny_capture_capabilities("file_write")
+        denied_delete = await source.client.delete(url, headers=headers, params=params)
+        assert denied_delete.status_code == 403, denied_delete.text
+        allowed_download = (await source.client.get(download_url, headers=headers, params=params)).raise_for_status()
+        assert allowed_download.content == (published / screenshot_id).read_bytes()
+        await deny_capture_capabilities("file_write", "read")
         denied = await source.client.get(download_url, headers=headers, params=params)
         assert denied.status_code == 403, denied.text
         trusted = (await target.client.get(download_url, params=params)).raise_for_status()
-        assert trusted.content == (published / capture_ids[0]).read_bytes()
+        assert trusted.content == (published / screenshot_id).read_bytes()
+        denied_handoff = await source.client.get(bound)
+        assert denied_handoff.status_code == 403, denied_handoff.text
+        denied_delete = await source.client.delete(url, headers=headers, params=params)
+        assert denied_delete.status_code == 403, denied_delete.text
+        deleted_capture = await target.client.delete(url, params=params)
+        assert deleted_capture.status_code == 204, deleted_capture.text
+        assert not (published / screenshot_id).exists()
+        assert (await target.client.get(download_url, params=params)).status_code == 404
+        await deny_capture_capabilities()
+
+        workspaces = (await source.client.get("/api/gateway/workspaces")).raise_for_status().json()["data"]["items"]
+        linked = next(item for item in workspaces if (item["gateway_id"], item["workspace_id"]) == (
+            target.gateway_id, target.workspace_id,
+        ))
+        original, = linked["remote_gateways"]
+        original_id = original["gateway_connection_id"]
+        added = (await source.client.post("/api/gateway/remote-gateways", json={
+            "name": "浏览器产物下载验收连接", "connection_id": original_id,
+            "remote_gateway_port": original["remote_gateway_port"],
+        })).raise_for_status().json()["data"]["items"]
+        linked = next(item for item in added if (item["gateway_id"], item["workspace_id"]) == (
+            target.gateway_id, target.workspace_id,
+        ))
+        alternate_id, = (link["gateway_connection_id"] for link in linked["remote_gateways"]
+                         if link["gateway_connection_id"] != original_id)
+        routed_headers = {**headers, "X-BoxTeam-Gateway-Connection-Id": alternate_id}
+        params = {"uri": recording["uri"]}
+        prepared = (await source.client.get("/api/gateway/files/download-binding", headers=routed_headers,
+            params=params)).raise_for_status().json()["data"]["url"]
+        forwarded = (await source.client.get(prepared)).raise_for_status()
+        assert forwarded.content == (published / recording["id"]).read_bytes()
+        (await source.client.delete(f"/api/gateway/remote-gateways/{alternate_id}")).raise_for_status()
+        assert (await source.client.get(prepared)).status_code == 404
+        still_available = (await source.client.get(download_url, headers=headers, params=params)).raise_for_status()
+        assert still_available.content == forwarded.content
+
+        remote_delete = await source.client.delete(url, headers=headers, params={"uri": recording["uri"]})
+        assert remote_delete.status_code == 204, remote_delete.text
+        assert not (published / recording["id"]).exists()

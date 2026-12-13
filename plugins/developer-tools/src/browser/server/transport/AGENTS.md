@@ -1,9 +1,12 @@
 # 目录用途
 
-存放 Browser 服务每个连接的传输合同与画面发送控制。
+存放 Browser 服务的 HTTP／WebSocket 分发、连接合同与画面发送控制。
 
 ```text
 transport/
+├── httpRoutes.js               HTTP 管理、资源操作和会话下载的请求分发
+├── socketRoutes.js             WebSocket 升级、附加及连接消息分发
+├── requestContext.js           两种传输共用的工作区准入与操作身份
 ├── protocol.js                客户端输入校验、服务端消息及二进制帧封包
 └── browserFrameFlow.js         单连接最新帧、ACK 和 socket 积压控制
 ```
@@ -16,12 +19,12 @@ transport/
 
 ## 可修改内容
 
-- WebSocket 输入校验、消息编码及二进制 JPEG 帧的线格式。
+- HTTP／WebSocket 路由、输入校验与共享二进制帧协议接线。
 - 单连接画面流控、超时与对应单元测试。
 
 ## 不可修改内容
 
-- 不在此管理页面、Chromium 运行时、工作区资源或 HTTP 路由。
+- 不在此管理页面、Chromium 运行时、工作区资源或进程启停。
 - 不复制共享协议 schema；生成协议适配仍由 `@boxteam/plugin-sdk/browser-protocol` 负责。
 - 不保存共享页面的帧采样统计，或将某个连接的 ACK 状态放回页面。
 

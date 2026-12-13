@@ -274,7 +274,7 @@ async def test_connection_owner_and_active_request_block_changes(application: Fa
 def test_failed_metadata_commit_keeps_original_connection(registry: GatewayWorkspaceRegistry, monkeypatch: pytest.MonkeyPatch) -> None:
     original = registry.remote_gateway_connection('rgw_settings')
     revision = registry.registry_revision
-    monkeypatch.setattr('app.gateway.registry.persistence.os.replace', Mock(side_effect=OSError('磁盘写入失败')))
+    monkeypatch.setattr('app.core.atomic_fs.os.replace', Mock(side_effect=OSError('磁盘写入失败')))
     with pytest.raises(OSError, match='磁盘写入失败'):
         registry.update_remote_gateway_metadata(replace(original, name='未保存名称'), registry.remote_connection_revision('rgw_settings'))
     assert registry.remote_gateway_connection('rgw_settings') == original

@@ -14,9 +14,9 @@ from fastapi import FastAPI
 from httpx import ASGITransport
 
 from app.gateway.auth import GatewayAuthContext, verify_gateway_access
+from app.gateway.plugins.package_retention import BundledPackageRetention
 from app.gateway.registry import GatewayWorkspaceRegistry
 from app.gateway.server import service_plugins
-from app.gateway.server.plugin_package_retention import BundledPackageRetention
 
 
 @asynccontextmanager

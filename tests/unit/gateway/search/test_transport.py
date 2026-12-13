@@ -146,7 +146,7 @@ async def search_http(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncI
         async with httpx.AsyncClient(transport=httpx.MockTransport(fixture.receive)) as upstream:
             application.state.http_client = upstream
             fixture.mirror = GatewaySessionCatalogSearchService(
-                registry=registry, http_client=upstream, cache_dir=tmp_path / "mirrors", gateway_id=GATEWAY,
+                registry=registry, http_client=upstream, cache_dir=tmp_path / "mirrors",
             )
             application.state.session_catalog_search_service = fixture.mirror
             try:

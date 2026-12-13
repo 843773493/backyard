@@ -5,9 +5,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from app.core import search_deadline
 from app.core.identifier import create_prefixed_id
 from app.schemas.internal_v2.session import SessionCreateRequest
-from app.services.business.session_navigation import name_search_budget as budgets
 from app.services.business.session_navigation import thread_search
 from app.services.business.session_navigation.service import SessionCatalogService
 from app.services.mapping import session_catalog_search as catalog_matching
@@ -21,7 +21,7 @@ from tests.unit.services.business.session_navigation.test_thread_search import G
 def budget_clock(monkeypatch: pytest.MonkeyPatch) -> dict[str, float]:
     clock = {"now": 0.0}
     # 只替换本业务时钟，不改变 asyncio 和测试监督器的真实时钟。
-    monkeypatch.setattr(budgets, "time", SimpleNamespace(monotonic=lambda: clock["now"], time=lambda: 1000.0))
+    monkeypatch.setattr(search_deadline, "time", SimpleNamespace(monotonic=lambda: clock["now"], time=lambda: 1000.0))
     return clock
 
 
@@ -125,4 +125,4 @@ async def test_thread_total_deadline_covers_real_admission_wait_and_releases_it(
 @pytest.mark.parametrize("deadline_at", [float("inf"), float("-inf"), float("nan")])
 def test_name_search_rejects_nonfinite_deadline(deadline_at: float) -> None:
     with pytest.raises(ValueError, match="有限"):
-        budgets.NameSearchBudget.create(deadline_at)
+        search_deadline.SearchDeadline.create(deadline_at)

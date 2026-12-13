@@ -26,6 +26,7 @@ from tests.harness.python.web_workbench import (
 from tests.support.communication.federation import open_communication_triad
 from tests.support.model_stream.config import model_stream_replay
 from tests.support.paths import chromium_temporary_environment
+from tests.support.ports import TestFilePorts
 from tests.support.workspaces import (
     install_test_workspace_config,
     prepare_test_workspace,
@@ -70,9 +71,10 @@ def state_sync_web_assets(request: pytest.FixtureRequest) -> Path:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("scope", ["goal_catalog", "messages", "transcript", "queue_configuration", "archive", "file_route", "thread_availability"])
+@pytest.mark.parametrize("scope", ["goal_catalog", "messages", "transcript", "queue_configuration", "archive", "archive_route", "file_route", "thread_availability"])
 async def test_cross_end_state_sync_through_two_gateways(
     request: pytest.FixtureRequest, state_sync_web_assets: Path, scope: str,
+    integration_service_ports: TestFilePorts,
 ) -> None:
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     chromium = shutil.which("chromium") or shutil.which("chromium-browser")
@@ -136,6 +138,8 @@ async def test_cross_end_state_sync_through_two_gateways(
                 "BOXTEAM_SYNC_ARTIFACTS": str(context.artifacts_dir),
                 "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
             }
+            if scope == "archive_route" and os.getenv("BOXTEAM_TEST_ARCHIVE_THEME_CONTRAST") == "1":
+                environment["BOXTEAM_SYNC_CHROMIUM_CDP_PORT"] = str(integration_service_ports.port("archive-theme-cdp"))
             command = [
                 sys.executable, str(context.project_root / "app/runtime/posix_job.py"),
                 "--memory-limit-kb", "4194304", "--timeout-seconds", "360" if scope in {"archive", "file_route", "transcript"} else "240", "--",
@@ -156,6 +160,23 @@ async def test_cross_end_state_sync_through_two_gateways(
             assert completed.returncode == 0, log.read_text(encoding="utf-8")
             result = json.loads((context.artifacts_dir / "state-sync.json").read_text(encoding="utf-8"))
             assert result["status"] == "passed", result
+            if scope == "archive_route":
+                evidence = result["archiveRoutes"]
+                assert all(evidence[key] for key in (
+                    "ambiguousRejected", "reopened", "appliedAfterSelectionChanged", "selectedRouteRevoked", "latePageIgnored",
+                )), evidence
+                catalog_request = result["explicitCatalogRequestId"]
+                target_log = (context.artifacts_dir / "gateway-b/gateway.stderr.log").read_text(encoding="utf-8")
+                assert any(f'request_id="{catalog_request}"' in line and "GET /api/v1/session-catalog/roots" in line
+                           and "uvicorn.access" in line for line in target_log.splitlines()), catalog_request
+                samples = result["archiveSamples"]["warm"]
+                measured = distribution([sample["ms"] for sample in samples])
+                assert len(samples) == 20 and all(sample["requestId"] for sample in samples)
+                (context.artifacts_dir / "archive-latency.json").write_text(
+                    json.dumps({**result["archiveSamples"], "distribution": measured}, indent=2) + "\n",
+                    encoding="utf-8",
+                )
+                assert measured["p95_ms"] <= 500 and measured["max_ms"] <= 1500, measured
             if scope == "transcript":
                 assert result["offlineComposer"]["postedOnce"] is True
                 assert result["offlineComposer"]["requestId"]

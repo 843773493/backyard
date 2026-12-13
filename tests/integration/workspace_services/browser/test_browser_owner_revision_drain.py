@@ -16,7 +16,7 @@ from app.container import WorkspaceContainerRegistry
 from app.core.mounted_workspaces import MountedWorkspace, MountedWorkspaceRegistry
 from app.core.path_utils import catalog_provider_scope
 from app.services.business.workspace_resources import recovery
-from app.services.infrastructure.browser_manager_client import BrowserManagerClient
+from app.services.infrastructure.browser_plugin_client import BrowserPluginClient
 from tests.harness.python.developer_tools_gateway import DeveloperToolsGateway
 from tests.harness.python.run_context import TestRunContext
 from tests.support.browser_plugin_runtime import (
@@ -35,7 +35,7 @@ from tests.support.workspace_tool_runtime import workspace_tool_runtime
 
 
 async def test_owner_revision_timeout_keeps_the_original_execution_and_rejects_its_late_result(
-    browser_client: tuple[BrowserManagerClient, Path, TestRunContext],
+    browser_client: tuple[BrowserPluginClient, Path, TestRunContext],
     blocked_action: tuple[str, asyncio.Event, asyncio.Event],
 ) -> None:
     client, root, run = browser_client
@@ -106,7 +106,7 @@ async def test_owner_revision_timeout_keeps_the_original_execution_and_rejects_i
 
 
 async def test_cold_python_owner_keeps_healthy_browser_usable_after_peer_revision_timeout(
-    browser_client: tuple[BrowserManagerClient, Path, TestRunContext],
+    browser_client: tuple[BrowserPluginClient, Path, TestRunContext],
     blocked_action: tuple[str, asyncio.Event, asyncio.Event],
     owner_mount: MountedWorkspace,
 ) -> None:
@@ -181,7 +181,7 @@ async def test_cold_python_owner_keeps_healthy_browser_usable_after_peer_revisio
 
 @pytest.mark.parametrize("action", ["stop", "delete"])
 async def test_close_keeps_timed_out_script_unknown_until_its_original_execution_ends(
-    browser_client: tuple[BrowserManagerClient, Path, TestRunContext],
+    browser_client: tuple[BrowserPluginClient, Path, TestRunContext],
     browser_plugin: tuple[DeveloperToolsGateway, Path, TestRunContext],
     blocked_action: tuple[str, asyncio.Event, asyncio.Event], action: str,
 ) -> None:
@@ -246,7 +246,7 @@ async def test_close_keeps_timed_out_script_unknown_until_its_original_execution
 
 @pytest.mark.parametrize("action", ["stop", "delete"])
 async def test_python_management_closes_context_before_waiting_for_its_script(
-    browser_client: tuple[BrowserManagerClient, Path, TestRunContext],
+    browser_client: tuple[BrowserPluginClient, Path, TestRunContext],
     browser_plugin: tuple[DeveloperToolsGateway, Path, TestRunContext],
     owner_mount: MountedWorkspace, action: str,
 ) -> None:
@@ -310,7 +310,7 @@ async def test_python_management_closes_context_before_waiting_for_its_script(
 
 @pytest.mark.parametrize("phase", ["listing", "revision"])
 async def test_cold_owner_budget_keeps_real_browser_and_frozen_revision_after_lost_receipt(
-    browser_client: tuple[BrowserManagerClient, Path, TestRunContext],
+    browser_client: tuple[BrowserPluginClient, Path, TestRunContext],
     owner_mount: MountedWorkspace, monkeypatch: pytest.MonkeyPatch, phase: str,
 ) -> None:
     client, root, run = browser_client

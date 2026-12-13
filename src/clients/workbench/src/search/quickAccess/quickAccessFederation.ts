@@ -3,7 +3,7 @@ import { ThemeIcon } from '../../../upstream/src/vs/base/common/themables.js';
 import { toDisposable, type DisposableStore } from '../../../upstream/src/vs/base/common/lifecycle.js';
 import type { CancellationToken } from '../../../upstream/src/vs/base/common/cancellation.js';
 import { TriggerAction } from '../../../upstream/src/vs/platform/quickinput/browser/pickerQuickAccess.js';
-import type { WorkspaceOwner } from '../../../../web/src/api/workspaceIdentity.js';
+import type { WorkspaceOwner, WorkspaceRouteOwner } from '../../../../web/src/api/workspaceIdentity.js';
 import { DEFAULT_API_REQUEST_TIMEOUT_MS, HttpRequestError } from '../../../../web/src/api/http.js';
 import { IncompleteSearchStreamError, SearchStreamReadError, streamFederatedSearch, searchBranchKey } from '../../../../web/src/api/stream/federatedSearch.js';
 import type { FederatedDiagnosticLogTargetDTO, FederatedSearchBranchDTO, FederatedSearchBranchKeyDTO, FederatedSearchQueryDTO } from '../../../../web/src/types/protocol_generated/boxteam/search/v1/public.js';
@@ -27,7 +27,7 @@ import { copyTextToClipboard } from '../../../../web/src/utils/clipboard.js';
 import { beginSearchPage, completeSearchPage, failSearchPage, mergeSearchPage, searchPageFailure, type SearchPageState } from './quickAccessPage.js';
 
 interface SearchBranch<Category extends SearchCategory = SearchCategory> extends SearchPageState<ResourcePick> {
-  contextOwner: WorkspaceOwner;
+  contextOwner: WorkspaceRouteOwner;
   diagnostics?: FederatedDiagnosticLogTargetDTO;
   diagnosticSummary?: string;
   category: Category;
@@ -43,7 +43,7 @@ const categories = { '文件': 'file', '会话': 'catalog', 'Thread': 'thread', 
 export function isContentSearchCategory(category: string): category is ContentSearchCategory { return category === '会话消息' || category === '工具结果' || category === 'LLM 请求记录' || category === 'Trace' || category === '运行日志' || category === 'Gateway 日志'; }
 
 /** 原领域页只投影为候选；网络、范围和分页统一交 Gateway。 */
-function searchItems(page: WorkspaceSearchResultDTO, owner: WorkspaceOwner, label: string): ResourceSearchItem[] {
+function searchItems(page: WorkspaceSearchResultDTO, owner: WorkspaceRouteOwner, label: string): ResourceSearchItem[] {
   if (page.category === 'file' && page.files?.node) return page.files.entries.map(item => {
     if (item.resource_shape !== 'file') throw new Error(t('quickAccess.error.fileProviderDirectory'));
     const resource = workspaceFileUri(owner, item.canonical_uri ?? item.uri, page.files!.node!.canonical_uri ?? page.files!.node!.uri);
@@ -87,8 +87,8 @@ function searchItems(page: WorkspaceSearchResultDTO, owner: WorkspaceOwner, labe
   throw new Error(t('quickAccess.error.missingDomainPage'));
 }
 
-export function queryFederatedSearchBranches(owners: readonly WorkspaceOwner[], selected: readonly SearchCategory[], filter: string,
-  disposables: DisposableStore, token: CancellationToken, cache: FuzzyScorerCache, map: (item: ResourceSearchItem, owner: WorkspaceOwner) => ResourcePick,
+export function queryFederatedSearchBranches(owners: readonly WorkspaceRouteOwner[], selected: readonly SearchCategory[], filter: string,
+  disposables: DisposableStore, token: CancellationToken, cache: FuzzyScorerCache, map: (item: ResourceSearchItem, owner: WorkspaceRouteOwner) => ResourcePick,
   progress: (branches: SearchBranch[]) => void, busy: (value: boolean) => void, scopeLabel: (label: string) => void, instantiation: IInstantiationService,
   loadRoots: typeof loadSearchRoots = loadSearchRoots, route?: GatewayWorkspaceRequestTarget): SearchBranch[] {
   const abort = new AbortController();
@@ -105,13 +105,13 @@ export function queryFederatedSearchBranches(owners: readonly WorkspaceOwner[], 
     const selectedOwners = diagnostic ? [...new Map(owners.map(owner => [owner.gatewayId, owner])).values()] : owners;
     return selectedOwners.map(owner => {
       const gatewayOwners = owners.filter(item => item.gatewayId === owner.gatewayId);
-      const gatewayConnectionId = route?.gateway_id === owner.gatewayId ? route.gateway_connection_id : undefined;
+      const gatewayConnectionId = route?.gateway_id === owner.gatewayId ? route.gateway_connection_id : owner.gatewayConnectionId;
       const diagnostics = diagnostic ? { gateway_id: owner.gatewayId, ...(gatewayConnectionId ? { gateway_connection_id: gatewayConnectionId } : {}),
         scope: { source: category === '运行日志' ? 'workspace' : 'gateway',
           workspace_ids: category === '运行日志' ? gatewayOwners.map(item => item.workspaceId) : [] } } : undefined;
       const categoryLabel = searchCategoryLabel(category);
       const label = diagnostic ? `${gatewayLabel(owner.gatewayId)} · ${categoryLabel}` : owners.length === 1 ? categoryLabel : `${ownerLabel(owner)} · ${categoryLabel}`;
-      return { contextOwner: owner, diagnostics, category, key: `${diagnostic ? owner.gatewayId : searchOwnerKey(owner)}/${category}`, label,
+      return { contextOwner: { ...owner, gatewayConnectionId }, diagnostics, category, key: `${diagnostic ? owner.gatewayId : searchOwnerKey(owner)}/${category}`, label,
         picks: [], pending: false, status: { id: `status-${searchOwnerKey(owner)}/${category}`,
           label: `${label} · ${t('quickAccess.querying')}` } };
     });

@@ -9,7 +9,7 @@ import { errorMessage } from '../../../web/src/utils/errorMessage.js';
 import type { NodeDebugBindingSnapshotDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
 import type { ThreadOwner } from '../workspace/agentApi.js';
 import { scopedBreakpointSessionData } from './breakpoints.js';
-import { bindWorkspaceFileConnection, workspaceFileSource, workspaceFileUri } from '../workspace/workspaceFiles.js';
+import { withWorkspaceFileConnection, workspaceFileSource, workspaceFileUri } from '../workspace/workspaceFiles.js';
 
 export type DebugTarget = Readonly<Pick<ThreadOwner, 'gatewayId' | 'workspaceId' | 'workspaceKey' | 'title' | 'gatewayConnectionId'>>;
 export type DebugSelection = DebugTarget & (
@@ -162,7 +162,7 @@ export class PluginDebugAdapter extends AbstractDebugAdapter {
           const root = this.context.rootUris.find(root => item === root || item.startsWith(root + '/'));
           if (!root) throw new Error(t('workbench.debug.sourceRootMismatch'));
           const owner = this.context.owner;
-          const resource = bindWorkspaceFileConnection(workspaceFileUri(owner, item, root), owner.gatewayConnectionId);
+          const resource = withWorkspaceFileConnection(workspaceFileUri(owner, item, root), owner.gatewayConnectionId);
           return [key, resource.toString()];
         }
         const file = workspaceFileSource(URI.parse(item));

@@ -83,7 +83,7 @@ export class WorkspaceGitBlame extends Disposable {
       const provider = gitProviderForUri(resource, this.providers());
       if (!provider) return;
       const source = reveal?.scheme === 'boxteam-file' ? workspaceFileSource(reveal) : undefined;
-      await openGitCommit(accessor.get(ICommandService), provider, revision, source?.path);
+      await openGitCommit(accessor.get(ICommandService), provider, revision, source?.path, resource);
     }));
     this.rebind.schedule();
   }
@@ -187,7 +187,7 @@ export class WorkspaceGitBlame extends Disposable {
     const fetchBlame = store.add(new RunOnceScheduler(() => {
       controller?.abort();
       const pending = controller = new AbortController();
-      void provider.history.blame(source.path, source.commit, ignoreWhitespace, pending.signal).then(result => {
+      void provider.history.blame(model.uri, source.path, source.commit, ignoreWhitespace, pending.signal).then(result => {
         if (!pending.signal.aborted) { response = result; comparisons = compare(); render(); }
       }).catch(error => { if (!pending.signal.aborted) this.notifications.error(String(error)); });
     }, 100));

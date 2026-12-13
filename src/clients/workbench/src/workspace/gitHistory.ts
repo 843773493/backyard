@@ -14,7 +14,7 @@ import type { WorkspaceGitBlameDTO, WorkspaceGitHistoryAncestorDTO, WorkspaceGit
 import { resourceFileRootUri } from '../../../web/src/utils/workspaceFileReferences.js';
 import { gitComparisonUri, type GitComparison } from '../resources/gitComparisonDocuments.js';
 import { gateway } from './agentApi.js';
-import { workspaceFileUri } from './workspaceFiles.js';
+import { workspaceFileConnection, workspaceFileRequestKey, workspaceFileUri } from './workspaceFiles.js';
 
 export interface WorkspaceGitHistoryItemRef extends ISCMHistoryItemRef {
   readonly tagObject?: string;
@@ -49,11 +49,11 @@ export class WorkspaceGitHistory extends Disposable implements ISCMHistoryProvid
   }
 
   private async request<T extends { workspace_id: string; repository_id: string }>(
-    endpoint: string, query = new URLSearchParams(), signal?: AbortSignal,
+    endpoint: string, query = new URLSearchParams(), signal?: AbortSignal, resource?: URI,
   ): Promise<T> {
     query.set('repository_id', this.id);
     const result = await gateway.request<T>(`/api/v1/workspace/git/history/${endpoint}?${query}`, { signal },
-      workspaceRequestKey(this.owner));
+      resource ? workspaceFileRequestKey(this.owner, resource) : workspaceRequestKey(this.owner));
     signal?.throwIfAborted();
     if (result.workspace_id !== this.owner.workspaceId || result.repository_id !== this.id) throw new Error(t('workbench.git.ownerMismatch'));
     return result;
@@ -128,7 +128,7 @@ export class WorkspaceGitHistory extends Disposable implements ISCMHistoryProvid
   }
 
   async timeline(path: string | undefined, cursor: { commit: string; path?: string; skip?: number } | undefined, limit: number,
-    token: CancellationToken): Promise<WorkspaceGitTimelineDTO | undefined> {
+    token: CancellationToken, resource?: URI): Promise<WorkspaceGitTimelineDTO | undefined> {
     const query = new URLSearchParams({ repository_root: this.root, limit: String(limit) });
     if (path) query.set('path', path);
     if (cursor) {
@@ -136,27 +136,29 @@ export class WorkspaceGitHistory extends Disposable implements ISCMHistoryProvid
       if (cursor.path) query.set('cursor_path', cursor.path);
       if (cursor.skip) query.set('skip', String(cursor.skip));
     }
-    return this.cancellable(token, signal => this.request<WorkspaceGitTimelineDTO>('timeline', query, signal));
+    return this.cancellable(token, signal => this.request<WorkspaceGitTimelineDTO>('timeline', query, signal, resource));
   }
 
-  async blame(path: string, commit: string | undefined, ignoreWhitespace: boolean, signal: AbortSignal): Promise<WorkspaceGitBlameDTO> {
+  async blame(resource: URI, path: string, commit: string | undefined, ignoreWhitespace: boolean, signal: AbortSignal): Promise<WorkspaceGitBlameDTO> {
     const query = new URLSearchParams({ repository_root: this.root, path, ignore_whitespace: String(ignoreWhitespace) });
     if (commit) query.set('commit', commit);
-    const result = await this.request<WorkspaceGitBlameDTO>('blame', query, signal);
+    const result = await this.request<WorkspaceGitBlameDTO>('blame', query, signal, resource);
     if (result.path !== path) throw new Error(t('workbench.git.ownerMismatch'));
     return result;
   }
 
-  async provideHistoryItemChanges(id: string, parent: string | undefined, token?: CancellationToken): Promise<ISCMHistoryItemChange[]> {
+  async provideHistoryItemChanges(id: string, parent: string | undefined, token?: CancellationToken,
+    resource?: URI): Promise<ISCMHistoryItemChange[]> {
     const query = new URLSearchParams({ commit: id });
     if (parent) query.set('base_commit', parent);
     const similarity = Math.trunc(this.configuration.getValue<number>('git.similarityThreshold', { resource: this.rootUri }));
     if (similarity >= 0 && similarity <= 100 && similarity !== 50) query.set('similarity_threshold', String(similarity));
-    const page = await this.cancellable(token, signal => this.request<WorkspaceGitHistoryChangesDTO>('changes', query, signal));
+    const page = await this.cancellable(token, signal => this.request<WorkspaceGitHistoryChangesDTO>('changes', query, signal, resource));
     if (!page) return [];
     if (page.commit !== id || (parent && page.base_commit !== parent)) throw new Error(t('workbench.git.ownerMismatch'));
+    const owner = resource ? { ...this.owner, gatewayConnectionId: workspaceFileConnection(this.owner, resource) } : this.owner;
     return page.changes.map(change => {
-      const spec: GitComparison = { ...this.owner, repositoryId: this.id, repositoryRoot: this.root,
+      const spec: GitComparison = { ...owner, repositoryId: this.id, repositoryRoot: this.root,
         path: change.path, group: 'history', originalRepositoryPath: change.original_repository_path ?? undefined,
         commit: id, baseCommit: page.base_commit ?? undefined };
       return { uri: workspaceFileUri(this.owner, change.path, resourceFileRootUri(this.root)!).with({ query: 'ref=' + id }),
@@ -165,8 +167,8 @@ export class WorkspaceGitHistory extends Disposable implements ISCMHistoryProvid
     });
   }
 
-  async resolveHistoryItem(id: string, token?: CancellationToken): Promise<ISCMHistoryItem | undefined> {
-    const page = await this.cancellable(token, signal => this.request<WorkspaceGitHistoryPageDTO>('commits', new URLSearchParams({ exact: id }), signal));
+  async resolveHistoryItem(id: string, token?: CancellationToken, resource?: URI): Promise<ISCMHistoryItem | undefined> {
+    const page = await this.cancellable(token, signal => this.request<WorkspaceGitHistoryPageDTO>('commits', new URLSearchParams({ exact: id }), signal, resource));
     const commit = page?.commits[0];
     return commit ? this.toItem(commit) : undefined;
   }

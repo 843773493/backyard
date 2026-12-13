@@ -54,6 +54,7 @@ async def cancel_pending_creation(
         record.status = "deleted"
         record.thread_associations.clear()
         record.reconciliation_status = "verified"
+        record.pending_creation_lease_id = None
         record.error = None
         record.updated_at = owner._now()
         await owner._store.save(record)
@@ -98,7 +99,7 @@ async def create_resource(
                     operation._assert_open()
                 lease_id = operation._lease_refs[record.resource_id]
                 async with resource_operation_dispatch(
-                    owner, record, lease_id, operation=operation, single_request=True,
+                    owner, record, lease_id, operation=operation, single_request=True, creating=True,
                 ):
                     callback_entered = True
                     runtime = await create(record)
@@ -126,6 +127,28 @@ async def create_resource(
                 raise
     finally:
         operation._pending_resources.remove(record.resource_id)
+
+
+async def reconcile_terminal_creation(
+    owner: WorkspaceResourceOwner, record: OwnedResourceRecord, runtime: ResourceSnapshot | None,
+) -> bool:
+    lease_id = record.pending_creation_lease_id
+    if (lease_id is None or record.owner_revision != 1 or record.status not in {"creating", "running"}
+            or runtime is None or runtime.get("creation_receipt") is not True
+            or (runtime.get("terminal_id"), runtime.get("workspace_id"), runtime.get("transport_owner_revision"),
+                runtime.get("status"), runtime.get("reconciliation_status"))
+            != (record.resource_id, record.workspace_id, record.owner_revision, "running", "verified")):
+        return False
+    lease = owner._leases.get_lease(lease_id)
+    if (lease is None or lease.resource_id != record.resource_id
+            or lease.status not in {"reconcile_required", "released"}
+            or any(pending.lease_id != lease_id for pending in owner._leases.leases_for_resource(record.resource_id))):
+        return False
+    # 先释放已核实的原操作；若 owner 写盘失败，同一回执可重试发布。
+    if lease.status != "released":
+        await run_sync_shielded(owner._leases.release, lease_id)
+    record.pending_creation_lease_id = None
+    return True
 
 
 async def _close_unstarted_creation(

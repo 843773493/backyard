@@ -8,13 +8,13 @@ from time import time
 from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
 
 from app.core.failures import failure_detail
+from app.core.search_deadline import SearchDeadline
 from app.schemas.internal_v2.search import (
     SearchProviderCapabilityDTO,
     WorkspaceSearchCapabilitiesDTO,
     WorkspaceSearchRequest,
     WorkspaceSearchResultDTO,
 )
-from app.services.business.session_navigation.name_search_budget import NameSearchBudget
 
 SearchQuery = Callable[[WorkspaceSearchRequest, str | None], Coroutine[None, None, WorkspaceSearchResultDTO]]
 
@@ -147,7 +147,7 @@ class WorkspaceSearchService:
             raise SearchContractError("invalid_query", "搜索词不能为空")
         if request.limit > capability.max_results:
             raise SearchContractError("invalid_query", f"搜索输出上限超过 Provider 限制: {capability.max_results}")
-        budget = NameSearchBudget.create(request.deadline_at)
+        budget = SearchDeadline.create(request.deadline_at)
         if request.limit == 0:
             return WorkspaceSearchResultDTO(
                 provider_id=capability.provider_id, workspace_id=self.workspace_id,

@@ -41,6 +41,7 @@ from app.schemas.gateway.service_plugin import (
 _MAX_ARCHIVE_BYTES = 256 * 1024 * 1024
 _MAX_EXPANDED_BYTES = 512 * 1024 * 1024
 _MAX_FILES = 20_000
+_PACKAGE_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _VERSION_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.+_-]{0,127}$")
 _WINDOWS_RESERVED_NAMES = frozenset({"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "CLOCK$"})
 _WINDOWS_NUMBERED_DEVICE = re.compile(r"^(?:COM|LPT)(?:[1-9]|[¹²³])$", re.IGNORECASE)
@@ -219,6 +220,21 @@ class PluginPackageStore:
             if compatible_package_target(package.manifest.target):
                 compatible.append(package)
         return compatible
+
+    def installed_channel_ids(self, package_id: str, plugin_id: str) -> set[str]:
+        """只读取指定包已发布的声明，供无运行绑定的账号辨明归属。"""
+        if not _PACKAGE_ID_PATTERN.fullmatch(package_id) or _is_windows_reserved_component(package_id):
+            return set()
+        directory = self.root / package_id
+        if not directory.is_dir():
+            return set()
+        with portalocker.Lock(self._lock_path, mode="a+b", timeout=30):
+            return {
+                channel.id
+                for version in directory.iterdir() if not version.name.startswith(".")
+                for plugin in _read_installed(version).manifest.plugins if plugin.id == plugin_id
+                for channel in plugin.contributes.channels
+            }
 
     def get(self, package_id: str, version: str) -> InstalledPluginPackage:
         package = self.installed_metadata(package_id, version)
@@ -524,7 +540,7 @@ def _validate_contribution_schemas(plugin: ServicePluginManifest) -> None:
 
 
 def _validate_skill_frontmatter(manifest: PluginPackageManifest, read_file: Callable[[str], bytes]) -> None:
-    from app.services.business.resource_derivations.skill_frontmatter import (
+    from app.domain.skill_frontmatter import (
         parse_skill_frontmatter,
     )
 
@@ -588,7 +604,7 @@ def _read_installed(path: Path) -> InstalledPluginPackage:
 
 
 def _validate_identity(package_id: str, version: str) -> None:
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", package_id):
+    if not _PACKAGE_ID_PATTERN.fullmatch(package_id):
         raise ValueError("package_id 不是有效包目录身份")
     if not _VERSION_PATTERN.fullmatch(version):
         raise ValueError("package version 不是有效目录身份")

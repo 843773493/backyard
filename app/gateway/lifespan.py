@@ -48,6 +48,7 @@ from app.gateway.config import (
     GatewayConfigReloadService,
     load_gateway_config,
 )
+from app.gateway.config.reload_lifecycle import installed_upgrade_inline_uri
 from app.gateway.control.catalog_search import GatewaySessionCatalogSearchService
 from app.gateway.control.gateway_state import GatewayStateStore
 from app.gateway.control.navigation import WorkspaceNavigationStore
@@ -74,6 +75,7 @@ from app.gateway.federation.workspace_port import (
     WorkspaceSessionMainPort,
 )
 from app.gateway.plugins.installation import PluginInstallations
+from app.gateway.plugins.package_retention import BundledPackageRetention
 from app.gateway.plugins.workspaces import WorkspacePluginBindings
 from app.gateway.routes._shared import (
     _gateway_root,
@@ -116,7 +118,6 @@ from app.gateway.server.maintenance_coordinator import (
     MaintenanceCoordinator,
     MaintenanceTask,
 )
-from app.gateway.server.plugin_package_retention import BundledPackageRetention
 from app.schemas.gateway.channels import ChannelNetworkProxy
 from app.schemas.gateway.workspaces import GatewayWorkspaceListDTO
 from app.services.infrastructure.config.state import build_secret_binding_summary
@@ -192,6 +193,7 @@ async def _lifespan_owned(
     get_gateway_local_token()
     logger.info("Gateway 日志已初始化: gateway_root=%s", _gateway_root())
     startup_candidate_ref = os.environ.get("BOXTEAM_CONFIG_CANDIDATE_REF")
+    startup_handoff = bool(startup_candidate_ref)
     gateway_state = GatewayStateStore(
         path=_gateway_root() / "gateway.sqlite",
         allow_shared_processes=bool(
@@ -214,6 +216,19 @@ async def _lifespan_owned(
             startup=True,
             gateway_id=gateway_id,
         )
+        upgrade_inline_uri = None if startup_handoff else installed_upgrade_inline_uri(gateway_config)
+        if upgrade_inline_uri is not None:
+            upgrade = await GatewayConfigReloadService(
+                state_store=gateway_state, config=gateway_config, gateway_id=gateway_id,
+                config_path=get_user_gateway_config_path(), local_config_path=get_user_gateway_local_config_path(),
+            ).prepare_installed_upgrade_restart(inline_uri=upgrade_inline_uri)
+            if upgrade is not None:
+                startup_candidate_ref = upgrade.candidate_ref
+                startup_generation = upgrade.target_generation
+                startup_fencing_token = upgrade.fencing_token
+                gateway_config = load_gateway_config(
+                    state_store=gateway_state, startup=True, startup_restart=upgrade, gateway_id=gateway_id,
+                )
         runtime_logging = cast(dict[str, object], cast(dict[str, object], gateway_config.payload["logging"])["runtime"])
         configure_application_logging(
             service="gateway", level=cast(str, runtime_logging["level"]), pretty=cast(bool, runtime_logging["pretty"]),
@@ -227,6 +242,8 @@ async def _lifespan_owned(
                     gateway_state=gateway_state,
                     gateway_id=gateway_id,
                     candidate_ref=startup_candidate_ref,
+                    target_generation=startup_generation,
+                    fencing_token=startup_fencing_token,
                     error=error,
                 )
             except Exception as failure_error:  # noqa: BLE001 - 启动原错与失败回执原错都须保留。
@@ -247,11 +264,11 @@ async def _lifespan_owned(
     registry = await create_registry(
         gateway_config,
         state_store=gateway_state,
-        preserve_existing_managed_runtimes=startup_candidate_ref is not None,
+        preserve_existing_managed_runtimes=startup_handoff,
         runtime_config_provider=read_runtime_snapshot,
     )
     runtime_generation_record = None
-    registry_preserve_policy: Callable[[], bool] = lambda: startup_candidate_ref is not None
+    registry_preserve_policy: Callable[[], bool] = lambda: startup_handoff
 
     async def close_registry() -> None:
         preserve_runtime_for_handoff = registry_preserve_policy()
@@ -352,7 +369,7 @@ async def _lifespan_owned(
             preserve_handoff = _should_preserve_gateway_generation_for_handoff(
                 gateway_state=gateway_state,
                 gateway_config_reload=gateway_config_reload,
-                startup_candidate_ref=startup_candidate_ref,
+                startup_candidate_ref=startup_candidate_ref if startup_handoff else None,
                 generation_id=startup_generation,
             )
         return preserve_handoff
@@ -440,7 +457,6 @@ async def _lifespan_owned(
             registry=registry,
             http_client=http_client,
             cache_dir=_gateway_root() / "indexes" / "session-catalogs",
-            gateway_id=gateway_id,
             refresh_interval_seconds=(
                 gateway_config.session_catalog_refresh_interval_seconds
             ),
@@ -571,7 +587,7 @@ async def _lifespan_owned(
             preserve_for_handoff=should_preserve_for_handoff,
         )
         channel_service.bind_runtime(channel_runtime)
-        service_plugins.channel_hooks = channel_runtime
+        service_plugins.contribution_hooks = channel_runtime
         app.state.channel_service = channel_service
 
         async def close_channels() -> None:
@@ -630,7 +646,7 @@ async def _lifespan_owned(
                 registry=registry, default_workspace_id=default_workspace_id,
                 gateway_config=gateway_config, only_workspace_ids=selected,
                 exclude_workspace_ids=excluded,
-                preserve_existing_managed_runtimes=startup_candidate_ref is not None,
+                preserve_existing_managed_runtimes=startup_handoff,
             )
 
         active_runtime_restore_task: asyncio.Future[object] | None = None
@@ -687,7 +703,8 @@ async def _lifespan_owned(
         try:
             await app.state.federation_channel_owner.start()
             await catalog_search.start()
-            await gateway_config_reload.start()
+            if not startup_candidate_ref:
+                await gateway_config_reload.start()
             lifetime_scope.start_task(
                 lambda: _prune_process_logs_periodically(lambda: gateway_config_reload.config),
                 label="process-log-prune",
@@ -960,6 +977,8 @@ async def _lifespan_owned(
                 if pending_consumer_result is not None:
                     await pending_consumer_result.finalize()
                     pending_consumer_result = None
+                if startup_candidate_ref:
+                    await gateway_config_reload.start()
                 listener_ready.set()
                 startup_phase = "finished"
 

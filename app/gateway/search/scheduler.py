@@ -10,6 +10,7 @@ from typing import Literal
 from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
 
 from app.core.resource_uri import parse_resource_uri
+from app.core.search_deadline import SearchDeadline
 from app.gateway.search.scope import SearchScopeError
 from app.schemas.gateway.diagnostics import (
     GatewayDiagnosticLogQueryRequest,
@@ -42,7 +43,6 @@ from app.services.business.session_context_query.resources import (
     session_resource_identity,
     workspace_session_inventory_identity,
 )
-from app.services.business.session_navigation.name_search_budget import NameSearchBudget
 
 logger = logging.getLogger(__name__)
 
@@ -144,7 +144,7 @@ def plan_search(request: FederatedSearchRequest, scope: GatewaySearchScopeResolu
 
 async def search_events(
     jobs: list[SearchJob], scope: GatewaySearchScopeResolutionDTO, *,
-    request_id: str, query: SearchPageQuery, budget: NameSearchBudget,
+    request_id: str, query: SearchPageQuery, budget: SearchDeadline,
     publish: Callable[[FederatedSearchEventDTO], bool] = lambda _: True,
 ) -> AsyncGenerator[FederatedSearchEventDTO, None]:
     """最多并发三个整页；消费暂停时不补新任务，缓冲最多三个已分配页。"""
@@ -226,7 +226,7 @@ async def search_events(
                                              message=job.scope_branch.message, retryable=True, cursor=job.request.cursor)
                 elif job.request.limit == 0:
                     statuses[index] = status(job, state="limited", code="output_limit", cursor=job.request.cursor)
-                elif budget.deadline <= monotonic():
+                elif budget.monotonic_deadline <= monotonic():
                     statuses[index] = status(job, state="failed", code="deadline", message="搜索总期限已到，分支未分发", retryable=True, cursor=job.request.cursor)
                 else:
                     pending[asyncio.create_task(execute(job))] = index
@@ -235,7 +235,7 @@ async def search_events(
                 yield terminal(index)
             if not pending:
                 continue
-            remaining = max(0, budget.deadline - monotonic())
+            remaining = max(0, budget.monotonic_deadline - monotonic())
             completed, _ = await asyncio.wait(pending, timeout=remaining, return_when=asyncio.FIRST_COMPLETED)
             if not completed:
                 await settle()
@@ -286,7 +286,7 @@ async def search_events(
                     if count > job.request.limit:
                         raise SearchBranchError("invalid_response", "搜索 Provider 返回结果超过分配配额")
                 except asyncio.CancelledError:
-                    expired = budget.deadline <= monotonic()
+                    expired = budget.monotonic_deadline <= monotonic()
                     statuses[index] = status(job, state="failed" if expired else "cancelled",
                                              code="deadline" if expired else "cancelled",
                                              message="搜索总期限已到" if expired else "领域查询已取消", retryable=True, cursor=job.request.cursor)

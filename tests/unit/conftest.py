@@ -27,8 +27,8 @@ def resource_http(
 
     def install(handler: Callable[[httpx.Request], httpx.Response]) -> None:
         client = partial(httpx.AsyncClient, transport=httpx.MockTransport(handler))
-        monkeypatch.setattr("app.services.infrastructure.terminal_manager_client.AsyncClient", client)
-        monkeypatch.setattr("app.services.infrastructure.browser_manager_client.AsyncClient", client)
+        monkeypatch.setattr("app.services.infrastructure.terminal_plugin_client.AsyncClient", client)
+        monkeypatch.setattr("app.services.infrastructure.browser_plugin_client.AsyncClient", client)
 
     return install
 

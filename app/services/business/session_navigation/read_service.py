@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from app.core.search_deadline import SearchDeadline
 from app.core.session_catalog_resolver import (
     SessionCatalogNodeProjection,
     SessionCatalogPathResolver,
@@ -32,7 +33,6 @@ from app.services.business.session_navigation.catalog_query import (
     encode_catalog_cursor,
     search_catalog,
 )
-from app.services.business.session_navigation.name_search_budget import NameSearchBudget
 from app.services.business.session_service import SessionService
 from app.services.mapping.session_catalog_search import (
     CatalogSearchTerms,
@@ -156,7 +156,7 @@ class SessionCatalogReadService:
     ) -> SessionCatalogSearchResultsDTO:
         if not query.strip():
             raise ValueError("会话目录搜索词不能为空")
-        budget = NameSearchBudget.create(deadline_at)
+        budget = SearchDeadline.create(deadline_at)
         snapshot = await self._snapshot(check=budget.check)
         return await run_sync_shielded(
             search_catalog,

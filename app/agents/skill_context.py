@@ -20,7 +20,7 @@ from app.agents.instruction_producers import (
 from app.agents.middleware_prompts import SKILLS_SYSTEM_PROMPT
 from app.agents.skill_catalog import PublishedSkillCatalog
 from app.domain.itemized.hashing import sha256_jcs
-from app.services.business.resource_derivations.skill_frontmatter import (
+from app.domain.skill_frontmatter import (
     parse_skill_frontmatter,
 )
 from app.services.infrastructure.resource_platform.registry.context_source_reactor import (

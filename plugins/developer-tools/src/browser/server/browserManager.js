@@ -92,6 +92,7 @@ export class BrowserManager {
   constructor({
     workspaceRoot = resolveWorkspaceRoot(),
     workspaceId,
+    gatewayId,
     runtimePool = null,
     memoryMonitor = new BrowserMemoryPressureMonitor(),
     maxLogicalBrowsersPerWorkspace = DEFAULT_MAX_LOGICAL_BROWSERS_PER_WORKSPACE,
@@ -99,7 +100,7 @@ export class BrowserManager {
   } = {}) {
     this.workspaceRoot = path.resolve(workspaceRoot);
     this.workspaceId = validateWorkspaceId(workspaceId);
-    this.stateStore = new BrowserStateStore({ workspaceRoot: this.workspaceRoot, workspaceId: this.workspaceId });
+    this.stateStore = new BrowserStateStore({ workspaceRoot: this.workspaceRoot, workspaceId: this.workspaceId, gatewayId });
     /** @type {Map<string, BrowserSession>} 以browser_id定位浏览器资源实例，不是聊天Session集合。 */
     this.browsersById = new Map();
     this.stateObservers = new Set();

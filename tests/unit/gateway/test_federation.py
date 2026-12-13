@@ -860,7 +860,9 @@ async def test_remote_gateway_registration_keeps_published_runtime_after_observe
                 connection_id=connection.connection_id,
                 expected_revision=registry.remote_connection_revision(connection.connection_id),
             )
-        assert raised.value is failure
+        assert raised.value.__cause__ is failure
+        assert raised.value.publication.registry_revision == previous_revision + 1
+        assert raised.value.publication.routes[0].base_url == "http://published"
         assert registry.registry_revision == previous_revision + 1
         assert registry._last_committed_snapshot is not previous_commit
         assert state.get_registry_revision() == registry.registry_revision
@@ -963,8 +965,10 @@ async def test_configured_remote_reconcile_keeps_published_runtime_after_observe
                 health_poll_interval_seconds=0.01,
             )
         workspace_id = _WORKSPACE_ID
-        assert raised.value.original_error is failure
-        assert raised.value.__cause__ is failure
+        published = raised.value.original_error
+        assert raised.value.__cause__ is published
+        assert published.original_error is failure
+        assert published.publication.registry_revision == previous_revision + 1
         assert raised.value.recovery_required is False
         assert raised.value.consumer_states == [
             {"consumer_id": "remote-projection", "details": {}},

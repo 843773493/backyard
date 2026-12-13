@@ -3182,6 +3182,13 @@ message TerminalResourceCreateRequest {
   optional uint32 rows = 7;
 }
 
+message TerminalAppearanceRequest {
+  uint64 expected_revision = 1;
+  optional string title = 2;
+  // 空字符串恢复终端的默认图标。
+  optional string icon = 3;
+}
+
 message WorkspaceResourceCommandRequest {
   uint64 expected_revision = 1;
   optional ResourceThreadRef thread = 2;
@@ -3194,6 +3201,7 @@ message ResourceTransportGrantDTO {
   string expires_at = 4;
   WorkspaceResourceDTO resource = 5;
   optional boxteam.gateway.v2.PluginServiceReference service = 6;
+  optional boxteam.gateway.v2.PluginServiceReference download_service = 7;
 }
 
 message BrowserResourceCreateRequest {

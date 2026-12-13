@@ -9,12 +9,12 @@ from typing import Any
 
 import pytest
 
+from app.gateway.plugins.package_retention import BundledPackageRetention
 from app.gateway.plugins.packages import PluginPackageStore
 from app.gateway.server.maintenance_coordinator import (
     MaintenanceCoordinator,
     MaintenanceTask,
 )
-from app.gateway.server.plugin_package_retention import BundledPackageRetention
 
 PACKAGE_ID = "boxteam.bundled.demo"
 CURRENT = "0.2.0"

@@ -327,7 +327,7 @@ async def test_task_context_recovers_original_creation_and_initial_intent(
     restarted = SessionContextForkService(
         session_service=container.session_service, checkpointer=container.checkpointer,
         thread_creation_factory=factory, goal_service=container.goal_service,
-        terminal_resource_owner=container.terminal_resource_owner, browser_resource_owner=container.browser_resource_owner,
+        resource_owners={"terminal": container.terminal_resource_owner, "browser": container.browser_resource_owner},
     )
     await deadline.wait(restarted.recover_prepared_forks(), "recover frozen task creation")
     deadline.complete()

@@ -11,7 +11,6 @@ session_navigation/
 ├── read_service.py             catalog 快照、投影与树读取
 ├── catalog_query.py            在线与 Gateway 镜像共用的匹配、分页、breadcrumb 与原 cursor
 ├── thread_search.py            原 SessionThread owner 名称查询、扫描预算与显式续查
-├── name_search_budget.py       catalog／Thread 名称查询的同一端到端期限
 ├── executor.py                 mutation operation 执行与提交
 ├── operations_service.py       durable enqueue、status、snapshot 与 events
 ├── queue_store.py              队列存储门面与语义方法

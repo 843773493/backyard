@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 import app.core.gateway_credentials as credential_diagnostics
-import app.gateway.credentials as credentials_module
+from app.core import atomic_fs
 from app.gateway.credentials import FederationCredentialStore, load_or_create_gateway_id
 
 
@@ -94,7 +94,7 @@ def test_read_failure_keeps_primary_type_cause_coordinates_and_credentials(
     assert store.verify(credential.token) == credential
 
 
-@pytest.mark.parametrize("stage", ["open_stream", "publish"])
+@pytest.mark.parametrize("stage", ["open_stream", "replace"])
 def test_write_failure_keeps_authorization_and_releases_original_temp_owner(
     tmp_path: Path, failed_sink: FailingLogHandler, monkeypatch: pytest.MonkeyPatch, stage: str,
 ) -> None:
@@ -113,7 +113,7 @@ def test_write_failure_keeps_authorization_and_releases_original_temp_owner(
         raise primary
 
     with monkeypatch.context() as patch:
-        patch.setattr(credentials_module.os, "fdopen" if stage == "open_stream" else "replace",
+        patch.setattr(atomic_fs.os, "fdopen" if stage == "open_stream" else "replace",
                       fail_open if stage == "open_stream" else fail_publish)
         with pytest.raises(OSError) as caught:
             store.issue(connection_id="rgw_rejected", peer_gateway_id="gateway_new")

@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Literal, Self
+from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, StringConstraints, model_validator
 
 from app.schemas.canonical_params import CanonicalSessionId, CanonicalThreadId
 from app.schemas.gateway.service_plugin import PluginServiceReference
@@ -14,6 +14,17 @@ from app.schemas.public_metadata import PublicResourceMetadata
 class ResourceThreadRef(BaseModel):
     session_id: CanonicalSessionId
     thread_id: CanonicalThreadId
+
+
+class BrowserCaptureDTO(BaseModel):
+    id: str
+    uri: str
+    media_type: Literal["image/jpeg", "video/webm"]
+
+
+class BrowserCapturePageDTO(BaseModel):
+    items: list[BrowserCaptureDTO]
+    before: str | None = None
 
 
 class WorkspaceResourceDTO(BaseModel):
@@ -74,6 +85,18 @@ class TerminalResourceCreateRequest(_ResourceCreateRequest):
     rows: int = Field(default=30, gt=0)
 
 
+class TerminalAppearanceRequest(BaseModel):
+    expected_revision: int = Field(gt=0)
+    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)] | None = None
+    icon: Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9-]{0,80}$")] | None = None
+
+    @model_validator(mode="after")
+    def validate_change(self) -> Self:
+        if self.title is None and self.icon is None:
+            raise ValueError("必须提供终端名称或图标")
+        return self
+
+
 class WorkspaceResourceCommandRequest(BaseModel):
     expected_revision: int = Field(gt=0)
     thread: ResourceThreadRef | None = None
@@ -86,6 +109,19 @@ class ResourceTransportGrantDTO(BaseModel):
     expires_at: str
     resource: WorkspaceResourceDTO
     service: PluginServiceReference | None = None
+    download_service: PluginServiceReference | None = None
+
+    @model_validator(mode="after")
+    def browser_download_uses_original_instance(self) -> Self:
+        if self.resource.kind == "browser" and (
+            self.service is None
+            or self.download_service is None
+            or self.service.service_id != "socket"
+            or self.download_service != self.service.model_copy(update={"service_id": "http"})
+        ):
+            raise ValueError("Browser 附加回执缺少同一实例的 HTTP 下载服务")
+        return self
+
 
 
 class BrowserResourceCreateRequest(_ResourceCreateRequest):

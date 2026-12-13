@@ -232,6 +232,8 @@ button:disabled:hover {
 }
 
 .terminal {
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   width: 100%;
   height: 100%;
   min-height: 0;
@@ -242,8 +244,17 @@ button:disabled:hover {
   padding: 8px;
 }
 
-.terminal.is-disabled .xterm-helper-textarea {
+#terminal.is-disabled .xterm-helper-textarea {
   display: none;
+}
+
+/* 与 Workbench 一样，由 xterm 的滑块负责滚动，viewport 只用于绘制。 */
+.terminal .xterm-viewport {
+  overflow: visible;
+}
+
+.terminal .xterm-slider {
+  border-radius: 5px;
 }
 
 @media (max-width: 560px) {

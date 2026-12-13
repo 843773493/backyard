@@ -11,6 +11,7 @@ import json
 import sqlite3
 import subprocess
 import sys
+import threading
 import uuid
 from contextlib import closing
 from dataclasses import fields
@@ -2253,6 +2254,34 @@ def test_collaboration_prepare_freezes_identity_and_idempotent_member(store: Ses
     with pytest.raises(KeyError):
         store.get_collaboration_member("missing")
 
+
+
+def test_observer_failure_does_not_discard_committed_collaboration(
+    store: SessionControlStore, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    prepare_record(store, delegation_id="del-1")
+    published = []
+    store.bind_collaboration_publication(published.append, threading.RLock())
+    failure = RuntimeError("观察入口失败")
+
+    def fail_observation() -> None:
+        raise failure
+
+    request = delegated_thread_creation_kwargs(store, idempotency_key="key-2", delegation_id="del-2")
+    with monkeypatch.context() as faults:
+        faults.setattr(store, "_notify_committed", fail_observation)
+        with pytest.raises(RuntimeError) as caught:
+            store.create_or_get_thread_creation_record(**request)
+    assert caught.value is failure
+    assert any("已提交，提交后观察通知失败" in note for note in caught.value.__notes__)
+    assert not store.connection.in_transaction
+    assert published == [store.get_collaboration_fanout(2)]
+    with closing(SessionControlStore(store.database_path, read_only=True)) as reader:
+        receipt = reader.get_thread_creation_record("key-2")
+        assert receipt.collaboration_precondition_revision == 2
+        assert reader.get_collaboration_fanout(2) == published[0]
+    assert store.create_or_get_thread_creation_record(**request) == receipt
+    assert published == [store.get_collaboration_fanout(2)]
 
 
 def test_delegated_retry_rejects_reference_change_even_when_caller_reuses_hash(store: SessionControlStore) -> None:

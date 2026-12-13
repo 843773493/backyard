@@ -8,13 +8,13 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.core.resource_uri import resource_display_uri
+from app.core.search_deadline import SearchDeadline
 from app.core.shielded_cleanup import run_sync_shielded
 from app.schemas.internal_v2.search import WorkspaceSearchRequest
 from app.schemas.internal_v2.trace_search import (
     WorkspaceTraceMatchDTO,
     WorkspaceTraceSearchResultsDTO,
 )
-from app.services.business.session_navigation.name_search_budget import NameSearchBudget
 from app.services.business.session_navigation.read_service import (
     SessionCatalogReadService,
 )
@@ -46,7 +46,7 @@ async def search_workspace_traces(
     catalog: SessionCatalogReadService, sessions: SessionService, traces: TraceEventStore,
     request: WorkspaceSearchRequest, *, gateway_id: str,
 ) -> WorkspaceTraceSearchResultsDTO:
-    admission = NameSearchBudget.create(request.deadline_at)
+    admission = SearchDeadline.create(request.deadline_at)
     snapshot = await catalog.export_index(check=admission.check)
     state = _Cursor(category="trace", gateway_id=gateway_id, workspace_id=sessions.workspace_id,
                     query=request.query, catalog_revision=snapshot.catalog_revision)

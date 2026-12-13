@@ -239,9 +239,9 @@ async def test_failed_stop_keeps_actual_version_and_does_not_retry_unchanged_des
     assert owner.references("stop.probe", "1.0.0"), "旧进程未结清仍保护原版本"
     assert owner.references("stop.probe", "2.0.0") == [], "期望版本由配置引用保护，运行引用只保护实际未结清的进程"
     with pytest.raises(LookupError):
-        owner.service(original, service_id="echo", instance_id="instance-1")
+        owner.service_endpoint(original, service_id="echo", instance_id="instance-1")
     with pytest.raises(LookupError):
-        owner.service(desired, service_id="echo", instance_id="instance-1")
+        owner.service_endpoint(desired, service_id="echo", instance_id="instance-1")
     unchanged = await owner.apply_binding(desired, revision="unrelated", parameters={})
     assert unchanged["state"] == "failed" and unchanged["instance"] == result["instance"]
     assert len(processes) == 1 and processes[0].close.call_count == 1
@@ -259,57 +259,23 @@ async def test_failed_stop_keeps_actual_version_and_does_not_retry_unchanged_des
         assert owner.references("stop.probe", "1.0.0") == []
 
 
-async def test_adopted_channel_slot_reconciles_unchanged_accounts_once(
+async def test_adopted_instance_reconciles_current_contribution_once(
     blocked_plugin: tuple[GatewayPluginRuntime, list[Mock], PluginBinding],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     owner, _, binding = blocked_plugin
     slot = owner.slots[owner.key(binding)]
-    declaration = ServicePluginManifest.model_validate({
-        "id": "probe",
-        "name": "Probe",
-        "instance_scope": "gateway",
-        "runtime": "python",
-        "entrypoint": ["entry.py"],
-        "management_protocol_version": 1,
-        "requires": [
-            {"extension_point": "configuration", "version": 1},
-            {"extension_point": "services", "version": 1},
-            {"extension_point": "channels", "version": 1},
-        ],
-        "contributes": {
-            "configuration": {"type": "object", "additionalProperties": False},
-            "services": [{
-                "service_id": "channels",
-                "service_type": "channel",
-                "protocol": "http",
-            }],
-            "channels": [{
-                "id": "probe.mock",
-                "name": "Probe",
-                "service_id": "channels",
-                "contract_version": 1,
-                "registration_methods": ["credentials"],
-                "capabilities": ["direct_text"],
-            }],
-        },
-    })
-    slot.declaration = declaration
-    slot.channel_registrations = {"probe.mock": object()}
-    slot.channel_configuration_revision = None
     hooks = Mock()
+    hooks.needs_adoption_reconcile.side_effect = [True, False]
     hooks.reconcile = AsyncMock()
-    hooks.deactivate = AsyncMock()
-    owner.channel_hooks = hooks
-    monkeypatch.setattr(owner, "declaration", lambda _binding: declaration)
+    owner.contribution_hooks = hooks
     persist = Mock()
     monkeypatch.setattr(owner, "_persist_record", persist)
 
     await owner.apply_binding(binding, revision="adopted-current", parameters={})
     await owner.apply_binding(binding, revision="unrelated", parameters={})
 
-    hooks.reconcile.assert_awaited_once_with(slot, {}, "adopted-current")
-    assert slot.channel_configuration_revision == "adopted-current"
+    hooks.reconcile.assert_awaited_once_with(slot.runtime_view(), {}, "adopted-current")
     assert slot.revision == "unrelated"
     persist.assert_called_once_with(owner.key(binding), slot)
 
@@ -338,7 +304,7 @@ async def test_failed_replacement_reports_stage_and_does_not_restore_or_repeat(
     else:
         assert failed.instance is not None and failed.instance.package_version == "2.0.0"
         with pytest.raises(LookupError):
-            owner.service(desired, service_id="echo", instance_id=failed.instance.instance_id)
+            owner.service_endpoint(desired, service_id="echo", instance_id=failed.instance.instance_id)
     unchanged = await owner.apply_binding(desired, revision="unrelated", parameters={})
     assert unchanged["error"] == failed.error and len(processes) == (1 if stage == "start" else 2)
 
@@ -401,7 +367,7 @@ async def test_committed_binding_failure_retires_old_access_without_blocking_oth
     assert previous.stopped.is_set()
     assert len(processes) == 1
     with pytest.raises(LookupError):
-        owner.service(original, service_id="echo", instance_id="instance-1")
+        owner.service_endpoint(original, service_id="echo", instance_id="instance-1")
     assert owner.command_snapshot(None).publications == []
     if failure != "missing-plugin":
         assert owner.references("stop.probe", "1.0.0"), "旧进程仍未结清时保护真实运行版本"

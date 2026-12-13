@@ -23,12 +23,15 @@ _SCOPE_KEYWORDS: Final = frozenset({"workspace", "user", "gateway", "inline"})
 # 语法 kind 闭集（parse_resource_uri 侧）；与 values.py 的描述符闭集 _DESCRIPTOR_KINDS 是两个
 # 独立闭集，不可混用。「config」承载配置来源文件本身，「session」承载会话上下文资源
 # （工作区集合根、Session 定位和 Thread 定位）。
-_RESOURCE_KINDS: Final = frozenset({"agent-spec", "skills", "config", "session", "workspace", "folder", "files", "attachments"})
+_RESOURCE_KINDS: Final = frozenset({
+    "agent-spec", "skills", "config", "session", "workspace", "folder", "files", "attachments", "browser-captures",
+})
 _NAME_CHARSET: Final = frozenset(string.ascii_letters + string.digits + "_-")
 _INVALID_PERCENT_ESCAPE: Final = re.compile(r"%(?![0-9A-Fa-f]{2})")
 _CONTROL_CHAR: Final = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 _DIRECTORY_ID: Final = re.compile(r"[0-9a-f]{12}7[0-9a-f]{3}[89ab][0-9a-f]{15}")
 _GATEWAY_ID: Final = re.compile(r"gateway_[0-9a-f]{32}")
+BROWSER_CAPTURE_ID: Final = re.compile(r"\d{4}-\d{2}-\d{2}-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.(jpg|webm)")
 # 产物末段保留原 owner 的业务 profile；工具结果的固定 .txt 不代表开放文件 child。
 _SESSION_ARTIFACT_ID_PATTERNS: Final = {
     "attachments": re.compile(r"att_[0-9a-f]{32}"),
@@ -295,6 +298,13 @@ def parse_resource_uri(
         if scope != "workspace" or len(tails) != 1:
             raise ResourceUriGrammarError("malformed_path", "Folder 容器必须使用 Workspace 内的单个稳定 Folder ID")
         _validate_dynamic_segment(tails[0], field="folder id")
+        return _parsed(scope, body[0], kind, tails, tails[0], uri, authority)
+
+    if kind == "browser-captures":
+        if scope != "workspace" or len(tails) != 1:
+            raise ResourceUriGrammarError("malformed_path", "浏览器产物必须指向工作区内的单个已发布 ID")
+        if BROWSER_CAPTURE_ID.fullmatch(tails[0]) is None:
+            raise ResourceUriGrammarError("invalid_character", "浏览器产物 ID 不符合原 owner profile")
         return _parsed(scope, body[0], kind, tails, tails[0], uri, authority)
 
     if kind in {"skills", "files", "attachments"}:

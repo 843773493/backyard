@@ -9,7 +9,7 @@ from uuid import uuid4
 import pytest
 
 from app.abstractions.browser_resources import BrowserRequestError
-from app.services.infrastructure.browser_manager_client import BrowserManagerClient
+from app.services.infrastructure.browser_plugin_client import BrowserPluginClient
 from tests.harness.python.run_context import TestRunContext
 from tests.support.browser_plugin_runtime import (
     browser_client as browser_client,  # noqa: PLC0414 - 原装具按当前文件隔离工作区、服务和端口。
@@ -17,7 +17,7 @@ from tests.support.browser_plugin_runtime import (
 
 
 async def test_late_popup_registration_keeps_close_unknown_until_original_execution_settles(
-    browser_client: tuple[BrowserManagerClient, Path, TestRunContext],
+    browser_client: tuple[BrowserPluginClient, Path, TestRunContext],
 ) -> None:
     client, root, run = browser_client
     target, peer = (f"browser_{uuid4().hex}" for _ in range(2))

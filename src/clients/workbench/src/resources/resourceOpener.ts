@@ -14,7 +14,7 @@ import type { GatewayResourceAddressDTO } from '../../../web/src/types/protocol_
 import { gateway, type ThreadOwner } from '../workspace/agentApi.js';
 import { inspectItem } from '../sessions/itemActions.js';
 import { ThreadInput, threadOpenOptions } from '../sessions/threadInput.js';
-import { bindWorkspaceFileConnection, workspaceFileEditorInput, workspaceFileUri } from '../workspace/workspaceFiles.js';
+import { withWorkspaceFileConnection, workspaceFileEditorInput, workspaceFileUri } from '../workspace/workspaceFiles.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
 import { sourceDocumentUri } from './sourceDocuments.js';
 import { captureSearchOwner } from '../search/target.js';
@@ -135,11 +135,11 @@ export class ResourceOpener extends Disposable implements IOpener {
           ? { ...owner, workspaceKey: gatewayWorkspaceKey(target), sessionId: address.session_id,
             threadId: address.thread_id ?? trace?.thread_id ?? (await gateway.mainThread(target, address.session_id)).thread_id,
             title: label ?? address.thread_id ?? address.session_id }
-          : { resource: bindWorkspaceFileConnection(workspaceFileUri(owner, address.uri, address.file_root_uri!), owner.gatewayConnectionId) };
+          : { resource: withWorkspaceFileConnection(workspaceFileUri(owner, address.uri, address.file_root_uri!), owner.gatewayConnectionId) };
       } else {
         // 单文件来源（包括 Session 产物）交原导航 owner 核验读取能力，不在客户端重复 URI 模板。
         const sourceUri = address.gateway_id === gatewayId ? address.uri : address.reference_uri;
-        input = { resource: bindWorkspaceFileConnection(sourceDocumentUri(owner, sourceUri), owner.gatewayConnectionId), description: `${owner.workspaceId} · ${address.kind}` };
+        input = { resource: withWorkspaceFileConnection(sourceDocumentUri(owner, sourceUri), owner.gatewayConnectionId), description: `${owner.workspaceId} · ${address.kind}` };
         // 沿原 resolver 先取得引用：一次重解路由及读取即可完成核验，失败时不创建空分屏。
         references.push(await this.models.createModelReference(input.resource));
       }

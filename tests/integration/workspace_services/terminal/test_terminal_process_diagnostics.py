@@ -47,7 +47,7 @@ import path from "node:path";
 import { syncBuiltinESMExports } from "node:module";
 
 // 只在原生读取、扫描、信号及原日志writer边界注入故障，不代填产品状态。
-if (path.basename(process.argv[1] || "") === "backend.js") {
+if (path.basename(process.argv[1] || "") === "entry.js") {
   const control = process.env.BOXTEAM_TEST_TERMINAL_PROCESS_CONTROL;
   const marker = path.join(control, "fault.json");
   const fault = () => fs.existsSync(marker) ? JSON.parse(fs.readFileSync(marker, "utf8")) : null;

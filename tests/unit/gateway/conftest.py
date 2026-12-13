@@ -103,7 +103,7 @@ def runtime_config_consumers_factory(tmp_path: Path):
             resources.callback(registry.close)
             catalog = GatewaySessionCatalogSearchService(
                 registry=registry, http_client=Mock(spec=httpx.AsyncClient),
-                cache_dir=tmp_path / "runtime-catalog", gateway_id=GATEWAY_ID,
+                cache_dir=tmp_path / "runtime-catalog",
                 refresh_interval_seconds=config.session_catalog_refresh_interval_seconds,
                 max_concurrency=config.session_catalog_max_concurrency,
                 request_timeout_seconds=config.session_catalog_request_timeout_seconds,

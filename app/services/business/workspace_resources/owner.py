@@ -28,9 +28,22 @@ from app.abstractions.workspace_resources import (
 from app.core.failures import mark_public_failure, report_failure
 from app.core.identifier import create_uuid_hex
 from app.core.phase_observer import observe_phase
+from app.core.resource_uri import ParsedResourceUri
 from app.core.session_lifecycle_gate import OperationHolderGate
 from app.core.shielded_cleanup import run_sync_shielded
-from app.services.business.workspace_resources.creation import cancel_pending_creation
+from app.schemas.internal_v2.session import (
+    SessionForkOwnerReference,
+    SessionForkResourceAction,
+    SessionForkResourceResult,
+)
+from app.schemas.internal_v2.workspace_resource import (
+    ResourceThreadRef,
+    WorkspaceResourceDTO,
+)
+from app.services.business.workspace_resources.creation import (
+    cancel_pending_creation,
+    reconcile_terminal_creation,
+)
 from app.services.business.workspace_resources.facts import (
     ORPHAN_GRACE_SECONDS,
     STOPPED_STATUSES,
@@ -235,8 +248,12 @@ class WorkspaceResourceOwner:
                         await self._list_runtime_resources(resource_ids), self.workspace_id, self._store.ids(), self.kind,
                     )
                 result: list[ResourceSnapshot] = []
-                async def publish(batch: list[OwnedResourceRecord]) -> None:
+                async def publish(batch: list[OwnedResourceRecord], snapshots: dict[str, ResourceSnapshot]) -> None:
                     # 两个 owner 按原顺序持久化；取消等待本批结算，不在解锁后补账。
+                    for record in batch:
+                        runtime = snapshots.get(record.resource_id)
+                        confirmed = await reconcile_terminal_creation(self, record, runtime)
+                        observe_resource(record, runtime, self.kind, creation_receipt=confirmed)
                     await self._store.save(*batch)
                     await self._sync_ledger(*batch)
 
@@ -260,12 +277,11 @@ class WorkspaceResourceOwner:
                             # 整批先核冲突，不能在本批其它资源冲突前发布部分观察。
                             if record != before:
                                 raise ResourceConflict(f"外部资源列表读取期间状态已改变；请刷新: {record.resource_id}")
-                            observe_resource(record, batch_observed.get(record.resource_id), self.kind)
                             current.append(record)
                         if not current:
                             continue
 
-                        publishing = asyncio.create_task(publish(current))
+                        publishing = asyncio.create_task(publish(current, batch_observed))
                         try:
                             await asyncio.shield(publishing)
                         except asyncio.CancelledError as original:
@@ -295,9 +311,13 @@ class WorkspaceResourceOwner:
                     record = self._require_owned_resource_record(resource_id)
                     observed = index_resources(await self._list_runtime_resources(frozenset({resource_id})), self.workspace_id, self._store.ids(), self.kind)
                     runtime = observed.get(resource_id)
+                    summary = runtime
                     # Terminal 清单只含摘要；保留清单缺失语义，正文仅向所选资源读取。
                     if runtime is not None and self.kind == "terminal" and include_output:
                         runtime = await self._transport.get_resource(resource_id)
+                    # 原写入已发布的创建回执在摘要内，完整输出仍沿原详情读取。
+                    if await reconcile_terminal_creation(self, record, summary):
+                        observe_resource(record, summary, self.kind, creation_receipt=True)
                     observe_resource(record, runtime, self.kind)
                     await self._store.save(record)
                     await self._sync_ledger(record)
@@ -345,6 +365,79 @@ class WorkspaceResourceOwner:
                 "保留未核实状态与原占用，未确认外部操作停止"
             ) from error
 
+    def validate_fork_attachment_scope(
+        self, reference: SessionForkOwnerReference, source: ParsedResourceUri, target: ParsedResourceUri,
+        *, gateway_id: str | None,
+    ) -> None:
+        if (source.scope_id != target.scope_id
+                or (source.gateway_authority or gateway_id) != (target.gateway_authority or gateway_id)):
+            raise ValueError("fork_live_cross_workspace_unsupported: live Terminal/Browser 身份与实例不可跨工作区复制")
+        self._verify_fork_reference(reference)
+
+    def _verify_fork_reference(self, reference: SessionForkOwnerReference) -> None:
+        if reference.workspace_id != self.workspace_id:
+            raise ValueError("fork_live_cross_workspace_unsupported: live 资源必须属于原 owner 的同一工作区")
+        if reference.kind != self.kind:
+            raise ValueError("fork live 资源类型与原 owner 不一致")
+
+    async def preflight_fork_attachment(self, reference: SessionForkOwnerReference, action: SessionForkResourceAction) -> None:
+        self._verify_fork_reference(reference)
+        snapshot = await self.get_resource(reference.resource_id)
+        if snapshot["owner_revision"] != reference.expected_revision:
+            raise ValueError("fork_live_revision_conflict: 用户选择的 owner_revision 已变化，请重新读取资源")
+        decision = check_resource_target(
+            resource_target_facts(snapshot),
+            ResourceTargetContext(storage_domain_id=self.workspace_id, workspace_id=self.workspace_id),
+            choice=action,
+        )
+        if not decision.available:
+            raise ValueError(f"fork_live_resource_rejected: {decision.reason}")
+
+    async def settle_fork_attachment(
+        self, reference: SessionForkOwnerReference, *, action: SessionForkResourceAction,
+        creation_key: str, thread: ThreadRef,
+    ) -> SessionForkResourceResult:
+        result = SessionForkResourceResult(
+            owner_reference=reference, action=action, availability="unavailable",
+            operation_state="not_dispatched", reason="用户未继承该运行资源",
+        )
+        if action == "omit":
+            return result
+        self._verify_fork_reference(reference)
+        resource_id = reference.resource_id
+        await observe_phase(creation_key, f"fork.live.before_attach.{self.kind}", details={
+            "resource_id": resource_id, "session_id": thread.session_id, "thread_id": thread.thread_id,
+        })
+        try:
+            _, receipt = await self.attach_for_fork(
+                resource_id, creation_key=creation_key, expected_revision=reference.expected_revision, thread=thread,
+            )
+            current = WorkspaceResourceDTO.from_owner(await self.get_resource(resource_id))
+            result.owner_resource = current
+            associated = ResourceThreadRef(session_id=thread.session_id, thread_id=thread.thread_id) in current.thread_associations
+            if receipt.state == "committed" and current.reconciliation_status == "verified" and associated:
+                result.availability = "available"
+                result.reason = None
+            elif receipt.state == "committed" and not associated:
+                result.reason = "原 attach 已提交；当前 owner 已解除目标关联，不自动重新关联"
+            else:
+                result.reason = current.error or receipt.error or "原 owner 尚未核实本次资源关联"
+        except Exception as error:  # noqa: BLE001 — 目标已经发布，资源失败沿本 owner 的原回执结算。
+            result.reason = public_error(
+                error, stage="fork_live_settlement",
+                label=(f"fork 已发布目标的 live 资源结算失败: key={creation_key} kind={self.kind} "
+                       f"resource_id={resource_id} session_id={thread.session_id} thread_id={thread.thread_id}"
+                       + (f"；{error}" if isinstance(error, ResourceConflict) else "")),
+            )
+            receipt = self.fork_attach_receipt(
+                resource_id, creation_key=creation_key, expected_revision=reference.expected_revision, thread=thread,
+            )
+        if receipt is not None:
+            result.operation_state = receipt.state
+            result.committed_revision = receipt.committed_revision
+        await observe_phase(creation_key, f"fork.live.after_attach.{self.kind}")
+        return result
+
     def fork_attach_receipt(
         self, resource_id: str, *, creation_key: str, thread: ThreadRef, expected_revision: int,
     ) -> ForkAttachReceipt | None:
@@ -375,7 +468,7 @@ class WorkspaceResourceOwner:
                 raise RuntimeError("fork attach 回执与原 operation lease 身份冲突")
             if lease.status == "dispatching":
                 # 原持久回执核完完整身份后才解除派发保护，损坏回执不得触发普通finally释放。
-                self._leases.finish_operation_dispatch(lease.lease_id, release=True)
+                self._leases.finish_operation_dispatch(lease.lease_id, release_lease=True)
             elif lease.status in {"active", "reconcile_required"}:
                 # 只完成这一条已提交的操作；资源本身仍存活，不使用资源终态 settle。
                 self._leases.release(lease.lease_id)
@@ -654,6 +747,7 @@ class WorkspaceResourceOwner:
                     f"外部资源 停止/删除结果尚未核实: status={record.status}"
                 )
             record.reconciliation_status = "verified"
+            record.pending_creation_lease_id = None
             record.error = None
             record.unattached_since = None if delete else record.unattached_since
             await self._store.save(record)
@@ -1024,6 +1118,7 @@ class WorkspaceResourceOwner:
             return pending
         observe_resource(record, runtime, self.kind)
         record.reconciliation_status = "verified"
+        record.pending_creation_lease_id = None
         record.owner_revision = revision
         record.error = None
         await self._store.save(record)
@@ -1065,7 +1160,7 @@ class WorkspaceResourceOwner:
     ) -> str:
         return self._leases.acquire_operation(
             resource_id=record.resource_id,
-            turn_stream_id=holder_id,
+            holder_id=holder_id,
             operation_id=operation_id,
             holder_session_id=None if ref is None else ref.session_id,
             holder_thread_id=None if ref is None else ref.thread_id,
@@ -1166,10 +1261,14 @@ class WorkspaceResourceOwner:
                 f"外部资源 尚待 owner 核实: {record.resource_id}, {record.error}"
             )
 
-    async def _unknown(self, record: OwnedResourceRecord, error: BaseException, *, lease_id: str | None = None) -> None:
+    async def _unknown(
+        self, record: OwnedResourceRecord, error: BaseException, *, lease_id: str | None = None, creating: bool = False,
+    ) -> None:
         # 丢弃未发布草稿，失败的关联、scope、版本与终态不能混入 unknown 回执。
         record = self._require_owned_resource_record(record.resource_id)
         record.reconciliation_status = "unknown"
+        if creating and self.kind == "terminal" and isinstance(error, TimeoutError) and record.status == "creating":
+            record.pending_creation_lease_id = lease_id
         record.error = public_error(
             error, stage="resource_operation_unknown",
             label=(f"外部资源操作结果未核实: workspace_id={self.workspace_id} kind={self.kind} "

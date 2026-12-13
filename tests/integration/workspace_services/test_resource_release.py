@@ -12,7 +12,7 @@ from app.api import resources as resource_api_module
 from app.core.mounted_workspaces import MountedWorkspace
 from app.services.business.workspace_resources import owner as owner_module
 from app.services.business.workspace_resources.owner import ResourceConflict
-from app.services.infrastructure.browser_manager_client import BrowserManagerClient
+from app.services.infrastructure.browser_plugin_client import BrowserPluginClient
 from app.services.infrastructure.external_resource_leases import (
     ExternalResourceLeaseLedger,
 )
@@ -31,7 +31,7 @@ from tests.support.workspace_tool_runtime import workspace_tool_runtime
 
 @pytest.mark.parametrize("kind", ["terminal", "browser"])
 async def test_session_stop_preserves_resource_and_thread_association(
-    resource_client: tuple[BrowserManagerClient, Path, TestRunContext],
+    resource_client: tuple[BrowserPluginClient, Path, TestRunContext],
     resource_owner_mount: MountedWorkspace, kind: str,
 ) -> None:
     _client, root, _run = resource_client
@@ -53,7 +53,7 @@ async def test_session_stop_preserves_resource_and_thread_association(
 
 @pytest.mark.parametrize("kind", ["terminal", "browser"])
 async def test_real_release_preflights_then_unlocks_peer_and_reconciles_original_delete(
-    resource_client: tuple[BrowserManagerClient, Path, TestRunContext],
+    resource_client: tuple[BrowserPluginClient, Path, TestRunContext],
     resource_owner_mount: MountedWorkspace, monkeypatch: pytest.MonkeyPatch, kind: str,
 ) -> None:
     _browser_client, root, run = resource_client
@@ -170,7 +170,7 @@ async def test_real_release_preflights_then_unlocks_peer_and_reconciles_original
 
 @pytest.mark.parametrize("kind", ["terminal", "browser"])
 async def test_real_operation_close_deadline_preserves_live_resource_and_original_lease_for_retry(
-    resource_client: tuple[BrowserManagerClient, Path, TestRunContext],
+    resource_client: tuple[BrowserPluginClient, Path, TestRunContext],
     resource_owner_mount: MountedWorkspace, monkeypatch: pytest.MonkeyPatch, kind: str,
 ) -> None:
     _client, root, run = resource_client
@@ -242,7 +242,7 @@ async def test_real_operation_close_deadline_preserves_live_resource_and_origina
 @pytest.mark.parametrize("kind", ["terminal", "browser"])
 @pytest.mark.parametrize("stage", ["lock", "receipt"])
 async def test_real_management_command_total_deadline_preserves_facts_and_reconciles_without_replay(
-    resource_client: tuple[BrowserManagerClient, Path, TestRunContext], resource_owner_mount: MountedWorkspace,
+    resource_client: tuple[BrowserPluginClient, Path, TestRunContext], resource_owner_mount: MountedWorkspace,
     monkeypatch: pytest.MonkeyPatch, resource_api, kind: str, stage: str,
 ) -> None:
     _client, root, run = resource_client
@@ -371,7 +371,7 @@ async def test_real_management_command_total_deadline_preserves_facts_and_reconc
 
 @pytest.mark.parametrize("kind", ["terminal", "browser"])
 async def test_real_list_total_deadline_preserves_live_resources_and_peer_access(
-    resource_client: tuple[BrowserManagerClient, Path, TestRunContext], resource_owner_mount: MountedWorkspace,
+    resource_client: tuple[BrowserPluginClient, Path, TestRunContext], resource_owner_mount: MountedWorkspace,
     monkeypatch: pytest.MonkeyPatch, resource_api, kind: str,
 ) -> None:
     _client, root, run = resource_client
@@ -453,7 +453,7 @@ async def test_real_list_total_deadline_preserves_live_resources_and_peer_access
 
 
 async def test_real_aggregate_list_uses_one_budget_across_both_resource_owners(
-    resource_client: tuple[BrowserManagerClient, Path, TestRunContext], resource_owner_mount: MountedWorkspace,
+    resource_client: tuple[BrowserPluginClient, Path, TestRunContext], resource_owner_mount: MountedWorkspace,
     monkeypatch: pytest.MonkeyPatch, resource_api,
 ) -> None:
     _client, root, run = resource_client

@@ -12,6 +12,7 @@ export const fileEditorsSourcePaths = [
   'src/vs/workbench/browser/parts/editor/editorWithViewState.ts',
   'src/vs/workbench/contrib/mediaPreview/browser/imagePreviewEditor.ts',
   'src/vs/workbench/contrib/files/browser/editors/fileEditorInput.ts',
+  'src/vs/workbench/contrib/files/browser/editors/fileEditorHandler.ts',
   'src/vs/workbench/services/textfile/common/textEditorService.ts',
   'src/vs/workbench/contrib/scm/browser/activity.ts',
   'src/vs/workbench/contrib/scm/browser/scmViewPane.ts',
@@ -44,26 +45,53 @@ ${marker}`);
     }
     if (path === join(upstream, 'src/vs/workbench/services/editor/browser/editorResolverService.ts')) {
       const entry = 'async resolveEditor(editor: IUntypedEditorInput, preferredGroup: PreferredGroup | undefined): Promise<ResolvedEditor> {';
-      contents = replaceOnce(contents, entry, `${entry}\n[editor] = await canonicalWorkspaceFileInputs([editor], this);`);
-      contents = `import { canonicalWorkspaceFileInputs } from ${JSON.stringify(join(root, 'src/workspace/workspaceFiles.js'))};\n` + contents;
+      contents = replaceOnce(contents, entry, `${entry}\n[editor] = await canonicalWorkspaceFileInputs([editor], this,
+  this.instantiationService.invokeFunction(accessor => accessor.get(IQuickInputService)));`);
+      const resolved = 'const input = await this.doResolveEditor(untypedEditor, group, selectedEditor);';
+      contents = replaceOnce(contents, resolved, `${resolved}
+if (input && 'resource' in untypedEditor && untypedEditor.resource) holdWorkspaceFileConnection(input.editor, untypedEditor.resource);`);
+      contents = `import { canonicalWorkspaceFileInputs, holdWorkspaceFileConnection } from ${JSON.stringify(join(root, 'src/workspace/workspaceFiles.js'))};\nimport { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';\n` + contents;
     }
     if (path === join(upstream, 'src/vs/workbench/services/textfile/common/textFileEditorModel.ts')) {
       // 业务来源的并发写入由正式来源的 CAS 预检决定，保留恢复草稿原有的基线和诊断。
       contents = replaceOnce(contents, 'etag: (options.ignoreModifiedSince || !this.filesConfigurationService.preventSaveConflicts',
         'etag: (this.resource.scheme === configSourceScheme || options.ignoreModifiedSince || !this.filesConfigurationService.preventSaveConflicts');
       contents = replaceOnce(contents, 'interface IBackupMetaData extends IWorkingCopyBackupMeta {',
-        'interface IBackupMetaData extends IWorkingCopyBackupMeta {\nboxteamFileRevision?: string;\nboxteamConfigSource?: ConfigSourceBackup;');
+        'interface IBackupMetaData extends IWorkingCopyBackupMeta {\nboxteamFileRevision?: string;\nboxteamFileRoute?: FileRoute;\nboxteamConfigSource?: ConfigSourceBackup;');
       contents = replaceOnce(contents, 'return { meta, content };',
-        'const revision = workspaceFileExpectedRevision(this.fileService, this.resource);\nif (meta && revision !== undefined) meta.boxteamFileRevision = revision;\nconst source = configSourceBackup(this.fileService, this.resource);\nif (meta && source !== undefined) meta.boxteamConfigSource = source;\nreturn { meta, content };');
+        'const revision = workspaceFileExpectedRevision(this.fileService, this.resource);\nif (meta && revision !== undefined) meta.boxteamFileRevision = revision;\nconst route = workspaceFileRestoreRoute(this.resource);\nif (meta && route) meta.boxteamFileRoute = route;\nconst source = configSourceBackup(this.fileService, this.resource);\nif (meta && source !== undefined) meta.boxteamConfigSource = source;\nreturn { meta, content };');
       const restore = 'private async doResolveFromBackup(backup: IResolvedWorkingCopyBackup<IBackupMetaData>, encoding: string, options?: ITextFileResolveOptions): Promise<void> {';
-      contents = replaceOnce(contents, restore, `${restore}\nrestoreWorkspaceFileRevision(this.fileService, this.resource, backup.meta?.boxteamFileRevision);\nawait restoreConfigSourceBackup(this.fileService, this.resource, backup.meta?.boxteamConfigSource);`);
-      contents = `import { configSourceBackup, configSourceScheme, restoreConfigSourceBackup, type ConfigSourceBackup } from ${JSON.stringify(join(root, 'src/settings/sources/sourceEditor.js'))};\nimport { workspaceFileExpectedRevision, restoreWorkspaceFileRevision } from ${JSON.stringify(join(root, 'src/workspace/workspaceFiles.js'))};\n` + contents;
+      contents = replaceOnce(contents, restore, `${restore}\nrestoreWorkspaceFileRevision(this.fileService, this.resource, backup.meta?.boxteamFileRevision, backup.meta?.boxteamFileRoute);\nawait restoreConfigSourceBackup(this.fileService, this.resource, backup.meta?.boxteamConfigSource);`);
+      contents = `import { configSourceBackup, configSourceScheme, restoreConfigSourceBackup, type ConfigSourceBackup } from ${JSON.stringify(join(root, 'src/settings/sources/sourceEditor.js'))};\nimport { workspaceFileExpectedRevision, restoreWorkspaceFileRevision, workspaceFileRestoreRoute, type FileRoute } from ${JSON.stringify(join(root, 'src/workspace/workspaceFiles.js'))};\n` + contents;
+    }
+    if (path === join(upstream, 'src/vs/workbench/contrib/files/browser/editors/fileEditorHandler.ts')) {
+      contents = replaceOnce(contents, 'interface ISerializedFileEditorInput {',
+        'interface ISerializedFileEditorInput {\n\tboxteamFileRoute?: FileRoute;');
+      contents = replaceOnce(contents, 'resourceJSON: resource.toJSON(),',
+        'resourceJSON: resource.toJSON(),\n\t\t\tboxteamFileRoute: workspaceFileRestoreRoute(resource),');
+      const create = 'const fileEditorInput = accessor.get(ITextEditorService).createTextEditor';
+      contents = replaceOnce(contents, create, `prepareWorkspaceFileRestore(resource, serializedFileEditorInput.boxteamFileRoute);\n\t\t\t${create}`);
+      contents = replaceOnce(contents, 'return fileEditorInput;',
+        'prepareWorkspaceFileRestore(fileEditorInput.resource, serializedFileEditorInput.boxteamFileRoute);\n\t\t\treturn fileEditorInput;');
+      contents = `import { prepareWorkspaceFileRestore, workspaceFileRestoreRoute, type FileRoute } from ${JSON.stringify(join(root, 'src/workspace/workspaceFiles.js'))};\n` + contents;
     }
     if (path === join(upstream, 'src/vs/workbench/services/textmodelResolver/common/textModelResolverService.ts')) {
       const entry = 'async createModelReference(resource: URI): Promise<IReference<IResolvedTextEditorModel>> {';
       // FileEditorInput 先通过原 files.resolve 建立真实模型；沿该模型直接复用，不再向 owner 重复请求。
       contents = replaceOnce(contents, entry, `${entry}\nif (!this.modelService.getModel(resource)) [resource] = await canonicalWorkspaceFileResources([resource]);`);
-      contents = `import { canonicalWorkspaceFileResources } from ${JSON.stringify(join(root, 'src/workspace/workspaceFiles.js'))};\n` + contents;
+      contents = replaceOnce(contents, 'resource = this.uriIdentityService.asCanonicalUri(resource);',
+        'resource = canonicalWorkspaceModelResource(resource, this.uriIdentityService.asCanonicalUri(resource));');
+      contents = replaceOnce(contents, 'return await this.asyncModelCollection.acquire(resource.toString());',
+        'return await this.asyncModelCollection.acquire(resource.toString(), resource);');
+      // 引用仍按稳定 URI 复用，首次创建沿实际 URI 对象读取，包含没有 EditorInput 的 Quick Diff。
+      contents = replaceOnce(contents, 'value?: string | ITextBufferFactory, languageSelection: ILanguageSelection | null = null)',
+        'value?: string | ITextBufferFactory | URI, languageSelection: ILanguageSelection | null = null)');
+      contents = replaceOnce(contents, 'if (value !== undefined) {', 'if (value !== undefined && !(value instanceof URI)) {');
+      contents = replaceOnce(contents, 'return this.doCreateReferencedObject(key);', 'return this.doCreateReferencedObject(key, value ?? URI.parse(key));');
+      contents = replaceOnce(contents, 'key: string, skipActivateProvider?: boolean): Promise<IResolvedTextEditorModel> {\n\t\tconst resource = URI.parse(key);',
+        'key: string, resource: URI, skipActivateProvider?: boolean): Promise<IResolvedTextEditorModel> {');
+      contents = replaceOnce(contents, 'return this.doCreateReferencedObject(key, true);', 'return this.doCreateReferencedObject(key, resource, true);');
+      contents = `import { canonicalWorkspaceFileResources, canonicalWorkspaceModelResource } from ${JSON.stringify(join(root, 'src/workspace/workspaceFiles.js'))};\n` + contents;
     }
     if (path === join(upstream, 'src/vs/workbench/browser/parts/editor/editorGroupView.ts')) {
       const entry = 'private restoreEditors(from: IEditorGroupView | ISerializedEditorGroupModel | null, groupViewOptions?: IEditorGroupViewOptions): Promise<void> | undefined {';
@@ -73,14 +101,15 @@ try {
     const textEditors = accessor.get(ITextEditorService);
     return canonicalRestoredWorkspaceFiles(this, input => textEditors.createTextEditor(input),
       this.fileService, accessor.get(IWorkingCopyBackupService), this.uriIdentityService,
-      (source, target) => this.editorPane.restoreEditorViewState(source, target, this.uriIdentityService.extUri));
+      (source, target) => this.editorPane.restoreEditorViewState(source, target, this.uriIdentityService.extUri),
+      accessor.get(IQuickInputService));
   });
 } catch (error) {
   this.titleControl.openEditors(this.editors);
   this.instantiationService.invokeFunction(accessor => accessor.get(INotificationService).error(error instanceof Error ? error : String(error)));
   return;
 }`);
-      contents = `import { canonicalRestoredWorkspaceFiles } from ${JSON.stringify(join(root, 'src/workspace/workspaceFiles.js'))};\nimport { ITextEditorService } from '../../../services/textfile/common/textEditorService.js';\nimport { IWorkingCopyBackupService } from '../../../services/workingCopy/common/workingCopyBackup.js';\nimport { INotificationService } from '../../../../platform/notification/common/notification.js';\n` + contents;
+      contents = `import { canonicalRestoredWorkspaceFiles } from ${JSON.stringify(join(root, 'src/workspace/workspaceFiles.js'))};\nimport { ITextEditorService } from '../../../services/textfile/common/textEditorService.js';\nimport { IWorkingCopyBackupService } from '../../../services/workingCopy/common/workingCopyBackup.js';\nimport { INotificationService } from '../../../../platform/notification/common/notification.js';\nimport { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';\n` + contents;
     }
     if (path === join(upstream, 'src/vs/workbench/browser/parts/editor/editorPanes.ts')) {
       const entry = 'private doInstantiateEditorPane(descriptor: IEditorPaneDescriptor): EditorPane {';
@@ -178,11 +207,15 @@ const model = reference.object;`);
     if (path === join(upstream, 'src/vs/workbench/services/textfile/common/textEditorService.ts')) {
       contents = replaceOnce(contents, 'const textResourceEditorInput = input as IUntypedFileEditorInput;',
         'const textResourceEditorInput = normalizeReadonlyInput(input as IUntypedFileEditorInput);');
+      contents = replaceOnce(contents, 'return this.createOrGetCached(canonicalResource, () => {',
+        'const resolvedInput = this.createOrGetCached(canonicalResource, () => {');
+      const end = '\n\t\t\t});\n\t\t}\n\n\t\tthrow new Error';
+      contents = replaceOnce(contents, end, '\n\t\t\t});\n\t\t\tholdWorkspaceFileConnection(resolvedInput, preferredResource);\n\t\t\treturn resolvedInput;\n\t\t}\n\n\t\tthrow new Error');
       contents = replaceOnce(contents, 'createInstance(TextResourceEditorInput, canonicalResource,',
         'createInstance(canonicalResource.scheme === gitComparisonScheme ? GitComparisonSideInput : TextResourceEditorInput, canonicalResource,');
       contents = `import { gitComparisonScheme, GitComparisonSideInput } from ${JSON.stringify(join(root, 'src/resources/gitComparisonDocuments.js'))};
 ` + contents;
-      contents = `import { normalizeReadonlyInput } from ${JSON.stringify(join(root, 'src/resources/readonlyDocuments.js'))};\n` + contents;
+      contents = `import { holdWorkspaceFileConnection } from ${JSON.stringify(join(root, 'src/workspace/workspaceFiles.js'))};\nimport { normalizeReadonlyInput } from ${JSON.stringify(join(root, 'src/resources/readonlyDocuments.js'))};\n` + contents;
     }
     if (path === join(upstream, 'src/vs/workbench/contrib/scm/browser/activity.ts')) {
       const root = 'basename(activeRepository.repository.provider.rootUri)';

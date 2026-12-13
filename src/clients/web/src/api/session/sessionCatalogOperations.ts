@@ -239,10 +239,11 @@ export async function listSessionCatalogNavigationEvents(
 export function streamSessionCatalogSnapshots(
   port: number,
   workspaceTarget: GatewayWorkspaceRequestTarget,
-  options: { signal: AbortSignal; onSnapshot: (snapshot: SessionCatalogSnapshot) => void },
+  options: { signal: AbortSignal; onSnapshot: (snapshot: SessionCatalogSnapshot) => void; onConnected?: () => void },
 ): Promise<void> {
   return consumeRealtimeSubscription(port, () => ({ path: '/api/v1/session-catalog/snapshot/events', headers: gatewayWorkspaceRequestHeaders(workspaceTarget) }), {
     signal: options.signal,
+    onConnected: options.onConnected,
     events: {
       session_navigation: defineRealtimeEvent(
         (data, frame) => data as SessionCatalogSnapshot,

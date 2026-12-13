@@ -25,6 +25,7 @@ from app.gateway.registry import (
     GatewayWorkspaceRegistry,
     WorkspaceTarget,
 )
+from app.gateway.registry.routes import WorkspaceQueryRouteInvalidated
 from app.gateway.runtime.workspace import WorkspaceRuntime
 from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
 from app.schemas.gateway.search import GatewaySearchWorkspaceOwnerDTO
@@ -37,7 +38,10 @@ OWNER = GatewaySearchWorkspaceOwnerDTO(gateway_id="gateway_" + "a" * 32, workspa
 
 
 @pytest.mark.asyncio
-async def test_remote_catalog_sync_uses_registered_target_gateway_and_original_sender(tmp_path: Path) -> None:
+@pytest.mark.parametrize("replace_route", [False, True])
+async def test_remote_catalog_sync_uses_registered_target_gateway_and_original_sender(
+    tmp_path: Path, replace_route: bool,
+) -> None:
     remote_gateway_id = "gateway_" + "c" * 32
     registry = GatewayWorkspaceRegistry(storage_path=tmp_path / "registry.json", gateway_id=OWNER.gateway_id)
     connection = RemoteGatewayConnection(
@@ -50,6 +54,7 @@ async def test_remote_catalog_sync_uses_registered_target_gateway_and_original_s
         name="远端目录", root_path=None, backend_url="", connection_kind="remote_gateway",
         owner="remote_projection", target_namespace="gateway-remote",
         remote_gateway_connection_ids=(connection.connection_id,),
+        remote_service_names=("workspace_api",),
     )
     registry.apply_remote_projection_snapshot(
         connection=connection, projections=(projection,),
@@ -60,21 +65,34 @@ async def test_remote_catalog_sync_uses_registered_target_gateway_and_original_s
     )
     requests: list[httpx.Request] = []
 
+    class VersionResponse(httpx.Response):
+        def json(self, **kwargs):
+            payload = super().json(**kwargs)
+            if replace_route and self.request.url.host == "remote.test":
+                registry.apply_remote_projection_snapshot(
+                    connection=connection, projections=(projection,),
+                    runtime=WorkspaceRuntime(service_urls={"workspace_api": "http://replacement.test"}),
+                )
+            return payload
+
     def receive(request: httpx.Request) -> httpx.Response:
         requests.append(request)
         if request.url.path.endswith("/version"):
-            return httpx.Response(200, json={"data": {"workspace_id": OWNER.workspace_id, "catalog_revision": 1, "projection_revision": "config-one"}})
+            return VersionResponse(200, json={"data": {"workspace_id": OWNER.workspace_id, "catalog_revision": 1, "projection_revision": "config-one"}})
         return httpx.Response(200, json={"data": {"revision": catalog_projection_revision(1, "config-one"), "catalog_revision": 1, "items": [], "complete": True,
             "sync": {"gateway_id": remote_gateway_id, "workspace_id": OWNER.workspace_id, "source": "authoritative", "stale": False}}})
 
     try:
         async with httpx.AsyncClient(transport=httpx.MockTransport(receive)) as client:
             service = GatewaySessionCatalogSearchService(
-                registry=registry, http_client=client, cache_dir=tmp_path / "indexes", gateway_id=OWNER.gateway_id,
+                registry=registry, http_client=client, cache_dir=tmp_path / "indexes",
             )
             await service._sync_all()
-            assert [request.url.path for request in requests] == ["/api/v1/session-catalog/version", "/api/v1/session-catalog/export"]
-            assert requests[1].url.params["minimum_catalog_revision"] == "1"
+            expected_paths = ["/api/v1/session-catalog/version"]
+            if not replace_route:
+                expected_paths.append("/api/v1/session-catalog/export")
+                assert requests[1].url.params["minimum_catalog_revision"] == "1"
+            assert [request.url.path for request in requests] == expected_paths
             request = requests[0]
             assert request.headers[TARGET_GATEWAY_ID_HEADER] == remote_gateway_id
             assert request.headers["X-BoxTeam-Gateway-Id"] == OWNER.gateway_id
@@ -82,6 +100,19 @@ async def test_remote_catalog_sync_uses_registered_target_gateway_and_original_s
             assert request.headers["X-BoxTeam-Federation-Token"] == credential.token
             assert "X-Local-Token" not in request.headers
             assert request.headers["X-Request-ID"].startswith("req_")
+            registry._assert_route_references_drained(projection.key)
+            if replace_route:
+                assert service._snapshots == {}
+                assert "WorkspaceQueryRouteInvalidated" in service._workspace_errors[projection.key]
+                assert service._in_flight == {}
+                replacement = registry.resolve(projection.key)
+                await service._sync_workspace(replacement, request_id="req_replacement")
+                assert [(item.url.host, item.url.path) for item in requests[1:]] == [
+                    ("replacement.test", "/api/v1/session-catalog/version"),
+                    ("replacement.test", "/api/v1/session-catalog/export"),
+                ]
+                assert all(item.headers["X-Request-ID"] == "req_replacement" for item in requests[1:])
+                registry._assert_route_references_drained(projection.key)
             snapshot, = service._snapshots.values()
             assert snapshot.owner == GatewaySearchWorkspaceOwnerDTO(gateway_id=remote_gateway_id, workspace_id=OWNER.workspace_id)
             assert service._workspace_errors == {}
@@ -135,7 +166,6 @@ def catalog_service(tmp_path: Path) -> Iterator[GatewaySessionCatalogSearchServi
             registry=registry,
             http_client=_FailingHttpClient(),  # type: ignore[arg-type]
             cache_dir=tmp_path / "indexes",
-            gateway_id=OWNER.gateway_id,
         )
 
 
@@ -302,7 +332,7 @@ async def test_catalog_sync_rejects_legacy_export_and_preserves_existing_snapsho
     catalog_service: GatewaySessionCatalogSearchService,
     catalog_snapshot: _CatalogSnapshot,
 ) -> None:
-    target = replace(_offline_target(), backend_url="http://workspace.invalid")
+    target = replace(_offline_target(), backend_url="http://workspace.invalid", managed=False)
     catalog_service._registry.upsert(target)
     catalog_service._save_snapshot(catalog_snapshot)
     catalog_service._snapshots[OWNER] = catalog_snapshot
@@ -441,7 +471,7 @@ async def test_catalog_failures_preserve_target_and_snapshot_without_publishing_
     native_path: str, entry: str, failure: str,
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
 ) -> None:
-    target = replace(_offline_target(), backend_url="http://failed.test")
+    target = replace(_offline_target(), backend_url="http://failed.test", managed=False)
     healthy = replace(target, workspace_id="00000000-0000-4000-8000-000000000002",
                       root_path="/tmp/catalog-healthy", backend_url="http://healthy.test")
     for item in (target, healthy):
@@ -533,7 +563,7 @@ async def test_authoritative_access_rejection_removes_memory_and_restart_mirror(
     catalog_snapshot: _CatalogSnapshot,
     status: int,
 ) -> None:
-    target = replace(_offline_target(), backend_url="http://workspace.test")
+    target = replace(_offline_target(), backend_url="http://workspace.test", managed=False)
     catalog_service._registry.upsert(target)
     catalog_service._snapshots[OWNER] = catalog_snapshot
     catalog_service._confirmed_at[OWNER] = datetime.now(UTC)
@@ -555,7 +585,7 @@ async def test_warm_browse_and_periodic_sync_share_version_read_without_export_o
     catalog_service, catalog_snapshot, monkeypatch, previously_confirmed,
 ):
     import asyncio
-    target = replace(_offline_target(), backend_url="http://workspace.test")
+    target = replace(_offline_target(), backend_url="http://workspace.test", managed=False)
     catalog_service._registry.upsert(target)
     catalog_service._snapshots[OWNER] = catalog_snapshot
     if previously_confirmed:
@@ -592,9 +622,53 @@ async def test_warm_browse_and_periodic_sync_share_version_read_without_export_o
 
 
 @pytest.mark.asyncio
+async def test_route_replacement_confirms_while_old_read_drains(catalog_service, catalog_snapshot):
+    registry = catalog_service._registry
+    target = registry.upsert(replace(_offline_target(), backend_url="http://previous.test", managed=False))
+    catalog_service._snapshots[OWNER] = catalog_snapshot
+    entered, cancelled, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    requests: list[httpx.Request] = []
+
+    async def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        assert request.url.path == "/api/v1/session-catalog/version"
+        if request.url.host == "previous.test":
+            entered.set()
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                cancelled.set()
+                await release.wait()
+                raise
+        return httpx.Response(200, json={"data": {
+            "workspace_id": OWNER.workspace_id, "catalog_revision": 7, "projection_revision": "config-one",
+        }})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        catalog_service._http_client = client
+        abandoned = asyncio.create_task(catalog_service._sync_workspace(target, request_id="req_old_scope"))
+        try:
+            await entered.wait()
+            replacement = registry.upsert(replace(target, backend_url="http://new.test", target_generation=""))
+            await cancelled.wait()
+            assert not abandoned.done()
+            assert await catalog_service._sync_workspace(replacement, request_id="req_new_scope") is catalog_snapshot
+        finally:
+            release.set()
+            with pytest.raises(WorkspaceQueryRouteInvalidated):
+                await abandoned
+    assert [(item.url.host, item.headers["X-Request-ID"]) for item in requests] == [
+        ("previous.test", "req_old_scope"), ("new.test", "req_new_scope"),
+    ]
+    assert target.key not in catalog_service._workspace_errors
+    assert not catalog_service._in_flight
+    registry._assert_route_references_drained(target.key)
+
+
+@pytest.mark.asyncio
 async def test_mirror_103_cannot_confirm_105_or_absence_and_revoked_owner(catalog_service, catalog_snapshot):
     import asyncio
-    target = replace(_offline_target(), backend_url="http://workspace.test")
+    target = replace(_offline_target(), backend_url="http://workspace.test", managed=False)
     catalog_service._registry.upsert(target)
     catalog_service._snapshots[OWNER] = replace(catalog_snapshot, catalog_revision=103)
     hold = asyncio.Event()
@@ -613,10 +687,9 @@ async def test_mirror_103_cannot_confirm_105_or_absence_and_revoked_owner(catalo
         # catalog 数字不变时，权威配置 token 也不能被旧镜像冒充确认。
         assert catalog_service.browse_mirror(target, path=["session-catalog", "children"], query=httpx.QueryParams(),
             request_id="req_projection", known_revision="new-config-projection") is None
+        catalog_service._registry.invalidate_route(target.key)
+        await asyncio.gather(*catalog_service._in_flight.values(), return_exceptions=True)
         catalog_service._registry.remove(target.key)
         with pytest.raises(RuntimeError, match="登记归属已改变"):
             catalog_service.browse_mirror(target, path=["session-catalog", "children"], query=httpx.QueryParams(), request_id="req_revoked")
         assert OWNER not in catalog_service._snapshots
-        for task in tuple(catalog_service._in_flight.values()):
-            task.cancel()
-        await asyncio.gather(*catalog_service._in_flight.values(), return_exceptions=True)

@@ -180,9 +180,13 @@ def resource_projection(
         if record.unattached_since is not None else None
     )
     source = record.source_thread
+    if kind == "terminal" and record.status not in {"deleted", "deleting"}:
+        actions.append("terminal-appearance")
     return {
-        **(runtime or {}), f"{kind}_id": record.resource_id, "resource_id": record.resource_id,
+        **{key: value for key, value in (runtime or {}).items() if key != "creation_receipt"},
+        f"{kind}_id": record.resource_id, "resource_id": record.resource_id,
         **({"persistent": record.uses_persistent_browser_profile} if kind == "browser" else {}),
+        **({"icon": record.terminal_icon} if kind == "terminal" and record.terminal_icon is not None else {}),
         "workspace_id": record.workspace_id, "kind": kind,
         "title": runtime["title"] if kind == "browser" and runtime is not None else record.title,
         "session_id": None if source is None else source.session_id,

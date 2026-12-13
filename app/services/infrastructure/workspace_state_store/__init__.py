@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+from functools import partial
 from pathlib import Path
 from typing import Annotated, Final, Self
 
@@ -19,6 +20,10 @@ from app.core.sqlite_state import (
     SQLiteStateDatabase,
     load_sql,
     utc_now_text,
+)
+from app.services.infrastructure.config.diagnostics import (
+    config_state_projection,
+    inspect_config_database,
 )
 from app.services.infrastructure.config.state import (
     dump_json,
@@ -192,6 +197,14 @@ class WorkspaceStateStore(
     WorkspaceStateStorePendingMixin,
     WorkspaceStateStoreRestartMixin,
 ):
+    @staticmethod
+    def inspect_configuration(workspace_root: Path) -> dict[str, object]:
+        return inspect_config_database(
+            workspace_root / ".boxteam/state/workspace.sqlite",
+            partial(config_state_projection, include_fanout=True, pending_fields="candidate_ref"),
+            migrations=_WORKSPACE_MIGRATIONS,
+        )
+
     def __init__(self, *, workspace_root: Path, require_current: bool = False) -> None:
         self.workspace_root = workspace_root.expanduser().resolve()
         self._database = SQLiteStateDatabase(

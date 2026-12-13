@@ -101,7 +101,7 @@ class _AutoFetchRun:
     changed: asyncio.Event = field(default_factory=asyncio.Event)
 
 
-class WorkspaceGitStatus:
+class WorkspaceGit:
     def __init__(self, paths: WorkspaceFilePaths) -> None:
         self.paths = paths
         self._subscribers = 0
@@ -533,9 +533,12 @@ class WorkspaceGitStatus:
         if not task.cancelled() and (failure := task.exception()) is not None:
             report_failure(failure, detail=failure_detail(failure, stage="workspace-git-network", label="Git 网络操作失败"))
 
-    async def network_result(self, operation_id: str, *, cancel: bool = False) -> WorkspaceGitNetworkDTO:
+    async def wait_for_network_result(self, operation_id: str) -> WorkspaceGitNetworkDTO:
+        return await asyncio.shield(self._network_runs[operation_id].task)
+
+    async def cancel_network_and_wait(self, operation_id: str) -> WorkspaceGitNetworkDTO:
         run = self._network_runs[operation_id]
-        if cancel and not run.task.done():
+        if not run.task.done():
             run.cancel_file.touch()
         return await asyncio.shield(run.task)
 

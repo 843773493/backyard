@@ -61,7 +61,7 @@ def test_api_conflict_keeps_owner_record_and_exact_associations(terminal_resourc
     conflict = terminal_resource_api_client.post(f"/api/v1/resources/{resource_id}/promote", json={"expected_revision": 99})
     assert conflict.status_code == 409
     lease = terminal_owner_bundle.leases.acquire_operation(
-        resource_id=resource_id, turn_stream_id="actual-tool", operation_id="pending-read",
+        resource_id=resource_id, holder_id="actual-tool", operation_id="pending-read",
         holder_session_id=SESSION_A, holder_thread_id=THREAD_A,
     )
     blocked = terminal_resource_api_client.post(f"/api/v1/resources/{resource_id}/detach", json={

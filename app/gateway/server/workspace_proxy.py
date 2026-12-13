@@ -36,7 +36,7 @@ from app.core.async_channel import close_channel, run_channel
 from app.core.gateway_credentials import get_gateway_local_token
 from app.core.history_loading import HistoryLoadingConfig
 from app.core.path_utils import get_gateway_root
-from app.core.resource_uri import ResourceUriGrammarError
+from app.core.resource_uri import ResourceUriGrammarError, parse_resource_uri
 from app.domain.file_transfer import UPLOAD_LONG_REQUEST_SECONDS
 from app.gateway.auth import (
     LOCAL_TOKEN,
@@ -47,7 +47,6 @@ from app.gateway.auth import (
     verify_gateway_download_access,
     verify_gateway_token,
 )
-from app.gateway.control.catalog_search import GatewaySessionCatalogSearchService
 from app.gateway.credentials import FederationCredentialStore
 from app.gateway.federation.messages import FEDERATION_DEADLINE_SECONDS
 from app.gateway.federation.policy import FederationPolicyStore
@@ -109,7 +108,6 @@ from app.schemas.internal_v2.workspace_file_transfers import (
 from app.services.business.session_context_query.resources import (
     parse_session_context_ref,
 )
-from app.services.business.session_navigation.catalog_query import CatalogCursorError
 from app.services.infrastructure.resource_platform.virtual_resources.resolver import (
     ResourceUriResolveError,
 )
@@ -131,6 +129,7 @@ PROXY_ONLY_DROPPED_HEADERS = GATEWAY_PROXY_DROPPED_HEADERS | {
 }
 WORKSPACE_RUNTIME_READY_WAIT_SECONDS = 120.0
 DOWNLOAD_PATH = "workspace/files/download"
+BROWSER_CAPTURE_DOWNLOAD = "resources/browser-captures/download"
 
 
 @dataclass(frozen=True, slots=True)
@@ -396,6 +395,8 @@ async def _proxy_workspace_request(
     query_override: list[tuple[str, str]] | None = None,
     navigation_deadline_at: float | None = None,
     download_binding: NativeDownloadBinding | None = None,
+    read_projection: Callable[[WorkspaceTarget], Response | None] | None = None,
+    bind_navigation_actor: bool = False,
 ) -> Response:
     if "X-BoxTeam-Backend-Workspace-Id" in request.headers:
         raise HTTPException(status_code=400, detail="旧 Backend 工作区身份头已失效，请使用同一工作区 UUID")
@@ -450,7 +451,7 @@ async def _proxy_workspace_request(
     segments = _workspace_path_segments(path)
     private_input_request = request.method == "POST" and segments == ["mcp", "private-headers"]
     configuration_request = (bool(segments) and segments[0] == "config") or private_input_request
-    file_download = segments == ["workspace", "files", "download"] or (
+    file_download = segments in (["workspace", "files", "download"], ["resources", "browser-captures", "download"]) or (
         len(segments) == 4 and segments[0] == "sessions" and segments[2:] == ["attachments", "download"]
     )
     file_transfer = segments[:3] == ["workspace", "files", "transfers"]
@@ -463,7 +464,7 @@ async def _proxy_workspace_request(
             raise HTTPException(400, "Browser 操作请求不是有效 JSON") from error
         if isinstance(operation, dict) and operation.get("action") == "open-html":
             require_federation_capability(request, auth, "read")
-    capture_route = segments[:3] == ["workspace", "files", "browser-captures"]
+    capture_route = segments == ["resources", "browser-captures"]
     file_observation = segments == ["workspace", "files", "events"] or (capture_route and request.method == "GET")
     file_browse = segments[:2] == ["workspace", "files"] and (
         (request.method in {"GET", "HEAD"} and segments[2:] in ([], ["content"], ["raw"]))
@@ -527,38 +528,21 @@ async def _proxy_workspace_request(
     # 只为需要按主体对账的归档和目录操作注入本跳已认证的身份。
     navigation_actor = (
         _navigation_actor(auth)
-        if file_transfer or file_observation or file_receipt or file_mutation or (request.method, path) in {
-            ("POST", "session-catalog/operations:enqueue"),
-            ("GET", "session-catalog/operations"),
-        }
+        if bind_navigation_actor or file_transfer or file_observation or file_receipt or file_mutation
         or (request.method == "PUT" and len(segments) == 5 and segments[0] == "sessions"
             and segments[2] == "threads" and segments[4] == "archival")
         else None
     )
-    catalog_read = request.method == "GET" and (
-        segments in (["session-catalog", "children"], ["session-catalog", "roots"], ["session-catalog", "export"])
-        or len(segments) == 3 and segments[:2] == ["session-catalog", "breadcrumb"]
-    )
-    if request.method == "GET" and segments[:1] == ["session-catalog"] and auth is not None:
-        require_federation_capability(request, auth, "read")
-    if catalog_read and connection_id is None:
-        mirror = getattr(request.app.state, "session_catalog_search_service", None)
-        if isinstance(mirror, GatewaySessionCatalogSearchService):
-            mirror_lease = acquire_route_reference()
-            try:
-                # 先核当前凭据和明确连接，再披露缓存；离线镜像不等待本地运行时启动。
-                _proxy_headers(request, target, gateway_id=local_gateway_id, include_credentials=include_credentials,
-                               gateway_connection_id=connection_id)
-                result = mirror.browse_mirror(target, path=segments, query=httpx.QueryParams(request.query_params.multi_items()),
-                    request_id=get_request_id(request), known_revision=request.headers.get("X-BoxTeam-Catalog-Revision"))
-                if result is not None:
-                    return JSONResponse(APIResponse(data=result, request_id=get_request_id(request)).model_dump(mode="json"))
-            except CatalogCursorError as error:
-                raise HTTPException(status_code=409, detail=error.detail()) from error
-            except ValueError as error:
-                raise HTTPException(status_code=422, detail=str(error)) from error
-            finally:
-                registry.release_route_reference(mirror_lease, streaming=False)
+    if read_projection is not None and connection_id is None:
+        lease = acquire_route_reference()
+        try:
+            # 当前路由与凭据有效时，领域入口才可披露公开投影。
+            _proxy_headers(request, target, gateway_id=local_gateway_id, include_credentials=include_credentials)
+            projection = read_projection(target)
+            if projection is not None:
+                return projection
+        finally:
+            registry.release_route_reference(lease, streaming=False)
     # 恢复发布需要原路由引用排空；等待就绪时不能先占用待发布路由。
     if target.connection_kind == "local":
         await _wait_for_workspace_runtime(request, target)
@@ -915,21 +899,16 @@ def authorize_file_transfer_publication(
 async def bind_native_download(
     request: Request,
     _: Annotated[str, Depends(verify_gateway_token)],
-    path: Annotated[str, Query(min_length=1)],
+    path: Annotated[str | None, Query(min_length=1)] = None,
     scope: WorkspaceFileScope = "workspace",
     session_id: CanonicalSessionId | None = None,
     thread_id: CanonicalThreadId | None = None,
+    uri: Annotated[str | None, Query(min_length=1)] = None,
 ) -> Response:
+    if (path is None) == (uri is None):
+        raise HTTPException(400, "下载交接需要一个文件路径或产物 URI")
     if session_id is None and thread_id is not None:
         raise HTTPException(400, "附件下载必须明确会话归属")
-    if session_id is None:
-        endpoint = DOWNLOAD_PATH
-        query = [("path", path), ("scope", scope)]
-    else:
-        endpoint = f"sessions/{session_id}/attachments/download"
-        query = [("file_id", path)]
-        if thread_id is not None:
-            query.append(("thread_id", thread_id))
     registry = get_registry(request)
     try:
         target = registry.resolve_request_target(
@@ -940,17 +919,44 @@ async def bind_native_download(
         raise HTTPException(400, str(error)) from error
     except LookupError as error:
         raise HTTPException(404, str(error)) from error
+    connection_id = request.headers.get("X-BoxTeam-Gateway-Connection-Id")
+    if uri is not None:
+        if session_id is not None or scope != "workspace":
+            raise HTTPException(400, "浏览器产物只属于 URI 指定的工作区")
+        try:
+            resource = parse_resource_uri(uri, local_gateway_id=target.gateway_id)
+        except ResourceUriGrammarError as error:
+            raise HTTPException(400, str(error)) from error
+        if (resource.kind, resource.scope, resource.scope_id, resource.gateway_authority) != (
+            "browser-captures", "workspace", target.workspace_id, None,
+        ):
+            raise HTTPException(403, "浏览器产物 URI 与所选工作区不一致")
+        endpoint, query = BROWSER_CAPTURE_DOWNLOAD, [("uri", uri)]
+        if target.connection_kind == "remote_gateway":
+            try:
+                connection_id = registry.remote_connection_for_target(target, connection_id=connection_id).connection_id
+            except LookupError as error:
+                raise HTTPException(404, str(error)) from error
+    elif session_id is None:
+        assert path is not None
+        endpoint = DOWNLOAD_PATH
+        query = [("path", path), ("scope", scope)]
+    else:
+        assert path is not None
+        endpoint = f"sessions/{session_id}/attachments/download"
+        query = [("file_id", path)]
+        if thread_id is not None:
+            query.append(("thread_id", thread_id))
+    binding = NativeDownloadBinding(target.key, endpoint, tuple(query), connection_id)
     preflight = await _proxy_workspace_request(
         endpoint, request, auth=GatewayAuthContext(kind="local"), include_credentials=True,
-        target_workspace_id=target.key, query_override=[*query, ("check_only", "true")],
+        target_workspace_id=target.key, query_override=[*query, ("check_only", "true")], download_binding=binding,
     )
     if preflight.status_code != 204:
         return preflight
     await preflight.body_iterator.aclose()
     binding_id = secrets.token_urlsafe(24)
-    request.app.state.native_download_bindings[binding_id] = NativeDownloadBinding(
-        target.key, endpoint, tuple(query), request.headers.get("X-BoxTeam-Gateway-Connection-Id"),
-    )
+    request.app.state.native_download_bindings[binding_id] = binding
     return JSONResponse(
         APIResponse(data={"url": f"/api/gateway/files/download/{binding_id}"},
                     request_id=get_request_id(request)).model_dump(mode="json"),

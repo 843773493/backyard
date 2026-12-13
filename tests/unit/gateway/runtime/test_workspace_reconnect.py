@@ -439,7 +439,7 @@ async def test_reconnect_http_keeps_published_projection_and_reports_both_errors
                         f"/api/gateway/workspaces/{workspace_id}/reconnect",
                         headers={"X-Request-ID": "reconnect-postcommit-01", "X-BoxTeam-Target-Gateway-Id": REMOTE_GATEWAY_ID},
                     )
-                assert cancelled.value.__context__ is primary_error
+                assert cancelled.value.__context__.__cause__ is primary_error
             else:
                 response = await client.post(
                     f"/api/gateway/workspaces/{workspace_id}/reconnect",
@@ -447,10 +447,9 @@ async def test_reconnect_http_keeps_published_projection_and_reports_both_errors
                 )
                 assert response.status_code == 502, response.text
                 assert response.headers["X-Request-ID"] == "reconnect-postcommit-01"
-                assert response.json() == {
-                    "detail": "工作区重连失败: stage=workspace_reconnect, error=RuntimeError, reason=observer failed after remote projection commit",
-                    "request_id": "reconnect-postcommit-01",
-                }
+                assert "远程 Gateway 投影已发布" in response.json()["detail"]
+                assert "observer failed after remote projection commit" in response.json()["detail"]
+                assert response.json()["request_id"] == "reconnect-postcommit-01"
                 record = next(record for record in caplog.records if record.name == "app.core.failures"
                               and f"{type(primary_error).__name__}: {primary_error}" in record.getMessage())
                 assert record.exc_info is None

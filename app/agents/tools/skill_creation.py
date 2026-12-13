@@ -8,14 +8,14 @@ from app.agents.workspace_filesystem_tools import (
     require_workspace_file_write_permission,
 )
 from app.core.resource_uri import parse_resource_uri
-from app.schemas.internal_v2.text_mutation import PatchText
-from app.services.business.resource_derivations.skill_frontmatter import (
+from app.domain.skill_frontmatter import (
     SKILL_DESCRIPTION_MAX_LENGTH,
     SKILL_NAME_MAX_LENGTH,
     SKILL_NAME_PATTERN,
     SkillFrontmatterError,
     parse_skill_frontmatter,
 )
+from app.schemas.internal_v2.text_mutation import PatchText
 from app.services.infrastructure.resource_platform.virtual_resources.resolver import (
     ResourceUriResolveError,
 )

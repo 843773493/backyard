@@ -4,11 +4,13 @@ import { Sequencer } from '../../upstream/src/vs/base/common/async.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { encodeHex, VSBuffer } from '../../upstream/src/vs/base/common/buffer.js';
 import { CancellationToken } from '../../upstream/src/vs/base/common/cancellation.js';
+import { CancellationError } from '../../upstream/src/vs/base/common/errors.js';
 import { getMediaMime } from '../../upstream/src/vs/base/common/mime.js';
 import { extname } from '../../upstream/src/vs/base/common/resources.js';
 import { Event, Emitter } from '../../upstream/src/vs/base/common/event.js';
 import { toDisposable, IDisposable } from '../../upstream/src/vs/base/common/lifecycle.js';
 import type { IUriIdentityService } from '../../upstream/src/vs/platform/uriIdentity/common/uriIdentity.js';
+import type { IQuickInputService } from '../../upstream/src/vs/platform/quickinput/common/quickInput.js';
 import type { IUntypedEditorInput } from '../../upstream/src/vs/workbench/common/editor.js';
 import type { EditorInput } from '../../upstream/src/vs/workbench/common/editor/editorInput.js';
 import type { IEditorGroup } from '../../upstream/src/vs/workbench/services/editor/common/editorGroupsService.js';
@@ -19,7 +21,7 @@ import { IFileService, FileSystemProviderCapabilities, IFileSystemProviderWithFi
 import type { WorkspaceFileContentDTO, WorkspaceFileReferencesDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
 import type { WorkspaceFileList } from '../../../web/src/types/backend.js';
 import type { ResourceNavigationResultDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
-import type { WorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
+import type { WorkspaceOwner, WorkspaceRouteOwner } from '../../../web/src/api/workspaceIdentity.js';
 import { AUDIO_PREVIEW_EDITOR_ID, IMAGE_PREVIEW_EDITOR_ID, VIDEO_PREVIEW_EDITOR_ID } from '../../upstream/src/vs/workbench/contrib/mediaPreview/common/mediaPreview.js';
 import { gatewayWorkspaceKey, workspaceRequestKey } from '../../../web/src/api/workspaceIdentity.js';
 import { streamWorkspaceFileEvents } from '../../../web/src/api/stream/workspaceFileEvents.js';
@@ -32,13 +34,17 @@ import { openWorkspaceFileIntentStore } from '../../../web/src/state/workspaceFi
 import { waitForWorkspaceFileOperation, WorkspaceFileIntentRejectedError } from '../../../web/src/state/workspaceFiles/dispatcher.js';
 
 const scheme = 'boxteam-file';
+const routedSchemes = new Set([scheme, 'boxteam-git-comparison', 'boxteam-item-content', 'boxteam-source']);
 // 文件和 SCM 共用浏览选择；单独打开的原生编辑器可持有自己的显式连接。
 const fileConnections = new Map<string, string>();
-const editorConnections = new Map<string, string>();
+export interface FileRoute { entry: string | null; connectionId?: string }
+const openRoutes = new WeakMap<URI, FileRoute & { restoring?: true }>();
+const editorRoutes = new Map<string, FileRoute & { inputs: number }>();
+const routedInputs = new WeakSet<EditorInput>();
 let fileEntryGateway = workspaceContext.getSnapshot().gatewayId;
 workspaceContext.subscribe(() => {
   const entry = workspaceContext.getSnapshot().gatewayId;
-  if (entry !== fileEntryGateway) { fileConnections.clear(); editorConnections.clear(); fileEntryGateway = entry; }
+  if (entry !== fileEntryGateway) { fileConnections.clear(); fileEntryGateway = entry; }
 });
 
 export function setWorkspaceFileConnection(owner: WorkspaceOwner, connectionId?: string): void {
@@ -47,17 +53,76 @@ export function setWorkspaceFileConnection(owner: WorkspaceOwner, connectionId?:
   else fileConnections.delete(key);
 }
 
-export function bindWorkspaceFileConnection(resource: URI, connectionId?: string): URI {
-  const key = resource.scheme === scheme ? resource.with({ query: '', fragment: '' }).toString() : resource.toString();
-  if (connectionId) editorConnections.set(key, connectionId);
-  else editorConnections.delete(key);
-  return resource;
+/** 路由随原打开参数传递，搜索、SCM 刷新和其它未打开结果不会改变现有编辑器。 */
+export function withWorkspaceFileConnection(resource: URI, connectionId?: string): URI {
+  const candidate = URI.from(resource);
+  openRoutes.set(candidate, { entry: workspaceContext.getSnapshot().gatewayId, connectionId });
+  return candidate;
 }
 
-export function workspaceFileRequestKey(owner: WorkspaceOwner, resource?: URI): string {
-  const editorRoute = resource && editorConnections.get(resource.scheme === scheme
-    ? resource.with({ query: '', fragment: '' }).toString() : resource.toString());
-  return workspaceRequestKey({ ...owner, gatewayConnectionId: editorRoute ?? fileConnections.get(gatewayWorkspaceKey(owner)) });
+export function canonicalWorkspaceModelResource(resource: URI, canonical: URI): URI {
+  const captured = openRoutes.get(resource);
+  if (!captured || resource === canonical) return canonical;
+  // 原 URI identity 服务可能返回跨打开操作共享的 URI，连接只附着于本次读取。
+  const candidate = URI.from(canonical);
+  openRoutes.set(candidate, captured);
+  return candidate;
+}
+
+function editorRouteKey(resource: URI): string {
+  return resource.scheme === scheme ? resource.with({ query: '', fragment: '' }).toString() : resource.toString();
+}
+
+function fileRoute(owner: WorkspaceRouteOwner, resource?: URI): FileRoute {
+  const snapshot = workspaceContext.getSnapshot();
+  const editorRoute = resource && editorRoutes.get(editorRouteKey(resource));
+  const captured = editorRoute || (resource && openRoutes.get(resource));
+  if (captured?.entry && captured.entry !== snapshot.gatewayId) throw new Error(t('quickAccess.resource.identityChanged'));
+  if (editorRoute) return editorRoute;
+  const selected = captured ? captured.connectionId : owner.gatewayConnectionId ?? (!resource ? fileConnections.get(gatewayWorkspaceKey(owner)) : undefined);
+  const connections = selected ? [] : snapshot.workspaces.find(workspace =>
+    workspace.gateway_id === owner.gatewayId && workspace.workspace_id === owner.workspaceId)?.remote_gateways;
+  return { entry: snapshot.gatewayId, connectionId: selected ?? (connections?.length === 1 ? connections[0].gateway_connection_id : undefined) };
+}
+
+/** 在原编辑器输入创建时冻结目标，沿输入的原释放事件清除。 */
+export function holdWorkspaceFileConnection(input: EditorInput, requested: URI): void {
+  const resource = input.resource;
+  if (routedInputs.has(input) || !resource || !routedSchemes.has(resource.scheme) || openRoutes.get(requested)?.restoring) return;
+  const key = editorRouteKey(resource);
+  const route = editorRoutes.get(key) ?? {
+    ...fileRoute({ gatewayId: resource.authority, workspaceId: resource.path.split('/')[1] }, requested), inputs: 0,
+  };
+  routedInputs.add(input);
+  route.inputs++;
+  editorRoutes.set(key, route);
+  Event.once(input.onWillDispose)(() => { if (--route.inputs === 0) editorRoutes.delete(key); });
+}
+
+export function workspaceFileRequestKey(owner: WorkspaceRouteOwner, resource?: URI): string {
+  return workspaceRequestKey({ ...owner, gatewayConnectionId: workspaceFileConnection(owner, resource) });
+}
+
+export function workspaceFileConnection(owner: WorkspaceRouteOwner, resource?: URI): string | undefined {
+  return fileRoute(owner, resource).connectionId;
+}
+
+export function workspaceFileRestoreRoute(resource: URI): FileRoute | undefined {
+  const route = resource.scheme === scheme && editorRoutes.get(editorRouteKey(resource));
+  return route ? { entry: route.entry, connectionId: route.connectionId } : undefined;
+}
+
+export function prepareWorkspaceFileRestore(resource: URI, route?: FileRoute): void {
+  if (resource.scheme === scheme) openRoutes.set(resource, { entry: route?.entry ?? null, connectionId: route?.connectionId, restoring: true });
+}
+
+/** 原比较共用已打开的工作副本；已有比较侧冲突时先走原关闭流程。 */
+export function workspaceComparisonResources(owner: WorkspaceRouteOwner, resources: URI[]): URI[] {
+  const bound = resources.filter(resource => editorRoutes.has(editorRouteKey(resource)))
+    .map(resource => fileRoute(owner, resource).connectionId);
+  if (bound.some(connection => connection !== bound[0])) throw new Error(t('workbench.files.closeComparison'));
+  const connection = bound.length ? bound[0] : owner.gatewayConnectionId;
+  return resources.map(resource => withWorkspaceFileConnection(resource, connection));
 }
 
 interface FileWatch {
@@ -65,11 +130,12 @@ interface FileWatch {
   resources: Map<string, { resource: URI; references: number }>;
 }
 /** 根引用作为不透明路径段保存；子路径可直接使用原版 joinPath／relativePath。 */
-export function workspaceFileUri(owner: WorkspaceOwner, path: string, rootPath: string): URI {
+export function workspaceFileUri(owner: WorkspaceRouteOwner, path: string, rootPath: string): URI {
   if (path !== rootPath && !path.startsWith(rootPath + '/')) throw new Error('文件不属于后端返回的文件根');
   if (!owner.gatewayId || !owner.workspaceId) throw new Error('文件编辑器缺少稳定 Gateway／工作区身份');
-  return URI.from({ scheme, authority: owner.gatewayId,
+  const resource = URI.from({ scheme, authority: owner.gatewayId,
     path: `/${owner.workspaceId}/${encodeURIComponent(rootPath)}${decodeURIComponent(path.slice(rootPath.length))}` });
+  return owner.gatewayConnectionId ? withWorkspaceFileConnection(resource, owner.gatewayConnectionId) : resource;
 }
 
 export function workspaceFileSource(resource: URI): WorkspaceOwner & { path: string; root: string } {
@@ -96,8 +162,14 @@ export function workspaceFileExpectedRevision(files: IFileService, resource: URI
   return provider.expectedRevisionOf(resource);
 }
 
-export function restoreWorkspaceFileRevision(files: IFileService, resource: URI, revision: string | undefined): void {
+export function restoreWorkspaceFileRevision(files: IFileService, resource: URI, revision: string | undefined, backupRoute?: FileRoute): void {
   if (resource.scheme !== scheme) return;
+  if (backupRoute) {
+    const current = fileRoute(workspaceFileSource(resource), resource);
+    if (backupRoute.entry !== current.entry || backupRoute.connectionId !== current.connectionId) {
+      throw new Error(t('quickAccess.resource.identityChanged'));
+    }
+  }
   const provider = files.getProvider(scheme);
   if (!(provider instanceof WorkspaceFiles)) throw new Error('工作区文件 Provider 未注册，不能恢复保存基线');
   provider.restoreRevision(resource, revision);
@@ -109,7 +181,9 @@ export async function canonicalWorkspaceFileResources(resources: readonly URI[],
   const groups = new Map<string, number[]>();
   resources.forEach((resource, index) => {
     if (resource.scheme !== scheme) return;
-    const source = workspaceFileSource(resource), key = workspaceFileRequestKey(source, resource);
+    const source = workspaceFileSource(resource), route = fileRoute(source, resource);
+    const key = workspaceRequestKey({ ...source, gatewayConnectionId: route.connectionId });
+    openRoutes.set(resource, route);
     if (source.path === source.root) return;
     const group = groups.get(key) ?? [];
     group.push(index); groups.set(key, group);
@@ -128,8 +202,8 @@ export async function canonicalWorkspaceFileResources(resources: readonly URI[],
         if (!root) throw new Error('文件规范引用响应缺少 owner 文件根');
         const canonical = workspaceFileUri(original, reply.uris[position], root).with({ query: resources[index].query });
         if (canonical.path === resources[index].path) return;
-        const key = resources[index].with({ query: '', fragment: '' }).toString();
-        result[index] = bindWorkspaceFileConnection(canonical, editorConnections.get(key));
+        openRoutes.set(canonical, openRoutes.get(resources[index])!);
+        result[index] = canonical;
       });
     }
   }));
@@ -137,7 +211,8 @@ export async function canonicalWorkspaceFileResources(resources: readonly URI[],
 }
 
 /** 复用原输入结构；diff／分屏／merge 的所有文件在同次 owner 准入中归一。 */
-export async function canonicalWorkspaceFileInputs(inputs: readonly IUntypedEditorInput[], resolver?: IEditorResolverService): Promise<IUntypedEditorInput[]> {
+export async function canonicalWorkspaceFileInputs(inputs: readonly IUntypedEditorInput[], resolver?: IEditorResolverService,
+  quick?: IQuickInputService): Promise<IUntypedEditorInput[]> {
   const resources: URI[] = [];
   function project<T extends IUntypedEditorInput>(input: T, resource: (value: URI) => URI): T {
     if ('original' in input && 'modified' in input) return { ...input, original: project(input.original, resource), modified: project(input.modified, resource) };
@@ -147,6 +222,31 @@ export async function canonicalWorkspaceFileInputs(inputs: readonly IUntypedEdit
     return 'resource' in input && input.resource ? { ...input, resource: resource(input.resource) } : input;
   }
   inputs.forEach(input => project(input, value => { resources.push(value); return value; }));
+  const candidates = resources.filter(resource => routedSchemes.has(resource.scheme));
+  if (candidates.length && quick) {
+    const snapshot = await workspaceContext.ensureReady();
+    const selected = new Map<string, string>();
+    for (const resource of candidates) {
+      if (editorRoutes.has(editorRouteKey(resource))) continue;
+      const owner = { gatewayId: resource.authority, workspaceId: resource.path.split('/')[1] };
+      const route = fileRoute(owner, resource);
+      const key = gatewayWorkspaceKey(owner);
+      const connections = snapshot.workspaces.find(workspace => gatewayWorkspaceKey(workspace) === key)?.remote_gateways;
+      if (route.connectionId === undefined && connections && connections.length > 1) {
+        let connection = selected.get(key);
+        if (!connection) {
+          const pick = await quick.pick(connections.map(item => ({ label: item.name, description: item.gateway_connection_id })),
+            { title: t('workbench.files.selectWorkspace'), placeHolder: t('workbench.files.choose') });
+          if (!pick) throw new CancellationError();
+          if (workspaceContext.getSnapshot().gatewayId !== snapshot.gatewayId) throw new Error(t('quickAccess.resource.identityChanged'));
+          connection = pick.description;
+          selected.set(key, connection);
+        }
+        route.connectionId = connection;
+      }
+      openRoutes.set(resource, route);
+    }
+  }
   const canonical = await canonicalWorkspaceFileResources(resources);
   let index = 0;
   return Promise.all(inputs.map(async input => {
@@ -188,13 +288,25 @@ const restoredFiles = new Sequencer();
 /** 原同步反序列化后、首次模型取得前，迁移原备份并交原编辑器组替换输入。 */
 export function canonicalRestoredWorkspaceFiles(group: IEditorGroup, create: (input: IUntypedEditorInput) => EditorInput,
   files: IFileService, backups: IWorkingCopyBackupService, identity: IUriIdentityService,
-  restoreViewState: (source: EditorInput, target: EditorInput) => object | undefined): Promise<void> {
+  restoreViewState: (source: EditorInput, target: EditorInput) => object | undefined, quick?: IQuickInputService): Promise<void> {
   return restoredFiles.queue(async () => {
     const editors = group.editors.map(editor => ({ editor, input: editor.toUntyped({ preserveViewState: group.id }) })).filter(
       (entry): entry is { editor: EditorInput; input: IUntypedEditorInput } => !!entry.input);
+    for (const { editor, input } of editors) {
+      if ('resource' in input && input.resource && editor.resource) {
+        const restoration = openRoutes.get(editor.resource);
+        if (restoration) openRoutes.set(input.resource, restoration);
+      }
+    }
     // 连同无标签的热退出备份一起归一，原 BackupTracker 随后仍负责恢复它们。
     const identifiers = (await backups.getBackups()).filter(backup => backup.resource.scheme === scheme);
-    const inputs = await canonicalWorkspaceFileInputs([...editors.map(entry => entry.input), ...identifiers.map(({ resource }) => ({ resource }))]);
+    const inputs = await canonicalWorkspaceFileInputs([...editors.map(entry => entry.input), ...identifiers.map(({ resource }) => ({ resource }))], undefined, quick);
+    editors.forEach(({ editor }, index) => {
+      const input = inputs[index];
+      if ('resource' in input && input.resource && editor.resource?.toString() === input.resource.toString()) {
+        holdWorkspaceFileConnection(editor, input.resource);
+      }
+    });
     const key = (resource: URI, typeId: string) => JSON.stringify([identity.extUri.getComparisonKey(resource), typeId]);
     const targets = new Set<string>();
     const migrations = identifiers.flatMap((source, index) => {

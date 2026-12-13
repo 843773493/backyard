@@ -5,6 +5,7 @@ from dataclasses import dataclass
 
 import httpx
 
+from app.core.search_deadline import SearchDeadline
 from app.gateway.control.catalog_search import GatewaySessionCatalogSearchService
 from app.gateway.control.navigation import WorkspaceNavigationStore
 from app.gateway.registry import GatewayWorkspaceRegistry
@@ -16,7 +17,6 @@ from app.schemas.search_federation import (
     FederatedSearchEventDTO,
     FederatedSearchRequest,
 )
-from app.services.business.session_navigation.name_search_budget import NameSearchBudget
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,7 +37,7 @@ class GatewaySearchService:
     def prepare(self, request: FederatedSearchRequest, *, request_id: str,
                 encode: Callable[[FederatedSearchEventDTO], bytes], max_bytes: int | None = None,
                 gateway_connection_id: str | None = None) -> SearchExecution:
-        budget = NameSearchBudget.create(request.deadline_at)
+        budget = SearchDeadline.create(request.deadline_at)
         scope = resolve_search_scope(self.registry, self.navigation, gateway_id=self.gateway_id, request=request.scope)
         if gateway_connection_id is not None:
             owners = scope.scope.owners if scope.scope is not None else ()

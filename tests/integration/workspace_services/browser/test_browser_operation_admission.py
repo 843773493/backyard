@@ -10,7 +10,7 @@ import pytest
 
 from app.core.mounted_workspaces import MountedWorkspace
 from app.services.business.browser_resources import owner as owner_module
-from app.services.infrastructure.browser_manager_client import BrowserManagerClient
+from app.services.infrastructure.browser_plugin_client import BrowserPluginClient
 from tests.harness.python.run_context import TestRunContext
 from tests.support.browser_plugin_runtime import (
     blocked_action as blocked_action,  # noqa: PLC0414
@@ -29,7 +29,7 @@ from tests.support.workspace_tool_runtime import workspace_tool_runtime
 
 @pytest.mark.parametrize("stage", ["lock", "run"])
 async def test_http_action_preserves_admission_and_execution_boundaries(
-    browser_client: tuple[BrowserManagerClient, Path, TestRunContext],
+    browser_client: tuple[BrowserPluginClient, Path, TestRunContext],
     owner_mount: MountedWorkspace, blocked_action: tuple[str, asyncio.Event, asyncio.Event],
     monkeypatch: pytest.MonkeyPatch, resource_api, stage: str,
 ) -> None:

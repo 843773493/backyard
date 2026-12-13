@@ -62,6 +62,8 @@ def _build_owned_container(
 def _isolate_non_navigation_services(
     container: AppContainer,
     monkeypatch: pytest.MonkeyPatch,
+    *,
+    keep_persistent_tasks: bool = False,
 ) -> dict[str, AsyncMock]:
     """只隔离 lifespan 周边 owner；真实 AppContainer 与目录 worker 保持工作。"""
     monkeypatch.setenv(
@@ -86,8 +88,6 @@ def _isolate_non_navigation_services(
             None,
         ),
         "job_reconcile": (container.runtime_service, "reconcile_stale_executions", 0),
-        "persistent_tasks_start": (container.persistent_task_runtime, "start", None),
-        "persistent_tasks_stop": (container.persistent_task_runtime, "stop", None),
         "terminal_start": (container.terminal_completion_notification_service, "start", None),
         "terminal_stop": (container.terminal_completion_notification_service, "shutdown", None),
         "node_debug_close": (container.node_debug_service, "close", None),
@@ -98,6 +98,11 @@ def _isolate_non_navigation_services(
         "trace_stop": (container.trace_event_recorder, "stop", None),
         "mcp_stop": (container.mcp_catalog_owner, "shutdown", None),
     }
+    if not keep_persistent_tasks:
+        async_stubs.update(
+            persistent_tasks_start=(container.persistent_task_runtime, "start", None),
+            persistent_tasks_stop=(container.persistent_task_runtime, "stop", None),
+        )
     stubs: dict[str, AsyncMock] = {}
     for name, (owner, method_name, result) in async_stubs.items():
         stub = AsyncMock(return_value=result)

@@ -29,6 +29,7 @@ from app.gateway.federation import (
 from app.gateway.registry import (
     GatewayRegistryBatchHandle,
     GatewayWorkspaceRegistry,
+    RemoteProjectionPublishedError,
     WorkspaceTarget,
 )
 from app.gateway.runtime.consumer_protocol import (
@@ -69,13 +70,13 @@ def _synchronize_projected_workspaces(
         remote_config_event_cursor=remote_config_event_cursor,
         preserve_custom_names=preserve_custom_names,
     )
-    registry.apply_remote_projection_snapshot(
+    publication = registry.apply_remote_projection_snapshot(
         connection=connection,
         projections=projected,
         runtime=runtime,
         activate=activate,
     )
-    return projected
+    return publication.targets
 
 
 def _projected_workspace_targets(
@@ -306,8 +307,6 @@ async def register_remote_gateway(
         source_owner="manual",
         expected_remote_gateway_id=existing.remote_gateway_id if existing is not None else None,
     )
-    previous_commit = registry._last_committed_snapshot
-    previous_revision = registry.registry_revision
     try:
         if expected_revision is not None:
             registry.assert_remote_connection_revision(connection.connection_id, expected_revision)
@@ -324,19 +323,10 @@ async def register_remote_gateway(
             preserve_custom_names=existing is not None,
             runtime=runtime,
         )
+    except RemoteProjectionPublishedError:
+        raise
     except BaseException:
-        if not (
-            registry._last_committed_snapshot is not previous_commit
-            and (
-                registry._state_store is None
-                or registry.registry_revision > previous_revision
-            )
-            and registry._remote_gateway_runtimes.get(connection.connection_id)
-            is runtime
-            and registry.remote_gateway_url(connection.connection_id)
-            == runtime.service_urls["workspace_api"]
-        ):
-            runtime.close()
+        runtime.close()
         raise
 
 
@@ -364,8 +354,7 @@ async def reconcile_configured_remote_gateways(
     staged_projections: dict[str, tuple[WorkspaceTarget, ...]] = {}
     activate_connection_ids: list[str] = []
     registry_batch_handle: GatewayRegistryBatchHandle | None = None
-    registry_batch_commit_before: object | None = None
-    registry_batch_revision_before: int | None = None
+    registry_batch_published = False
     # 连接快照更新原 registry，不替换已经绑定的 Gateway 运行代次。
     generation = registry.runtime_generation or f"gateway-remote-projection:{uuid4().hex}"
 
@@ -431,26 +420,9 @@ async def reconcile_configured_remote_gateways(
             assert_staged_runtime_healthy(runtime)
 
     def rollback_remote_projection() -> None:
-        if registry_batch_handle is None and not registry_batch_is_published():
+        if not registry_batch_published:
             for runtime in staged_runtimes.values():
                 runtime.close()
-
-    def registry_batch_is_published() -> bool:
-        if registry_batch_commit_before is None or registry_batch_revision_before is None:
-            return False
-        if registry._last_committed_snapshot is registry_batch_commit_before:
-            return False
-        if (
-            registry._state_store is not None
-            and registry.registry_revision <= registry_batch_revision_before
-        ):
-            return False
-        return all(
-            registry._remote_gateway_runtimes.get(connection_id) is runtime
-            and registry.remote_gateway_url(connection_id)
-            == runtime.service_urls["workspace_api"]
-            for connection_id, runtime in staged_runtimes.items()
-        )
 
     def prepare_registry_batch() -> None:
         if len(staged_connections) != len(staged_runtimes):
@@ -461,17 +433,19 @@ async def reconcile_configured_remote_gateways(
             raise RuntimeError("Gateway remote projection staged projection 集合不完整")
 
     def apply_registry_batch() -> None:
-        nonlocal registry_batch_commit_before, registry_batch_handle
-        nonlocal registry_batch_revision_before
-        registry_batch_commit_before = registry._last_committed_snapshot
-        registry_batch_revision_before = registry.registry_revision
-        registry_batch_handle = registry.apply_remote_projection_batch(
-            connections=tuple(staged_connections),
-            runtimes=staged_runtimes,
-            projections=staged_projections,
-            activate_connection_ids=tuple(activate_connection_ids),
-            defer_retiring_runtimes=True,
-        )
+        nonlocal registry_batch_handle, registry_batch_published
+        try:
+            registry_batch_handle = registry.apply_remote_projection_batch(
+                connections=tuple(staged_connections),
+                runtimes=staged_runtimes,
+                projections=staged_projections,
+                activate_connection_ids=tuple(activate_connection_ids),
+                defer_retiring_runtimes=True,
+            )
+        except RemoteProjectionPublishedError:
+            registry_batch_published = True
+            raise
+        registry_batch_published = True
 
     def registry_batch_proof() -> GatewayRuntimeHealthProof:
         return registry.runtime_health_proof(
@@ -631,8 +605,6 @@ async def reconnect_remote_gateway(
             raise ValueError("连接参数在重连期间已变化，请按最新参数重新连接")
         credential_store.put(credential)
         connection = replace(connection, enabled=True, connection_error=None)
-        previous_commit = registry._last_committed_snapshot
-        previous_revision = registry.registry_revision
         return _synchronize_projected_workspaces(
             registry=registry,
             connection=connection,
@@ -643,18 +615,10 @@ async def reconnect_remote_gateway(
             preserve_custom_names=True,
             runtime=runtime,
         )
+    except RemoteProjectionPublishedError:
+        raise
     except BaseException:
-        if "previous_commit" not in locals() or not (
-            registry._last_committed_snapshot is not previous_commit
-            and (
-                registry._state_store is None
-                or registry.registry_revision > previous_revision
-            )
-            and registry._remote_gateway_runtimes.get(connection_id) is runtime
-            and registry.remote_gateway_url(connection_id)
-            == runtime.service_urls["workspace_api"]
-        ):
-            runtime.close()
+        runtime.close()
         raise
 
 
@@ -663,12 +627,12 @@ async def refresh_remote_gateway_projections(
     registry: GatewayWorkspaceRegistry,
     connection_id: str,
 ) -> tuple[WorkspaceTarget, ...]:
-    connection = registry.remote_gateway_connection(connection_id)
-    runtime = registry._remote_gateway_runtimes.get(connection_id)
+    route = registry.remote_gateway_route(connection_id)
+    connection = route.connection
     credential = FederationCredentialStore(
         storage_path=get_gateway_root() / "credentials" / "federation.json"
     ).get(connection_id)
-    gateway_url = registry.remote_gateway_url(connection_id)
+    gateway_url = route.base_url
     manifest, remote_workspaces = await discover_remote_gateway(
         gateway_url=gateway_url,
         credential=credential,
@@ -677,9 +641,10 @@ async def refresh_remote_gateway_projections(
     if int(manifest["protocol_version"]) != connection.protocol_version:
         raise RuntimeError("远程 Gateway 持久化协议版本与当前响应不一致")
     # 只接受当前连接代的响应，避免迟到的发现结果复活已停用或已替换的连接。
-    if registry._remote_gateway_runtimes.get(connection_id) is not runtime:
+    current = registry.remote_gateway_route(connection_id)
+    if current.generation is not route.generation:
         raise ValueError("连接在刷新期间已变化，请按最新连接重新读取")
-    connection = _connection_with_manifest_state(registry.remote_gateway_connection(connection_id), manifest)
+    connection = _connection_with_manifest_state(current.connection, manifest)
     return _synchronize_projected_workspaces(
         registry=registry,
         connection=connection,

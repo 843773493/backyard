@@ -9,7 +9,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from app.services.infrastructure.browser_manager_client import BrowserManagerClient
+from app.services.infrastructure.browser_plugin_client import BrowserPluginClient
 from tests.support.resource_owners.browser import BrowserOwnerFixture
 from tests.support.resource_owners.sessions import SESSION_A, WORKSPACE_ID
 
@@ -29,7 +29,7 @@ BROWSER_SERVICE_URL = "http://browser.test/api/gateway/service-plugins/boxteam.d
 ])
 def test_malformed_response_keeps_original_diagnostics_and_durable_unknown(
     browser_resource_api_client: TestClient, browser_owner_bundle: BrowserOwnerFixture,
-    browser_manager_client: BrowserManagerClient,
+    browser_plugin_client: BrowserPluginClient,
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
     native_path: str, failure: str, stage: str | None, resource_http, status: int,
 ) -> None:
@@ -71,7 +71,7 @@ def test_malformed_response_keeps_original_diagnostics_and_durable_unknown(
         return httpx.Response(200, content=body)
 
     resource_http(malformed)
-    monkeypatch.setattr(browser_owner_bundle.transport, "perform", browser_manager_client.perform)
+    monkeypatch.setattr(browser_owner_bundle.transport, "perform", browser_plugin_client.perform)
     command = {"action": "read", "expected_revision": resource["owner_revision"], "thread": resource["source_thread"]}
     with caplog.at_level(logging.ERROR):
         failed = browser_resource_api_client.post(f"/api/v1/resources/{rid}/browser-operation", json=command)
@@ -91,7 +91,7 @@ def test_malformed_response_keeps_original_diagnostics_and_durable_unknown(
     assert native_path not in (failed.json().get("message") or failed.json()["detail"])
     diagnostics = [
         record for record in caplog.records
-        if record.name == "app.services.infrastructure.browser_manager_client"
+        if record.name == "app.services.infrastructure.browser_plugin_client"
         and isinstance(record.args, tuple) and record.args[-1] == diagnostic
     ]
     assert len(diagnostics) == 1
@@ -129,7 +129,7 @@ def test_malformed_response_keeps_original_diagnostics_and_durable_unknown(
 ])
 def test_malformed_successful_grant_marks_unknown_before_api_serialization(
     browser_resource_api_client: TestClient, browser_owner_bundle: BrowserOwnerFixture,
-    browser_manager_client: BrowserManagerClient,
+    browser_plugin_client: BrowserPluginClient,
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, field: str | None, value: object,
     resource_http,
 ) -> None:
@@ -156,7 +156,7 @@ def test_malformed_successful_grant_marks_unknown_before_api_serialization(
         return httpx.Response(200, json={"data": grant}, headers=headers)
 
     resource_http(malformed)
-    monkeypatch.setattr(browser_owner_bundle.transport, "issue_transport_grant", browser_manager_client.issue_transport_grant)
+    monkeypatch.setattr(browser_owner_bundle.transport, "issue_transport_grant", browser_plugin_client.issue_transport_grant)
     command = {"expected_revision": resource["owner_revision"], "thread": resource["source_thread"]}
     with caplog.at_level(logging.ERROR):
         failed = browser_resource_api_client.post(f"/api/v1/resources/{rid}/transport-grant", json=command)
@@ -185,7 +185,7 @@ def test_malformed_successful_grant_marks_unknown_before_api_serialization(
 
 def test_empty_revision_receipt_cannot_finish_owner_restart_recovery(
     browser_resource_api_client: TestClient, browser_owner_bundle: BrowserOwnerFixture,
-    browser_manager_client: BrowserManagerClient, monkeypatch: pytest.MonkeyPatch,
+    browser_plugin_client: BrowserPluginClient, monkeypatch: pytest.MonkeyPatch,
     resource_http,
 ) -> None:
     created = browser_resource_api_client.post("/api/v1/resources/browsers", json={"session_id": SESSION_A})
@@ -199,7 +199,7 @@ def test_empty_revision_receipt_cannot_finish_owner_restart_recovery(
 
     resource_http(malformed)
     sync = browser_owner_bundle.transport.sync_owner_revision
-    monkeypatch.setattr(browser_owner_bundle.transport, "sync_owner_revision", browser_manager_client.sync_owner_revision)
+    monkeypatch.setattr(browser_owner_bundle.transport, "sync_owner_revision", browser_plugin_client.sync_owner_revision)
     browser_owner_bundle.restart()
     failed = browser_resource_api_client.get(f"/api/v1/resources/{rid}")
     expected = "ValueError: 浏览器管理器响应协议错误: stage=browser；请查看工作区浏览器服务日志"

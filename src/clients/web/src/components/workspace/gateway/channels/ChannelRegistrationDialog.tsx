@@ -4,7 +4,7 @@ import { changeChannelRegistration } from '../../../../api/gateway/channels.js';
 import type { ChannelGatewayTarget, ChannelProviderDTO, ChannelSnapshotDTO } from '../../../../types/protocol_generated/boxteam/gateway/v2/channels.js';
 import { errorMessage } from '../../../../utils/errorMessage.js';
 import WarmActionDialog from '../../../overlays/WarmActionDialog.js';
-import { channelState, providerKey } from './presentation.js';
+import { channelState } from './presentation.js';
 import type { useChannelSnapshot } from './useChannelSnapshot.js';
 
 export interface ChannelRegistration {
@@ -21,23 +21,25 @@ export default function ChannelRegistrationDialog({ selection, target, snapshot,
 }) {
   const [flowId, setFlowId] = useState(selection.flowId);
   const [busy, setBusy] = useState(false), [error, setError] = useState<string>();
-  const [appId, setAppId] = useState(''), [secret, setSecret] = useState('');
+  const [inputs, setInputs] = useState<Record<string, string>>({});
+  const fields = selection.provider.credential_fields;
   const flow = snapshot.flows.find(item => item.flow_id === flowId);
   const initial = useRef(false);
   const credentials = selection.method === 'credentials' && !flowId;
   const retry = !!error && !flowId || !!flow && ['expired', 'rejected', 'failed', 'cancelled'].includes(flow.status);
   const begin = async () => {
     setBusy(true); setError(undefined);
-    const enteredSecret = secret; setSecret('');
+    const values = Object.fromEntries(fields.flatMap(field => {
+      const value = inputs[field.key] ?? '';
+      const submitted = field.secret ? value : value.trim();
+      return submitted ? [[field.key, submitted]] : [];
+    }));
+    setInputs(Object.fromEntries(fields.filter(field => !field.secret).map(field => [field.key, inputs[field.key] ?? ''])));
     try {
       const next = await mutate(signal => changeChannelRegistration({ target, action: 'begin', provider: selection.provider.identity,
         registration_method: selection.method, account_id: selection.accountId,
-        credentials: selection.method === 'credentials' ? { app_id: appId.trim(), app_secret: enteredSecret } : undefined }, signal));
-      // begin 的完整回执由原 owner 追加 flow；用新增身份关联本次面板。
-      const created = next.flows.filter(item => providerKey(item.provider) === providerKey(selection.provider.identity)
-        && item.registration_method === selection.method && !snapshot.flows.some(previous => previous.flow_id === item.flow_id));
-      if (created.length !== 1) throw new Error(t('channels.registrationMissing'));
-      setFlowId(created[0].flow_id);
+        credentials: selection.method === 'credentials' ? values : {} }, signal));
+      setFlowId(next.flow_id);
     } catch (cause) { setError(errorMessage(cause)); }
     finally { setBusy(false); }
   };
@@ -50,7 +52,7 @@ export default function ChannelRegistrationDialog({ selection, target, snapshot,
     setBusy(true); setError(undefined);
     try {
       if (flow && ['waiting', 'save_ready'].includes(flow.status)) {
-        await mutate(signal => changeChannelRegistration({ target, action: 'cancel', flow_id: flow.flow_id }, signal));
+        await mutate(signal => changeChannelRegistration({ target, action: 'cancel', flow_id: flow.flow_id, credentials: {} }, signal));
       }
       onClose();
     } catch (cause) { setError(errorMessage(cause)); }
@@ -59,18 +61,21 @@ export default function ChannelRegistrationDialog({ selection, target, snapshot,
   return <WarmActionDialog open title={`${selection.provider.name} · ${t(selection.accountId ? 'channels.replaceCredentials' : 'channels.add')}`}
     description={t('channels.savedDisconnected')} busy={busy} closeOnConfirm={false}
     confirmText={t(credentials ? 'channels.continue' : retry ? 'channels.retryAuthorization' : 'channels.save')}
-    confirmDisabled={credentials ? !appId.trim() || !secret : retry ? false : flow?.status !== 'save_ready' || !sourceKey}
+    confirmDisabled={credentials ? fields.some(field => field.required && !(field.secret ? inputs[field.key] : inputs[field.key]?.trim())) : retry ? false : flow?.status !== 'save_ready' || !sourceKey}
     onClose={() => void close()} onConfirm={async () => {
       if (credentials || retry) { if (retry && selection.method === 'credentials') { setFlowId(undefined); setError(undefined); } else await begin(); return; }
       if (!flow) return;
-      await mutate(signal => changeChannelRegistration({ target, action: 'save', flow_id: flow.flow_id,
+      await mutate(signal => changeChannelRegistration({ target, action: 'save', flow_id: flow.flow_id, credentials: {},
         config: { source_key: sourceKey, expected_configuration_revision: snapshot.configuration_revision, operation_id: crypto.randomUUID() } }, signal));
       onClose();
     }}>
     <div className="gateway-channel-registration workspace-dialog-wide">
       {credentials ? <div className="gateway-channel-fields">
-        <label>{t('channels.appId')}<input autoFocus value={appId} autoComplete="off" onChange={event => setAppId(event.target.value)} /></label>
-        <label>{t('channels.appSecret')}<input type="password" autoComplete="new-password" value={secret} onChange={event => setSecret(event.target.value)} /></label>
+        {fields.map((field, index) => <label key={field.key}>{field.label}
+          <input autoFocus={index === 0} required={field.required} type={field.secret ? 'password' : 'text'}
+            autoComplete={field.secret ? 'new-password' : 'off'} value={inputs[field.key] ?? ''}
+            onChange={event => setInputs({ ...inputs, [field.key]: event.target.value })} />
+        </label>)}
       </div> : <>
         <ol className="gateway-channel-steps" aria-label={t('channels.authorizationSteps')}>
           <li data-active={flow?.status !== 'save_ready'}>{t('channels.authorize')}</li><li data-active={flow?.status === 'save_ready'}>{t('channels.saveAccount')}</li><li>{t('channels.startAccount')}</li>

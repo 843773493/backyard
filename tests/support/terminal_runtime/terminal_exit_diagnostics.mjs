@@ -15,7 +15,7 @@ if (path.basename(process.argv[1] || "") === "ptyWorker.js") {
     exit(code);
   };
 }
-if (path.basename(process.argv[1] || "") === "backend.js") {
+if (path.basename(process.argv[1] || "") === "entry.js") {
   process.on("unhandledRejection", reason => {
     // 只观察原致命处理器开始前的产品文件，不处理或改变拒绝。
     const db = new DatabaseSync(path.join(process.env.WORKSPACE_ROOT,

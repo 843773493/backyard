@@ -45,6 +45,10 @@
               "qr",
               "credentials"
             ],
+            "credential_fields": [
+              { "key": "app_id", "label": "App ID", "required": true, "secret": false },
+              { "key": "app_secret", "label": "App Secret", "required": true, "secret": true }
+            ],
             "capabilities": [
               "direct_text",
               "group_mention_text"

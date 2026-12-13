@@ -1,12 +1,18 @@
+import { terminalDisplayId } from '../../../web/src/components/panels/bottomPanel/terminalDisplay.js';
 import { failureSummary } from "../../../shared/core/failurePresentation";
-import { gatewayWorkspaceKey, type GatewayWorkspaceRequestTarget, type WorkspaceOwner, type WorkspaceRouteOwner } from "../../../web/src/api/workspaceIdentity.js";
+import { gatewayWorkspaceKey, type GatewayWorkspaceRequestTarget, type WorkspaceRouteOwner } from "../../../web/src/api/workspaceIdentity.js";
 import { t } from '../../../shared/core/i18n/index.js';
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { flushSync } from 'react-dom';
 import type { GatewayWorkspace } from '../../../web/src/types/backend.js';
+import { EditorsOrder } from '../../upstream/src/vs/workbench/common/editor.js';
+import { TerminalEditorInput, inputTerminalName, pickTerminalIcon, terminalConnectionIntent, terminalUri, workspaceTerminalViewId, writeTerminalDrag, type TerminalEditorOptions } from '../resources/terminalEditor.js';
 import type { IEditorService } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 import type { INotificationService } from '../../upstream/src/vs/platform/notification/common/notification.js';
 import type { ICommandService } from '../../upstream/src/vs/platform/commands/common/commands.js';
 import type { IContextMenuService } from '../../upstream/src/vs/platform/contextview/browser/contextView.js';
+import type { IInstantiationService } from '../../upstream/src/vs/platform/instantiation/common/instantiation.js';
+import type { IQuickInputService } from '../../upstream/src/vs/platform/quickinput/common/quickInput.js';
 import type { IHoverService } from '../../upstream/src/vs/platform/hover/browser/hover.js';
 import { toAction } from '../../upstream/src/vs/base/common/actions.js';
 import { TerminalContent } from '../../../web/src/components/panels/bottomPanel/TerminalContent.js';
@@ -36,7 +42,7 @@ import panelStyle from '../../../web/src/styles/foundation/workbenchPanel.css?te
 
 type PanelKind = 'terminal' | 'browser' | 'persistentTasks' | 'transfers';
 const panelKinds: Record<string, PanelKind> = {
-  'boxteam.workspace.terminal': 'terminal',
+  [workspaceTerminalViewId]: 'terminal',
   'boxteam.browser.view': 'browser',
   'boxteam.persistentTasks.tasks': 'persistentTasks',
   'boxteam.transfers.view': 'transfers',
@@ -48,7 +54,12 @@ const panelLabelKeys: Record<PanelKind, string> = {
   transfers: 'workbench.view.fileTransfers',
 };
 const ToolbarView = createContext<string | null>(null);
-const TerminalMenus = createContext<IContextMenuService | null>(null);
+interface TerminalHostServices {
+  menus: IContextMenuService;
+  instantiation: IInstantiationService;
+  quickInput: IQuickInputService;
+}
+const TerminalHost = createContext<TerminalHostServices | null>(null);
 function NativeProductToolbar({ controls }: { controls: readonly PanelToolbarControl[] }) {
   const viewId = useContext(ToolbarView);
   const owner = useRef({});
@@ -57,13 +68,13 @@ function NativeProductToolbar({ controls }: { controls: readonly PanelToolbarCon
   return null;
 }
 const toolbar = (controls: readonly PanelToolbarControl[]) => <NativeProductToolbar controls={controls} />;
-interface ResourceReveal { owner: WorkspaceOwner; resourceId: string; temporary: boolean }
+interface ResourceReveal { owner: WorkspaceRouteOwner; resourceId: string; temporary: boolean }
 
-function WorkspaceConnections({ workspace, route, input, active, kind, commands, notifications, reveal }: {
-  workspace: GatewayWorkspace; route: GatewayWorkspaceRequestTarget; input: ThreadInput | null; active: boolean; kind: 'terminal' | 'browser';
+function WorkspaceConnections({ workspace, route, input, active, kind, editors, commands, notifications, reveal }: {
+  editors: IEditorService; workspace: GatewayWorkspace; route: GatewayWorkspaceRequestTarget; input: ThreadInput | null; active: boolean; kind: 'terminal' | 'browser';
   commands: ICommandService; notifications: INotificationService; reveal?: ResourceReveal;
 }) {
-  const menus = useContext(TerminalMenus)!;
+  const { menus, quickInput, instantiation } = useContext(TerminalHost)!;
   const dispatch = useCallback<DispatchWorkspaceResourceAction>((action, source, thread) => commands.executeCommand<WorkspaceResourceDTO | undefined>(
     resourceActionCommand(action), { owner: { gatewayId: workspace.gateway_id, workspaceId: workspace.workspace_id }, resource: source.resource, source, thread },
   ).catch((cause: unknown) => { notifications.error(cause instanceof Error ? cause : String(cause)); throw cause; }), [commands, notifications, workspace.gateway_id, workspace.workspace_id]);
@@ -75,7 +86,22 @@ function WorkspaceConnections({ workspace, route, input, active, kind, commands,
   const { id: selected, showAll } = view;
   const controller = useWorkspaceResources(0, route, kind, active, dispatch,
     kind === 'terminal' && !showAll ? 'workspace' : undefined);
-  const setSelected = (id: string | null) => setView(current => ({ ...current, id }));
+  // 打开的原生编辑器决定显示位置，面板选择与资源归属仍保持原样。
+  const subscribeEditors = useCallback((changed: () => void) => {
+    if (kind !== 'terminal') return () => {};
+    const listener = editors.onDidEditorsChange(changed);
+    return () => listener.dispose();
+  }, [editors, kind]);
+  const terminalPlacement = useSyncExternalStore(subscribeEditors, () => kind === 'terminal'
+    ? JSON.stringify(editors.getEditors(EditorsOrder.SEQUENTIAL).flatMap(({ editor }) =>
+      editor instanceof TerminalEditorInput && editor.route.gateway_id === route.gateway_id
+        && editor.route.workspace_id === route.workspace_id ? [editor.terminalId] : [],
+    ).sort()) : '[]');
+  const editorTerminalIds = useMemo(() => new Set<string>(JSON.parse(terminalPlacement)), [terminalPlacement]);
+  const panelTerminals = kind === 'terminal' ? controller.items.filter(item => !editorTerminalIds.has(item.resource_id)) : [];
+  const panelSelection = selected && editorTerminalIds.has(selected) ? null : selected;
+  const connectionIntent = useMemo(() => terminalConnectionIntent(route), [route]);
+  const setSelected = (id: string | null) => setView(current => current.id === id ? current : { ...current, id });
   const selectOpenedResource = (resource: WorkspaceResourceDTO) => {
     setView(current => current === view ? {
       ...current, id: resource.resource_id,
@@ -87,7 +113,7 @@ function WorkspaceConnections({ workspace, route, input, active, kind, commands,
     setView(current => current.id === expectedId ? { ...current, id: replacementId } : current);
   };
   const container = useRef<HTMLDivElement>(null);
-  const found = controller.items.some(item => item.resource_id === selected);
+  const found = (kind === 'terminal' ? panelTerminals : controller.items).some(item => item.resource_id === selected);
   useEffect(() => {
     if (active && reveal?.resourceId === selected && found) {
       container.current?.querySelector<HTMLElement>('.terminal-panel-list button.active, .resource-tree-item.is-selected .resource-tree-main')?.focus();
@@ -108,14 +134,27 @@ function WorkspaceConnections({ workspace, route, input, active, kind, commands,
       onBrowseCaptures={() => void commands.executeCommand(BROWSE_BROWSER_CAPTURES, { gatewayId: workspace.gateway_id, workspaceId: workspace.workspace_id }, route)}
     /></WarmConfirmProvider>
     : <section className="terminal-panel native-workspace-panel-product" data-testid="terminal-panel">
-    <TerminalContent apiPort={0} controller={controller} currentThread={currentThread}
+    <TerminalContent apiPort={0} controller={{ ...controller, items: panelTerminals }} currentThread={currentThread} active={active}
+      onDragTerminal={(entry, transfer) => writeTerminalDrag(transfer, route, entry.resource_id, container.current?.ownerDocument)}
+      onMoveToEditor={async entry => {
+        const document = container.current?.ownerDocument;
+        const options: TerminalEditorOptions = { pinned: true, terminalPlacement: {
+          gatewayConnectionId: route.gateway_connection_id,
+          disconnected: connectionIntent.isDisconnected(entry.resource_id),
+          displayId: document && terminalDisplayId(document, route, entry.resource_id, 'panel'),
+        } };
+        await editors.openEditor({ resource: terminalUri(route, entry.resource_id), options });
+      }}
       threadTargetUnavailable={false} workspaceId={route} workspaceName={workspace.name}
-      selectedId={selected} onSelect={setSelected} onReplaceSelection={replaceSelection}
+      selectedId={panelSelection} onSelect={setSelected} onReplaceSelection={replaceSelection}
+      connectionIntent={connectionIntent}
       onResourceOpened={selectOpenedResource} renderToolbar={toolbar}
       showAll={showAll} onShowAll={all => setView(current => ({
         ...current, showAll: all,
         id: all || controller.items.some(item => item.resource_id === current.id && item.retention_scope === 'workspace') ? current.id : null,
       }))}
+      inputTerminalName={name => inputTerminalName(quickInput, name)}
+      pickTerminalIcon={() => pickTerminalIcon(instantiation)}
       showTerminalMenu={(anchor, controls) => {
         const actions = controls.map(control => toAction({ id: `boxteam.terminal.${control.id}`, label: control.label, tooltip: control.tooltip,
           enabled: !control.disabled, run: async () => { await control.run(); } }));
@@ -132,7 +171,7 @@ function WorkspaceProduct({ kind, workspace, route, editors, active, input, comm
   const owner = { workspaceKey: gatewayWorkspaceKey(workspace), workspaceId: workspace.workspace_id };
   switch (kind) {
     case 'persistentTasks': return <TaskView owner={owner} route={route} editors={editors} active={active} goalSessionId={input?.owner.sessionId ?? null} />;
-    case 'terminal': case 'browser': return <WorkspaceConnections workspace={workspace} route={route} input={input} active={active} kind={kind} commands={commands} notifications={notifications} reveal={reveal} />;
+    case 'terminal': case 'browser': return <WorkspaceConnections editors={editors} workspace={workspace} route={route} input={input} active={active} kind={kind} commands={commands} notifications={notifications} reveal={reveal} />;
   }
 }
 
@@ -179,7 +218,8 @@ function WorkspacePanelView({ editors, kind, visible, commands, notifications, r
       const input = activeEditor instanceof ThreadInput && activeEditor.owner.workspaceKey === key ? activeEditor : null;
       return <section key={key} className="native-workspace-panel-content" hidden={!selected} aria-label={t('workbench.panel.label', t(panelLabelKeys[kind]), workspace.name)}>
         <ToolbarView.Provider value={visible && selected ? panelViewIds[kind] : null}><WorkspaceProduct kind={kind} workspace={workspace} route={route} editors={editors} active={visible && selected} input={input} commands={commands} notifications={notifications}
-          reveal={reveal?.owner.gatewayId === workspace.gateway_id && reveal.owner.workspaceId === workspace.workspace_id ? reveal : undefined} /></ToolbarView.Provider>
+          reveal={reveal?.owner.gatewayId === workspace.gateway_id && reveal.owner.workspaceId === workspace.workspace_id
+            && reveal.owner.gatewayConnectionId === route.gateway_connection_id ? reveal : undefined} /></ToolbarView.Provider>
       </section>;
     })}
   </div>;
@@ -194,7 +234,7 @@ export class WorkspacePanelSurface {
   private readonly selectionListener: IDisposable;
   constructor(container: HTMLElement, private readonly editors: IEditorService, id: string, visible: boolean,
     private readonly notifications: INotificationService, private readonly commands: ICommandService,
-    private readonly menus: IContextMenuService, private readonly hover: IHoverService, private theme: IColorTheme, onDiagnostic?: (message: string) => void) {
+    private readonly terminalHost: TerminalHostServices, private readonly hover: IHoverService, private theme: IColorTheme, onDiagnostic?: (message: string) => void) {
     const kind = panelKinds[id];
     if (!kind) throw new Error(t('workbench.panel.unregistered', id));
     this.kind = kind;
@@ -208,9 +248,12 @@ export class WorkspacePanelSurface {
   setVisible(visible: boolean): void { this.visible = visible; this.render(); }
   setTheme(theme: IColorTheme): void { this.theme = theme; this.render(); }
   revealResource(owner: WorkspaceRouteOwner, resourceId: string, temporary: boolean): void {
-    selectPanelWorkspace(owner);
-    this.reveal = { owner: { ...owner }, resourceId, temporary };
-    this.render();
+    // 编辑器关闭会同步更新资源列表，先提交定位及范围，避免用旧选择挂载终端。
+    flushSync(() => {
+      selectPanelWorkspace(owner);
+      this.reveal = { owner: { ...owner }, resourceId, temporary };
+      this.render();
+    });
   }
   focus(): void {
     this.surface.focus(this.kind === 'transfers'
@@ -222,6 +265,6 @@ export class WorkspacePanelSurface {
       this.surface.render(<ToolbarView.Provider value={panelViewIds.transfers}><FileTransferViewPanel visible={this.visible} renderToolbar={toolbar} hover={this.hover} /></ToolbarView.Provider>);
       return;
     }
-    this.surface.render(<TerminalThemeContext.Provider value={getTerminalTheme(this.theme)}><TerminalMenus.Provider value={this.menus}><WorkspacePanelView editors={this.editors} kind={this.kind} visible={this.visible} commands={this.commands} notifications={this.notifications} reveal={this.reveal} /></TerminalMenus.Provider></TerminalThemeContext.Provider>);
+    this.surface.render(<TerminalThemeContext.Provider value={getTerminalTheme(this.theme)}><TerminalHost.Provider value={this.terminalHost}><WorkspacePanelView editors={this.editors} kind={this.kind} visible={this.visible} commands={this.commands} notifications={this.notifications} reveal={this.reveal} /></TerminalHost.Provider></TerminalThemeContext.Provider>);
   }
 }

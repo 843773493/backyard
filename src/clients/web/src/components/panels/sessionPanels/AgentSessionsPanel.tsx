@@ -72,7 +72,7 @@ interface AgentSessionsPanelProps {
     sourceSessionId: string,
   ) => Promise<void>;
   onArchiveSession?: (workspaceId: string, sessionId: string) => Promise<void>;
-  onOpenArchivedSessions?: (workspaceId: string) => void;
+  onOpenArchivedSessions?: (workspaceId: string, gatewayConnectionId?: string) => void;
   onBindChannel?: (workspaceKey: string, sessionId: string) => Promise<void>;
   onStatusChange: (message: string) => void;
   onError: (message: string) => void;
@@ -322,10 +322,11 @@ export default function AgentSessionsPanel({
       y,
     });
   };
-  const openWorkspaceMenu = (workspace: GatewayWorkspace, x: number, y: number) => {
+  const openWorkspaceMenu = (workspace: GatewayWorkspace & { gateway_connection_id?: string }, x: number, y: number) => {
     setContextMenu(null);
     setWorkspaceContextMenu({
       workspaceId: gatewayWorkspaceKey(workspace),
+      gatewayConnectionId: workspace.gateway_connection_id,
       name: workspace.name,
       removable: workspace.removable && !workspace.system_default,
       isDefault: workspace.connection_kind === "local" && workspace.system_default,

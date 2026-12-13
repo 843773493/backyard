@@ -136,7 +136,7 @@ export class IsolatedPtyProcess {
         if (message.type === "output") {
           try {
             for (const handler of this.ptyOutputHandlers) {
-              handler(message.data);
+              handler(message.data, message.cols, message.rows);
             }
           } finally {
             if (workerProcess.connected) {

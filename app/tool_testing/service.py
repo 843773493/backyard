@@ -323,12 +323,12 @@ class ToolTestService:
         model_ref = ModelReferenceDTO(provider_id=provider["provider_id"], model_id=provider["model_id"])
         model_name = str(provider.get("model") or "")
         attempt_id = create_prefixed_id("attempt")
-        case_dir = self._store.prepare_case_dir(
+        attempt_dir = self._store.prepare_attempt_dir(
             tool_name=case.tool_name,
-            model_ref=model_ref,
-            case_id=case.case_id,
+            run_id=run_id,
+            attempt_id=attempt_id,
         )
-        attempt_root = case_dir / "workspace"
+        attempt_root = attempt_dir / "workspace"
         started = time.monotonic()
         tool_called = False
         execution_succeeded = False
@@ -461,17 +461,17 @@ class ToolTestService:
                 detail="工具测试失败",
                 error=detail,
             )
-        self._store.write_case_json(
+        self._store.write_attempt_json(
             tool_name=case.tool_name,
-            model_ref=model_ref,
-            case_id=case.case_id,
+            run_id=run_id,
+            attempt_id=attempt_id,
             file_name="request.json",
             payload=request_payload,
         )
-        self._store.write_case_json(
+        self._store.write_attempt_json(
             tool_name=case.tool_name,
-            model_ref=model_ref,
-            case_id=case.case_id,
+            run_id=run_id,
+            attempt_id=attempt_id,
             file_name="response.json",
             payload={
                 "run_id": run_id,
@@ -481,10 +481,10 @@ class ToolTestService:
                 "error": attempt.error,
             },
         )
-        self._store.write_case_json(
+        self._store.write_attempt_json(
             tool_name=case.tool_name,
-            model_ref=model_ref,
-            case_id=case.case_id,
+            run_id=run_id,
+            attempt_id=attempt_id,
             file_name="result.json",
             payload=attempt.model_dump(mode="json"),
         )

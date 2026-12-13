@@ -165,7 +165,7 @@ function AuxiliaryWindowSettings({ source, windows, inherited, check, notificati
               changeWindow(id, current => ({ name: current.name, background_scene: scene }));
               setSceneChooser(undefined);
             }} />
-          <button type="button" className="settings-auxiliary-window-button" onClick={() => setSceneChooser(undefined)}>
+          <button type="button" className="button-with-icon appearance-wallpaper-action" onClick={() => setSceneChooser(undefined)}>
             {t('workbench.auxiliaryWindows.cancelWallpaper')}
           </button>
         </section>}

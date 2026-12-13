@@ -4,30 +4,30 @@ import math
 import time
 from dataclasses import dataclass
 
-NAME_SEARCH_DEADLINE_HEADER = "X-BoxTeam-Name-Search-Deadline"
-NAME_SEARCH_MAX_SECONDS = 15.0
+SEARCH_DEADLINE_HEADER = "X-BoxTeam-Name-Search-Deadline"
+SEARCH_MAX_SECONDS = 15.0
 
 
 @dataclass(frozen=True)
-class NameSearchBudget:
-    deadline: float
+class SearchDeadline:
+    monotonic_deadline: float
 
     @classmethod
-    def create(cls, deadline_at: float | None) -> "NameSearchBudget":
+    def create(cls, utc_deadline: float | None) -> "SearchDeadline":
         now = time.monotonic()
-        deadline = now + NAME_SEARCH_MAX_SECONDS
-        if deadline_at is not None:
-            if not math.isfinite(deadline_at):
+        deadline = now + SEARCH_MAX_SECONDS
+        if utc_deadline is not None:
+            if not math.isfinite(utc_deadline):
                 raise ValueError("查询执行期限必须为有限 UTC 时间戳")
-            deadline = min(deadline, now + deadline_at - time.time())
+            deadline = min(deadline, now + utc_deadline - time.time())
         budget = cls(deadline)
         budget.check()
         return budget
 
     def check(self) -> None:
-        if time.monotonic() >= self.deadline:
+        if time.monotonic() >= self.monotonic_deadline:
             raise TimeoutError("查询超过本次总执行期限，请重新查询")
 
     def remaining(self) -> float:
         self.check()
-        return self.deadline - time.monotonic()
+        return self.monotonic_deadline - time.monotonic()

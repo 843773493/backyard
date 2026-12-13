@@ -4,7 +4,7 @@
 
 ```text
 server/
-├── backend.js                    HTTP/WebSocket 入口与服务退出
+├── entry.js                      HTTP/WebSocket 入口与服务退出
 ├── terminalInput.js              WebSocket解析、原JSON数值规范化与协议失败公开边界
 ├── terminalManager.js            工作区终端集合、容量与持久化协调
 ├── workspaceIdentity.js          UUID格式与权威工作区身份文件核对
@@ -90,13 +90,15 @@ StateStore按实际阶段发布workspace/artifact/stage/code，真实位置与�
 
 旧schema 3 JSON只允许停止终端服务后显式一次性导入：从应用根目录执行`node plugins/developer-tools/src/terminal/server/storage/migrations/v3_json_to_v1_sqlite.mjs --workspace <绝对工作区路径> --workspace-id <UUID>`。命令核对现有工作区身份、全部记录和唯一身份，要求目标库不存在，通过独占临时数据库和拒绝覆盖的原子发布完成导入；原JSON保留作离线原件。普通链路只有SQLite；目标库缺失但存在旧JSON时明确要求导入，不自动迁移、不双读双写。
 
-Session的`toRecord()`是恢复事实的唯一组装入口，供Manager落盘；原始输出只存`buffer`一份。`snapshot()`在该记录上补齐`display_buffer`、当前`client_count`和`pty_worker_pid`供HTTP/WebSocket/模型读取；这些派生或连接观察不写入状态文件。恢复时从原始输出计算展示、从当前句柄取得连接信息，不维护第二份展示正文或持久连接状态。
+Session 的 `toRecord()` 是恢复事实的唯一组装入口，供 Manager 落盘。SQLite v1 记录只存一份原始 `buffer`，可选的 `buffer_dimensions` 记录保留正文中已观测到的 PTY 尺寸变化及 UTF-16 偏移，最多保留 256 个边界。旧记录的正文仍可直接读取，缺失的历史尺寸不回填。`snapshot()` 派生 `display_buffer` 及过滤命令标记后的 `display_dimensions`。正文和尺寸边界均不进入普通列表；派生展示及从当前句柄取得的 `client_count` 和 `pty_worker_pid` 不落盘。
 
 `/health`的`terminal_count`直接读取Manager当前资源Map的大小，含仍保留的非运行记录，与列表条目数量同义；它不是活跃PTY进程数。健康计数不生成、排序终端展示快照，也不读取或过滤输出buffer。
 
 就绪前失败已取得原生PID时，Session先保留unknown和原身份，再复用`terminateForRelease`核实整棵进程树、worker退出及终态持久化；全部成功才签正式failed创建回执。停止失败保留原句柄，created/unknown可由原管理kill入口重试；没有PID的created不能伪报已终止，native未交付身份的接管仍为TODO。
 
 Manager在调用Session.lifecycle.start前先经原writer发布created/unknown意图；就绪后沿原身份捕获和持久化链转为verified。首条意图写入失败时，只有原创建调用确认start尚未派发，才能将同一身份关闭为deleted/verified并签not_created；收尾也写入失败保留unknown与两份原错、不签回执。冷Manager缺少PID不能使用该原调用证明，也不能因缺少就绪记录将资源判为不存在。
+
+资源摘要可补发 `creation_receipt`。它要求同一版本的运行状态与原启动时间已经由状态 writer 提交，且当前快照仍是已核实运行状态。工作区 owner 用该回执核对创建超时留下的原 lease。
 
 历史配额只裁剪deleted/verified记录；unknown或reconcile_required即使已标deleted仍保留原身份、版本和恢复记录，不占已核实历史的256条配额。冷启动和新建之前共用此裁剪入口，不能借裁剪消除待核实操作或重新使用其资源身份。
 

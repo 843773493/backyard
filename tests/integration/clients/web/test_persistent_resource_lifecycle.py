@@ -36,8 +36,9 @@ from tests.support.processes.gateway import (
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "phases", [("before-unload", "after-unload"), ("workspace-browser",), ("management-open",), ("shell-retention",)],
-    ids=["unload-restart", "workspace-browser", "management-open", "shell-retention"],
+    "phases",
+    [("before-unload", "after-unload"), ("workspace-browser",), ("management-open",), ("shell-retention",), ("terminal-drag",)],
+    ids=["unload-restart", "workspace-browser", "management-open", "shell-retention", "terminal-drag"],
 )
 async def test_persistent_resources_through_real_workbench(
     request: pytest.FixtureRequest,
@@ -98,6 +99,8 @@ async def test_persistent_resources_through_real_workbench(
             "BOXTEAM_BROWSER_GATEWAY_ID": gateway_id,
             "BOXTEAM_BROWSER_ARTIFACT_ROOT": str(artifacts), "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
         }
+        if phases == ("terminal-drag",):
+            environment["BOXTEAM_BROWSER_CONTRAST_PORT"] = str(ports.port(22))
         for phase in phases:
             command = ["bun", "tests/integration/clients/web/persistent_resource_lifecycle.mjs", phase]
             supervisor = project / "app/runtime" / ("windows_job.py" if sys.platform == "win32" else "posix_job.py")
@@ -135,6 +138,9 @@ async def test_persistent_resources_through_real_workbench(
                     }, ensure_ascii=False, indent=2), encoding="utf-8")
         facts = json.loads((artifacts / f"{phases[-1]}.json").read_text())
         assert facts["passed"] is True
+        if phases == ("terminal-drag",):
+            assert facts["terminal_drag"]["pty_pid"] > 0
+            return
         if phases == ("shell-retention",):
             assert facts["shell_terminal_retained"].startswith("term_")
             return

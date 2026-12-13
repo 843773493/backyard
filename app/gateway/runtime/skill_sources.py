@@ -15,6 +15,9 @@ from boxteam_plugin_sdk.lifecycle import LifetimeScope
 
 from app.core.resource_uri import ParsedResourceUri, parse_resource_uri
 from app.core.shielded_cleanup import run_sync_shielded
+from app.domain.skill_frontmatter import (
+    parse_skill_frontmatter,
+)
 from app.gateway.plugins.packages import PluginPackageStore
 from app.gateway.runtime.consumer_protocol import (
     GatewayRuntimeConsumerStage,
@@ -32,9 +35,6 @@ from app.schemas.gateway.skill_sources import (
 from app.schemas.internal_v2.resource_navigation import (
     ResourceNavigationRequest,
     ResourceNavigationResultDTO,
-)
-from app.services.business.resource_derivations.skill_frontmatter import (
-    parse_skill_frontmatter,
 )
 from app.services.infrastructure.resource_platform.observation.source_update_policy import (
     SourceUpdatePolicy,

@@ -53,7 +53,9 @@ def check_management_route(request: HTTPConnection, route: GatewayManagementRout
 
 @contextmanager
 def management_gateway_route(request: HTTPConnection, *, gateway_id: str,
-                             gateway_connection_id: str | None, auth: GatewayAuthContext) -> Iterator[GatewayManagementRoute | None]:
+                             gateway_connection_id: str | None, auth: GatewayAuthContext,
+                             workspace_id: str | None = None,
+                             streaming: bool | None = None) -> Iterator[GatewayManagementRoute | None]:
     registry = request.app.state.registry
     if not isinstance(registry, GatewayWorkspaceRegistry):
         raise TypeError("Gateway 原 registry 尚未初始化")
@@ -64,19 +66,29 @@ def management_gateway_route(request: HTTPConnection, *, gateway_id: str,
         return
     if auth.kind == "federation":
         raise PermissionError("联邦入站请求禁止再次 Relay 到其它 Gateway")
-    connections = [connection for connection in registry.remote_gateway_connections()
-                   if connection.remote_gateway_id == gateway_id
-                   and (gateway_connection_id is None or connection.connection_id == gateway_connection_id)]
-    if len(connections) != 1:
-        raise LookupError("目标 Gateway 管理连接不能唯一确定，请明确 gateway_connection_id")
-    connection = connections[0]
+    if workspace_id is not None:
+        connection = registry.remote_connection_for_target(
+            registry.resolve((gateway_id, workspace_id)), connection_id=gateway_connection_id,
+        )
+    else:
+        connections = [connection for connection in registry.remote_gateway_connections()
+                       if connection.remote_gateway_id == gateway_id
+                       and (gateway_connection_id is None or connection.connection_id == gateway_connection_id)]
+        if len(connections) != 1:
+            raise LookupError("目标 Gateway 管理连接不能唯一确定，请明确 gateway_connection_id")
+        connection = connections[0]
     credential = FederationCredentialStore(storage_path=get_gateway_root() / "credentials/federation.json").get(connection.connection_id)
     identity = registry.remote_gateway_route_identity(connection.connection_id)
-    streaming = request.scope["type"] == "websocket" or is_realtime_subscription_path(request.scope["method"], request.url.path)
+    if streaming is None:
+        streaming = request.scope["type"] == "websocket" or is_realtime_subscription_path(request.scope["method"], request.url.path)
     reference = registry.acquire_remote_gateway_reference(connection.connection_id, streaming=streaming)
     def check() -> None:
         try:
             check_management_route(request, route)
+            if workspace_id is not None:
+                registry.remote_connection_for_target(
+                    registry.resolve((gateway_id, workspace_id)), connection_id=connection.connection_id,
+                )
         except LookupError:
             route.stopped.set()
     try:

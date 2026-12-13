@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 from contextlib import closing
 from dataclasses import asdict
@@ -38,7 +37,10 @@ from app.domain.itemized.execution_admission import (
 )
 from app.domain.itemized.execution_queue import ExecutionQueuePause, InterruptDependency
 from app.domain.itemized.hashing import canonical_json_bytes, sha256_jcs
-from app.domain.itemized.runtime_wakeup import RuntimeExecutionWakeup
+from app.domain.itemized.runtime_wakeup import (
+    RuntimeExecutionWakeup,
+    runtime_source_operation_digest,
+)
 from app.prompting import PromptSection, internal_message_factory
 from app.prompting.validation import validate_internal_message
 from app.schemas.internal_v2.job import JobDispatchSnapshotDTO, JobDispatchStatus
@@ -80,7 +82,7 @@ class RuntimeSourceDispatcher:
             sections=(PromptSection("control_context", {"previous_execution_id": pause.execution_id}),),
         )
         if admission.turn_id is not None:
-            digest = self._digest(pause.session_id, pause.thread_id, pause.pause_id)
+            digest = runtime_source_operation_digest(pause.session_id, pause.thread_id, pause.pause_id)
             job_id = f"rjob_{digest}"
             notice = runtime_context_decision(
                 pause.session_id, pause.thread_id, message, source_id="execution_resume",
@@ -101,17 +103,11 @@ class RuntimeSourceDispatcher:
         )
         return accepted.job_id
 
-    @staticmethod
-    def _digest(session_id: str, thread_id: str, idempotency_key: str) -> str:
-        return hashlib.sha256(
-            f"runtime-source\0{session_id}\0{thread_id}\0{idempotency_key}".encode(),
-        ).hexdigest()
-
     def submitted(
         self, session_id: str, thread_id: str, *, idempotency_key: str,
     ) -> RuntimeExecutionWakeup | None:
         """区分已提交的准入恢复与尚未发生的新准入，不以邮箱事实代替。"""
-        digest = self._digest(session_id, thread_id, idempotency_key)
+        digest = runtime_source_operation_digest(session_id, thread_id, idempotency_key)
         return self._saver.runtime_wakeup_for_admission(session_id, thread_id, f"radm_{digest}")
 
     def context_published(
@@ -120,7 +116,7 @@ class RuntimeSourceDispatcher:
         context_mode: RuntimeContextMode = "event",
     ) -> RuntimeContextReceipt | None:
         """只查询原发布事实；任务暂停、编辑或重启后也不能丢失已提交回执。"""
-        digest = self._digest(session_id, thread_id, idempotency_key)
+        digest = runtime_source_operation_digest(session_id, thread_id, idempotency_key)
         item_id = f"item-rstate_{digest}" if context_mode == "state" else f"item-rmsg_{digest}"
         published = self._saver.runtime_context_publication(session_id, thread_id, item_id, context_mode=context_mode)
         if published is None:
@@ -143,7 +139,7 @@ class RuntimeSourceDispatcher:
     ) -> RuntimeContextReceipt:
         """仅发布事件或状态，沿唯一source owner入库，不分配执行。"""
         validate_internal_message(message.content, message.metadata)
-        digest = self._digest(session_id, thread_id, idempotency_key)
+        digest = runtime_source_operation_digest(session_id, thread_id, idempotency_key)
         item_id = f"item-rstate_{digest}" if context_mode == "state" else f"item-rmsg_{digest}"
         decision = runtime_context_decision(
             session_id, thread_id, message, source_id=source_id, item_id=item_id, context_mode=context_mode,
@@ -251,7 +247,7 @@ class RuntimeSourceDispatcher:
                     if key in state_message.metadata
                 }},
             )
-        digest = self._digest(session_id, thread_id, idempotency_key)
+        digest = runtime_source_operation_digest(session_id, thread_id, idempotency_key)
         intent = InternalExecutionIntent(
             message_id=f"rmsg_{digest}", execution_id=f"rexec_{digest}",
             admission_idempotency_key=f"radm_{digest}",

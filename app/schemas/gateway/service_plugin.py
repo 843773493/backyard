@@ -20,6 +20,7 @@ from pydantic import (
 )
 
 from app.schemas.canonical_params import CanonicalWorkspaceId
+from app.schemas.gateway.channels import ChannelCredentialField
 
 ExtensionPoint = Literal[
     "commands", "menus", "keybindings", "configuration", "services", "debuggers", "skills", "channels", "themes",
@@ -146,12 +147,15 @@ class PluginChannelContribution(_PluginValue):
     contract_version: Literal[1]
     registration_methods: list[Literal["qr", "credentials"]] = Field(min_length=1)
     capabilities: list[Literal["direct_text", "group_mention_text"]] = Field(min_length=1)
+    credential_fields: list[ChannelCredentialField] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def declared_values_are_unique(self) -> PluginChannelContribution:
         if (len(set(self.registration_methods)) != len(self.registration_methods)
                 or len(set(self.capabilities)) != len(self.capabilities)):
             raise ValueError("通道注册方式和消息能力不得重复")
+        if len({field.key for field in self.credential_fields}) != len(self.credential_fields):
+            raise ValueError("通道凭据字段不得重复")
         return self
 
 

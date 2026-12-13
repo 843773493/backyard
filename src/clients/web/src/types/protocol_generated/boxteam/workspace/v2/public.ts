@@ -3228,6 +3228,15 @@ export interface TerminalResourceCreateRequest {
   rows?: number | undefined;
 }
 
+export interface TerminalAppearanceRequest {
+  expected_revision: number;
+  title?:
+    | string
+    | undefined;
+  /** 空字符串恢复终端的默认图标。 */
+  icon?: string | undefined;
+}
+
 export interface WorkspaceResourceCommandRequest {
   expected_revision: number;
   thread?: ResourceThreadRef | undefined;
@@ -3240,6 +3249,7 @@ export interface ResourceTransportGrantDTO {
   expires_at: string;
   resource: WorkspaceResourceDTO | undefined;
   service?: PluginServiceReference | undefined;
+  download_service?: PluginServiceReference | undefined;
 }
 
 export interface BrowserResourceCreateRequest {
@@ -25645,6 +25655,45 @@ export const TerminalResourceCreateRequest: MessageFns<TerminalResourceCreateReq
   },
 };
 
+function createBaseTerminalAppearanceRequest(): TerminalAppearanceRequest {
+  return { expected_revision: 0, title: undefined, icon: undefined };
+}
+
+export const TerminalAppearanceRequest: MessageFns<TerminalAppearanceRequest> = {
+  fromJSON(object: any): TerminalAppearanceRequest {
+    return {
+      expected_revision: isSet(object.expected_revision) ? globalThis.Number(object.expected_revision) : 0,
+      title: isSet(object.title) ? globalThis.String(object.title) : undefined,
+      icon: isSet(object.icon) ? globalThis.String(object.icon) : undefined,
+    };
+  },
+
+  toJSON(message: TerminalAppearanceRequest): unknown {
+    const obj: any = {};
+    if (message.expected_revision !== 0) {
+      obj.expected_revision = Math.round(message.expected_revision);
+    }
+    if (message.title !== undefined) {
+      obj.title = message.title;
+    }
+    if (message.icon !== undefined) {
+      obj.icon = message.icon;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<TerminalAppearanceRequest>, I>>(base?: I): TerminalAppearanceRequest {
+    return TerminalAppearanceRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<TerminalAppearanceRequest>, I>>(object: I): TerminalAppearanceRequest {
+    const message = createBaseTerminalAppearanceRequest();
+    message.expected_revision = object.expected_revision ?? 0;
+    message.title = object.title ?? undefined;
+    message.icon = object.icon ?? undefined;
+    return message;
+  },
+};
+
 function createBaseWorkspaceResourceCommandRequest(): WorkspaceResourceCommandRequest {
   return { expected_revision: 0, thread: undefined };
 }
@@ -25691,6 +25740,7 @@ function createBaseResourceTransportGrantDTO(): ResourceTransportGrantDTO {
     expires_at: "",
     resource: undefined,
     service: undefined,
+    download_service: undefined,
   };
 }
 
@@ -25703,6 +25753,9 @@ export const ResourceTransportGrantDTO: MessageFns<ResourceTransportGrantDTO> = 
       expires_at: isSet(object.expires_at) ? globalThis.String(object.expires_at) : "",
       resource: isSet(object.resource) ? WorkspaceResourceDTO.fromJSON(object.resource) : undefined,
       service: isSet(object.service) ? PluginServiceReference.fromJSON(object.service) : undefined,
+      download_service: isSet(object.download_service)
+        ? PluginServiceReference.fromJSON(object.download_service)
+        : undefined,
     };
   },
 
@@ -25726,6 +25779,9 @@ export const ResourceTransportGrantDTO: MessageFns<ResourceTransportGrantDTO> = 
     if (message.service !== undefined) {
       obj.service = PluginServiceReference.toJSON(message.service);
     }
+    if (message.download_service !== undefined) {
+      obj.download_service = PluginServiceReference.toJSON(message.download_service);
+    }
     return obj;
   },
 
@@ -25743,6 +25799,9 @@ export const ResourceTransportGrantDTO: MessageFns<ResourceTransportGrantDTO> = 
       : undefined;
     message.service = (object.service !== undefined && object.service !== null)
       ? PluginServiceReference.fromPartial(object.service)
+      : undefined;
+    message.download_service = (object.download_service !== undefined && object.download_service !== null)
+      ? PluginServiceReference.fromPartial(object.download_service)
       : undefined;
     return message;
   },

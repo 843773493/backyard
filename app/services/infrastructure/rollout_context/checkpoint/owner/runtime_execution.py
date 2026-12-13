@@ -52,13 +52,16 @@ from app.domain.itemized.mutation_intents import (
 from app.domain.itemized.records import (
     CanonicalItemRecord,
     InternalDisplayProvenance,
+    RuntimeNoticePayload,
     task_input_notice,
 )
 from app.domain.itemized.runtime import ModelCallRecord
 from app.domain.itemized.runtime_wakeup import (
+    RuntimeDeliveryDetail,
     RuntimeExecutionProgress,
     RuntimeExecutionWakeup,
     RuntimeInputConsumption,
+    runtime_source_operation_digest,
 )
 from app.domain.model_plan import ExecutionModelPlanBinding
 from app.prompting import internal_message_factory
@@ -182,6 +185,52 @@ class RuntimeExecutionOwnerMixin:
             session_id, thread_id, item_id=item_id, source_id=source_id, source_revision=source_revision,
             model_call_id=model_call_id,
         )
+
+    def runtime_delivery_detail(
+        self, session_id: str, thread_id: str, *, operation_id: str, source_id: str,
+        item_id: str | None, source_revision: str | None, state_context: bool,
+        execution_id: str | None, job_id: str | None,
+    ) -> RuntimeDeliveryDetail:
+        """读取原发布及原执行。状态采用证据可以来自另一个执行。"""
+        digest = runtime_source_operation_digest(session_id, thread_id, operation_id)
+        expected_item = f"item-rstate_{digest}" if state_context else f"item-rmsg_{digest}"
+        if item_id != expected_item or (execution_id is None) != (job_id is None):
+            raise RuntimeError("任务投递回执与冻结输入身份不一致")
+        storage = self._storage.storage
+        with storage.open_read_snapshot(session_id, thread_id) as snapshot:
+            item = storage._read_canonical_item_from_catalog(
+                snapshot.connection, session_id=session_id, thread_id=thread_id, checkpoint_ns="", item_id=item_id,
+            )
+            if state_context or execution_id is None:
+                if (item.semantic_kind != SemanticKind.RUNTIME_NOTICE or item.turn_scope != TurnScope.AMBIENT
+                        or item.producer_ref["producer_kind"] != "runtime" or item.producer_ref["producer_id"] != source_id
+                        or item.source_manifest is None or item.source_manifest.source_revision != source_revision):
+                    raise RuntimeError("任务投递来源或版本与原发布不一致")
+                payload = item.payload
+            else:
+                if (item.semantic_kind != SemanticKind.TASK_INPUT or not isinstance(item.payload, Mapping)
+                        or item.payload["trigger"] != "persistent_task" or item.payload["source_id"] != source_id):
+                    raise RuntimeError("任务投递来源与原执行输入不一致")
+                payload = task_input_notice(item.payload)
+
+            outcome = None
+            if execution_id is not None:
+                wakeup = self._storage.executions.runtime_wakeup_for_admission(
+                    session_id, thread_id, f"radm_{digest}", snapshot=snapshot,
+                )
+                if wakeup is None or (
+                    wakeup.execution_id, wakeup.job_id, wakeup.source_id, wakeup.source_item_id
+                ) != (execution_id, job_id, source_id, f"item-rmsg_{digest}"):
+                    raise RuntimeError("任务绑定执行与原投递准入不一致")
+                outcome = self._storage.executions.runtime_execution_outcome(
+                    session_id, thread_id, execution_id, snapshot=snapshot,
+                )
+            consumption = self._storage.assemblies.runtime_input_consumption(
+                session_id, thread_id, item_id=item_id, source_id=source_id,
+                source_revision=source_revision if state_context else None, snapshot=snapshot,
+            )
+        content = payload if isinstance(payload, str) else RuntimeNoticePayload.from_dict(payload).prompt
+        return RuntimeDeliveryDetail(content, consumption, outcome)
 
     def accepted_user_input(self, session_id: str, *, thread_id: str, job_id: str) -> CanonicalItemRecord:
         _admission, item = self._storage.executions.accepted_user_input(session_id, thread_id=thread_id, job_id=job_id)

@@ -53,7 +53,7 @@ async def test_real_terminal_http_failures_keep_native_details_in_server_diagnos
     container, _session_id, _context = terminal_runtime
     owner = container.terminal_resource_owner
     root = owner.workspace_root
-    client = container.terminal_manager_client
+    client = container.terminal_plugin_client
     not_directory = root / "not-a-terminal-directory.txt"
     not_directory.write_text("原件不能被终端创建改写", encoding="utf-8")
     cases = [
@@ -262,7 +262,7 @@ async def test_real_terminal_tool_projects_plain_text_without_changing_pty_snaps
     assert "中文输出" in result["output"]
     assert "\x1b" not in result["output"]
     assert "BOXTEAM_PROBE_TITLE" not in result["output"]
-    snapshot = await container.terminal_manager_client.get_resource(result["terminal_id"])
+    snapshot = await container.terminal_plugin_client.get_resource(result["terminal_id"])
     assert re.search(r"\x1b\[[0-9;]*32m", snapshot["buffer"])
 
 
@@ -607,7 +607,7 @@ async def test_actual_python_crash_stopped_pty_settles_persisted_lease_and_allow
                 assert (await owner.get_resource(identity["rid"]))["status"] == "deleted"
                 assert owner._leases.leases_for_resource(identity["rid"]) == []
             finally:
-                await container.terminal_manager_client.aclose()
+                await container.terminal_plugin_client.aclose()
                 container.workspace_activity_service.store.close()
                 container.session_catalog.close()
 

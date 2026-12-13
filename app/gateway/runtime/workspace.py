@@ -15,6 +15,7 @@ class WorkspaceRuntime:
     backend_owner: ManagedBackendOwner | None = None
     gateway_generation: str | None = None
     workspace_id: str | None = None
+    route_generation: object = field(default_factory=object, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if "workspace_api" in self.processes or "workspace_api" in self.adopted_process_names:

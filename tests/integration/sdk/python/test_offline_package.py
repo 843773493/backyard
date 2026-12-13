@@ -101,11 +101,26 @@ async def test_independent_sdk_maintenance_commands_logging_and_drain(offline_ru
     evidence = {}
     try:
         async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", trust_env=False,
-            headers={"X-Local-Token": "offline-control", "X-Request-ID": "offline-sdk-request"}, timeout=5) as client:
+            headers={"X-Local-Token": "offline-control"}, timeout=5) as client:
             status = await _ready(client, process)
             assert status["instance_id"] == "offline-instance"
             registrations = (await client.get("/internal/plugin/commands")).raise_for_status().json()
             registration, = registrations["commands"]
+            command = {
+                "gateway_id": "offline-gateway", "package_id": "offline.probe", "package_version": "1.0.0",
+                "plugin_id": "probe", "workspace_id": "offline-workspace", "instance_id": "offline-instance",
+                "registration_id": registration["registration_id"], "command_id": "inspect",
+                "call_id": "missing-id", "remaining_ms": 5000, "arguments": {},
+            }
+            rejected = await client.post("/internal/plugin/commands/call", json=command,
+                headers={"X-Local-Token": "wrong"})
+            assert rejected.status_code == 401
+            for headers in ({}, {"X-Request-ID": ""}):
+                invalid = await client.post("/internal/plugin/commands/call", json=command, headers=headers)
+                assert invalid.status_code == 400 and "X-Request-ID" in invalid.json()["detail"]
+            probe = (await client.get("/internal/runtime-logging")).raise_for_status().json()
+            assert probe["request_id"] is None and probe["data"]["pid"] == process.pid
+            client.headers["X-Request-ID"] = "offline-sdk-request"
             initial = (await client.get("/internal/runtime-logging")).raise_for_status().json()
             logging_state = initial["data"]
             for revision, level in (("debug-enabled", "debug"), ("warning-only", "warning")):
@@ -116,15 +131,13 @@ async def test_independent_sdk_maintenance_commands_logging_and_drain(offline_ru
                 assert applied["request_id"] == "offline-sdk-request"
                 logging_state = applied["data"]
                 assert logging_state["applied_revision"] == revision and logging_state["level"] == level
-                response = (await client.post("/internal/plugin/commands/call", json={
-                    "gateway_id": "offline-gateway", "package_id": "offline.probe", "package_version": "1.0.0",
-                    "plugin_id": "probe", "workspace_id": "offline-workspace", "instance_id": "offline-instance",
-                    "registration_id": registration["registration_id"], "command_id": "inspect",
-                    "call_id": revision, "remaining_ms": 5000, "arguments": {}})).raise_for_status()
+                response = (await client.post("/internal/plugin/commands/call",
+                    json={**command, "call_id": revision})).raise_for_status()
                 events = [json.loads(line) for line in response.text.splitlines()]
                 assert [event["kind"] for event in events] == ["started", "result"]
                 assert all(event["request_id"] == "offline-sdk-request" for event in events)
                 result = events[-1]["result"]
+                assert result["request_id"] == "offline-sdk-request"
                 assert result["count"] > 0 and result["cwd"] == str(root)
                 assert Path(result["sdk"]).is_relative_to(root / "package/python/site-packages")
                 assert result["contract"] == json.loads((Path.cwd() / "resources/logging/runtime-contract.json").read_text())

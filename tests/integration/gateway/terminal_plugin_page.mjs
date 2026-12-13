@@ -24,6 +24,7 @@ const httpFailures = [];
 const staticAssetFailures = [];
 const sockets = [];
 const responses = [];
+const businessRequests = [];
 let embeddedResult;
 
 async function buildEmbeddedHarness() {
@@ -187,6 +188,12 @@ try {
     });
   });
   page.on("websocket", socket => sockets.push(new URL(socket.url()).pathname));
+  page.on("request", request => {
+    const pathname = new URL(request.url()).pathname;
+    if (pathname.startsWith("/api/") && !pathname.startsWith("/api/gateway/attach/")) {
+      businessRequests.push({ method: request.method(), path: pathname });
+    }
+  });
   observeRealtime(page, { headers(request, response) {
     responses.push({ path: new URL(request.url).pathname, status: response.status, requestId: response.headers['x-request-id'] });
   } });
@@ -202,6 +209,7 @@ try {
     }
   });
   const query = new URLSearchParams({ terminalId: resourceId, workspaceId, target_gateway_id: gatewayId });
+  const initialStarted = performance.now();
   await page.goto(`${gatewayUrl}/api/gateway/attach/terminal/?${query}`, { waitUntil: "domcontentloaded" });
   await expect(page.getByRole("button", { name: "断开终端", exact: true })).toBeVisible({ timeout: 20_000 });
   const suffix = String(Date.now());
@@ -210,7 +218,12 @@ try {
   await page.keyboard.type(`printf '%s%s\\n' 'terminal-page-' '${suffix}'`);
   await page.keyboard.press("Enter");
   await expect(page.locator(".xterm-rows")).toContainText(marker, { timeout: 15_000 });
+  const initialAttach = { elapsedMs: performance.now() - initialStarted, requests: [...businessRequests],
+    requestIds: responses.map(response => response.requestId).filter(Boolean) };
   await expect.poll(() => responses.some(response => response.path === "/api/v1/resources/events" && response.status === 200)).toBe(true);
+  const responseCut = responses.length;
+  const requestCut = businessRequests.length;
+  const reloadStarted = performance.now();
   await page.reload({ waitUntil: "domcontentloaded" });
   await expect(page.getByRole("button", { name: "断开终端", exact: true })).toBeVisible({ timeout: 20_000 });
   await expect(page.locator(".xterm-rows")).toContainText(marker);
@@ -219,6 +232,16 @@ try {
   await page.keyboard.type(`printf '%s%s\\n' 'terminal-reloaded-' '${suffix}'`);
   await page.keyboard.press("Enter");
   await expect(page.locator(".xterm-rows")).toContainText(reloadMarker, { timeout: 15_000 });
+  const reloadAttach = { elapsedMs: performance.now() - reloadStarted, requests: businessRequests.slice(requestCut),
+    requestIds: responses.slice(responseCut).map(response => response.requestId).filter(Boolean) };
+  for (const attempt of [initialAttach, reloadAttach]) {
+    expect(attempt.requests.filter(request => request.path.endsWith("/transport-grant"))).toHaveLength(1);
+    const grantIndex = attempt.requests.findIndex(request => request.path.endsWith("/transport-grant"));
+    expect(attempt.requests.slice(0, grantIndex).filter(request => request.path === `/api/v1/resources/${resourceId}`))
+      .toHaveLength(1);
+    expect(attempt.requests.filter(request => request.path === "/api/gateway/auth/local-credential").length)
+      .toBeLessThanOrEqual(1);
+  }
   // 独立页验证真实输入输出；静止零补读在下方六终端完成初始化后覆盖完整心跳周期。
   expect(pageErrors).toEqual([]);
   expect(requestFailures).toEqual([]);
@@ -235,7 +258,7 @@ try {
   await writeFile(path.join(artifactsDir, "result.json"), JSON.stringify({
     gatewayId, workspaceId, resourceId, instanceId, marker, reloadMarker, pageErrors, consoleMessages,
     requestFailures, httpFailures, staticAssetFailures, sockets, responses,
-    screen, embeddedResult,
+    screen, embeddedResult, initialAttach, reloadAttach,
   }, null, 2), { flag: "wx" });
 } catch (error) {
   failure = error;

@@ -23,15 +23,26 @@ from boxteam_plugin_sdk.failures import (
 ReleaseCallback: TypeAlias = Callable[[], Awaitable[None] | None]
 
 
-async def run_cleanup_shielded(cleanup: Callable[[], Awaitable[None]]) -> None:
+async def run_cleanup_shielded(
+    cleanup: Callable[[], Awaitable[None]], *, propagate_cancel: bool = False,
+) -> None:
     """等待取消安全的异步收尾完成，然后交还原结果。"""
     cleanup_task = asyncio.ensure_future(cleanup())
-    while not cleanup_task.done():
-        try:
-            await asyncio.shield(cleanup_task)
-        except asyncio.CancelledError:
-            continue
-    cleanup_task.result()
+    cancellation: asyncio.CancelledError | None = None
+    try:
+        while not cleanup_task.done():
+            try:
+                await asyncio.shield(cleanup_task)
+            except asyncio.CancelledError as error:
+                if propagate_cancel and cancellation is None:
+                    cancellation = error
+        cleanup_task.result()
+    except BaseException as error:
+        if cancellation is not None and cancellation is not error:
+            raise cancellation from error
+        raise
+    if cancellation is not None:
+        raise cancellation
 
 
 @dataclass(slots=True)

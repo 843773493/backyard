@@ -4,7 +4,7 @@
 
 ```text
 server/
-├── backend.js                      HTTP、WebSocket 接线与传输授权
+├── entry.js                        HTTP、WebSocket 接线与传输授权
 ├── browserManager.js               工作区浏览器资源的创建、恢复和持久化协调
 ├── browserSession.js               单个浏览器页面与交互生命周期
 ├── browserStateStore.js            状态和产物落盘、检查点配额
@@ -108,7 +108,9 @@ Manager启动先完整核验检查点目录和配额，并清理崩溃临时文�
 
 页面负责产生帧，连接流控负责是否发送；不要把每个连接的 ACK 或待发帧状态放入共享页面。操作队列需要保留业务操作顺序，画面和指针移动则允许合并过时的中间值，二者不共用一套队列。
 
-`backend.js` 负责接入和路由，二进制帧编码及跨连接封包复用归 `transport/protocol.js`；连接的待发帧和 ACK 归 `transport/browserFrameFlow.js`。共享 schema 适配仍在`@boxteam/plugin-sdk/browser-protocol`，不能在传输目录另建一套协议来源。
+导航状态发布归操作队列。自动补帧使用有截止时间的独立 CDP 会话，捕获结果只在原页面、文档和授权仍有效且仍缺少画面时发布。
+
+`entry.js` 装配进程管理与 Browser Manager，HTTP 和 WebSocket 分发位于 `transport/`。跨连接封包复用归 `transport/protocol.js`，线格式归 `@boxteam/plugin-sdk/browser-protocol`，待发帧和 ACK 归 `transport/browserFrameFlow.js`。
 
 流统计也按这两层理解：Session 的 `BrowserFrameObservation` 记录本进程的单调毫秒观察点和 JPEG 正文字节，`fps/bitrate_bps` 来自以最新样本为终点的约五秒窗口，静默期间不刷新。采样、窗口淘汰和`attachRequestedAtMonotonicMs`统一使用`performance.now()`并向下取整到毫秒，保留原有整毫秒跨度与首帧耗时精度；系统校时不改变统计，这些进程内起点不落盘。`last_attach_first_frame_ms`仍为最近attach开始到下一次帧观察的毫秒差，不能当作客户端绘制耗时。帧线格式的`timestamp`继续保留CDP帧交换时刻或手动截图的Node观察时刻，单位Unix秒；不得与单调观察点相减。
 

@@ -1285,14 +1285,15 @@ export class BrowserSession extends EventEmitter {
         this.record.document_revision = this.documentRevision;
       }
       if (!active && !this.persistent) return;
-      const navigation = this.syncAndEmitState({ entry, persist: false }).then(async () => {
+      const navigation = this.syncAndEmitState({ entry, persist: false }).then(() => {
         if (active) this.manager.schedulePersist();
-        // 同文档跳转可能完全不重绘；只有当前文档尚无画面时才主动捕获。
-        if (entry.documentRevision === documentRevision && !entry.lastFrame) {
-          await this.captureCurrentPageFrame(entry);
-        }
       });
-      void this.operationQueue.track(navigation).catch(error =>
+      // Chromium 可能不返回已被后续导航替换的截图。补帧是显示读取，撤权只等待原页面状态结算。
+      void this.operationQueue.track(navigation).then(async () => {
+        if (entry.documentRevision === documentRevision && !entry.lastFrame) {
+          await this.captureCurrentPageFrame(entry, null, { navigation: true });
+        }
+      }).catch(error =>
         logger.error("发布浏览器导航状态或画面失败", { browser_id: this.id, page_id: pageId }, error));
     });
     page.on("request", (request) => {
@@ -2338,12 +2339,10 @@ export class BrowserSession extends EventEmitter {
   }
 
   hasFrameConsumers(entry) {
-    if (this.persistent && entry) {
-      return (this.recording?.phase === "recording" && this.recording.pageId === entry.pageId)
-        || [...this.clients].some(client => !client.frameDeliveryPaused && this.clientTargetsEntry(client, entry));
-    }
-    return this.recording?.phase === "recording"
-      || [...this.clients].some((client) => !client.frameDeliveryPaused);
+    const scoped = this.persistent && entry;
+    return (this.recording?.phase === "recording" && (!scoped || this.recording.pageId === entry.pageId))
+      || [...this.clients].some(client => this.transportAuthorized(client) && !client.frameDeliveryPaused
+        && (!scoped || this.clientTargetsEntry(client, entry)));
   }
 
   async controlRecording(command, maxBytes, target) {
@@ -2534,18 +2533,23 @@ export class BrowserSession extends EventEmitter {
     }
   }
 
-  async captureCurrentPageFrame(entry, client = null) {
+  async captureCurrentPageFrame(entry, client = null, { navigation = false } = {}) {
     if (!entry || entry.retiring || this.pageEntries.get(entry.pageId) !== entry
       || !this.hasFrameConsumers(entry) || entry.page.isClosed()
       || (!this.persistent && entry.pageId !== this.activePageId)) {
       return;
     }
     const documentRevision = entry.documentRevision;
+    const ownerRevision = this.transportOwnerRevision;
     const frameViewport = this.persistent ? await this.nativeFrameViewport(entry) : this.frameViewport();
-    const screenshot = await this.captureFrameScreenshot(entry, this.streamSettings().quality, frameViewport);
+    const quality = this.streamSettings().quality;
+    const screenshot = navigation
+      ? await this.captureNavigationFrame(entry, quality, frameViewport)
+      : await this.captureFrameScreenshot(entry, quality, frameViewport);
     if (entry.retiring || this.pageEntries.get(entry.pageId) !== entry
       || (!this.persistent && entry.pageId !== this.activePageId)
-      || entry.documentRevision !== documentRevision) return;
+      || entry.documentRevision !== documentRevision || this.transportOwnerRevision !== ownerRevision
+      || (navigation && (entry.lastFrame || !this.hasFrameConsumers(entry)))) return;
     const frame = {
       frameId: ++this.frameSequence,
       browserId: this.id,
@@ -2567,6 +2571,18 @@ export class BrowserSession extends EventEmitter {
       return;
     }
     this.publishFrame(entry, frame);
+  }
+
+  async captureNavigationFrame(entry, quality, viewport) {
+    // 临时 CDP 会话可以解除超时截图的等待，不中断正在进行的 screencast 与输入。
+    const context = this.context;
+    const cdpSession = await context.newCDPSession(entry.page);
+    try {
+      return await withTimeout(this.captureFrameScreenshot({ ...entry, cdpSession }, quality, viewport),
+        TOOL_TIMEOUT_MS, "浏览器导航补帧");
+    } finally {
+      if (this.context === context && !entry.page.isClosed()) await cdpSession.detach();
+    }
   }
 
   publishFrame(entry, frame) {

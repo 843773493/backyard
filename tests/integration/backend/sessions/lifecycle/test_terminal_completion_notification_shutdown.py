@@ -17,8 +17,8 @@ from app.services.infrastructure.attachment_blob_catalog.maintenance import (
     AttachmentMaintenanceBusyError,
     AttachmentMaintenanceLock,
 )
-from app.services.infrastructure.browser_manager_client import BrowserManagerClient
-from app.services.infrastructure.terminal_manager_client import TerminalManagerClient
+from app.services.infrastructure.browser_plugin_client import BrowserPluginClient
+from app.services.infrastructure.terminal_plugin_client import TerminalPluginClient
 from app.services.infrastructure.workspace_state_store import WorkspaceActivityService
 from tests.support.resource_owners.workspace_lifespan import (
     MountedCase,
@@ -62,16 +62,16 @@ def terminal_snapshot_fault(
             await run_cleanup_shielded(settle)
         return []
 
-    async def browser_snapshot(_client: BrowserManagerClient) -> list[dict[str, object]]:
+    async def browser_snapshot(_client: BrowserPluginClient) -> list[dict[str, object]]:
         return []
 
-    async def terminal_changes(_client: TerminalManagerClient) -> AsyncIterator[ResourceChanges]:
+    async def terminal_changes(_client: TerminalPluginClient) -> AsyncIterator[ResourceChanges]:
         yield None
         await asyncio.Event().wait()
 
     monkeypatch.setattr(TerminalResourceOwner, "list_resources", terminal_snapshot)
-    monkeypatch.setattr(TerminalManagerClient, "changes", terminal_changes)
-    monkeypatch.setattr(BrowserManagerClient, "list_resources", browser_snapshot)
+    monkeypatch.setattr(TerminalPluginClient, "changes", terminal_changes)
+    monkeypatch.setattr(BrowserPluginClient, "list_resources", browser_snapshot)
     return entered, release, errors, calls
 
 

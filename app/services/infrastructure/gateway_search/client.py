@@ -9,6 +9,9 @@ import httpx
 from httpx_sse import EventSource
 
 from app.abstractions.session_context import WorkspaceSessionContextAccessError
+from app.core.search_deadline import (
+    SEARCH_MAX_SECONDS,
+)
 from app.schemas.gateway.search import (
     GatewaySearchScopeDTO,
     GatewayWorkspaceDiscoveryResultsDTO,
@@ -18,9 +21,6 @@ from app.schemas.search_federation import (
     FederatedSearchBranchKeyDTO,
     FederatedSearchEventDTO,
     FederatedSearchRequest,
-)
-from app.services.business.session_navigation.name_search_budget import (
-    NAME_SEARCH_MAX_SECONDS,
 )
 from app.services.infrastructure.gateway_client_common import GatewayTransportConnection
 
@@ -166,7 +166,7 @@ class GatewayResourceSearchClient:
         self, request: FederatedSearchRequest, *, request_id: str,
     ) -> AsyncIterator[FederatedSearchEventDTO]:
         # 建连、全部事件和关闭共用一个总期限；没有逐工作区重试或续期。
-        deadline = min(time.time() + NAME_SEARCH_MAX_SECONDS, request.deadline_at if request.deadline_at is not None else float("inf"))
+        deadline = min(time.time() + SEARCH_MAX_SECONDS, request.deadline_at if request.deadline_at is not None else float("inf"))
         deadline = min(deadline, time.time() + self._connection.resolve_timeout_seconds())
         request = request.model_copy(update={"deadline_at": deadline})
         if deadline <= time.time():

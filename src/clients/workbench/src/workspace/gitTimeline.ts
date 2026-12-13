@@ -17,7 +17,7 @@ import type { WorkspaceGitTimelineEntry } from '../../../web/src/types/protocol_
 import { gitComparisonSource, gitDiffResources, type GitComparison } from '../resources/gitComparisonDocuments.js';
 import type { WorkspaceGitProvider, WorkspaceGitResource } from './sourceControl.js';
 import { gitProviderForUri } from './gitLocalActions.js';
-import { workspaceFileSource } from './workspaceFiles.js';
+import { workspaceFileConnection, workspaceFileSource } from './workspaceFiles.js';
 
 interface TimelineTarget {
   repository: string;
@@ -104,7 +104,8 @@ export class WorkspaceGitTimeline extends Disposable implements TimelineProvider
       const entry = this.target(context);
       const provider = entry && this.providers().find(candidate => candidate.id === entry.repository);
       if (!provider || !entry?.revision) return;
-      await openGitCommit(accessor.get(ICommandService), provider, entry.revision, entry.diff?.path);
+      await openGitCommit(accessor.get(ICommandService), provider, entry.revision, entry.diff?.path,
+        entry.diff && this.resources(entry).modified);
     }));
     for (const id of ['git.timeline.copyCommitId', 'git.timeline.copyCommitMessage']) {
       this._register(CommandsRegistry.registerCommand(id, async (accessor, context: TimelineItem) => {
@@ -113,7 +114,8 @@ export class WorkspaceGitTimeline extends Disposable implements TimelineProvider
         if (!entry?.revision) return;
         const provider = this.providers().find(candidate => candidate.id === entry.repository);
         if (!provider) return;
-        const content = id.endsWith('CommitId') ? entry.revision : (await provider.history.resolveHistoryItem(entry.revision))?.message;
+        const content = id.endsWith('CommitId') ? entry.revision : (await provider.history.resolveHistoryItem(entry.revision,
+          undefined, entry.diff && this.resources(entry).modified))?.message;
         if (content !== undefined) await clipboard.writeText(content);
       }));
     }
@@ -138,7 +140,7 @@ export class WorkspaceGitTimeline extends Disposable implements TimelineProvider
     const { path } = workspaceFileSource(uri);
     const root = workspaceFileSource(repo.rootUri).path;
     const cursor = options.cursor ? JSON.parse(options.cursor) as TimelineCursor : undefined;
-    const response = await repo.history.timeline(path, cursor, Math.min(options.limit ?? 50, 100), token);
+    const response = await repo.history.timeline(path, cursor, Math.min(options.limit ?? 50, 100), token, uri);
     if (!response) return;
     const items = response.entries.map(entry => this.commitItem(repo, root, entry, uri));
     if (!cursor) {
@@ -146,9 +148,9 @@ export class WorkspaceGitTimeline extends Disposable implements TimelineProvider
       const changes = repo.groups.flatMap(group => group.resources.filter(resource => resource.file.toString() === uri.toString()));
       const staged = changes.find(entry => entry.resourceGroup.kind === 'staged');
       const unstaged = changes.find(entry => entry.resourceGroup.kind === 'unstaged' && !!entry.entry.unstaged);
-      if (staged) items.unshift(this.changeItem(repo, staged, root, false));
+      if (staged) items.unshift(this.changeItem(repo, staged, root, false, uri));
       if (unstaged && this.configuration.getValue<boolean>('git.timeline.showUncommitted', config)) {
-        items.unshift(this.changeItem(repo, unstaged, root, true));
+        items.unshift(this.changeItem(repo, unstaged, root, true, uri));
       }
     }
     return { source: this.id, items, cursor: response.next_commit
@@ -191,7 +193,8 @@ export class WorkspaceGitTimeline extends Disposable implements TimelineProvider
 
   private commitItem(repo: WorkspaceGitProvider, root: string, entry: WorkspaceGitTimelineEntry, uri?: URI): TimelineItem {
     const commit = entry.commit!;
-    const diff: GitComparison | undefined = entry.path ? { ...repo.owner, repositoryRoot: root, repositoryId: repo.repositoryId,
+    const diff: GitComparison | undefined = entry.path ? { ...repo.owner, gatewayConnectionId: workspaceFileConnection(repo.owner, uri),
+      repositoryRoot: root, repositoryId: repo.repositoryId,
       path: entry.path, group: 'history', commit: commit.id, baseCommit: entry.previous_commit ?? undefined,
       originalRepositoryPath: entry.previous_path ?? undefined } : undefined;
     const description = [!uri ? repo.name : undefined,
@@ -202,8 +205,9 @@ export class WorkspaceGitTimeline extends Disposable implements TimelineProvider
       [commit.author, commit.message].filter(Boolean).join('\n\n'));
   }
 
-  private changeItem(repo: WorkspaceGitProvider, entry: WorkspaceGitResource, root: string, workingFile: boolean): TimelineItem {
-    const diff: GitComparison = { ...repo.owner, repositoryId: repo.repositoryId, repositoryRoot: root, path: entry.entry.path,
+  private changeItem(repo: WorkspaceGitProvider, entry: WorkspaceGitResource, root: string, workingFile: boolean, uri: URI): TimelineItem {
+    const diff: GitComparison = { ...repo.owner, gatewayConnectionId: workspaceFileConnection(repo.owner, uri),
+      repositoryId: repo.repositoryId, repositoryRoot: root, path: entry.entry.path,
       group: workingFile ? 'unstaged' : 'staged', originalRepositoryPath: entry.entry.original_repository_path ?? undefined };
     return this.item({ repository: repo.id, diff, file: entry.file.toString(), workingFile: workingFile && entry.entry.unstaged !== 'D' },
       workingFile ? 'git:file:working' : 'git:file:index', this.translate(workingFile ? 'Uncommitted Changes' : 'Staged Changes'),
@@ -211,11 +215,11 @@ export class WorkspaceGitTimeline extends Disposable implements TimelineProvider
   }
 }
 
-export async function openGitCommit(commands: ICommandService, provider: WorkspaceGitProvider, revision: string, path?: string) {
-  const commit = await provider.history.resolveHistoryItem(revision);
+export async function openGitCommit(commands: ICommandService, provider: WorkspaceGitProvider, revision: string, path?: string, resource?: URI) {
+  const commit = await provider.history.resolveHistoryItem(revision, undefined, resource);
   if (!commit) return;
   const parent = commit.parentIds[0];
-  const resources = await provider.history.provideHistoryItemChanges(commit.id, parent);
+  const resources = await provider.history.provideHistoryItemChanges(commit.id, parent, undefined, resource);
   const modifiedUri = path ? resources.find(change =>
     change.modifiedUri && gitComparisonSource(change.modifiedUri).path === path)?.modifiedUri : undefined;
   const multiDiffSourceUri = URI.from({ scheme: 'scm-history-item', authority: provider.owner.gatewayId,

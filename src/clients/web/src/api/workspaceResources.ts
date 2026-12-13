@@ -1,5 +1,5 @@
 import type { APIResponse } from "../types/backend";
-import type { BrowserResourceCreateRequest, ResourceThreadRef, TerminalResourceCreateRequest, WorkspaceResourceDTO, WorkspaceResourceListDTO } from "../types/protocol_generated/boxteam/workspace/v2/public";
+import type { BrowserResourceCreateRequest, ResourceThreadRef, TerminalAppearanceRequest, TerminalResourceCreateRequest, WorkspaceResourceDTO, WorkspaceResourceListDTO } from "../types/protocol_generated/boxteam/workspace/v2/public";
 import { requestJson, unwrapApiData, workspaceHeader } from "./http";
 import type { WorkspaceRequestSelection } from "./workspaceIdentity";
 import { consumeRealtimeSubscription } from "./stream/realtime";
@@ -10,6 +10,7 @@ export type { ResourceThreadRef, WorkspaceResourceDTO };
 export type ResourceAction = "promote" | "attach" | "detach" | "stop" | "delete";
 export type WorkspaceConnectionKind = "terminal" | "browser";
 export type BrowserResourcePolicy = "automatic" | "keep_alive";
+export type TerminalAppearanceChange = { title: string } | { icon: string };
 
 interface ResourceObserver { changed: (ids: string[] | null) => void; finish: (error?: unknown) => void }
 interface ResourceObservation { controller: AbortController; observers: Set<ResourceObserver>; connected: boolean }
@@ -82,6 +83,17 @@ export async function createWorkspaceTerminal(
     port, "/api/v1/resources/terminals", {
       method: "POST", headers: workspaceHeader(workspaceId),
       body: JSON.stringify({ ...thread, retention_scope: retentionScope, title: "用户终端" } satisfies TerminalResourceCreateRequest),
+    },
+  ));
+}
+
+export async function setTerminalAppearance(port: number, workspaceId: WorkspaceRequestSelection, resource: WorkspaceResourceDTO,
+  change: TerminalAppearanceChange,
+): Promise<WorkspaceResourceDTO> {
+  return unwrapApiData(await requestJson<APIResponse<WorkspaceResourceDTO>>(
+    port, `/api/v1/resources/${encodeURIComponent(resource.resource_id)}/terminal-appearance`, {
+      method: "PATCH", headers: workspaceHeader(workspaceId),
+      body: JSON.stringify({ expected_revision: resource.owner_revision, ...change } satisfies TerminalAppearanceRequest),
     },
   ));
 }

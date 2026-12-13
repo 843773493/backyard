@@ -6,6 +6,8 @@ import json
 
 import pytest
 
+from app.domain.itemized.identity.item_projection import ItemProjectionIdentity
+from app.domain.itemized.identity.tool_call_identity import provider_tool_call_id
 from tests.support.api_helpers import create_session, with_message_run_operation_id
 from tests.support.communication.cases import (
     CommunicationCase,
@@ -70,7 +72,10 @@ async def test_python_tool_result_preserves_streams_without_interpreter_locator(
         payload = response.json()["data"]
         detail, = payload["items"]
         result, = [part for part in detail["response_items"] if part["kind"] == "tool_result"]
-        assert result["source"]["item_id"] and result["tool_call_id"] == canonical_tool_call_id
+        source = result["source"]
+        assert source["item_id"] and source["model_call_id"] == calls[0]
+        assert provider_tool_call_id(ItemProjectionIdentity(model_call_id=source["model_call_id"]),
+                                     result["tool_call_id"]) == tool_results[0]["tool_call_id"]
         assert json.loads(result["result"]) == json.loads(tool_results[0]["content"])
         assert "python_executable" not in json.dumps(payload)
         return payload

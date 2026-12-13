@@ -24,11 +24,23 @@ export const CHANNEL_PROVIDER_FIXTURES = Object.freeze({
     providerId: "fixture.mock",
     fileName: "channel-provider.zip",
   }),
+  telegram: Object.freeze({
+    packageId: "proof.channel-telegram",
+    pluginId: "telegram",
+    providerId: "telegram.mock",
+    fileName: "channel-provider-telegram.zip",
+  }),
   alternate: Object.freeze({
     packageId: "proof.channel-fixture-alt",
     pluginId: "echo",
     providerId: "echo.mock",
     fileName: "channel-provider-alt.zip",
+  }),
+  historical: Object.freeze({
+    packageId: "boxteam.gateway-channels",
+    pluginId: "channels",
+    providerId: "channels.qq",
+    fileName: "channel-provider-historical.zip",
   }),
 });
 
@@ -57,6 +69,22 @@ function fixtureManifest(projectRoot, identity, target) {
   plugin.name = identity.pluginId;
   provider.id = identity.providerId;
   provider.name = identity.providerId;
+  if (identity === CHANNEL_PROVIDER_FIXTURES.telegram) {
+    provider.registration_methods = ["credentials"];
+    provider.credential_fields = [{ key: "bot_token", label: "Bot token", required: true, secret: true }];
+    delete plugin.contributes.skills;
+    plugin.requires = plugin.requires.filter(item => item.extension_point !== "skills");
+    const schema = plugin.contributes.configuration.properties.channels.properties.accounts
+      .properties.entries.additionalProperties.properties;
+    schema.credentials.required = ["bot_token"];
+    schema.credentials.properties = { bot_token: { type: "string", minLength: 1, writeOnly: true } };
+  }
+  if (identity === CHANNEL_PROVIDER_FIXTURES.historical) {
+    // 接受没有私密输入的历史配置，运行仍使用本地平台替身。
+    const schema = plugin.contributes.configuration.properties.channels.properties.accounts
+      .properties.entries.additionalProperties.properties;
+    delete schema.credentials.required;
+  }
   return manifest;
 }
 

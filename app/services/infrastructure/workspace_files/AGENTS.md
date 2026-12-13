@@ -15,7 +15,7 @@
 - `text_owner.py` 是容器装配并经 runtime 显式注入的唯一模型文本入口，接受具名 create/edit/patch 请求；创建与精确替换的内容准备不留在工具层。
 - `gateway_text_mutation.py` 只通过既有签名联邦 relay 传输固定 Workspace files URI；`text_transfer.py` 核逐路径归属与目标观察，禁止 source 文件代执行或自动重放。响应不确认时只返回 unknown 逐路径结果，不猜原件或 diff。
 - `text_mutation.py` 唯一执行模型 write/edit/patch 的路径、权限、匹配和逐文件发布；补丁整批预检后逐项重读源文件并重新匹配，移动目的仅在执行时读取，精确编辑直接用一次读取。普通成功写入不读回；只有删除失败需要回读判定效果时读回目标。`text_patch/` 唯一准备 V4A 补丁内容，目标端不依赖 Agent 或复制语法。
-- `git_status.py` 由原 Workspace owner 持有并协调真实 Git 工作树的读写，在可见订阅期间共享状态快照。默认无 Git 原生观察，按 Workspace 已提交配置为单独工作树启停；`git_watch.py` 用 Git 忽略与索引在原生注册前计算浅目录范围。`git_changes.py` 接 Git 本地状态、比较和具名写操作；`git_network.py` 只执行目标端 Git 网络阶段，不存储状态或凭据。不保存第二份 index、历史或补丁缓存。
+- `git_workspace.py` 由原 Workspace owner 持有并协调真实 Git 工作树的读写，在可见订阅期间共享状态快照。默认无 Git 原生观察，按 Workspace 已提交配置为单独工作树启停；`git_watch.py` 用 Git 忽略与索引在原生注册前计算浅目录范围。`git_changes.py` 接 Git 本地状态、比较和具名写操作；`git_network.py` 只执行目标端 Git 网络阶段，不存储状态或凭据。不保存第二份 index、历史或补丁缓存。
 
 # 不可修改内容
 

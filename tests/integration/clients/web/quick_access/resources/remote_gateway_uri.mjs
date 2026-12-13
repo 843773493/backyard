@@ -70,14 +70,22 @@ try {
   page.on('close', () => networkEvent('page-closed', {}));
   page.on('pageerror', error => result.pageErrors.push(String(error)));
   page.on('console', message => { if (message.type() === 'error') result.consoleErrors.push({ phase: result.phase, text: message.text() }); });
-  const realtime = observeRealtime(page);
+  const commandSubscriptions = new Map();
+  const realtime = observeRealtime(page, {
+    headers(request, frame) {
+      if (request.path === '/api/gateway/service-plugins/commands/events') commandSubscriptions.set(request, frame.status);
+    },
+    end(request) { commandSubscriptions.delete(request); },
+  });
   page.on('request', request => {
-    const path = new URL(request.url()).pathname;
+    const url = new URL(request.url()), { pathname: path } = url;
     if (!path.startsWith('/api/')) return;
     const headers = request.headers(), method = request.method();
     const observed = { phase: result.phase, path, method, gatewayId: headers['x-boxteam-target-gateway-id'],
-      workspaceId: headers['x-boxteam-workspace-id'], body: ['GET', 'HEAD'].includes(method) ? undefined : request.postDataJSON() };
+      workspaceId: headers['x-boxteam-workspace-id'], connectionId: headers['x-boxteam-gateway-connection-id'],
+      body: ['GET', 'HEAD'].includes(method) ? undefined : request.postDataJSON() };
     result.requests.push(observed); records.set(request, observed);
+    if (path === '/api/v1/workspace/git/comparison') observed.comparison = url.searchParams.get('comparison');
     if (path.startsWith('/api/gateway/resource-addresses/')) result.addresses.push(observed);
     observed.bodyRead = /\/workspace\/files\/(raw|content)$/.test(path)
       || path === '/api/v1/resources/navigation' && observed.body?.operation === 'read'
@@ -89,7 +97,8 @@ try {
   });
   page.on('requestfinished', request => {
     const observed = records.get(request);
-    if (!observed || !observed.bodyRead && !observed.path.startsWith('/api/gateway/resource-addresses/')) return;
+    if (!observed || !observed.bodyRead && !observed.comparison && !observed.path.startsWith('/api/v1/workspace/git/history/')
+      && !observed.path.startsWith('/api/gateway/resource-addresses/')) return;
     pending.push((async () => {
       const response = await request.response();
       const receipt = { status: response.status(), requestId: response.headers()['x-request-id'] };
@@ -115,7 +124,8 @@ try {
     const credential = (await (await fetch('/api/gateway/auth/local-credential', { signal: AbortSignal.timeout(15_000) })).json()).data.token;
     const response = await fetch(path, { method: body === undefined ? 'GET' : 'POST', signal: AbortSignal.timeout(60_000),
       headers: { 'X-Local-Token': credential, 'Content-Type': 'application/json', ...(owner ? {
-        'X-BoxTeam-Target-Gateway-Id': owner.gatewayId, 'X-BoxTeam-Workspace-Id': owner.workspaceId } : {}) },
+        'X-BoxTeam-Target-Gateway-Id': owner.gatewayId, 'X-BoxTeam-Workspace-Id': owner.workspaceId,
+        ...(owner.connectionId ? { 'X-BoxTeam-Gateway-Connection-Id': owner.connectionId } : {}) } : {}) },
       body: body === undefined ? undefined : JSON.stringify(body) });
     const payload = await response.json();
     if (!response.ok || !payload.request_id || payload.request_id !== response.headers.get('X-Request-ID')) {
@@ -129,11 +139,8 @@ try {
   const text = index => groups.nth(index).locator('.editor-instance .monaco-editor').filter({ visible: true }).locator('.view-lines');
   const ready = async () => {
     await expect(page.locator('.native-session-navigation')).toBeVisible({ timeout: 30_000 });
-    const loaderId = (await cdp.send('Page.getFrameTree')).frameTree.frame.loaderId;
-    // 导航先挂载；本次文档的原命令订阅只会在 Gateway 身份发布后建立。
-    await expect.poll(() => [...network.values()].some(item => item.loaderId === loaderId && !item.terminal
-      && item.url.endsWith('/api/gateway/service-plugins/commands/events') && item.response?.status === 200),
-    { timeout: 30_000 }).toBe(true);
+    await expect.poll(() => [...commandSubscriptions].some(([request, status]) =>
+      status === 200 && realtime.active.has(request)), { timeout: 30_000 }).toBe(true);
   };
   const scopedRow = owner => quick.locator('.monaco-list-row').filter({ hasText: owner.gatewayId });
   const chooseB = async button => {
@@ -168,12 +175,116 @@ try {
   expect(health.gateway_id).toBe(a.gatewayId); expect(registry.active_workspace).toEqual({ gateway_id: a.gatewayId, workspace_id: a.workspaceId });
   expect(registry.items.filter(item => item.workspace_id === a.workspaceId).map(item => item.gateway_id).sort()).toEqual([a.gatewayId, b.gatewayId].sort());
   expect((await api('/api/v1/workspace', a)).workspace_id).toBe(a.workspaceId);
-  expect((await api('/api/v1/workspace', b)).workspace_id).toBe(b.workspaceId);
+  expect((await api('/api/v1/workspace', { ...b, connectionId: fixture.connections[0].gateway_connection_id })).workspace_id).toBe(b.workspaceId);
   result.initialization = { health, active: registry.active_workspace, owners: [a, b] };
   await command('workbench.action.closeAllEditors');
   const publicFile = owner => `boxteam://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/files/root/same-uri.txt`;
   const publicSource = `boxteam://${b.gatewayId}/workspace/${b.workspaceId}/resources/agent-spec/root/AGENTS.md`;
-  if (fixture.scenario === 'connection-capacity') {
+  if (fixture.scenario === 'shared-working-copy') {
+    const [primary, alternate] = fixture.connections;
+    const first = primary.gateway_connection_id, second = alternate.gateway_connection_id;
+    const scm = page.locator('.scm-view');
+    const row = scm.getByRole('treeitem').filter({ hasText: 'same-uri.txt' });
+    const scmAction = async name => {
+      await row.click({ button: 'right' });
+      await page.getByRole('menuitem', { name }).click({ delay: 160 });
+    };
+    const selectWorkspace = async link => {
+      const status = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/workspace/git/status'
+        && response.request().headers()['x-boxteam-gateway-connection-id'] === link.gateway_connection_id && response.ok());
+      await Promise.all([
+        command('boxteam.workspaceFiles.selectWorkspace'),
+        quick.getByRole('option').filter({ has: page.locator('.label-description', { hasText: new RegExp('^' + link.name + '$') }) }).click(),
+      ]);
+      await status;
+      await expect(row).toBeVisible();
+    };
+    const save = async status => {
+      const response = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/workspace/files/content'
+        && response.request().method() === 'PUT');
+      await command('workbench.action.files.save');
+      const receipt = await response;
+      const body = await receipt.json();
+      expect(receipt.status()).toBe(status);
+      expect(receipt.request().headers()['x-boxteam-gateway-connection-id']).toBe(first);
+      expect(receipt.headers()['x-request-id']).toBe(body.request_id);
+      return { status, requestId: body.request_id };
+    };
+    const typeAtEnd = async (index, content) => {
+      await text(index).click();
+      await page.keyboard.press('Control+End');
+      await page.keyboard.insertText(content);
+    };
+    await phase('open-working-copy-first-route');
+    await command('workbench.view.scm');
+    await selectWorkspace(primary);
+    const opening = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/workspace/files/raw'
+      && response.request().headers()['x-boxteam-gateway-connection-id'] === first && response.ok());
+    const openedAt = performance.now();
+    await scmAction(/^(打开文件|Open File)$/);
+    await expect(text(0)).toContainText('REMOTE-TEXT-B');
+    result.editorOpen = { milliseconds: performance.now() - openedAt, requestId: (await opening).headers()['x-request-id'],
+      bytes: Buffer.byteLength('REMOTE-TEXT-B 😀\n') };
+    expect(result.editorOpen.requestId).toBeTruthy();
+    expect(result.editorOpen.milliseconds).toBeLessThanOrEqual(2000);
+    await phase('split-and-refill-search');
+    await selectWorkspace(alternate);
+    // 第二条连接再次打开同一文件，工作副本仍沿首次打开的连接。
+    await scmAction(/^(打开文件|Open File)$/);
+    await command('workbench.action.splitEditor');
+    await expect(groups).toHaveCount(2);
+    await expect(text(1)).toContainText('REMOTE-TEXT-B');
+    await command('workbench.action.quickOpen', 'same-uri.txt');
+    const reopened = quick.getByRole('option').filter({
+      has: page.locator(`[data-quick-input-id^="boxteam-file://${b.gatewayId}/"]`),
+    }).filter({ hasText: 'same-uri.txt' }).first();
+    await focusPick(reopened);
+    await input.press('Enter');
+    await expect(text(1)).toContainText('REMOTE-TEXT-B');
+    await expect.poll(() => [...realtime.active.keys()].some(request => request.path.startsWith('/api/v1/workspace/files/events')
+      && request.headers['x-boxteam-gateway-connection-id'] === first)).toBe(true);
+    await typeAtEnd(1, 'SHARED MODEL');
+    await expect(text(0)).toContainText('SHARED MODEL');
+    await expect(text(1)).toContainText('SHARED MODEL');
+    result.saved = await save(200);
+    await phase('git-timeline-keeps-working-copy');
+    const timeline = page.waitForResponse(reply => new URL(reply.url()).pathname === '/api/v1/workspace/git/history/timeline'
+      && new URL(reply.url()).searchParams.has('path'));
+    await command('files.openTimeline');
+    const timelineReply = await timeline;
+    expect(timelineReply.status()).toBe(200);
+    expect(timelineReply.request().headers()['x-boxteam-gateway-connection-id']).toBe(first);
+    const historyRead = page.waitForResponse(reply => new URL(reply.url()).pathname === '/api/v1/workspace/git/history/file');
+    await page.locator('.timeline-tree-view').getByRole('treeitem').filter({ hasText: 'initial' }).click();
+    await expect(page.locator('.monaco-diff-editor:visible .editor.modified .view-lines[role="presentation"]')).toContainText('GIT BASELINE B');
+    const historyReply = await historyRead;
+    expect(historyReply.status()).toBe(200);
+    expect(historyReply.request().headers()['x-boxteam-gateway-connection-id']).toBe(first);
+    await command('workbench.action.closeActiveEditor');
+    await command('workbench.view.scm');
+    await phase('git-diff-keeps-working-copy');
+    await scmAction(/^(打开更改|Open Changes?)$/);
+    await expect(page.locator('.monaco-diff-editor:visible .editor.original .view-lines')).toContainText('GIT BASELINE B');
+    await expect(page.locator('.monaco-diff-editor:visible .editor.modified .view-lines[role="presentation"]')).toContainText('SHARED MODEL');
+    const gitReads = () => result.requests.filter(item => item.comparison || item.path === '/api/v1/workspace/git/history/blame');
+    await expect.poll(() => gitReads().some(item => item.comparison === 'baseline' && item.receipt?.status === 200)).toBe(true);
+    expect(gitReads()).toEqual(expect.arrayContaining([expect.objectContaining({ comparison: 'unstaged', connectionId: first })]));
+    expect(gitReads().filter(item => item.connectionId !== first || item.receipt && item.receipt.status !== 200)).toEqual([]);
+    await command('workbench.action.closeActiveEditor');
+    await command('workbench.action.focusSecondEditorGroup');
+    await typeAtEnd(1, 'UNSAVED DRAFT');
+    await hostAction('change-file');
+    result.conflict = await save(409);
+    await expect(text(1)).toContainText('UNSAVED DRAFT');
+    await phase('revoke-file-write');
+    result.revocation = await hostAction('revoke-file-write');
+    expect((await api('/api/v1/workspace', { ...b, connectionId: second })).workspace_id).toBe(b.workspaceId);
+    result.denial = await save(403);
+    await expect(text(0)).toContainText('UNSAVED DRAFT');
+    await expect(text(1)).toContainText('UNSAVED DRAFT');
+    await expect(page.locator('.tab.dirty').filter({ hasText: 'same-uri.txt' })).toHaveCount(2);
+    result.sharedWorkingCopy = true;
+  } else if (fixture.scenario === 'connection-capacity') {
     await phase('connection-capacity-open-two-owners');
     await open(publicFile(a)); await expect(text(0)).toContainText('REMOTE-TEXT-A');
     await open(publicFile(b), true); await expect(text(1)).toContainText('REMOTE-TEXT-B');

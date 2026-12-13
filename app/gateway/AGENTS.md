@@ -26,14 +26,14 @@ app/gateway/
 ```
 
 按数据归属和调用方向选目录：新增 Gateway 自有 URL 放 `routes/` 并由 `route_registry.py` 登记；
-工作区业务请求的透明转发放 `server/` 或 `auxiliary_proxy.py`；工作区身份、来源、目标和路由租约
+工作区业务请求的透明转发放 `server/`；工作区身份、来源、目标和路由租约
 归 `registry/`；启动、停止和监视运行进程归 `runtime/`；Gateway 全局配置与账本归 `control/`；
 跨 Gateway 的身份与 RPC 归 `federation/`。根层文件只保留跨这些边界复用的能力，不在代理层复制工作区业务规则。
 
 根层模块索引：`auth.py` 校验本地与联邦访问凭据；`credentials.py` 管理 Gateway 联邦凭据和身份；
 `federation_pairing.py` 提供凭据签发命令；`managed_workspaces.py` 和 `remote_gateway.py` 协调直接及远端
 工作区目标；`ssh_command.py`、`ssh_config.py`、`ssh_connections.py` 解析 SSH 配置并生成连接参数；
-`auxiliary_proxy.py` 发布 Gateway 管理的 Browser/Terminal attach 静态资源，插件业务服务由 `server/service_plugin_proxy.py` 统一代理；`proxy_upstream.py` 转发上游 Gateway 请求；
+`server/attach_assets.py` 发布 Gateway 管理的 Browser/Terminal attach 静态资源，插件业务服务由 `server/service_plugin_proxy.py` 统一代理；`proxy_upstream.py` 转发上游 Gateway 请求；
 `device_connections.py` 管理设备连接 API；`diagnostics.py` 汇集 Gateway 诊断信息；`runtime_proof.py`
 负责运行配置应用与健康证明；`service_types.py` 定义共享服务类型；工作区 UUID 由既有 `app/core/workspace_identity.py` 管理。浏览器展示偏好由客户端现有存储管理，图片仍归 `theme/`。不要仅因文件变长就按语法类型拆分；应先找出独立的数据 owner 和调用边界。
 

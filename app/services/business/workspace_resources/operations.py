@@ -35,7 +35,7 @@ logger = logging.getLogger(__name__)
 @asynccontextmanager
 async def resource_operation_dispatch(
     owner: WorkspaceResourceOwner, record: OwnedResourceRecord, lease_id: str,
-    *, operation: ResourceOperations | None, single_request: bool = False,
+    *, operation: ResourceOperations | None, single_request: bool = False, creating: bool = False,
 ) -> AsyncIterator[None]:
     """同一原lease覆盖派发、正式回执提交及失败写盘，不能靠finally猜测成功。"""
     # TODO(5.2)：完整旧代接管仍须沿原owner核实，不能据此声明全部接管完成。
@@ -43,7 +43,7 @@ async def resource_operation_dispatch(
 
     def prepare() -> None:
         if not cancelled.is_set() and (operation is None or not operation._closed):
-            owner._leases.mark_operation_dispatched(lease_id)
+            owner._leases.record_operation_dispatch_intent(lease_id)
 
     preparing = asyncio.create_task(run_sync_shielded(prepare))
 
@@ -96,7 +96,7 @@ async def resource_operation_dispatch(
             except BaseException as failure:
                 raise error from failure
         else:
-            await owner._unknown(record, error, lease_id=lease_id)
+            await owner._unknown(record, error, lease_id=lease_id, creating=creating)
         raise
     else:
         confirming = asyncio.create_task(run_sync_shielded(owner._leases.finish_operation_dispatch, lease_id))

@@ -85,7 +85,7 @@ export function captureSearchOwner(editors: IEditorService, input: IEditorServic
   }
   if (resource?.scheme === gitComparisonScheme) {
     const { gatewayId, workspaceId } = gitComparisonSource(resource);
-    return captureFileSearchOwner(gatewayId, workspaceId);
+    return captureFileSearchOwner(gatewayId, workspaceId, resource);
   }
   if (resource?.scheme === 'boxteam-source') {
     const { gatewayId, workspaceId } = sourceDocumentSource(resource);

@@ -87,6 +87,17 @@ async def _change_archive(client: httpx.AsyncClient, session_id: str, kind: str)
     assert receipt["state"] == "committed", receipt
 
 
+async def _wait_for_copy_target(case: SharedBackendCase, target_headers: dict[str, str]) -> None:
+    async with asyncio.timeout(30):
+        while True:
+            response = await case.client.get("/api/v1/workspace", headers=target_headers)
+            if response.status_code != 503:
+                assert response.status_code == 200, response.text
+                assert response.json()["data"]["workspace_id"] == target_headers["X-BoxTeam-Workspace-Id"]
+                return
+            await asyncio.sleep(0.1)
+
+
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("selection_web_assets")
 async def test_default_selection_is_shared_and_independent_of_runtime(
@@ -243,7 +254,7 @@ async def test_workspace_copy_keeps_archived_history_and_attachments_after_sourc
     assert source_nodes[child["session_id"]]["parent_node_id"] == folder["created_node_id"]
     for node, has_history in ((source_nodes[parent["session_id"]], False), (source_nodes[child["session_id"]], True)):
         capture_plan = f"{source_base}/copy-source/{node['node_id']}"
-        plan = await case.data("GET", capture_plan, params={"expected_node_revision": node["revision"]})
+        plan = (await case.data("GET", capture_plan, params={"expected_node_revision": node["revision"]}))["result"]
         by_kind = {entry["kind"]: entry for entry in plan["threads"]}
         entry = by_kind["main"]
         assert entry["thread_id"] == node["main_thread_id"] and entry["kind"] == "main"
@@ -258,8 +269,8 @@ async def test_workspace_copy_keeps_archived_history_and_attachments_after_sourc
             assert entry["rollout"] is None
             thread_path, = list((case.roots[0] / ".boxteam/sessions").glob(f"*/*/*/{node['node_id']}/threads/{entry['thread_id']}"))
             assert not (thread_path / "rollout").exists()
-        stale = await case.client.get(capture_plan, params={"expected_node_revision": node["revision"] + 1})
-        assert stale.status_code == 409, stale.text
+        rejected = await case.data("GET", capture_plan, params={"expected_node_revision": node["revision"] + 1})
+        assert rejected["result"]["source_node_id"] == node["node_id"] and rejected["result"]["retryable"] is False
     from_browser = await case.client.get(source_base + "/copy-scope", headers={"Origin": str(case.client.base_url).rstrip("/")})
     assert from_browser.status_code == 403, from_browser.text
 
@@ -274,9 +285,8 @@ async def test_workspace_copy_keeps_archived_history_and_attachments_after_sourc
     roots_path = "/api/v1/session-catalog/roots"
     async with asyncio.timeout(20):
         while True:
-            old_page = await case.data("GET", roots_path, headers=target_headers,
-                                       params={"limit": 1, "minimum_catalog_revision": target_before})
-            if old_page["sync"]["source"] == "gateway_mirror":
+            old_page = await case.data("GET", roots_path, headers=target_headers, params={"limit": 1})
+            if old_page["sync"]["source"] == "gateway_mirror" and old_page["catalog_revision"] == target_before:
                 break
             await asyncio.sleep(0.1)
     assert old_page["cursor"] and old_page["total"] == 2
@@ -339,7 +349,7 @@ async def test_workspace_copy_keeps_archived_history_and_attachments_after_sourc
     assert removed.status_code == 404, removed.text
     assert source_marker.is_file() and not (case.roots[1] / source_marker.name).exists()
     await case.restart_gateway(bootstrap_workspace=False)
-    assert (await case.data("GET", "/api/v1/workspace", headers=target_headers))["workspace_id"] == target["workspace_id"]
+    await _wait_for_copy_target(case, target_headers)
     target_session = f"/api/v1/sessions/{target_child}"
     fork_session = f"/api/v1/sessions/{target_pinned}"
     for session_url, thread_suffix in ((target_session, ""), (target_session, f"/threads/{target_thread}"), (fork_session, "")):
@@ -405,7 +415,7 @@ async def test_workspace_copy_reconciles_both_sides_of_publish_and_preserves_par
             ended, = await asyncio.gather(run, return_exceptions=True)
             assert isinstance(ended, httpx.HTTPError) or not ended.is_success
             # Gateway 先开放控制面；用正常工作区读取等待目标 owner 恢复，而不是轮询迁移接口。
-            assert (await case.data("GET", "/api/v1/workspace", headers=target_headers))["workspace_id"] == target["workspace_id"]
+            await _wait_for_copy_target(case, target_headers)
             assert await case.data("GET", url, params=params) == state
         finally:
             control.release(key, phase)

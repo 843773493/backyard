@@ -41,7 +41,7 @@ from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.schemas.gateway.service_plugin import PluginBinding
 from app.services.business.workspace_resources import operations as resource_operations
 from app.services.business.workspace_resources.records import ThreadRef
-from app.services.infrastructure.browser_manager_client import BrowserManagerClient
+from app.services.infrastructure.browser_plugin_client import BrowserPluginClient
 from app.services.infrastructure.config_service import ConfigService
 from tests.support.resource_owners.browser import (
     BrowserOwnerFixture,
@@ -276,7 +276,7 @@ async def test_transport_timeout_uses_real_client_error_contract(
     monkeypatch: pytest.MonkeyPatch, resource_http,
 ) -> None:
     browser = await browser_owner_fixture.create()
-    client = BrowserManagerClient(
+    client = BrowserPluginClient(
         workspace_id=WORKSPACE_ID,
         gateway_url="http://browser.test",
         config_service=Mock(),

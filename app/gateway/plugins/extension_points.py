@@ -91,6 +91,9 @@ def validate_plugin_admission(plugin: ServicePluginManifest) -> None:
             raise PluginAdmissionError(
                 f"扩展点合同版本不兼容: {extension_point} required={version}, supported={support.version}"
             )
+    for channel in plugin.contributes.channels:
+        if bool(channel.credential_fields) != ("credentials" in channel.registration_methods):
+            raise PluginAdmissionError(f"通道包与当前凭据合同不兼容，手工注册需要声明字段: {channel.id}")
     for skill in plugin.contributes.skills:
         for binding in skill.tool_bindings:
             if binding.service_id is None and binding.tool_id not in _PRODUCT_APPROVED_SKILL_TOOL_IDS:

@@ -259,6 +259,22 @@ describe("工作区连接 owner 镜像", () => {
     expect(mounted.current().items).toEqual([authoritative]);
   });
 
+  test("同一传输版本下，迟到的改名回执不覆盖较新的终端外观", async () => {
+    const list = stubList();
+    const pending = deferred<WorkspaceResourceDTO>();
+    const write = spyOn(api, "setTerminalAppearance").mockReturnValue(pending.promise);
+    restores.push(() => write.mockRestore());
+    const mounted = await mount();
+    const earlier = { ...resource(), metadata: { title: "第一次改名" }, updated_at: "2026-10-05T00:00:01.000001+00:00" };
+    const latest = { ...earlier, metadata: { title: "另一端改名" }, updated_at: "2026-10-05T00:00:01.000002+00:00" };
+    let operation!: Promise<WorkspaceResourceDTO>;
+    act(() => { operation = mounted.current().changeTerminalAppearance(resource(), { title: "第一次改名" }); });
+    list.mockResolvedValue({ workspace_id: "backend-uuid", items: [latest] });
+    await act(async () => mounted.notify());
+    await act(async () => { pending.resolve(earlier); await operation; });
+    expect(mounted.current().items).toEqual([latest]);
+  });
+
   test("管理进行中仍补读其他资源，并拒绝同资源重叠写入", async () => {
     const list = stubList();
     const other = resource(1, "term_other");

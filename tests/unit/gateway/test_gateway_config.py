@@ -181,7 +181,6 @@ def test_gateway_pending_proof_collects_all_runtime_consumer_digests(
         registry=registry,
         http_client=SimpleNamespace(),
         cache_dir=tmp_path / "indexes",
-        gateway_id="gateway_catalog_test",
     )
     catalog._task = SimpleNamespace(done=lambda: False)  # type: ignore[assignment]
     controller = GatewayWorkspaceRuntimeController(

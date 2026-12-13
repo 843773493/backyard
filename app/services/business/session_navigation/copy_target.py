@@ -9,7 +9,9 @@ from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
+from app.abstractions.session_context import WorkspaceSessionContextAccessError
 from app.agents.graph_binding import DEEP_AGENT_CAPABILITY_PROFILE
+from app.core.exceptions import NotFoundError
 from app.core.execution_identity import require_current_gateway_id
 from app.core.key_lock_pool import KeyLockPool
 from app.core.phase_observer import observe_phase
@@ -31,10 +33,12 @@ from app.schemas.internal_v2.session_navigation.copy_scope import (
     BeginWorkspaceCopy,
     SessionCopyCapturePlan,
     SessionCopyScope,
+    WorkspaceCopyContinuation,
     WorkspaceCopyFailure,
     WorkspaceCopyProgress,
     WorkspaceCopyReceipt,
     WorkspaceCopyStatus,
+    WorkspaceCopyStep,
 )
 from app.services.business.session_context_query.resources import (
     workspace_session_inventory_uri,
@@ -42,9 +46,12 @@ from app.services.business.session_context_query.resources import (
 from app.services.infrastructure.rollout_context.fork.source_capture import (
     remove_captured_snapshot,
 )
+from app.services.infrastructure.rollout_context.fork.transfer import (
+    fork_delivery_context,
+    settle_export_release,
+)
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
     from pathlib import Path
 
     from app.abstractions.session_context import SessionForkTransportProtocol
@@ -87,18 +94,16 @@ class WorkspaceSessionCopyOwner:
     def __init__(
         self, sessions: SessionService, threads: OwnerThreadCreationFactory, forks: CheckpointForkOwner,
         transport: SessionForkTransportProtocol | None,
-        settle_export: Callable[[SessionCreationRecord, ForkSourceCaptureRecord], Awaitable[None]],
     ) -> None:
         self._sessions = sessions
         self._threads = threads
         self._forks = forks
         self._transport = transport
-        self._settle_export = settle_export
         self._resolver = sessions.path_resolver
         self._catalog = self._resolver.catalog_store
         self._locks = KeyLockPool()
 
-    async def begin(self, operation_id: str, payload: BeginWorkspaceCopy) -> WorkspaceCopyStatus:
+    async def begin(self, operation_id: str, payload: BeginWorkspaceCopy) -> WorkspaceCopyContinuation:
         await run_sync_shielded(
             self._catalog.begin_workspace_copy, operation_id=operation_id,
             workspace_id=self._sessions.workspace_id, source_workspace_id=payload.source.workspace_id,
@@ -108,7 +113,7 @@ class WorkspaceSessionCopyOwner:
                 for node in payload.source.nodes
             ),
         )
-        return await self.status(operation_id)
+        return await self.continuation(operation_id)
 
     async def progress(
         self, operation_id: str, *, after_revision: int | None, previous: WorkspaceCopyProgress | None,
@@ -158,6 +163,45 @@ class WorkspaceSessionCopyOwner:
         await run_sync_shielded(
             self._catalog.publish_workspace_copy_folder, entry.target_node_id, workspace_id=self._sessions.workspace_id,
         )
+
+    async def continuation(self, operation_id: str) -> WorkspaceCopyContinuation:
+        status = await self.status(operation_id)
+        return WorkspaceCopyContinuation(
+            status=status, pending_nodes=tuple(
+                row.source_node_id for row in (status.root, *status.entries)
+                if not status.cancelled and row.status in {"pending", "retryable"}
+            ),
+        )
+
+    async def advance(
+        self, operation_id: str, source_node_id: str | None, plan: SessionCopyCapturePlan | None,
+        *, publish: bool, delivery_request_id: str,
+    ) -> WorkspaceCopyStep:
+        entry = await run_sync_shielded(self._catalog.workspace_copy_entry, operation_id, source_node_id or "")
+        if entry.catalog_revision is not None or (entry.error is not None and not entry.retryable):
+            return WorkspaceCopyStep(action="done")
+        try:
+            if entry.source_main_thread_id is None:
+                await self.publish_folder(operation_id, entry.source_node_id)
+            elif publish:
+                await self.finish(operation_id, entry.source_node_id)
+            else:
+                capture_revision = await self.prepare(
+                    operation_id, entry.source_node_id, plan, delivery_request_id=delivery_request_id,
+                )
+                if capture_revision is not None:
+                    return WorkspaceCopyStep(action="capture", source_revision=capture_revision)
+                return WorkspaceCopyStep(action="publish")
+        except (KeyError, NotFoundError, WorkspaceCopyConflict, WorkspaceSessionContextAccessError, ValueError) as error:
+            if isinstance(error, WorkspaceCopyConflict) and error.code == "workspace_copy_cancelled":
+                return WorkspaceCopyStep(action="cancelled")
+            if source_node_id is None or (isinstance(error, WorkspaceSessionContextAccessError) and not error.owner_rejected):
+                raise
+            await self.record_failure(operation_id, WorkspaceCopyFailure(
+                source_node_id=source_node_id, message=(str(error) or "无法复制此节点")[:2000],
+                retryable=isinstance(error, WorkspaceCopyConflict) and error.code == "workspace_copy_parent_pending",
+            ))
+        return WorkspaceCopyStep(action="done")
 
     async def record_failure(self, operation_id: str, failure: WorkspaceCopyFailure) -> None:
         async with self._locks.lock_for(operation_id):
@@ -216,16 +260,16 @@ class WorkspaceSessionCopyOwner:
             await run_sync_shielded(remove_captured_snapshot, self._resolver.sessions_root, capture)
         aborted = await self._sessions.abort_prepared_context_fork(record, reason)
         for capture in captures:
-            await self._settle_export(aborted, capture)
+            await self.settle_export(aborted, capture)
 
     async def prepare(
         self, operation_id: str, source_node_id: str, plan: SessionCopyCapturePlan | None, *, delivery_request_id: str,
-    ) -> None:
+    ) -> int | None:
         """仅在私有目标中物化，等待 Gateway 复核路由后单独提交。"""
         async with self._locks.lock_for(operation_id):
             entry = await run_sync_shielded(self._catalog.workspace_copy_entry, operation_id, source_node_id)
             if entry.catalog_revision is not None:
-                return
+                return None
             if entry.error is not None and not entry.retryable:
                 raise WorkspaceCopyConflict(entry.error)
             source_workspace_id = await run_sync_shielded(
@@ -238,7 +282,8 @@ class WorkspaceSessionCopyOwner:
                 record = await run_sync_shielded(self._catalog.get_creation_record, entry.target_node_id)
             except KeyError:
                 if plan is None:
-                    raise
+                    assert entry.source_revision is not None
+                    return entry.source_revision
                 if ((plan.workspace_id, plan.session_id, plan.node_revision)
                     != (source_workspace_id, source_node_id, entry.source_revision)
                     or [thread.thread_id for thread in plan.threads if thread.kind == "main"] != [entry.source_main_thread_id]):
@@ -254,6 +299,7 @@ class WorkspaceSessionCopyOwner:
             frozen = json.loads(record.request_intent_json)
             plan = SessionCopyCapturePlan.model_validate(frozen["plan"])
             await self._materialize(record, plan)
+            return None
 
     async def _materialize(self, record: SessionCreationRecord, plan: SessionCopyCapturePlan) -> None:
         metadata = json.loads(record.session_metadata_json)
@@ -357,6 +403,21 @@ class WorkspaceSessionCopyOwner:
             if by_thread or set(child_ids) != {row.thread_id for row in control.list_child_thread_rows()}:
                 raise RuntimeError("目标 Thread 集合与冻结来源集合不一致")
 
+    async def settle_export(self, creation: SessionCreationRecord, capture: ForkSourceCaptureRecord) -> None:
+        key = capture.copy_operation_id
+        capture = self._catalog.get_fork_source_capture(copy_operation_id=key)
+        state, _ = self._catalog.get_fork_export_release(key)
+        if state == "confirmed":
+            return
+        committed = creation.state == "published"
+        if (state != "pending" or capture is None or creation.state not in {"published", "aborted"}
+                or capture.state != ("materialized" if committed else "aborted")):
+            raise RuntimeError("会话导入来源释放与目标终态不一致")
+        intent = json.loads(creation.request_intent_json)
+        request = workspace_copy_transfer_request(creation, capture)
+        with fork_delivery_context({**intent, "source_remote": True}, intent["delivery_request_id"]):
+            await settle_export_release(self._catalog, self._transport, capture, frozen_request=request, committed=committed)
+
     async def settle_published(self, record: SessionCreationRecord, capture: ForkSourceCaptureRecord) -> None:
         if self._forks.source.attachment_store is not None:
             try:
@@ -370,4 +431,4 @@ class WorkspaceSessionCopyOwner:
                 with self._catalog.read_transaction() as connection:
                     if connection.execute("SELECT 1 FROM nodes WHERE node_id = ? AND state = 'active'", (record.session_id,)).fetchone():
                         raise
-        await self._settle_export(record, capture)
+        await self.settle_export(record, capture)

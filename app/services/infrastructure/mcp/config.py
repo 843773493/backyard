@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -9,10 +10,14 @@ from urllib.parse import urlparse
 
 from langchain_mcp_adapters.sessions import Connection
 
+from app.schemas.gateway.service_plugin import PluginBinding
 from app.schemas.internal_v2.mcp import (
     McpPrivateHeaderRefDTO,
     McpServiceReferenceDTO,
     require_mcp_http_url,
+)
+from app.services.infrastructure.config.workspace_plugins import (
+    workspace_plugin_bindings_for_root,
 )
 from app.services.infrastructure.mcp.private_inputs import McpPrivateInputStore
 
@@ -38,6 +43,25 @@ class McpServerConfig:
     oauth: McpOAuthConfig | None = None
     service: McpServiceReferenceDTO | None = None
     private_headers: tuple[McpPrivateHeaderRefDTO, ...] = ()
+
+
+def mcp_plugin_bindings(
+    config: Mapping[str, object], *, workspace_root: Path | None, bindings: Sequence[PluginBinding] | None = None,
+) -> tuple[PluginBinding, ...]:
+    """候选 MCP 只依赖同一 Workspace 的已开启精确插件版本。"""
+    if bindings is None:
+        bindings = workspace_plugin_bindings_for_root(config, workspace_root=workspace_root)
+    if not bindings:
+        return ()
+    selected = {
+        (server.service.package_id, server.service.plugin_id, server.service.workspace_id, server.service.package_version)
+        for server in parse_mcp_server_configs(config.get("mcp"), workspace_root=workspace_root)
+        if server.enabled and server.service is not None
+    }
+    return tuple(
+        item for item in bindings if item.enabled
+        and (item.package_id, item.plugin_id, item.workspace_id, item.package_version) in selected
+    )
 
 
 def parse_mcp_server_configs(raw_config: object, *, workspace_root: Path | None) -> tuple[McpServerConfig, ...]:

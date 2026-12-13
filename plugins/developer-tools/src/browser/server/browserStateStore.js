@@ -65,9 +65,10 @@ function sameCheckpointSizes(left, right) {
  */
 
 export class BrowserStateStore {
-  constructor({ workspaceRoot, workspaceId, checkpointLimits = DEFAULT_CHECKPOINT_LIMITS }) {
+  constructor({ workspaceRoot, workspaceId, gatewayId, checkpointLimits = DEFAULT_CHECKPOINT_LIMITS }) {
     this.workspaceRoot = path.resolve(workspaceRoot);
     this.workspaceId = workspaceId;
+    this.gatewayId = gatewayId;
     this.stateDir = path.join(this.workspaceRoot, ".boxteam", "browser-manager");
     this.screenshotDir = path.join(this.stateDir, "screenshots");
     this.downloadDir = path.join(this.stateDir, "downloads");
@@ -435,6 +436,7 @@ export class BrowserStateStore {
   }
 
   async openCapture(extension) {
+    if (!this.gatewayId) throw new Error("发布浏览器产物需要原 Gateway 身份");
     const day = new Date().toISOString().slice(0, 10);
     const id = `${day}-${randomUUID()}${extension}`;
     const pending = path.join(this.captureStagingDir, id);
@@ -443,6 +445,7 @@ export class BrowserStateStore {
     const file = await open(pending, "wx", 0o600);
     return {
       id, file,
+      uri: `boxteam://${this.gatewayId}/workspace/${this.workspaceId}/resources/browser-captures/${id}`,
       publish: async () => {
         await file.close();
         await this.assertCaptureDirectory();
@@ -467,7 +470,7 @@ export class BrowserStateStore {
       });
       throw cause;
     }
-    return { id: target.id, bytes: frame.jpeg.byteLength, mediaType: "image/jpeg" };
+    return { id: target.id, uri: target.uri, bytes: frame.jpeg.byteLength, mediaType: "image/jpeg" };
   }
 
   async pruneAbandonedCaptures() {

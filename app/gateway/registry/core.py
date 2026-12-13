@@ -96,6 +96,27 @@ class RemoteGatewayReference:
 
 
 @dataclass(frozen=True, slots=True)
+class RemoteGatewayRoute:
+    connection: RemoteGatewayConnection
+    base_url: str
+    generation: object
+
+
+@dataclass(frozen=True, slots=True)
+class RemoteProjectionPublication:
+    registry_revision: int
+    routes: tuple[RemoteGatewayRoute, ...]
+    targets: tuple[WorkspaceTarget, ...]
+
+
+class RemoteProjectionPublishedError(RuntimeError):
+    def __init__(self, publication: RemoteProjectionPublication, error: Exception) -> None:
+        super().__init__(f"远程 Gateway 投影已发布，后续处理失败: {error}")
+        self.publication = publication
+        self.original_error = error
+
+
+@dataclass(frozen=True, slots=True)
 class WorkspaceRouteLease:
     gateway_id: str
     workspace_id: str

@@ -29,14 +29,14 @@ from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.workspace_file_watch_service import (
     WorkspaceFileWatchService,
 )
-from app.services.infrastructure.workspace_files import git_changes, git_status
+from app.services.infrastructure.workspace_files import git_changes, git_workspace
 from app.services.infrastructure.workspace_files.git_changes import (
     GitCommandFailed,
     GitComparisonChanged,
     GitComparisonUnavailable,
     WorkspaceGitRepository,
 )
-from app.services.infrastructure.workspace_files.git_status import WorkspaceGitStatus
+from app.services.infrastructure.workspace_files.git_workspace import WorkspaceGit
 from app.services.infrastructure.workspace_files.paths import WorkspaceFilePaths
 from app.services.infrastructure.workspace_service import WorkspaceService
 from tests.harness.python.run_context import TestRunContext
@@ -163,13 +163,13 @@ async def test_commit_editor_uses_target_template_and_frozen_head(workspace: Pat
     (workspace / ".git/message.txt").write_text("summary\n\n; comment\n", encoding="utf-8")
     (workspace / "fixture.txt").write_text("staged\n", encoding="utf-8")
     git(workspace, "add", "--", "fixture.txt")
-    owner = WorkspaceGitStatus(WorkspaceFilePaths(workspace=workspace, workspace_id="selected", bindings=None))
+    owner = WorkspaceGit(WorkspaceFilePaths(workspace=workspace, workspace_id="selected", bindings=None))
     repository_id = (await owner.status()).repositories[0].repository_id
     head = await owner.head(repository_id, include_template=True)
     assert head.commit is None
     assert head.commit_template == "summary\n\n; comment\n"
     assert (await owner.head(repository_id)).commit_template is None
-    restricted = WorkspaceGitStatus(WorkspaceFilePaths(workspace=workspace, workspace_id="selected", bindings=None,
+    restricted = WorkspaceGit(WorkspaceFilePaths(workspace=workspace, workspace_id="selected", bindings=None,
                                                        allow_external=False))
     git(workspace, "config", "commit.template", str(workspace.parent / "outside-template"))
     with pytest.raises(ForbiddenError, match="提交模板"):
@@ -200,7 +200,7 @@ async def test_checkout_and_branch_from_freeze_reference_and_apply_native_tracki
     git(workspace, "remote", "add", "origin", workspace.as_uri())
     git(workspace, "update-ref", "refs/remotes/origin/review", base)
     git(workspace, "tag", "-am", "annotated release", "v1", base)
-    owner = WorkspaceGitStatus(WorkspaceFilePaths(workspace=workspace, workspace_id="selected", bindings=None))
+    owner = WorkspaceGit(WorkspaceFilePaths(workspace=workspace, workspace_id="selected", bindings=None))
     repository_id = (await owner.status()).repositories[0].repository_id
     selected_tag = WorkspaceGitSelectedRef(id="refs/tags/v1", revision=base)
     selected_remote = WorkspaceGitSelectedRef(id="refs/remotes/origin/review", revision=base)
@@ -236,7 +236,7 @@ async def test_local_tag_delete_binds_tag_object_not_only_peeled_commit(workspac
     git(workspace, "init", "--initial-branch=main")
     git(workspace, "commit", "--allow-empty", "-m", "base")
     commit = git(workspace, "rev-parse", "HEAD").strip()
-    owner = WorkspaceGitStatus(WorkspaceFilePaths(workspace=workspace, workspace_id="selected", bindings=None))
+    owner = WorkspaceGit(WorkspaceFilePaths(workspace=workspace, workspace_id="selected", bindings=None))
     repository_id = (await owner.status()).repositories[0].repository_id
     create = WorkspaceGitLocalActionRequest(action="create_tag", tag="v1", message="First annotation",
         repository_id=repository_id, ref=WorkspaceGitSelectedRef(id="HEAD", revision=commit))
@@ -263,7 +263,7 @@ async def test_native_stash_shared_reads_and_selected_reflog_reject_shift(worksp
     git(workspace, "commit", "-m", "base")
     git(workspace, "config", "user.name", "Fixture")
     git(workspace, "config", "user.email", "fixture@example.invalid")
-    owner = WorkspaceGitStatus(WorkspaceFilePaths(workspace=workspace, workspace_id="selected", bindings=None))
+    owner = WorkspaceGit(WorkspaceFilePaths(workspace=workspace, workspace_id="selected", bindings=None))
     repository_id = (await owner.status()).repositories[0].repository_id
     assert (await owner.stashes(repository_id)).stashes == []
     file.write_text("stored\n")
@@ -302,7 +302,7 @@ async def test_local_branch_delete_requires_confirmation_and_keeps_selected_ref(
     git(workspace, "commit", "--allow-empty", "-m", "unmerged")
     topic = git(workspace, "rev-parse", "HEAD").strip()
     git(workspace, "switch", "main")
-    owner = WorkspaceGitStatus(WorkspaceFilePaths(workspace=workspace, workspace_id="selected", bindings=None))
+    owner = WorkspaceGit(WorkspaceFilePaths(workspace=workspace, workspace_id="selected", bindings=None))
     repo, = (await owner.status()).repositories
 
     async def rename(expected: str, name: str):
@@ -346,7 +346,7 @@ async def test_commit_variants_keep_target_head_index_hooks_and_message(workspac
     tracked.write_text("base\n")
     git(workspace, "add", "--", tracked.name)
     git(workspace, "commit", "-qm", "base subject")
-    owner = WorkspaceGitStatus(WorkspaceFilePaths(workspace=workspace, workspace_id="selected", bindings=None))
+    owner = WorkspaceGit(WorkspaceFilePaths(workspace=workspace, workspace_id="selected", bindings=None))
     repo, = (await owner.status()).repositories
     initial = git(workspace, "rev-parse", "HEAD").strip()
     tracked.write_text("index content\n")
@@ -401,7 +401,7 @@ async def test_git_integration_uses_selected_ref_and_exposes_real_conflict_state
     file.write_text("main\n")
     git(workspace, "commit", "-am", "main")
     head = git(workspace, "rev-parse", "HEAD").strip()
-    owner = WorkspaceGitStatus(WorkspaceFilePaths(workspace=workspace, workspace_id="fixture", bindings=None))
+    owner = WorkspaceGit(WorkspaceFilePaths(workspace=workspace, workspace_id="fixture", bindings=None))
     repository_id = (await owner.status()).repositories[0].repository_id
     refs = await owner.history_refs(repository_id, details=True)
     feature = next(ref for ref in refs.refs if ref.id == "refs/heads/feature")
@@ -469,7 +469,7 @@ async def test_git_reference_picker_can_sort_by_ref_name_or_commit_date(workspac
     git(workspace, "switch", "-c", "zeta")
     monkeypatch.setenv("GIT_COMMITTER_DATE", "2025-01-02T12:00:00Z")
     git(workspace, "commit", "--allow-empty", "-m", "newer")
-    owner = WorkspaceGitStatus(WorkspaceFilePaths(workspace=workspace, workspace_id="fixture", bindings=None))
+    owner = WorkspaceGit(WorkspaceFilePaths(workspace=workspace, workspace_id="fixture", bindings=None))
     repository_id = (await owner.status()).repositories[0].repository_id
     alphabetical = await owner.history_refs(repository_id, sort="alphabetically")
     recent = await owner.history_refs(repository_id, sort="committerdate")
@@ -480,7 +480,7 @@ async def test_git_reference_picker_can_sort_by_ref_name_or_commit_date(workspac
 @pytest.mark.asyncio
 async def test_workspace_owner_local_actions_reject_replaced_repository(workspace: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(workspace.parent))
-    owner = WorkspaceGitStatus(WorkspaceFilePaths(workspace=workspace, workspace_id="fixture", bindings=None))
+    owner = WorkspaceGit(WorkspaceFilePaths(workspace=workspace, workspace_id="fixture", bindings=None))
     before = await owner.status()
     assert not before.repositories and before.parent is None
     initialized = await owner.local_action(WorkspaceGitLocalActionRequest(action="initialize", branch="main"))
@@ -507,7 +507,7 @@ async def test_workspace_owner_local_actions_reject_replaced_repository(workspac
 @pytest.mark.asyncio
 async def test_undo_commit_checks_original_head_and_preserves_worktree(workspace: Path) -> None:
     git(workspace, "init", "--initial-branch=main")
-    owner = WorkspaceGitStatus(WorkspaceFilePaths(workspace=workspace, workspace_id="fixture", bindings=None))
+    owner = WorkspaceGit(WorkspaceFilePaths(workspace=workspace, workspace_id="fixture", bindings=None))
     repository_id = (await owner.status()).repositories[0].repository_id
     assert repository_id is not None and (await owner.head(repository_id)).commit is None
     file = workspace / "tracked.txt"
@@ -557,7 +557,7 @@ async def test_git_history_uses_frozen_commit_objects_and_rename_paths(workspace
     git(workspace, "add", "--", renamed)
 
     paths = WorkspaceFilePaths(workspace=workspace, workspace_id="workspace", bindings=None)
-    owner = WorkspaceGitStatus(paths)
+    owner = WorkspaceGit(paths)
     repo, = (await owner.status()).repositories
     refs = await owner.history_refs(repo.repository_id)
     assert refs.head.id == "refs/heads/main" and refs.head.revision == second and refs.upstream is None
@@ -613,7 +613,7 @@ async def test_discard_preserves_index_and_only_deletes_confirmed_untracked_file
     keep = workspace / "keep.txt"
     remove.write_text("remove only on explicit selection\n")
     keep.write_text("do not remove\n")
-    owner = WorkspaceGitStatus(WorkspaceFilePaths(workspace=workspace, workspace_id="fixture", bindings=None))
+    owner = WorkspaceGit(WorkspaceFilePaths(workspace=workspace, workspace_id="fixture", bindings=None))
     repo, = (await owner.status()).repositories
     discard = WorkspaceGitLocalActionRequest.model_validate({
         "action": "discard", "repository_id": repo.repository_id,
@@ -639,7 +639,7 @@ async def test_stage_selection_checks_original_sides_and_only_writes_index(works
     git(workspace, "add", file.name)
     git(workspace, "commit", "-m", "base")
     file.write_bytes(b"new first\nunchanged\nnew last\n")
-    owner = WorkspaceGitStatus(WorkspaceFilePaths(workspace=workspace, workspace_id="fixture", bindings=None))
+    owner = WorkspaceGit(WorkspaceFilePaths(workspace=workspace, workspace_id="fixture", bindings=None))
     state, = (await owner.status()).repositories
     assert state.repository_id is not None
     comparison = await owner.compare(state.repository_id, state.changes[0].path, "unstaged", original_only=True)
@@ -705,18 +705,18 @@ async def test_autofetch_shares_owned_fetch_and_keeps_other_focused_client(
     git(local, "commit", "--allow-empty", "-qm", "initial")
     git(local, "push", "-u", "origin", "main")
     git(remote, "update-ref", "refs/heads/first", "refs/heads/main")
-    owner = WorkspaceGitStatus(WorkspaceFilePaths(workspace=local, workspace_id="local", bindings=None))
+    owner = WorkspaceGit(WorkspaceFilePaths(workspace=local, workspace_id="local", bindings=None))
     repo, = (await owner.status()).repositories
     preferences = [WorkspaceGitAutoFetch(repository_id=repo.repository_id, mode="all", period_seconds=1)]
     executed: asyncio.Queue[tuple[str, ...]] = asyncio.Queue()
-    actual = git_status.run_git_network_phase
+    actual = git_workspace.run_git_network_phase
 
     async def fetch(root: Path, action: str, *args: str, **kwargs) -> None:
         assert root == local and action == "fetch"
         await actual(root, action, *args, **kwargs)
         executed.put_nowait(args)
 
-    monkeypatch.setattr(git_status, "run_git_network_phase", fetch)
+    monkeypatch.setattr(git_workspace, "run_git_network_phase", fetch)
     async with aclosing(owner.autofetch_events(preferences, focused=False)) as background:
         assert (await anext(background)).ready
         await asyncio.sleep(0)
@@ -749,7 +749,7 @@ async def test_git_network_uses_selected_remote_and_never_pushes_after_failed_pu
     (local / "autostash.txt").write_text("first\n" + separated + "last\n")
     git(local, "add", ".")
     git(local, "commit", "-m", "baseline")
-    owner = WorkspaceGitStatus(WorkspaceFilePaths(workspace=local, workspace_id="fixture", bindings=None))
+    owner = WorkspaceGit(WorkspaceFilePaths(workspace=local, workspace_id="fixture", bindings=None))
     initial, = (await owner.status()).repositories
     repository_id = initial.repository_id
     assert initial.has_remotes and initial.upstream is None
@@ -764,7 +764,7 @@ async def test_git_network_uses_selected_remote_and_never_pushes_after_failed_pu
 
     async def execute(request: WorkspaceGitNetworkRequest):
         pending = owner.start_network_action(request)
-        return await owner.network_result(pending.operation_id)
+        return await owner.wait_for_network_result(pending.operation_id)
 
     unpublished = await owner.network_options(repository_id)
     assert (list(unpublished.remote_revisions), unpublished.upstream_ref) == (["origin"], None)
@@ -889,17 +889,17 @@ async def test_pull_warns_before_merging_rebased_equivalent_upstream(workspace: 
     git(local, "remote", "add", "origin", str(remote))
     git(local, "push", "origin", rewritten + ":refs/heads/main")
     git(local, "branch", "--set-upstream-to=origin/main")
-    owner = WorkspaceGitStatus(WorkspaceFilePaths(workspace=local, workspace_id="selected", bindings=None))
+    owner = WorkspaceGit(WorkspaceFilePaths(workspace=local, workspace_id="selected", bindings=None))
     repository_id = (await owner.status()).repositories[0].repository_id
     options = await owner.network_options(repository_id)
     pull = WorkspaceGitNetworkRequest(action="pull", repository_id=repository_id, remote="origin",
         expected_branch=options.branch, expected_upstream_remote=options.upstream_remote,
         expected_upstream_ref=options.upstream_ref, expected_remote_revision=options.remote_revisions["origin"])
-    preview = await owner.network_result(owner.start_network_action(pull).operation_id)
+    preview = await owner.wait_for_network_result(owner.start_network_action(pull).operation_id)
     assert preview.rebase_warning and not preview.completed
     assert git(local, "rev-parse", "HEAD").strip() == previous
     approved = pull.model_copy(update={"skip_rebase_warning": True})
-    receipt = await owner.network_result(owner.start_network_action(approved).operation_id)
+    receipt = await owner.wait_for_network_result(owner.start_network_action(approved).operation_id)
     assert receipt.outcome == "succeeded" and receipt.completed == ["pull"], receipt
     assert git(local, "rev-parse", "HEAD^2").strip() == rewritten
 
@@ -917,7 +917,7 @@ async def test_git_network_explicit_branch_and_tag_pushes_do_not_retarget_upstre
     head = git(local, "rev-parse", "HEAD").strip()
     git(local, "tag", "-am", "reachable annotation", "annotated", head)
     git(local, "tag", "lightweight", head)
-    owner = WorkspaceGitStatus(WorkspaceFilePaths(workspace=local, workspace_id="selected", bindings=None))
+    owner = WorkspaceGit(WorkspaceFilePaths(workspace=local, workspace_id="selected", bindings=None))
     repository_id = (await owner.status()).repositories[0].repository_id
     revision = (await owner.network_options(repository_id)).remote_revisions["origin"]
 
@@ -926,7 +926,7 @@ async def test_git_network_explicit_branch_and_tag_pushes_do_not_retarget_upstre
             expected_branch="main", expected_upstream_remote="origin", expected_upstream_ref="refs/heads/main",
             expected_remote_revision=revision, **kwargs)
         pending = owner.start_network_action(command)
-        result = await owner.network_result(pending.operation_id)
+        result = await owner.wait_for_network_result(pending.operation_id)
         assert result.outcome == "succeeded", result
         assert result.completed == [action]
 
@@ -943,11 +943,11 @@ async def test_git_network_explicit_branch_and_tag_pushes_do_not_retarget_upstre
     assert git(remote, "tag", "--list").splitlines() == ["annotated", "lightweight"]
     add = owner.start_network_action(WorkspaceGitNetworkRequest(action="add_remote", repository_id=repository_id,
         remote="temporary", remote_source=remote.as_uri()))
-    assert (await owner.network_result(add.operation_id)).completed == ["add_remote", "fetch"]
+    assert (await owner.wait_for_network_result(add.operation_id)).completed == ["add_remote", "fetch"]
     assert git(local, "rev-parse", "refs/remotes/temporary/review").strip() == head
     remove = owner.start_network_action(WorkspaceGitNetworkRequest(action="remove_remote", repository_id=repository_id,
         remote="temporary", expected_remote_revision=(await owner.network_options(repository_id)).remote_revisions["temporary"]))
-    assert (await owner.network_result(remove.operation_id)).completed == ["remove_remote"]
+    assert (await owner.wait_for_network_result(remove.operation_id)).completed == ["remove_remote"]
     assert git(local, "remote").splitlines() == ["origin"]
 
 
@@ -966,14 +966,14 @@ async def test_git_deletes_only_the_selected_remote_branch_revision(workspace: P
     head = git(local, "rev-parse", "HEAD").strip()
     git(remote, "update-ref", "refs/heads/review", head)
 
-    owner = WorkspaceGitStatus(WorkspaceFilePaths(workspace=local, workspace_id="selected", bindings=None))
+    owner = WorkspaceGit(WorkspaceFilePaths(workspace=local, workspace_id="selected", bindings=None))
     repository_id = (await owner.status()).repositories[0].repository_id
     revision = (await owner.network_options(repository_id)).remote_revisions["origin"]
 
     async def remove(branch: str, expected: str):
         request = WorkspaceGitNetworkRequest(action="delete_remote_branch", repository_id=repository_id, remote="origin",
             expected_remote_revision=revision, destination_ref=f"refs/heads/{branch}", expected_destination_commit=expected)
-        return await owner.network_result(owner.start_network_action(request).operation_id)
+        return await owner.wait_for_network_result(owner.start_network_action(request).operation_id)
 
     stale = await remove("review", base)
     assert stale.outcome == "failed" and stale.completed == []
@@ -1002,7 +1002,7 @@ async def test_git_timeline_pages_keep_original_path_for_renamed_files(workspace
     git(workspace, "commit", "-am", "edited")
 
     paths = WorkspaceFilePaths(workspace=workspace, workspace_id="selected", bindings=None)
-    owner = WorkspaceGitStatus(paths)
+    owner = WorkspaceGit(paths)
     repo, = (await owner.status()).repositories
     original = file_uri_child(repo.root_uri, "old.txt")
     current = file_uri_child(repo.root_uri, "new.txt")
@@ -1041,7 +1041,7 @@ async def test_git_blame_preserves_committed_owners_and_reads_only_the_selected_
     file.write_text("inserted\none\nreplaced\nthree\n")
     git(workspace, "add", "--", file.name)
     file.write_text("unsaved by Git\n")
-    owner = WorkspaceGitStatus(WorkspaceFilePaths(workspace=workspace, workspace_id="selected", bindings=None))
+    owner = WorkspaceGit(WorkspaceFilePaths(workspace=workspace, workspace_id="selected", bindings=None))
     repo, = (await owner.status()).repositories
     uri = file_uri_child(repo.root_uri, file.name)
     current = await owner.file_blame(repo.repository_id, uri, repo.root_uri, None, ignore_whitespace=False)
@@ -1068,14 +1068,14 @@ async def test_git_reads_and_deletes_exact_tag_object_from_push_destination(work
     git(local, "tag", "other")
     git(local, "push", "origin", "--tags")
     assert git(fetch, "tag", "--list") == ""
-    owner = WorkspaceGitStatus(WorkspaceFilePaths(workspace=local, workspace_id="selected", bindings=None))
+    owner = WorkspaceGit(WorkspaceFilePaths(workspace=local, workspace_id="selected", bindings=None))
     repository_id = (await owner.status()).repositories[0].repository_id
     revision = (await owner.network_options(repository_id)).remote_revisions["origin"]
 
     async def remove(tag: WorkspaceGitSelectedRef):
         request = WorkspaceGitNetworkRequest(action="delete_remote_tag", repository_id=repository_id, remote="origin",
             expected_remote_revision=revision, remote_tag=tag)
-        return await owner.network_result(owner.start_network_action(request).operation_id)
+        return await owner.wait_for_network_result(owner.start_network_action(request).operation_id)
 
     original = {tag.id: tag for tag in (await owner.remote_tags(repository_id, "origin", revision)).tags}
     assert original["refs/tags/review"].revision == git(push, "rev-parse", "refs/tags/review").strip()
@@ -1102,12 +1102,12 @@ async def test_clone_targets_selected_workspace_parent_and_reports_the_created_r
     (dest / "upstream").mkdir(parents=True)
     (dest / "upstream" / "keep.txt").write_text("existing\n")
     paths = WorkspaceFilePaths(workspace=selected, workspace_id="selected", bindings=None)
-    git_owner = WorkspaceGitStatus(paths)
+    git_owner = WorkspaceGit(paths)
     parent = file_uri_child(paths.workspace_uri, "nested")
     request = WorkspaceGitCloneRequest(source=source.as_uri(), parent=parent, folder="upstream")
     started = git_owner.start_clone(request)
     assert started.workspace_id == "selected" and started.repository_id is None
-    receipt = await git_owner.network_result(started.operation_id)
+    receipt = await git_owner.wait_for_network_result(started.operation_id)
     assert receipt.outcome == "succeeded" and receipt.completed == ["clone"], receipt
     assert receipt.root_uri == file_uri_child(parent, "upstream-1")
     cloned = dest / "upstream-1"
@@ -1117,11 +1117,11 @@ async def test_clone_targets_selected_workspace_parent_and_reports_the_created_r
     assert opened.repository_id == receipt.repository_id
 
     wrong_parent = request.model_copy(update={"parent": parent.replace("/selected/", "/another/")})
-    blocked = await git_owner.network_result(git_owner.start_clone(wrong_parent).operation_id)
+    blocked = await git_owner.wait_for_network_result(git_owner.start_clone(wrong_parent).operation_id)
     assert blocked.outcome == "failed" and blocked.repository_id is None
     assert not (dest / "upstream-2").exists()
     helper = request.model_copy(update={"source": "ext::invalid", "folder": "helper"})
-    blocked = await git_owner.network_result(git_owner.start_clone(helper).operation_id)
+    blocked = await git_owner.wait_for_network_result(git_owner.start_clone(helper).operation_id)
     assert blocked.outcome == "failed" and "transport 'ext' not allowed" in (blocked.detail or "")
     assert not (dest / "helper").exists()
 
@@ -1138,7 +1138,7 @@ async def test_create_linked_worktree_binds_plan_and_opens_an_independent_index(
     git(workspace, "add", "shared.txt", ".gitignore")
     git(workspace, "commit", "-m", "base")
     paths = WorkspaceFilePaths(workspace=workspace, workspace_id="selected", bindings=None)
-    owner = WorkspaceGitStatus(paths)
+    owner = WorkspaceGit(paths)
     main, = (await owner.status()).repositories
     destination = file_uri_child(paths.workspace_uri, "worktrees", "new-helper")
     payload = WorkspaceGitLocalActionRequest(action="create_worktree", repository_id=main.repository_id,
@@ -1207,7 +1207,7 @@ async def test_worktree_migration_moves_only_selected_changes_and_restores_sourc
     git(linked, "add", "tracked.txt")
     (linked / "tracked.txt").write_text("unstaged on side\n")
     (linked / "untracked.txt").write_text("untracked on side\n")
-    owner = WorkspaceGitStatus(WorkspaceFilePaths(workspace=workspace, workspace_id="selected", bindings=None))
+    owner = WorkspaceGit(WorkspaceFilePaths(workspace=workspace, workspace_id="selected", bindings=None))
     main, = (await owner.status(scan_depth=0)).repositories
     _, side = (await owner.worktrees(main.repository_id)).worktrees
     request = WorkspaceGitLocalActionRequest(action="inspect_worktree_migration", repository_id=main.repository_id,
@@ -1260,13 +1260,13 @@ async def test_git_network_disconnect_does_not_cancel_and_operator_can_stop_actu
     nested.mkdir()
     git(nested, "init", "--initial-branch=main")
     (nested / "separate.txt").write_text("independent index\n")
-    owner = WorkspaceGitStatus(WorkspaceFilePaths(workspace=local, workspace_id="fixture", bindings=None))
+    owner = WorkspaceGit(WorkspaceFilePaths(workspace=local, workspace_id="fixture", bindings=None))
     primary, other = (await owner.status()).repositories
     repository_id = primary.repository_id
     remote_revision = (await owner.network_options(repository_id)).remote_revisions["origin"]
     operation = owner.start_network_action(WorkspaceGitNetworkRequest(action="publish", repository_id=repository_id,
         remote="origin", expected_branch="main", expected_remote_revision=remote_revision))
-    waiter = asyncio.create_task(owner.network_result(operation.operation_id))
+    waiter = asyncio.create_task(owner.wait_for_network_result(operation.operation_id))
     try:
         async with asyncio.timeout(6):
             while not (local / ".git/push-started").is_file():
@@ -1281,9 +1281,9 @@ async def test_git_network_disconnect_does_not_cancel_and_operator_can_stop_actu
                 repository_id=other.repository_id, repository_paths=["separate.txt"]))
             assert separate.outcome == "succeeded"
             assert git(nested, "show", ":separate.txt") == "independent index\n"
-            cancelled = await owner.network_result(operation.operation_id, cancel=True)
+            cancelled = await owner.cancel_network_and_wait(operation.operation_id)
     finally:
-        await owner.network_result(operation.operation_id, cancel=True)
+        await owner.cancel_network_and_wait(operation.operation_id)
     assert cancelled.outcome == "cancelled" and cancelled.completed == [], cancelled
     assert git(remote, "for-each-ref", "refs/heads/") == ""
     assert (await owner.network_options(repository_id)).upstream_ref is None
@@ -1390,7 +1390,7 @@ async def test_conflict_staging_rechecks_markers_and_uses_explicit_deletion_choi
     git(workspace, "commit", "-am", "current")
     with pytest.raises(subprocess.CalledProcessError):
         git(workspace, "merge", "other")
-    owner = WorkspaceGitStatus(WorkspaceFilePaths(workspace=workspace, workspace_id="fixture", bindings=None))
+    owner = WorkspaceGit(WorkspaceFilePaths(workspace=workspace, workspace_id="fixture", bindings=None))
     repo, = (await owner.status()).repositories
     request = WorkspaceGitLocalActionRequest(action="inspect_conflicts", repository_id=repo.repository_id, repository_paths=list(paths))
     inspected = (await owner.local_action(request)).conflict_options
@@ -1454,7 +1454,7 @@ async def test_manage_unsafe_repository_uses_git_and_trusts_only_the_selected_ta
     environment = git_changes.git_environment
     monkeypatch.setattr(git_changes, "git_environment",
                         lambda *, write: {**environment(write=write), "GIT_TEST_ASSUME_DIFFERENT_OWNER": "1"})
-    owner = WorkspaceGitStatus(WorkspaceFilePaths(workspace=workspace, workspace_id="workspace", bindings=None))
+    owner = WorkspaceGit(WorkspaceFilePaths(workspace=workspace, workspace_id="workspace", bindings=None))
     candidates = (await owner.status()).unsafe_repositories
     assert {candidate.native_root for candidate in candidates} == {str(workspace), str(root)}
     selected = next(candidate for candidate in candidates if candidate.native_root == str(root))
@@ -1488,14 +1488,14 @@ async def test_parent_discovery_and_open_use_real_root_not_subdirectory(workspac
         def resolve(self, parsed) -> Path:
             return workspace
 
-    denied = WorkspaceGitStatus(WorkspaceFilePaths(workspace=child, workspace_id="workspace", bindings=None))
+    denied = WorkspaceGit(WorkspaceFilePaths(workspace=child, workspace_id="workspace", bindings=None))
     detected = await denied.status()
     assert detected.parent and not detected.parent.can_open and detected.parent.native_root == str(workspace)
     assert not detected.repositories
     with pytest.raises(GitComparisonChanged, match="访问范围"):
         await denied.status(parent_repository_id=detected.parent.repository_id)
 
-    allowed = WorkspaceGitStatus(WorkspaceFilePaths(workspace=child, workspace_id="workspace", bindings=Binding()))
+    allowed = WorkspaceGit(WorkspaceFilePaths(workspace=child, workspace_id="workspace", bindings=Binding()))
     opened, = (await allowed.status(parent_repository_id=detected.parent.repository_id)).repositories
     assert opened.root_uri == gateway_root and opened.repository_id == detected.parent.repository_id
     assert [(entry.repository_path, entry.workspace_path) for entry in opened.changes] == [
@@ -1523,7 +1523,7 @@ async def test_selected_workspace_discovers_separate_nested_worktrees_and_uses_t
         (folder / "main.txt").write_text(folder.name + "\n")
     (workspace / "main.txt").write_text("outer\n")
     paths = WorkspaceFilePaths(workspace=workspace, workspace_id="workspace", bindings=None)
-    owner = WorkspaceGitStatus(paths)
+    owner = WorkspaceGit(paths)
 
     default = await owner.status(ignored_folders=("ignored",))
     assert [repo.name for repo in default.repositories] == [workspace.name, "nested"]
@@ -1541,7 +1541,7 @@ async def test_selected_workspace_discovers_separate_nested_worktrees_and_uses_t
     change, = inner.changes
     assert change.repository_path == "main.txt"
     assert change.workspace_path == change.path == file_uri_child(inner.root_uri, "main.txt")
-    cold = WorkspaceGitStatus(paths)
+    cold = WorkspaceGit(paths)
     diff = await cold.compare(inner.repository_id, change.path, "untracked", repository_root=inner.root_uri)
     assert diff.modified == "nested\n"
     with pytest.raises(ValueError, match="不属于"):
@@ -1566,7 +1566,7 @@ async def test_git_discovery_respects_submodule_and_linked_worktree_settings(wor
     git(workspace, "config", "--file", ".gitmodules", "submodule.nested.path", "modules/nested")
     worktree = workspace / "linked"
     git(workspace, "worktree", "add", "-b", "linked", str(worktree))
-    owner = WorkspaceGitStatus(WorkspaceFilePaths(workspace=workspace, workspace_id="fixture", bindings=None))
+    owner = WorkspaceGit(WorkspaceFilePaths(workspace=workspace, workspace_id="fixture", bindings=None))
     assert [repo.name for repo in (await owner.status(scan_depth=0)).repositories] == [workspace.name, module.name]
     assert [repo.name for repo in (await owner.status(scan_depth=0, submodule_limit=0)).repositories] == [workspace.name]
     status = await owner.status(scan_depth=0, worktree_limit=2)
@@ -1587,7 +1587,7 @@ async def test_git_status_setting_keeps_exact_rename_and_rejects_incomplete_stat
     old.rename(new)
     new.write_text(new.read_text().replace("line 005", "line changed"))
     git(workspace, "add", "-A")
-    owner = WorkspaceGitStatus(WorkspaceFilePaths(workspace=workspace, workspace_id="workspace", bindings=None))
+    owner = WorkspaceGit(WorkspaceFilePaths(workspace=workspace, workspace_id="workspace", bindings=None))
     normal, = (await owner.status(status_limit=1)).repositories
     rename, = normal.changes
     assert (rename.staged, rename.original_repository_path) == ("R", "before.txt")

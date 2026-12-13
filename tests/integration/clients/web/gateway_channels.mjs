@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { TestRunContext } from '../../../harness/js/run-context.mjs';
@@ -10,17 +12,30 @@ import { testControl } from '../../../support/e2e_control/browser_client.mjs';
 
 const input = JSON.parse(process.env.BOXTEAM_CHANNEL_BROWSER_INPUT);
 const run = TestRunContext.fromTestFile('tests/integration/clients/web/test_gateway_channels.py');
-const result = { phase: 'initialize', pageErrors: [], samples: [], realtime: [], initialization: [] };
+const result = { phase: 'initialize', pageErrors: [], samples: [], realtime: [], initialization: [], contrast: {} };
 const gatewayTarget = { gateway_id: input.gatewayId };
 let page, failure;
+const credentialsByClient = new WeakMap();
 const command = (page, id, ...args) => page.evaluate(({ id, args }) => globalThis.workbench.commands.executeCommand(id, ...args), { id, args });
 const panel = page => page.locator('.gateway-channels');
+const providerPanel = (page, id = input.providerId) => panel(page).locator('.gateway-channel-provider').filter({
+  has: page.getByRole('heading', { name: id }),
+});
 
 async function api(page, route, body, workspace = false, method = body ? 'POST' : 'GET') {
-  return page.evaluate(async ({ route, body, workspace, method, input }) => {
-    const credential = await (await fetch('/api/gateway/auth/local-credential')).json();
+  let credential = credentialsByClient.get(page);
+  if (!credential) {
+    credential = await page.evaluate(async () => {
+      const response = await fetch('/api/gateway/auth/local-credential');
+      if (!response.ok) throw new Error(`本机凭据读取失败 HTTP ${response.status}`);
+      return (await response.json()).data.token;
+    });
+    assert(credential);
+    credentialsByClient.set(page, credential);
+  }
+  return page.evaluate(async ({ route, body, workspace, method, input, credential }) => {
     const response = await fetch(route, { method,
-      headers: { 'Content-Type': 'application/json', 'X-Local-Token': credential.data.token,
+      headers: { 'Content-Type': 'application/json', 'X-Local-Token': credential,
         ...(workspace ? { 'X-BoxTeam-Target-Gateway-Id': input.gatewayId, 'X-BoxTeam-Workspace-Id': input.workspaceId } : {}) },
       ...(body ? { body: JSON.stringify(body) } : {}) });
     const raw = await response.text(), envelope = JSON.parse(raw);
@@ -28,7 +43,7 @@ async function api(page, route, body, workspace = false, method = body ? 'POST' 
       throw new Error(`${route}: ${response.status} ${raw}`);
     }
     return { data: envelope.data, requestId: envelope.request_id, bytes: new TextEncoder().encode(raw).byteLength };
-  }, { route, body, workspace, method, input: { gatewayId: input.gatewayId, workspaceId: input.workspaceId } });
+  }, { route, body, workspace, method, credential, input: { gatewayId: input.gatewayId, workspaceId: input.workspaceId } });
 }
 async function control(route, body) {
   const response = await fetch(`http://127.0.0.1:${input.pluginPort}/test/channels/${route}`, {
@@ -51,7 +66,7 @@ async function openChannels(page) {
   await command(page, 'boxteam.settings.openTarget', { ...gatewayTarget, name: '本机', connection_kind: 'local' },
     { source_scope: 'default' }, { settingsCategory: 'plugins', managementPage: 'channels' });
   await expect(panel(page)).toBeVisible();
-  await expect(panel(page).getByRole('button', { name: '已有应用凭据', exact: true })).toBeEnabled();
+  await expect(providerPanel(page).getByRole('button', { name: '已有应用凭据', exact: true })).toBeEnabled();
 }
 async function selectTheme(page, name, scheme) {
   const selected = command(page, 'workbench.action.selectTheme');
@@ -61,6 +76,13 @@ async function selectTheme(page, name, scheme) {
   await page.locator('.quick-input-list .monaco-list-row').filter({ hasText: name }).first().click();
   await selected;
   await expect(page.locator('.monaco-workbench')).toHaveClass(new RegExp(`(?:^| )${scheme}(?: |$)`));
+}
+async function checkContrast(page, theme) {
+  const { stdout, stderr } = await promisify(execFile)('bun', [
+    'run', 'check:theme-contrast', '--', page.url(), '--cdp', `http://127.0.0.1:${input.cdpPort}`,
+    '--selector', '.settings-management-body > .boxteam-react-surface >> .gateway-channels',
+  ], { timeout: 25_000 });
+  result.contrast[theme] = stdout + stderr;
 }
 async function inbound(accountId, sourceId, text) {
   const now = new Date().toISOString();
@@ -74,9 +96,10 @@ async function inbound(accountId, sourceId, text) {
 }
 try {
   const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
-    headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+    headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage', `--remote-debugging-port=${input.cdpPort}`] });
   run.addCleanup('Chromium', () => browser.close());
-  const contexts = await Promise.all([browser.newContext({ viewport: { width: 1500, height: 1050 } }), browser.newContext({ viewport: { width: 1500, height: 1050 } })]);
+  const browserOptions = { baseURL: input.baseUrl, viewport: { width: 1500, height: 1050 } };
+  const contexts = await Promise.all([browser.newContext(browserOptions), browser.newContext(browserOptions)]);
   contexts.forEach((context, index) => run.addCleanup(`BrowserContext ${index}`, () => context.close()));
   page = await contexts[0].newPage();
   const second = await contexts[1].newPage();
@@ -105,15 +128,40 @@ try {
   assert.equal((await api(page, '/api/gateway/channels/snapshot', { target: gatewayTarget })).data.accounts.length, 0);
   result.phase = 'registration';
   const initialInstanceId = (await control('connections')).instance_id;
-  await panel(page).getByRole('button', { name: '已有应用凭据', exact: true }).click();
+  await providerPanel(page).getByRole('button', { name: '已有应用凭据', exact: true }).click();
   const registration = page.getByRole('dialog').filter({ hasText: '添加账号' });
-  await registration.getByLabel('应用 ID', { exact: true }).fill('workbench-account');
-  await registration.getByLabel('应用秘密', { exact: true }).fill('fixture-secret');
+  await registration.getByLabel('App ID', { exact: true }).fill('workbench-account');
+  await registration.getByLabel('App Secret', { exact: true }).fill('fixture-secret');
+  const delayed = Promise.withResolvers();
+  const accepted = Promise.withResolvers();
+  await page.route('**/api/gateway/channels/registration-flows', async route => {
+    try {
+      const response = await route.fetch({ maxRetries: 0 });
+      const { data } = await response.json();
+      accepted.resolve(data.flow_id);
+      await delayed.promise;
+      await route.fulfill({ response });
+    } catch (error) { accepted.reject(error); throw error; }
+  }, { times: 1 });
   await registration.getByRole('button', { name: '验证凭据', exact: true }).click();
-  await expect(registration.getByRole('button', { name: '确认保存', exact: true })).toBeVisible();
-  await expect(registration.getByLabel('应用秘密', { exact: true })).toHaveCount(0);
+  const firstId = await accepted.promise;
+  await providerPanel(second).getByRole('button', { name: '已有应用凭据', exact: true }).click();
+  const otherRegistration = second.getByRole('dialog').filter({ hasText: '添加账号' });
+  await otherRegistration.getByLabel('App ID', { exact: true }).fill('other-window-account');
+  await otherRegistration.getByLabel('App Secret', { exact: true }).fill('fixture-secret');
+  const secondAccepted = second.waitForResponse(response => new URL(response.url()).pathname === '/api/gateway/channels/registration-flows');
+  await otherRegistration.getByRole('button', { name: '验证凭据', exact: true }).click();
+  const secondId = (await (await secondAccepted).json()).data.flow_id;
+  assert.notEqual(firstId, secondId);
+  await expect(otherRegistration).toContainText('other-window-account');
+  await otherRegistration.getByRole('button', { name: '取消', exact: true }).click();
+  await expect(otherRegistration).toHaveCount(0);
+  delayed.resolve();
+  await expect(registration).toContainText('workbench-account');
+  await expect(registration.getByRole('button', { name: '确认保存', exact: true })).toBeEnabled();
+  await expect(registration.getByLabel('App Secret', { exact: true })).toHaveCount(0);
   await registration.getByRole('button', { name: '确认保存', exact: true }).click();
-  const accountRow = p => panel(p).locator('.gateway-channel-account');
+  const accountRow = p => providerPanel(p).locator('.gateway-channel-account');
   await expect(accountRow(page)).toContainText('workbench-account');
   await expect(accountRow(second)).toContainText('workbench-account');
   const afterFirstSave = await control('connections');
@@ -192,18 +240,28 @@ try {
   await second.setViewportSize({ width: 1500, height: 1050 });
 
   result.phase = 'warm-reads';
+  const warmTraffic = [];
+  const observeWarmRequests = request => {
+    const route = new URL(request.url()).pathname;
+    if (route.startsWith('/api/')) warmTraffic.push({ method: request.method(), route });
+  };
+  page.on('request', observeWarmRequests);
   // 真实离开并重入管理内容：订阅首帧完成后，以可点击控件作为 UI 终点。
   for (let index = 0; index < 20; index++) {
     await page.getByRole('button', { name: '显示配置项', exact: true }).click();
     await expect(panel(page)).toHaveCount(0);
     started = performance.now();
     await page.getByRole('button', { name: '通道', exact: true }).click();
-    await expect(panel(page).getByRole('button', { name: '已有应用凭据', exact: true })).toBeEnabled();
+    await expect(providerPanel(page).getByRole('button', { name: '已有应用凭据', exact: true })).toBeEnabled();
     const uiMs = performance.now() - started;
     const beganRead = performance.now();
     const receipt = await api(page, '/api/gateway/channels/snapshot', { target: gatewayTarget });
     result.samples.push({ index, uiMs, httpMs: performance.now() - beganRead, requestId: receipt.requestId, bytes: receipt.bytes });
   }
+  page.off('request', observeWarmRequests);
+  result.warmTraffic = warmTraffic;
+  assert.equal(warmTraffic.filter(request => request.route === '/api/gateway/channels/snapshot').length, 20);
+  assert(!warmTraffic.some(request => request.route === '/api/gateway/auth/local-credential'));
   result.phase = 'single-client-close-and-reconnect';
   await contexts[0].close(); page = second;
   assert.equal((await control('connections')).active, 1);
@@ -215,15 +273,17 @@ try {
   await expect.poll(async () => (await control('connections')).starts).toBe(2);
   assert.deepEqual((await control('sends')).receipts, before, '关闭/重连/重复事件不能重放回复');
   result.connections = await control('connections');
+  await checkContrast(second, 'dark');
   // 次要账号操作沿原 Workbench 菜单，秘密不回填；关闭草稿不改变账号。
   await accountRow(second).getByRole('button', { name: '账号操作', exact: true }).click();
   // 原版 MenuItem 在 100ms 后启用 mouseup，避免菜单打开动作误选首项。
   await second.getByRole('menuitem', { name: '更换凭据', exact: true }).click({ delay: 150 });
   const replacement = second.getByRole('dialog').filter({ hasText: '更换凭据' });
-  await expect(replacement.getByLabel('应用秘密', { exact: true })).toHaveValue('');
+  await expect(replacement.getByLabel('App Secret', { exact: true })).toHaveValue('');
   await replacement.getByRole('button', { name: '取消', exact: true }).click();
   await expect(replacement).toHaveCount(0);
   await selectTheme(second, 'Light Modern', 'vs');
+  await checkContrast(second, 'light');
   await second.screenshot({ path: path.join(input.artifacts, 'channels-redesign-light.png'), fullPage: true });
   await second.setViewportSize({ width: 760, height: 920 });
   await second.screenshot({ path: path.join(input.artifacts, 'channels-redesign-narrow-light.png'), fullPage: true });
@@ -231,6 +291,66 @@ try {
   await panel(second).getByRole('button', { name: '打开会话', exact: false }).click();
   await expect(second.locator(`[data-owner-thread-id="${mainThread.thread_id}"]`)).toBeVisible();
 
+  result.phase = 'telegram-token';
+  await openChannels(second);
+  const telegram = providerPanel(second, 'telegram.mock');
+  const telegramProvider = (await api(second, '/api/gateway/channels/snapshot', { target: gatewayTarget })).data.providers
+    .find(item => item.identity.provider_id === 'telegram.mock');
+  const tokenDialog = second.getByRole('dialog').filter({ hasText: 'telegram.mock' });
+  const badToken = '12345:rejected-telegram-token';
+  const tokenPayload = { target: gatewayTarget, action: 'begin', provider: telegramProvider.identity,
+    registration_method: 'credentials' };
+  for (const credentials of [{}, { bot_token: badToken, app_secret: 'extra-fixture-secret' }]) {
+    const rejected = await second.evaluate(async ({ payload, credential }) => {
+      const response = await fetch('/api/gateway/channels/registration-flows', {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Local-Token': credential },
+        body: JSON.stringify(payload),
+      });
+      return { status: response.status, text: await response.text() };
+    }, { payload: { ...tokenPayload, credentials }, credential: credentialsByClient.get(second) });
+    assert.equal(rejected.status, 422);
+    assert(!rejected.text.includes(badToken));
+  }
+  await telegram.getByRole('button', { name: '已有应用凭据', exact: true }).click();
+  const field = tokenDialog.getByLabel('Bot token', { exact: true });
+  await expect(tokenDialog.locator('input')).toHaveCount(1);
+  await expect(field).toHaveAttribute('type', 'password');
+  await expect(tokenDialog.getByRole('button', { name: '验证凭据', exact: true })).toBeDisabled();
+  await field.fill(badToken);
+  await tokenDialog.getByRole('button', { name: '验证凭据', exact: true }).click();
+  await expect(tokenDialog.getByRole('alert')).toContainText('401');
+  assert(!(await tokenDialog.innerText()).includes(badToken));
+  await tokenDialog.getByRole('button', { name: '重新授权', exact: true }).click();
+  await field.fill('12345:fixture-telegram-token');
+  await tokenDialog.getByRole('button', { name: '验证凭据', exact: true }).click();
+  await expect(tokenDialog).toContainText('telegram-fixture-bot');
+  await tokenDialog.getByRole('button', { name: '确认保存', exact: true }).click();
+  const telegramAccount = telegram.locator('.gateway-channel-account');
+  await telegramAccount.getByRole('button', { name: '启动', exact: true }).click();
+  await expect(telegramAccount).toContainText('已连接');
+  assert(!(JSON.stringify((await api(second, '/api/gateway/channels/snapshot', { target: gatewayTarget })).data)
+    .includes('12345:fixture-telegram-token')));
+  result.telegram = { field: 'bot_token', connected: true, rejectsMissingAndExtra: true };
+  result.phase = 'legacy-registration-receipt';
+  let legacyRequests = 0;
+  const registrationRoute = '**/api/gateway/channels/registration-flows';
+  await second.route(registrationRoute, async route => {
+    legacyRequests += 1;
+    // 让原 Gateway 真正受理，再仅在边界上投影旧版回执。
+    const response = await route.fetch();
+    const current = await response.json();
+    await route.fulfill({ response, json: { ...current, data: current.data.snapshot } });
+  });
+  await providerPanel(second).getByRole('button', { name: '已有应用凭据', exact: true }).click();
+  const legacyDialog = second.getByRole('dialog').filter({ hasText: input.providerId });
+  await legacyDialog.getByLabel('App ID', { exact: true }).fill('legacy-receipt');
+  await legacyDialog.getByLabel('App Secret', { exact: true }).fill('fixture-secret');
+  await legacyDialog.getByRole('button', { name: '验证凭据', exact: true }).click();
+  await expect(legacyDialog.getByRole('alert')).toContainText('通道注册回执与本次操作或当前协议版本不匹配');
+  await legacyDialog.getByRole('button', { name: '取消', exact: true }).click();
+  assert.equal(legacyRequests, 1, '旧版回执不得触发原操作自动重发');
+  await second.unroute(registrationRoute);
+  result.legacyReceipt = { submitted: legacyRequests, incompatible: true };
   assert.equal(result.connections.event_stream_starts, 1); assert.equal(result.connections.event_stream_active, 1);
   for (const metric of ['httpMs', 'uiMs']) {
     const sorted = result.samples.map(sample => sample[metric]).sort((a, b) => a - b);

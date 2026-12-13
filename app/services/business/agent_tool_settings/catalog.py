@@ -94,6 +94,7 @@ class AgentToolCatalog:
         from app.services.mapping.tool_catalog import tools_to_catalog_definitions
 
         dependencies = self._dependencies
+        text_mutations = dependencies.get_text_mutations()
         # 无 Thread 的上下文仅用于构造定义，工具实例不会返回或留在缓存中。
         context = CustomToolFactoryContext(
             agent_id=agent_id, sender_agent_id=agent_id,
@@ -113,6 +114,7 @@ class AgentToolCatalog:
             node_debug_service=dependencies.get_node_debug_service(),
             mcp_connection_service=dependencies.get_mcp_connection_service(),
             gateway_channel_client=dependencies.get_gateway_channel_client(),
+            text_mutations=text_mutations,
         )
         specs = resolve_agent_custom_tool_specs(
             self._config_service.get_agent_tool_config(agent_id)["custom"],
@@ -121,7 +123,7 @@ class AgentToolCatalog:
         custom = build_custom_tools(specs, context=context)
         default = build_default_tools(
             session_id=None, agent_id=agent_id,
-            text_mutations=dependencies.get_text_mutations(),
+            text_mutations=text_mutations,
             file_sender=dependencies.get_file_sender(),
             background_task_registry=self._background_tasks,
             background_mailbox=self._background_mailbox,
@@ -141,7 +143,7 @@ class AgentToolCatalog:
             backend=build_workspace_backend(self._workspace_root),
             workspace_root=self._workspace_root,
             resource_navigation=dependencies.get_resource_navigation(),
-            text_mutations=dependencies.get_text_mutations(),
+            text_mutations=text_mutations,
             artifact_reader=None, permissions=None,
         )
         return tools_to_catalog_definitions(

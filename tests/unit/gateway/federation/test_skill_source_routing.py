@@ -389,6 +389,7 @@ async def test_two_entries_keep_direct_reads_and_lifecycles_independent(two_entr
     assert ambiguous.value.code == FEDERATION_TARGET_AMBIGUOUS
     if change == "close":
         await case.inbound.close()
+        assert case.spoke.hub_channel is other
         case.spoke.unregister_channel(case.inbound.channel_instance_id)
         assert case.spoke.hub_channel is other
     elif change == "replace":

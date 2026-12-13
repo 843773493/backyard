@@ -116,6 +116,10 @@
                 "tool_id": "large_test_output"
               },
               {
+                "tool_id": "create_skill",
+                "skills": ["skill-creator"]
+              },
+              {
                 "tool_id": "read_context"
               },
               {

@@ -29,11 +29,16 @@ from app.agents.policy import ParsedCustomToolSpec
 from app.agents.tool_invocation_context import ToolInvocationContext
 
 if TYPE_CHECKING:
+    from deepagents.middleware.permissions import FilesystemPermission
+
     from app.services.business.browser_resources.owner import BrowserResourceOwner
     from app.services.business.terminal_resources.owner import TerminalResourceOwner
     from app.services.infrastructure.gateway_channel_client import GatewayChannelClient
     from app.services.infrastructure.mcp.connection_service import McpConnectionService
     from app.services.infrastructure.node_debug.service import NodeDebugService
+    from app.services.infrastructure.workspace_files.text_owner import (
+        WorkspaceTextMutationOwner,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,6 +63,8 @@ class CustomToolFactoryContext:
     tool_options: Mapping[str, object] = field(default_factory=dict)
     node_debug_service: NodeDebugService | None = None
     mcp_connection_service: McpConnectionService | None = None
+    text_mutations: WorkspaceTextMutationOwner | None = None
+    filesystem_permissions: list[FilesystemPermission] | None = None
 
 
 class CustomToolFactory(Protocol):

@@ -36,6 +36,10 @@ from app.services.infrastructure.resource_platform.sources.observed_source impor
     is_source_rejection,
     mark_source_rejection,
 )
+from app.services.infrastructure.resource_platform.sources.skill_source_identity import (
+    CODEX_WORKSPACE_SKILL_ROOT,
+    CODEX_WORKSPACE_SKILL_URI_PREFIX,
+)
 from app.services.infrastructure.workspace_file_watch_service import (
     FILE_WATCH_QUEUE_SIZE,
     WorkspaceFileChange,
@@ -82,6 +86,7 @@ class _SkillDirectoryHandle:
     scope: str
     scope_id: str | None
     declared_entries: tuple[str, ...] | None
+    uri_prefix: str
 
 
 @dataclass(slots=True, eq=False)
@@ -264,14 +269,21 @@ class WorkspaceFileResourceRegistry:
             if self._workspace_root is not None
             else {"gateway": self._gateway_skills_root}
         )
-        expected_root = expected_roots.get(scope)
-        if expected_root is None or root.absolute() != expected_root.absolute():
-            raise ValueError(f"Skill 目录必须是已知固定根: scope={scope}")
-        identity = json.dumps(
-            [scope, scope_id, declared_entries], ensure_ascii=False, separators=(",", ":"),
+        root = root.absolute()
+        codex = (
+            scope == "workspace" and self._workspace_root is not None
+            and root == self._workspace_root / CODEX_WORKSPACE_SKILL_ROOT
         )
+        expected_root = expected_roots.get(scope)
+        if not codex and (expected_root is None or root != expected_root.absolute()):
+            raise ValueError(f"Skill 目录必须是已知固定根: scope={scope}")
+        uri_prefix = CODEX_WORKSPACE_SKILL_URI_PREFIX if codex else ""
+        identity_fields = [scope, scope_id, declared_entries]
+        if uri_prefix:
+            identity_fields.append(uri_prefix)
+        identity = json.dumps(identity_fields, ensure_ascii=False, separators=(",", ":"))
         directory_id = "skill-directory:" + hashlib.sha256(identity.encode()).hexdigest()
-        handle = _SkillDirectoryHandle(root.absolute(), scope, scope_id, declared_entries)
+        handle = _SkillDirectoryHandle(root, scope, scope_id, declared_entries, uri_prefix)
         existing = self._skill_directories.get(directory_id)
         if existing is not None:
             if existing != handle:
@@ -333,11 +345,12 @@ class WorkspaceFileResourceRegistry:
                     continue
                 if handle.scope_id is None:
                     raise mark_source_rejection(RuntimeError("gateway scope 的 scope_id 需要真实的 gateway_id，当前来源 owner 尚未绑定"))
-                uri = skill_display_uri(
-                    scope=handle.scope, scope_id=handle.scope_id, skill_name=entry_dir.name,
-                )
-                source_id = f"skill-source:{handle.scope}:{entry_dir.name}"
-                entry_identity = f"skill-entry:{handle.scope}:{entry_dir.name}"
+                if handle.scope == "workspace" and not handle.uri_prefix and entry_dir.name.startswith(CODEX_WORKSPACE_SKILL_URI_PREFIX):
+                    raise mark_source_rejection(ValueError(f"Skill URI 根名使用了保留前缀: {entry_reference}"))
+                resource_name = handle.uri_prefix + entry_dir.name
+                uri = skill_display_uri(scope=handle.scope, scope_id=handle.scope_id, skill_name=resource_name)
+                source_id = f"skill-source:{handle.scope}:{resource_name}"
+                entry_identity = f"skill-entry:{handle.scope}:{resource_name}"
                 if uri in self._file_handles_by_uri:
                     descriptor = self.source_descriptor_for_uri(uri)
                     if (descriptor.source_id, descriptor.entry_identity) != (source_id, entry_identity):
@@ -357,12 +370,13 @@ class WorkspaceFileResourceRegistry:
             error = failure_detail(
                 failure, stage="skill-directory-read",
                 label=f"Skill 固定目录读取失败: directory_id={directory_id}, scope={handle.scope}, scope_id={handle.scope_id}",
+                include_reason=failure.filename is not None,
             )
         except (RuntimeError, ValueError) as failure:
-            reason = f", reason={failure}" if is_source_rejection(failure) else ""
             error = failure_detail(
                 failure, stage="skill-directory-reconcile",
-                label=f"Skill 固定目录对账失败: directory_id={directory_id}{reason}",
+                label=f"Skill 固定目录对账失败: directory_id={directory_id}",
+                include_reason=is_source_rejection(failure),
             )
         self._skill_entry_watch_roots[directory_id] = tuple(entry_watch_roots)
         if error is None and previous is not None:

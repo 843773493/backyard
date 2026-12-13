@@ -56,6 +56,10 @@ from app.services.infrastructure.resource_platform.sources.resource_search_ignor
     IgnorePatternError,
     IgnoreScope,
 )
+from app.services.infrastructure.resource_platform.sources.skill_source_identity import (
+    CODEX_WORKSPACE_SKILL_ROOT,
+    CODEX_WORKSPACE_SKILL_URI_PREFIX,
+)
 from app.services.infrastructure.resource_platform.virtual_resources.resolver import (
     ResourceUriResolveError,
     require_scope_binding,
@@ -160,45 +164,48 @@ class ResourceNavigation:
         check_navigation_deadline(deadline)
         if self._workspace_root is None or self._workspace_id is None:
             raise ResourceUriResolveError("unknown_resource", "此 owner 未公布工作区本地 Skill 根")
-        collection = self._skill_collection("workspace")
         result = LocalSkillsMetadataDTO(workspace_id=self._workspace_id, entries=())
-        if not collection.exists():
-            return result
-        if not collection.is_dir():
-            raise ResourceUriResolveError("capability_denied", "Skill 固定根不是目录")
-        before = self._stat(collection)
         entries: list[LocalSkillMetadataDTO] = []
         result_bytes = len(result.model_dump_json().encode("utf-8"))
-        with os.scandir(collection) as children:
-            for scanned, child in enumerate(children, 1):
-                check_navigation_deadline(deadline)
-                if scanned > budget.scan_limit:
-                    raise ResourceFileOperationError("output_limit_exceeded", "目录扫描达到本次节点上限", reason="scan_limit")
-                package = collection / child.name
-                if not package.is_dir() and not package.is_symlink():
-                    continue
-                # 缺少入口的目录不是 Skill；包根链接仍必须交原边界拒绝。
-                if not package.is_symlink() and not (package / "SKILL.md").exists():
-                    continue
-                uri = skill_display_uri(scope="workspace", scope_id=self._workspace_id, skill_name=child.name)
-                parsed = parse_resource_uri(uri)
-                root, parts = self._root(parsed)
-                path = self._contained(root, parts, parsed)
-                node = self._node(parsed, path)
-                if node.resource_shape != "file":
-                    continue
-                if child.name.startswith("http_"):
-                    raise ResourceUriResolveError("capability_denied", "本地 Skill URI 与配置来源路由冲突，无法按本地来源打开")
-                entry = LocalSkillMetadataDTO(name=child.name, node=node)
-                if len(entries) == budget.limit:
-                    raise ResourceFileOperationError("output_limit_exceeded", "本地 Skill 来源超过本次条数上限，无法提供完整列表", reason="entry_limit")
-                result_bytes += len(entry.model_dump_json().encode("utf-8")) + bool(entries)
-                if result_bytes > budget.max_response_bytes:
-                    raise ResourceFileOperationError("output_limit_exceeded", "资源导航响应超过总字节上限", reason="response_byte_limit")
-                entries.append(entry)
-        self._skill_collection("workspace")
-        if self._stat(collection) != before:
-            raise ResourceFileOperationError("execution_failed", "目录在枚举期间改变，请重新读取", reason="directory_changed")
+        scanned = 0
+        for prefix in ("", CODEX_WORKSPACE_SKILL_URI_PREFIX):
+            collection = self._skill_collection("workspace", codex=bool(prefix))
+            if not collection.exists():
+                continue
+            if not collection.is_dir():
+                raise ResourceUriResolveError("capability_denied", "Skill 固定根不是目录")
+            before = self._stat(collection)
+            with os.scandir(collection) as children:
+                for child in children:
+                    check_navigation_deadline(deadline)
+                    scanned += 1
+                    if scanned > budget.scan_limit:
+                        raise ResourceFileOperationError("output_limit_exceeded", "目录扫描达到本次节点上限", reason="scan_limit")
+                    package = collection / child.name
+                    if not package.is_dir() and not package.is_symlink():
+                        continue
+                    # 缺少入口的目录不是 Skill；包根链接仍必须交原边界拒绝。
+                    if not package.is_symlink() and not (package / "SKILL.md").exists():
+                        continue
+                    if not prefix and child.name.startswith(("http_", CODEX_WORKSPACE_SKILL_URI_PREFIX)):
+                        raise ResourceUriResolveError("capability_denied", "本地 Skill URI 与配置来源路由冲突，无法按本地来源打开")
+                    uri = skill_display_uri(scope="workspace", scope_id=self._workspace_id, skill_name=prefix + child.name)
+                    parsed = parse_resource_uri(uri)
+                    root, parts = self._root(parsed)
+                    path = self._contained(root, parts, parsed)
+                    node = self._node(parsed, path)
+                    if node.resource_shape != "file":
+                        continue
+                    entry = LocalSkillMetadataDTO(name=child.name, node=node)
+                    if len(entries) == budget.limit:
+                        raise ResourceFileOperationError("output_limit_exceeded", "本地 Skill 来源超过本次条数上限，无法提供完整列表", reason="entry_limit")
+                    result_bytes += len(entry.model_dump_json().encode("utf-8")) + bool(entries)
+                    if result_bytes > budget.max_response_bytes:
+                        raise ResourceFileOperationError("output_limit_exceeded", "资源导航响应超过总字节上限", reason="response_byte_limit")
+                    entries.append(entry)
+            self._skill_collection("workspace", codex=bool(prefix))
+            if self._stat(collection) != before:
+                raise ResourceFileOperationError("execution_failed", "目录在枚举期间改变，请重新读取", reason="directory_changed")
         check_navigation_deadline(deadline)
         return result.model_copy(update={"entries": tuple(sorted(entries, key=lambda entry: entry.name))})
 
@@ -712,17 +719,23 @@ class ResourceNavigation:
             declared_root = self._skill_root_resolver(parsed)
             if declared_root is not None:
                 return declared_root, parsed.tail_segments[1:]
-        collection = self._skill_collection(parsed.scope)
-        root = collection / parsed.tail_segments[0]
+        name = parsed.tail_segments[0]
+        codex = parsed.scope == "workspace" and name.startswith(CODEX_WORKSPACE_SKILL_URI_PREFIX)
+        if codex:
+            name = name.removeprefix(CODEX_WORKSPACE_SKILL_URI_PREFIX)
+            if name in {"", ".", ".."}:
+                raise ResourceUriResolveError("unknown_resource", "Codex Skill 包名无效")
+        collection = self._skill_collection(parsed.scope, codex=codex)
+        root = collection / name
         if root.is_symlink() or not _resolve_path(root).is_relative_to(_resolve_path(collection)):
             raise ResourceUriResolveError("capability_denied", "Skill 包根越出固定根")
         if not root.is_dir():
             raise ResourceUriResolveError("unknown_resource", "Skill 包不存在")
         return _resolve_path(root), parsed.tail_segments[1:]
 
-    def _skill_collection(self, scope: str) -> Path:
+    def _skill_collection(self, scope: str, *, codex: bool = False) -> Path:
         if scope == "workspace" and self._workspace_root is not None:
-            collection = self._workspace_root / ".boxteam" / "skills"
+            collection = self._workspace_root / (CODEX_WORKSPACE_SKILL_ROOT if codex else ".boxteam/skills")
         elif scope == "inline" and self._workspace_root is not None:
             collection = self._project_root / "resources" / "skills"
         elif scope == "gateway" and self._gateway_skills_root is not None:

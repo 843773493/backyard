@@ -314,7 +314,6 @@ async def test_gateway_skills_root_creation_update_delete_and_rebuild_use_shallo
             while not registry.skill_directory_snapshot(initial.directory_id).entries:
                 await asyncio.sleep(0.02)
         entry = registry.skill_directory_snapshot(initial.directory_id).entries[0]
-        assert watcher._watcher_key(root, registry._watch_filter) in watcher._watchers
         async with asyncio.timeout(5):
             await watcher.wait_until_ready(
                 (gateway_home, root, skill.parent),
@@ -323,6 +322,7 @@ async def test_gateway_skills_root_creation_update_delete_and_rebuild_use_shallo
             await post_ready_reconcile.wait()
         assert gap_update_applied
         assert entry_ready_reconciliations == [initial.directory_id]
+        assert watcher._watcher_key(root, registry._watch_filter) in watcher._watchers
         assert entry_key in watcher._watchers
         assert registry.snapshot(entry.uri).content == "gateway after root scan\n"
 

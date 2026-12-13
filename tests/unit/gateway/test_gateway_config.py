@@ -291,6 +291,7 @@ def test_load_gateway_config_accepts_remote_gateway(tmp_path: Path) -> None:
     assert result.default_workspace_skill_groups == (
         "gateway-context",
         "web-search-fetch",
+        "skill-creator",
     )
 
 

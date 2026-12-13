@@ -121,24 +121,52 @@ async def test_reopen_discovers_current_files_and_stale_pick_uses_original_not_f
     assert deleted.headers["X-Request-ID"] == deleted.json()["request_id"] == "local-skill-discovery"
 
 
-async def test_authorized_missing_file_is_file_not_found_but_private_uri_stays_denied(local_skill_case: LocalSkillCase) -> None:
+async def test_codex_and_boxteam_skills_open_their_own_files_and_share_scan_budget(
+    local_skill_case: LocalSkillCase,
+) -> None:
     case = local_skill_case
-    root_uri = resource_display_uri(scope="workspace", scope_id=case.workspace_id, kind="files", tail_segments=("root",))
-    missing = await case.client.post("/api/v1/resources/navigation", json={
-        "uri": root_uri + "/.vscode/settings.json", "operation": "describe",
-    })
-    assert missing.status_code == 404, missing.text
-    assert missing.json()["detail"] == {
-        "owner": "resource_file_operations", "code": "file_not_found",
-        "reason": "not_found", "message": "目标文件不存在",
-    }
+    case.file("shared", b"BoxTeam source")
+    codex = case.workspace / ".codex/skills/shared/SKILL.md"
+    codex.parent.mkdir(parents=True)
+    codex.write_bytes(b"Codex source")
+    (codex.parent / "example.md").write_bytes(b"Codex example")
+    response = await case.client.get("/api/v1/resources/local-skills")
+    assert response.status_code == 200, response.text
+    entries = response.json()["data"]["entries"]
+    assert [entry["name"] for entry in entries] == ["shared", "shared"]
+    assert [entry["node"]["uri"] for entry in entries] == [case.uri("shared"), case.uri("codex_shared")]
+    for uri, text in (
+        (case.uri("shared"), "BoxTeam source"),
+        (case.uri("codex_shared"), "Codex source"),
+        (case.uri("codex_shared").removesuffix("SKILL.md") + "example.md", "Codex example"),
+    ):
+        read = await case.client.post("/api/v1/resources/navigation", json={"uri": uri, "operation": "read"})
+        assert read.status_code == 200, read.text
+        assert read.json()["data"]["content"] == text
+    limited = await case.client.get("/api/v1/resources/local-skills?scan_limit=1")
+    assert limited.status_code == 400
+    assert limited.json()["detail"]["reason"] == "scan_limit"
 
-    private = await case.client.post("/api/v1/resources/navigation", json={
-        "uri": root_uri + "/.boxteam/missing.json", "operation": "describe",
+
+async def test_workspace_file_navigation_reads_boxteam_files_and_reports_absence(local_skill_case: LocalSkillCase) -> None:
+    case = local_skill_case
+    case.file("demo", b"BoxTeam Skill body")
+    root_uri = resource_display_uri(scope="workspace", scope_id=case.workspace_id, kind="files", tail_segments=("root",))
+    read = await case.client.post("/api/v1/resources/navigation", json={
+        "uri": root_uri + "/.boxteam/skills/demo/SKILL.md", "operation": "read",
     })
-    assert private.status_code == 403, private.text
-    assert private.json()["detail"]["owner"] == "resource_uri_resolver"
-    assert private.json()["detail"]["code"] == "capability_denied"
+    assert read.status_code == 200, read.text
+    assert read.json()["data"]["content"] == "BoxTeam Skill body"
+
+    for child in (".vscode/settings.json", ".boxteam/missing.json"):
+        missing = await case.client.post("/api/v1/resources/navigation", json={
+            "uri": f"{root_uri}/{child}", "operation": "describe",
+        })
+        assert missing.status_code == 404, missing.text
+        assert missing.json()["detail"] == {
+            "owner": "resource_file_operations", "code": "file_not_found",
+            "reason": "not_found", "message": "目标文件不存在",
+        }
 
 
 async def test_missing_fixed_root_is_empty_and_file_in_place_of_root_is_explicit(local_skill_case: LocalSkillCase) -> None:

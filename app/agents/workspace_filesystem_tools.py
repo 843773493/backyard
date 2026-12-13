@@ -17,6 +17,7 @@ from deepagents.middleware.filesystem import (
     FilesystemState,
     _check_fs_permission,
 )
+from deepagents.middleware.permissions import FilesystemPermission
 from langchain.tools import ToolRuntime
 from langchain_core.messages import ToolMessage
 from langchain_core.tools import InjectedToolArg, StructuredTool
@@ -65,6 +66,14 @@ GrepOutputMode = Literal["files_with_matches", "content", "count"]
 DEFAULT_MAX_LINES = 2_000
 class _ToolSchema(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+
+def require_workspace_file_write_permission(
+    target: ParsedResourceUri, permissions: list[FilesystemPermission] | None,
+) -> None:
+    relative = "/".join(target.tail_segments[1:])
+    if _check_fs_permission(permissions or [], "write", "/" + relative) == "deny":
+        raise ResourceUriResolveError("capability_denied", "文件目标被当前工具写入规则拒绝")
 
 
 class WorkspaceReadFileSchema(_ToolSchema):
@@ -309,10 +318,7 @@ def configure_workspace_filesystem_tools(
             return _path_error("read_file", runtime, error)
 
     def authorize_write(uri: str) -> None:
-        parsed = parse_resource_uri(uri)
-        relative = "/".join(parsed.tail_segments[1:])
-        if _check_fs_permission(middleware._permissions, "write", "/" + relative) == "deny":
-            raise ResourceUriResolveError("capability_denied", "文件目标被当前工具写入规则拒绝")
+        require_workspace_file_write_permission(parse_resource_uri(uri), middleware._permissions)
 
     def mutation_message(tool_name: str, result: dict[str, object], runtime: ToolRuntime[None, FilesystemState]) -> ToolMessage:
         return ToolMessage(content=json.dumps(result, ensure_ascii=False, separators=(",", ":")),

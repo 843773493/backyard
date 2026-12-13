@@ -1463,6 +1463,7 @@
                       "search_resources",
                       "web_search",
                       "fetch_webpage",
+                      "create_skill",
                       "listBrowserPage",
                       "openBrowserPage",
                       "closeBrowser",

@@ -46,6 +46,9 @@ from app.services.infrastructure.resource_platform.sources.configured_skill_sour
 from app.services.infrastructure.resource_platform.sources.gateway_skill_sources import (
     GatewaySkillSources,
 )
+from app.services.infrastructure.resource_platform.sources.skill_source_identity import (
+    CODEX_WORKSPACE_SKILL_ROOT,
+)
 from app.services.infrastructure.resource_platform.sources.workspace_file_resources import (
     WorkspaceFileResourceRegistry,
 )
@@ -114,6 +117,7 @@ class SkillCatalogSource:
     directory_id: str
     priority: int = 0
     plugin: PluginSkillSourceDTO | None = None
+    codex_frontmatter: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -193,6 +197,7 @@ def build_workspace_skill_catalog(
         publish_agents_md_chain(registry=registry, file_registry=file_registry, file_uris=agents_md_file_uris)
     roots: dict[str, tuple[Path, str | None, tuple[str, ...] | None]] = {
         "workspace": (resolved_workspace_root / ".boxteam" / "skills", workspace_id, None),
+        "workspace-codex": (resolved_workspace_root / CODEX_WORKSPACE_SKILL_ROOT, workspace_id, None),
     }
     if resolved_groups:
         roots["inline"] = (
@@ -201,7 +206,8 @@ def build_workspace_skill_catalog(
         )
     directory_ids = {
         layer: file_registry.register_skill_directory(
-            root=root, scope=layer, scope_id=scope_id, declared_entries=names,
+            root=root, scope="workspace" if layer == "workspace-codex" else layer,
+            scope_id=scope_id, declared_entries=names,
         ).directory_id
         for layer, (root, scope_id, names) in roots.items()
     }
@@ -274,6 +280,7 @@ def _accepted_skill_sources(
                         f"Skill 来源不可用: uri={entry.display_uri} error={entry.error_code}" if not entry.available or entry.revision is None else None,
                     )
         else:
+            codex = layer == "workspace-codex"
             directory = file_registry.skill_directory_snapshot(directory_id)
             if not directory.available:
                 diagnostics.append(f"Skill 固定目录不可用: layer={layer} error={directory.error}")
@@ -283,8 +290,9 @@ def _accepted_skill_sources(
             )
             for entry in directory.entries:
                 source = SkillCatalogSource(
-                    layer, entry.name, entry.path, entry.uri,
+                    "workspace" if codex else layer, entry.name, entry.path, entry.uri,
                     entry.entry_identity, entry.source_id, directory_id,
+                    priority=-1 if codex else 0, codex_frontmatter=codex,
                 )
                 sources.append(source)
                 raw = file_registry.snapshot(entry.uri)
@@ -316,7 +324,7 @@ def _publish_workspace_skill_catalog(
     """唯一 Skill 发布链：accepted vector → graph facets → catalog。"""
     derivations = tuple(SkillDerivationEntry(
         source.name, source.layer, source.entry_identity, source.source_id, source.display_uri,
-        source.priority, source.plugin,
+        source.priority, source.plugin, codex_frontmatter=source.codex_frontmatter,
     ) for source in batch.sources)
     catalog_id = "skill-entry:workspace:catalog:catalog"
     with registry.publication():

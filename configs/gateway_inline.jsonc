@@ -120,7 +120,8 @@
         "workspace": {
           "default_skill_groups": [
             "gateway-context",
-            "web-search-fetch"
+            "web-search-fetch",
+            "skill-creator"
           ]
         }
       }

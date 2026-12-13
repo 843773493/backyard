@@ -310,6 +310,22 @@ def test_catalog_revision_is_immutable_and_registry_cas_is_idempotent(
         assert registry.publish(metadata) is metadata
 
 
+def test_workspace_codex_skill_is_shadowed_without_merging_source_identities(
+    layered_workspace: Path, file_registry: WorkspaceFileResourceRegistry,
+) -> None:
+    _write_skill(layered_workspace / ".codex/skills", "shared", "Codex 同名", "codex body\n")
+    _write_skill(layered_workspace / ".codex/skills", "codex-only", "Codex 独有", "codex-only body\n")
+    registry = ResourceRegistry()
+    catalog = _build(layered_workspace, registry, file_registry)
+    by_name = {entry.name: entry for entry in catalog.entries}
+    assert (by_name["shared"].description, by_name["codex-only"].layer) == ("Workspace 版本", "workspace")
+    assert catalog.activation_bodies["codex-only"] == "codex-only body\n"
+    codex = next(source for source in catalog.sources if source.name == "shared" and source.codex_frontmatter)
+    assert codex.entry_identity != by_name["shared"].entry_identity
+    assert codex.display_uri.endswith("/skills/codex_shared/SKILL.md")
+    assert registry.snapshot(f"{codex.entry_identity}:activation").payload == {"body": "codex body\n"}
+
+
 def test_catalog_binding_payload_contains_registry_owned_refs(
     layered_workspace, file_registry,
 ):

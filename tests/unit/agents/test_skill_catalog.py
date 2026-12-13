@@ -433,7 +433,7 @@ def test_build_workspace_skill_catalog_rejects_symlink_entry(tmp_path, monkeypat
 
 
 @pytest.mark.parametrize("failure", ["invalid_utf8", "skill_symlink", "directory_io"])
-def test_skill_catalog_failure_exposes_logical_source_without_native_locator(
+def test_skill_catalog_failure_preserves_source_identity_and_known_io_reason(
     tmp_path,
     monkeypatch,
     failure,
@@ -454,21 +454,23 @@ def test_skill_catalog_failure_exposes_logical_source_without_native_locator(
 
         def fail_directory(path):
             if path == skill_dir.parent:
-                raise PermissionError(13, "private diagnostic", str(path))
+                raise PermissionError(13, "拒绝读取 Skill 目录", str(path))
             return original_iterdir(path)
 
         monkeypatch.setattr(Path, "iterdir", fail_directory)
     with pytest.raises(RuntimeError) as caught:
         _build_test_skill_catalog(tmp_path, registry=ResourceRegistry())
     message = str(caught.value)
-    assert str(tmp_path) not in message
     if failure == "invalid_utf8":
+        assert str(tmp_path) not in message
         assert "invalid_utf8" in message
         assert "/resources/skills/demo/SKILL.md" in message
     elif failure == "skill_symlink":
+        assert str(tmp_path) not in message
         assert "symlink" in message and "demo" in message
     else:
         assert "PermissionError" in message and "errno=13" in message
+        assert str(PermissionError(13, "拒绝读取 Skill 目录", str(skill_dir.parent))) in message
 
 
 def test_build_workspace_skill_catalog_rejects_name_dir_mismatch(

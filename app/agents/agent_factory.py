@@ -337,6 +337,8 @@ def assemble_deep_agent(
                 node_debug_service=node_debug_service,
                 mcp_connection_service=mcp_connection_service,
                 gateway_channel_client=gateway_channel_client,
+                text_mutations=text_mutations,
+                filesystem_permissions=permissions,
             ),
         )
 

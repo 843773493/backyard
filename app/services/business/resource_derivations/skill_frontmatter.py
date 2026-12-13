@@ -1,17 +1,18 @@
 """SKILL.md 安全 frontmatter parser。
 
-按 OpenSpec 4.2 合同实现:只接受唯一、有界标量 name/description,拒绝
-custom tag、alias、对象/列表构造、重复字段与非标量值;其它字段不进入
-facet payload。activation 只使用 frontmatter 结束 offset 之后的精确正文。
-
-本模块刻意不使用 YAML 库:确定性行式文法本身就能表达 Skill metadata,
-同时从根上关闭 alias/tag/嵌套结构的攻击面。
+只将唯一、有界的 name 和 description 标量写入 metadata，activation 保留精确正文。
+BoxTeam 使用行式标量文法。工作区 Codex 来源读取 YAML 语法树中的这两个字段，
+允许附加 metadata，拒绝锚点、别名和显式标签。
 """
 
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+
+import yaml
+from yaml.nodes import MappingNode, ScalarNode
+from yaml.tokens import AliasToken, AnchorToken, TagToken
 
 SKILL_NAME_MAX_LENGTH = 64
 SKILL_DESCRIPTION_MAX_LENGTH = 1024
@@ -40,7 +41,7 @@ class ParsedSkillFrontmatter:
     body_offset: int
 
 
-def parse_skill_frontmatter(content: str) -> ParsedSkillFrontmatter:
+def parse_skill_frontmatter(content: str, *, codex: bool = False) -> ParsedSkillFrontmatter:
     """解析 SKILL.md frontmatter,违反安全合同直接抛错,不做静默降级。"""
     lines = content.splitlines(keepends=True)
     if not lines or lines[0].rstrip("\r\n") != "---":
@@ -48,44 +49,14 @@ def parse_skill_frontmatter(content: str) -> ParsedSkillFrontmatter:
             "missing_frontmatter",
             "SKILL.md 必须以 --- frontmatter 开始",
         )
-    seen: dict[str, str] = {}
-    line_index = 1
-    close_index: int | None = None
-    while line_index < len(lines):
-        raw_line = lines[line_index]
-        stripped = raw_line.rstrip("\r\n")
-        if stripped == "---":
-            close_index = line_index
-            break
-        if not stripped.strip():
-            line_index += 1
-            continue
-        if stripped != stripped.lstrip():
-            raise SkillFrontmatterError(
-                "unsupported_structure",
-                f"frontmatter 不允许缩进嵌套行: {stripped!r}",
-            )
-        key, separator, raw_value = stripped.partition(":")
-        if not separator:
-            raise SkillFrontmatterError(
-                "invalid_frontmatter",
-                f"frontmatter 行必须是 'key: value' 标量形式: {stripped!r}",
-            )
-        key = key.strip()
-        value = raw_value.strip()
-        _reject_unsafe_scalar(key, value)
-        if key in seen:
-            raise SkillFrontmatterError(
-                "duplicate_key",
-                f"frontmatter 字段重复: {key}",
-            )
-        seen[key] = value
-        line_index += 1
+    close_index = next((i for i in range(1, len(lines)) if lines[i].rstrip("\r\n") == "---"), None)
     if close_index is None:
         raise SkillFrontmatterError(
             "missing_frontmatter",
             "SKILL.md frontmatter 缺少结束 --- 分隔行",
         )
+    header = lines[1:close_index]
+    seen = _codex_fields("".join(header)) if codex else _bare_fields(header)
     name = seen.get("name")
     description = seen.get("description")
     if not name:
@@ -119,6 +90,50 @@ def parse_skill_frontmatter(content: str) -> ParsedSkillFrontmatter:
         description=description,
         body_offset=body_offset,
     )
+
+
+def _bare_fields(lines: list[str]) -> dict[str, str]:
+    seen: dict[str, str] = {}
+    for raw_line in lines:
+        stripped = raw_line.rstrip("\r\n")
+        if not stripped.strip():
+            continue
+        if stripped != stripped.lstrip():
+            raise SkillFrontmatterError("unsupported_structure", f"frontmatter 不允许缩进嵌套行: {stripped!r}")
+        key, separator, raw_value = stripped.partition(":")
+        if not separator:
+            raise SkillFrontmatterError("invalid_frontmatter", f"frontmatter 行必须是 'key: value' 标量形式: {stripped!r}")
+        key = key.strip()
+        value = raw_value.strip()
+        _reject_unsafe_scalar(key, value)
+        if key in seen:
+            raise SkillFrontmatterError("duplicate_key", f"frontmatter 字段重复: {key}")
+        seen[key] = value
+    return seen
+
+
+def _codex_fields(header: str) -> dict[str, str]:
+    try:
+        if any(isinstance(token, (AliasToken, AnchorToken, TagToken)) for token in yaml.scan(header)):
+            raise SkillFrontmatterError("unsupported_structure", "Codex frontmatter 不支持 YAML 锚点、别名或显式标签")
+        node = yaml.compose(header, Loader=yaml.BaseLoader)
+    except (yaml.YAMLError, RecursionError) as error:
+        raise SkillFrontmatterError("invalid_frontmatter", "Codex frontmatter YAML 无效") from error
+    if not isinstance(node, MappingNode):
+        raise SkillFrontmatterError("invalid_frontmatter", "Codex frontmatter 必须是 YAML 键值表")
+    fields: dict[str, str] = {}
+    for key, value in node.value:
+        if not isinstance(key, ScalarNode) or key.value not in {"name", "description"}:
+            continue
+        if key.value in fields:
+            raise SkillFrontmatterError("duplicate_key", f"frontmatter 字段重复: {key.value}")
+        if not isinstance(value, ScalarNode):
+            raise SkillFrontmatterError("unsupported_structure", f"frontmatter 字段 {key.value} 必须是标量")
+        text = " ".join(value.value.splitlines()).strip() if key.value == "description" else value.value
+        if any(ord(ch) < 0x20 for ch in text):
+            raise SkillFrontmatterError("unsupported_structure", f"frontmatter 字段 {key.value} 包含控制字符")
+        fields[key.value] = text
+    return fields
 
 
 def _reject_unsafe_scalar(key: str, value: str) -> None:

@@ -680,6 +680,14 @@ activation registration MUST绑定`name + catalog_entry_identity + resolved_sour
 - **WHEN** `${BOXTEAM_HOME}/skills/<skill>/SKILL.md` 提供有效名称和描述且 workspace 没有同名覆盖
 - **THEN** 该 Skill 出现在所有工作区的有效 catalog 中，但具体 Session activation 和 CSM 状态仍由工作区 Saver/ContextStore 持久化
 
+#### Scenario: 工作区原地使用 Codex Skill
+
+- **WHEN** 工作区固定 `.codex/skills/<name>/SKILL.md` 存在且有效
+- **THEN** 原工作区来源 owner 复用同一个观察器和 SkillCatalog 发现该来源，保持独立资源身份，通过 `skill_load(name)` 按冻结快照加载
+- **AND** Codex frontmatter 可使用 YAML 引号、换行和附加 metadata；只接受唯一、有界的 name 和 description 标量作为语义字段，拒绝标签、锚点和别名，保留原 Markdown 正文
+- **AND** 同名 `.boxteam/skills` 条目优先，已追踪的 Codex 来源继续沿原身份更新，除非显式重新加载选择新来源
+- **AND** 本地来源导航可直接按各自的资源 URI 打开原文件和配套资源，发现限于当前工作区的固定两处目录
+
 #### Scenario: 同名 Skill 按固定优先级解析
 
 - **WHEN** Workspace本地、Gateway本地、网络来源或inline层存在同名Skill

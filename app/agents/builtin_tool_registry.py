@@ -29,6 +29,7 @@ _BUILTIN_TOOL_FACTORIES = MappingProxyType(
         "search_resources": "app.agents.tools.resource_search:create_search_resources_tool",
         "web_search": "app.agents.tools.web:create_web_search_tool",
         "fetch_webpage": "app.agents.tools.web:create_fetch_webpage_tool",
+        "create_skill": "app.agents.tools.skill_creation:create_skill_tool",
         **_BROWSER_TOOL_FACTORIES,
         "test_tool_2": "app.agents.tools.testing:create_test_tool_2",
         "large_test_output": "app.agents.tools.testing:create_large_test_output_tool",

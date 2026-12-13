@@ -9,6 +9,7 @@ ResolvedMainTargetBinding 固定"目标只解析 main thread"的合同：resolve
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Literal
 
 from app.core.identifier import validate_session_id, validate_thread_id
 from app.services.business.communication.errors import CommunicationContractError
@@ -51,6 +52,7 @@ class TeamCommunicationScope:
     target_revision: int
     task_id: str | None = None
     assigned_turn_id: str | None = None
+    sender: Literal["agent", "user"] = "agent"
 
 
 @dataclass(frozen=True, slots=True)

@@ -36,7 +36,7 @@ class _TwoModelConfigService(SingleProviderRuntimeConfig):
             {"provider_id": "shared", "model_id": "model_b", "model": "model-b", "api_key": "secret-b"},
         ]
 
-    def get_agent_behavior(self, agent_id: str) -> dict[str, Any]:
+    def get_agent_request_parameters(self, agent_id: str) -> dict[str, Any]:
         assert agent_id == "coder"
         return {
             "temperature": 0.2,
@@ -71,7 +71,7 @@ async def test_tool_test_resolves_omitted_agent_but_preserves_explicit_id(
         def resolve_agent_id(self, candidate: str | None) -> str:
             return "coder" if candidate is None else candidate
 
-        def get_agent_behavior(self, resolved: str) -> dict[str, Any]:
+        def get_agent_request_parameters(self, resolved: str) -> dict[str, Any]:
             self.runtime_agent_ids.append(resolved)
             return {}
 

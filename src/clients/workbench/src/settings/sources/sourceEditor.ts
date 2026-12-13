@@ -92,6 +92,11 @@ class ConfigurationSourceFiles extends Disposable implements IFileSystemProvider
     if (!edit.baseline) throw new Error(t('settings.editor.restoredBaselineMissing'));
     return edit.owner.inspectPlanModels(edit.sourceKey, planId, edit.owner.intent(edit.sourceKey, jsonc, edit.baseline), signal);
   }
+  prepareDefinitionCopy(resource: URI, jsonc: string, providerId: string, modelId: string | undefined, name: string, signal: AbortSignal) {
+    const edit = this.edit(resource);
+    if (!edit.baseline) throw new Error(t('settings.editor.restoredBaselineMissing'));
+    return edit.owner.prepareDefinitionCopy(edit.owner.intent(edit.sourceKey, jsonc, edit.baseline), providerId, modelId, name, signal);
+  }
   async preflight(resource: URI, jsonc: string, signal?: AbortSignal, modelRef?: { provider_id: string; model_id?: string }) {
     const edit = this.edit(resource);
     if (!edit.baseline) throw new Error(t('settings.editor.restoredBaselineMissing'));

@@ -21,6 +21,7 @@ import { ITextFileService, type ITextFileEditorModel, type ITextFileEditorModelM
 import { onGatewayTokenInvalidated } from '../../../../web/src/api/http.js';
 import { requireGatewayWorkspaceRequestTarget } from '../../../../web/src/api/workspaceIdentity.js';
 import type { PluginConfigurationSchemasDTO } from '../../../../web/src/types/protocol_generated/boxteam/gateway/v2/service_plugin.js';
+import type { ConfigSourceDocumentDTO } from '../../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
 import { managementGateway, type ManagementTarget } from '../../workspace/managementTarget.js';
 import { workspaceContext } from '../../workspace/workspaceContext.js';
 import { configSourceFiles, configSourceEditorUri } from './sourceEditor.js';
@@ -169,9 +170,16 @@ export class SourceSettings extends Disposable {
   }
   get document(): SourceDocument { return configSourceFiles(this.files).currentDocument(this.resource); }
   get pendingSubmission(): string | undefined { return configSourceFiles(this.files).pendingSubmission(this.resource); }
+  workspaceDraftKey(document: ConfigSourceDocumentDTO): string {
+    const baseline = Object.keys(document.source_baseline).sort().map(key => [key, document.source_baseline[key]]);
+    return JSON.stringify([this.model.textEditorModel!.getVersionId(), document.writable, document.file_digest, baseline]);
+  }
   inspectSourcePlanModels(planId: string, signal?: AbortSignal) {
     const jsonc = this.model.isDirty() && this.document.writable ? this.model.textEditorModel!.getValue() : undefined;
     return configSourceFiles(this.files).inspectPlanModels(this.resource, planId, jsonc, signal);
+  }
+  prepareDefinitionCopy(providerId: string, modelId: string | undefined, name: string, signal: AbortSignal) {
+    return configSourceFiles(this.files).prepareDefinitionCopy(this.resource, this.model.textEditorModel!.getValue(), providerId, modelId, name, signal);
   }
   preflightDraft(signal?: AbortSignal, modelRef?: { provider_id: string; model_id?: string }) {
     return configSourceFiles(this.files).preflight(this.resource, this.model.textEditorModel!.getValue(), signal, modelRef);

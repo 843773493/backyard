@@ -9,6 +9,7 @@ from typing import cast
 
 from boxteam_plugin_sdk.failures import PUBLIC_ERROR_BYTES, PublicError, public_error
 from commentjson.commentjson import parser
+from jsonpointer import resolve_pointer
 from lark import Token, Tree
 from pydantic import ValidationError
 
@@ -21,7 +22,7 @@ from app.services.infrastructure.config.state import (
 )
 from configs.inheritance import ConfigGraph
 from configs.inheritance.resolver import ConfigNodeValidationError
-from configs.inheritance.values import ResolvedNode
+from configs.inheritance.values import ResolvedNode, thaw
 
 _MASK_PREFIX = "boxteam-redacted:"
 
@@ -158,6 +159,25 @@ def redact_source_payload(value: object, path: tuple[str, ...] = ()) -> object:
     if isinstance(value, str) and _secret(path, value):
         return _MASK_PREFIX + "/" + "/".join(part.replace("~", "~0").replace("/", "~1") for part in path)
     return value
+
+
+def copy_model_profile(graph: ConfigGraph, node: ResolvedNode, config_ref: str, source_key: str) -> dict[str, object]:
+    """复制该节点的显式选项，并保留可在目标草稿解析的原父边。"""
+    if config_ref.startswith("context:"):
+        return {"extends": config_ref, "settings": {}}
+    settings = {key: thaw(value) for key, value in graph.local_settings(node).items()
+                if key in {"network", "model_options"}}
+    if redact_source_payload(settings, ("settings",)) != settings:
+        raise ValueError("此节点包含隐藏的字面凭据，请先改用命名密钥或环境变量引用再复制")
+    if node.parent is None:
+        return {"settings": settings}
+    uri = node.origins.origin.source_uri
+    parent_ref = resolve_pointer(graph.source_documents[uri], node.location.pointer).get("extends")
+    if not isinstance(parent_ref, str) or (
+        not parent_ref.startswith("context:") and graph.source_keys[uri] != source_key
+    ):
+        parent_ref = graph.node_reference(node.parent)
+    return {"extends": parent_ref, "settings": settings}
 
 
 def _replace_tokens(text: str, replacements: list[tuple[int, int, str]]) -> str:

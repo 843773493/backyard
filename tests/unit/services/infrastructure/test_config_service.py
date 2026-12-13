@@ -7,6 +7,7 @@ from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 from threading import Event
+from types import SimpleNamespace
 from typing import NoReturn
 
 import httpx
@@ -138,9 +139,10 @@ async def test_plugin_refresh_uses_bound_gateway_address(
         requests.append(request)
         return httpx.Response(200, json={"code": 0, "data": {"workspace_id": "12345678-1234-5678-1234-567812345678", "state": "waiting", "service_ui": []}, "request_id": request.headers["X-Request-ID"]})
 
-    client_type = httpx.AsyncClient
-    monkeypatch.setattr(config_reload_module.httpx, "AsyncClient", lambda **kwargs:
-                        client_type(**kwargs, transport=httpx.MockTransport(handle)))
+    transport = httpx.MockTransport(handle)
+    monkeypatch.setattr(config_reload_module, "httpx", SimpleNamespace(
+        AsyncClient=lambda **kwargs: httpx.AsyncClient(transport=transport, **kwargs),
+    ))
     monkeypatch.setattr(config_reload_module, "get_gateway_local_token", lambda: "test-token")
     await service._notify_gateway_workspace_plugins(workspace_id="12345678-1234-5678-1234-567812345678", candidate_id="candidate-test")
     assert len(requests) == 1

@@ -288,7 +288,7 @@ async def test_leaving_team_withdraws_active_membership_without_changing_delegat
     case = team_case
     service = TeamCoordinationService(store=case.store, session_service=case.sessions, fanout=case.fanout,
         session_subagent_service=None, thread_creation_factory=case.factory,
-        saver=case.saver, jobs=None, controls=None, communication=None)
+        saver=case.saver, jobs=None, controls=None)
     child = await create_member(case, "leaving")
     membership = {"session_id": SESSION, "team_id": case.board.team_id, "child_thread_id": child}
     with pytest.raises(ValueError, match="未结团队初始派发"):
@@ -766,7 +766,7 @@ async def test_original_wakeup_receipt_recovers_without_second_admission_or_job(
     await case.fanout.stop()
     service = TeamCoordinationService(store=case.store, session_service=case.sessions, fanout=case.fanout,
         session_subagent_service=None, thread_creation_factory=case.factory,
-        saver=case.saver, jobs=None, controls=None, communication=None)
+        saver=case.saver, jobs=None, controls=None)
 
     async def failed_finalize(record, receipt):
         if crash_point == "task_binding":
@@ -806,7 +806,7 @@ async def test_original_wakeup_receipt_recovers_without_second_admission_or_job(
     fresh_store = TeamStore(factory=case.factory, write_admission=case.sessions.session_write_admission)
     fresh = TeamCoordinationService(store=fresh_store, session_service=case.sessions, fanout=recovered,
         session_subagent_service=None, thread_creation_factory=case.factory,
-        saver=case.saver, jobs=None, controls=None, communication=None)
+        saver=case.saver, jobs=None, controls=None)
     recovered.bind_wakeup_finalizer(fresh.finalize_wakeup)
     await recovered.start()
     try:
@@ -845,7 +845,7 @@ async def test_cancel_registered_assignment_withdraws_original_wakeup_on_recover
         job_service=RejectDispatcher())
     service = TeamCoordinationService(store=case.store, session_service=case.sessions, fanout=case.fanout,
         session_subagent_service=None, thread_creation_factory=case.factory,
-        saver=case.saver, jobs=None, controls=None, communication=None)
+        saver=case.saver, jobs=None, controls=None)
 
     _, task, revision = await service._boards.assign_task(
         requester_session_id=SESSION, requester_thread_id=case.main, team_id=case.board.team_id,
@@ -902,7 +902,7 @@ async def test_cancelling_queued_team_continuation_releases_original_pause(team_
     case.fanout._dispatcher = dispatcher
     service = TeamCoordinationService(store=case.store, session_service=case.sessions, fanout=case.fanout,
         session_subagent_service=None, thread_creation_factory=case.factory,
-        saver=case.saver, jobs=jobs, controls=None, communication=None)
+        saver=case.saver, jobs=jobs, controls=None)
     case.fanout.bind_wakeup_finalizer(service.finalize_wakeup)
 
     # 先保留纯队列暂停，给原派发取得持久回执，再模拟运行后失联的暂停执行。
@@ -929,7 +929,7 @@ async def test_cancelling_queued_team_continuation_releases_original_pause(team_
     case.fanout._dispatcher = dispatcher
     service = TeamCoordinationService(store=case.store, session_service=case.sessions, fanout=case.fanout,
         session_subagent_service=None, thread_creation_factory=case.factory,
-        saver=case.saver, jobs=jobs, controls=None, communication=None)
+        saver=case.saver, jobs=jobs, controls=None)
     case.fanout.bind_wakeup_finalizer(service.finalize_wakeup)
     # 另一条运行时通知此时进入派发；它和继续操作需要按同一顺序取得 Thread 与 Session 锁。
     dispatch_entered = asyncio.Event()

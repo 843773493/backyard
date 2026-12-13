@@ -6,7 +6,6 @@ from typing import Protocol, runtime_checkable
 from app.core.session_control_store.collaboration_fanout import (
     CollaborationFanoutRecord,
 )
-from app.domain.itemized.execution_admission import ExecutionAdmission
 from app.domain.itemized.runtime_wakeup import RuntimeExecutionWakeup
 from app.schemas.internal_v2.team import (
     TeamBoardDTO,
@@ -71,11 +70,6 @@ class TeamCoordinationProtocol(Protocol):
         self, *, session_id: str, thread_id: str, team_id: str, task_id: str,
         action: TeamTaskControlAction, expected_execution_id: str | None,
     ) -> TeamTaskDTO: ...
-
-    async def steer_task(
-        self, *, source: ExecutionAdmission, tool_call_id: str, team_id: str, task_id: str,
-        expected_execution_id: str, text: str,
-    ) -> dict[str, object]: ...
 
     async def create_member(
         self,

@@ -20,6 +20,8 @@ const gatewayId = required("BOXTEAM_BROWSER_GATEWAY_ID");
 const owner = JSON.parse(required("BOXTEAM_BROWSER_OWNER"));
 const notificationSessionId = required("BOXTEAM_BROWSER_NOTIFICATION_SESSION_ID");
 const notificationThreadId = required("BOXTEAM_BROWSER_NOTIFICATION_THREAD_ID");
+const notificationSessionPath = `/api/v1/sessions/${notificationSessionId}`;
+const notificationMessagesPath = `${notificationSessionPath}/threads/${notificationThreadId}/messages`;
 const notificationTitle = "后台回复会话";
 const resultPath = required("BOXTEAM_BROWSER_RESULT_PATH");
 const screenshotPath = required("BOXTEAM_BROWSER_SCREENSHOT_PATH");
@@ -276,7 +278,7 @@ function notificationBadge(page) {
 }
 
 async function completeNotificationJob(page, content) {
-  const accepted = await api(page, `/api/v1/sessions/${notificationSessionId}/threads/${notificationThreadId}/messages`, {
+  const accepted = await api(page, notificationMessagesPath, {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ operation_id: newOperationId(), message: { role: "user", content }, run: { mode: "single_agent", agent_id: "default" } }),
   });
@@ -289,7 +291,9 @@ async function completeNotificationJob(page, content) {
 }
 
 async function assertUnreadSearch(page) {
-  await page.getByRole("button", { name: "搜索会话", exact: true }).click();
+  await page.getByRole("button", { name: "会话部分", exact: true }).hover();
+  await page.getByRole("toolbar", { name: "会话操作", exact: true })
+    .getByRole("button", { name: "搜索会话", exact: true }).click();
   const searchReady = page.waitForResponse(response => {
     const url = new URL(response.url());
     return response.request().method() === "POST" && url.pathname === "/api/gateway/search"
@@ -338,18 +342,18 @@ async function verifyUnreadReplies(pageB) {
     event = activity.items.find(item => item.session_id === notificationSessionId && item.status === "completed");
     return Boolean(event);
   }, "取得未打开会话的完成事件");
-  for (const privateValue of [userContent, firstReply, "tool_call", "tool_result"]) {
-    assert.ok(!JSON.stringify(event).includes(privateValue));
-  }
+  const activityText = JSON.stringify(event);
+  for (const privateValue of [userContent, firstReply, "tool_call", "tool_result"]) assert.ok(!activityText.includes(privateValue));
   for (const page of [pageA, pageB]) {
     await expect(notificationBadge(page)).toHaveCount(0);
     await expect(page.locator(selector)).toHaveCount(0);
   }
-  assert.ok(!requests.some(request => request.method === "GET" && request.path.startsWith(`/api/v1/sessions/${notificationSessionId}`)),
+  assert.ok(!requests.some(({ method, path }) => (path === notificationSessionPath || path.startsWith(`${notificationSessionPath}/`))
+    && (path !== notificationMessagesPath || method !== "POST")),
     "未打开的会话不应随工作区活动事件读取详情或历史");
   unreadReadProof.unopenedEventId = event.event_id;
 
-  const responseReady = pageB.waitForResponse(response => new URL(response.url()).pathname === `/api/v1/sessions/${notificationSessionId}`
+  const responseReady = pageB.waitForResponse(response => new URL(response.url()).pathname === notificationSessionPath
     && response.request().method() === "GET" && response.request().headers()["x-boxteam-workspace-id"] === workspaceId
     && response.request().headers()["x-boxteam-target-gateway-id"] === gatewayId);
   await notificationRow(pageB).dblclick();

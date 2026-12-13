@@ -8,7 +8,6 @@ import type { PendingRequestList, ThreadExecutionControlDTO } from "../../types/
 import { listThreadPendingRequests } from "../../pendingRequestsApi";
 import { writePendingSnapshot } from "../../state/conversations";
 import { cloneMaps } from "../../state/appStateMaps";
-import { retainSteerInput } from "../../state/messageSubmissions/storage";
 import { errorMessage } from "../../utils/errorMessage";
 import type { SetAppState } from "../contentViewLoaderTypes";
 
@@ -100,7 +99,6 @@ export function useSessionExecutionSnapshot({ active, apiPort, currentSessionId,
         if (known.status !== "pending") pendingSteers.delete(receipt.operation_id);
         return;
       }
-      void retainSteerInput(inputOwner, receipt.operation_id, receipt.execution_id, receipt.status).catch(reportError);
       if (receipt.status === "pending") pendingSteers.set(receipt.operation_id, receipt);
       else pendingSteers.delete(receipt.operation_id);
       if (input?.steer && input.steer.revision >= receipt.revision) return;

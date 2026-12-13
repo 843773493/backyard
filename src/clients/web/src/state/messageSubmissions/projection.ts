@@ -3,7 +3,6 @@ import type { FrozenMessageSubmission } from "./storage";
 
 /** 本地只展示尚未确认的输入；一旦受理由权威队列和历史接管。 */
 export function submissionConversation(record: FrozenMessageSubmission): ConversationView | null {
-  if (record.executionId !== undefined) return null;
   const { request, owner, createdAt } = record;
   const operationId = request.operation_id;
   return {

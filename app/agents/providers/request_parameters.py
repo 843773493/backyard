@@ -3,10 +3,25 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, get_args
 
 from app.agents.provider_api_mode import ApiProtocol
 from app.domain.reasoning_effort import REASONING_EFFORTS
+
+# 认证与本地传输只属于连接本身，不进入 request hash；其余真实语义参数
+# （含 model_kwargs 展开的 temperature/max_tokens/extra_body 等）必须参与。
+WIRE_EXCLUDED_KEYS = frozenset(
+    {
+        "api_key",
+        "api_base",
+        "organization",
+        "extra_headers",
+        "timeout",
+        # LiteLLM 内部路由键：真实 HTTP body 中不存在，归 profile，不进 wire。
+        "custom_llm_provider",
+        "base_model",
+    }
+)
 
 # 这些字段由连接、封存正文或执行生命周期持有，不是模型采样参数。
 CONFIGURATION_OWNED_PARAMETERS = frozenset({
@@ -25,6 +40,13 @@ def request_parameter_key(key: str, *, protocol: ApiProtocol) -> str:
     if protocol == "responses":
         return "max_output_tokens" if key in OUTPUT_LENGTH_PARAMETERS else key
     return "max_tokens" if key == "max_output_tokens" else key
+
+
+REQUEST_PARAMETER_PROTOCOL_ALIASES = {
+    protocol: {key: wire_key for key in sorted(OUTPUT_LENGTH_PARAMETERS)
+               if (wire_key := request_parameter_key(key, protocol=protocol)) != key}
+    for protocol in get_args(ApiProtocol)
+}
 
 
 def normalize_request_parameters(
@@ -67,6 +89,8 @@ def merge_request_parameters(
     """按同一最终协议合并所有层，发送时省略 null。"""
     values = merge_request_parameter_layers(*layers, protocol=protocol)
     validate_semantic_parameters(values)
+    validate_extra_body(values, protocol=protocol)
+    output_token_reservation(values, protocol=protocol)
     return {key: value for key, value in values.items() if value is not None}
 
 

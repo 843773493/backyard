@@ -5,7 +5,16 @@ import sqlite3
 from typing import Annotated
 
 from boxteam_plugin_sdk.http import get_request_id
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
+from fastapi import (
+    APIRouter,
+    Depends,
+    Header,
+    HTTPException,
+    Path,
+    Query,
+    Request,
+    Response,
+)
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
@@ -54,6 +63,8 @@ from app.schemas.internal_v2.communication import (
     CommunicationReceipt,
     TargetCommunicationWithdrawRequest,
     TargetThreadActivityRequest,
+    TeamMessageReceipt,
+    TeamMessageRequest,
 )
 from app.schemas.internal_v2.message import (
     AgentStateMessagesDTO,
@@ -73,7 +84,11 @@ from app.schemas.internal_v2.pending_request import (
     PendingRequestReorderRequest,
 )
 from app.schemas.internal_v2.turn import ThreadAttachmentListDTO
-from app.services.business.communication.errors import DIRECTED_TARGET_INELIGIBLE
+from app.services.business.communication.admission import CommunicationPayload
+from app.services.business.communication.errors import (
+    DIRECTED_TARGET_INELIGIBLE,
+    CommunicationContractError,
+)
 from app.services.business.job.service import JobAdmissionClosedError
 from app.services.business.message_service import MessageService
 from app.services.infrastructure.attachment_blob_catalog.store import (
@@ -91,6 +106,32 @@ from app.services.orchestration.session_turn_replay_service import (
 
 router = APIRouter(prefix="/sessions", tags=["messages"])
 logger = logging.getLogger(__name__)
+
+
+@router.post("/{session_id}/teams/{team_id}/messages", response_model=APIResponse[TeamMessageReceipt])
+async def send_team_message(
+    session_id: CanonicalSessionId,
+    team_id: Annotated[str, Path(pattern=r"^team_[0-9a-f]{32}$")],
+    payload: TeamMessageRequest,
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    sessions: Annotated[SessionThreadReaderProtocol, Depends(get_session_service)],
+    communication: Annotated[SessionCommunicationService, Depends(get_session_communication_service)],
+):
+    try:
+        source = await sessions.resolve_main_thread(session_id)
+        receipt = await communication.send_team_member(
+            session_id=session_id, thread_id=source, team_id=team_id, target_thread_id=payload.target_thread_id,
+            operation_id=payload.operation_id, payload=CommunicationPayload(payload.content),
+            mode=payload.delivery, sender="user",
+        )
+    except (KeyError, NotFoundError) as error:
+        raise not_found_http_error(error) from error
+    except PermissionError as error:
+        raise HTTPException(status_code=403, detail=str(error)) from error
+    except (ClientStateConflictError, CommunicationContractError, SessionDeletionPendingError, ValueError) as error:
+        raise state_conflict_http_error(error) from error
+    return APIResponse(data=receipt, request_id=request_id)
 
 
 @router.put("/{session_id}/threads/{thread_id}/pending-requests/order", response_model=APIResponse[PendingRequestListDTO])

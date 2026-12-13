@@ -17,8 +17,8 @@ import type { ExecutionSteerReceiptDTO, LLMRequestLogReferenceDTO, LLMRequestLog
 import type { TraceEvent } from "../../types/backend";
 import { HttpRequestError } from "../http";
 import {
-  freezeMessageSubmission, loadMessageSubmissions, messageSubmissionKey, rejectMessageSubmission, releaseMessageSubmission, retainSteerInput,
-  type FrozenMessageSubmission, type FrozenQueuedMessageSubmission, type FrozenSteerSubmission, type MessageSubmissionOwner,
+  freezeMessageSubmission, loadMessageSubmissions, messageSubmissionKey, rejectMessageSubmission, releaseMessageSubmission,
+  type FrozenMessageSubmission, type MessageSubmissionOwner,
 } from "../../state/messageSubmissions/storage";
 import type { MessageSubmissionResultDTO as GeneratedSubmissionResult } from "../../types/protocol_generated/boxteam/workspace/v2/public";
 import { getAttachmentTransfer, newFileOperationId, sendAttachmentTransfer, transferWorkspaceFileToDraft } from "../workspaceFileTransfers";
@@ -402,34 +402,21 @@ function validateSteerReceipt(receipt: ExecutionSteerReceiptDTO, owner: MessageS
   return receipt;
 }
 
-async function queryFrozenInput(port: number, record: FrozenMessageSubmission, signal?: AbortSignal) {
-  return record.executionId !== undefined
-    ? queryExecutionSteer(port, record.owner, record.executionId, record.request.operation_id, signal)
-    : (await queryMessageSubmission(port, record.owner, record.request.operation_id, signal)).accepted ?? null;
-}
-
 /** 只按冻结输入提交；网络失败先查原身份，不把队列缺项当作未接收。 */
-export function submitFrozenMessage(port: number, record: FrozenQueuedMessageSubmission): Promise<ComposerInputAccepted>;
-export function submitFrozenMessage(port: number, record: FrozenSteerSubmission): Promise<ExecutionSteerReceiptDTO>;
-export function submitFrozenMessage(port: number, record: FrozenMessageSubmission): Promise<ComposerInputAccepted | ExecutionSteerReceiptDTO>;
-export async function submitFrozenMessage(port: number, record: FrozenMessageSubmission): Promise<ComposerInputAccepted | ExecutionSteerReceiptDTO> {
+export async function submitFrozenMessage(port: number, record: FrozenMessageSubmission): Promise<ComposerInputAccepted> {
   if (record.state !== "unconfirmed") throw new MessageSubmissionRejectedError(record.request.operation_id, record.error ?? "原输入已有接收结论");
   const { owner, request } = record;
   const key = JSON.stringify([messageSubmissionKey(owner), request.operation_id]);
   // 只记录本页面尚在发送的请求；接收事实和刷新恢复仍归后端及原持久输入。
   activeMessageSubmissions.set(key, (activeMessageSubmissions.get(key) ?? 0) + 1);
   try {
-    let accepted: ComposerInputAccepted | ExecutionSteerReceiptDTO;
+    let accepted: ComposerInputAccepted;
     try {
-      accepted = record.executionId !== undefined
-        ? validateSteerReceipt(unwrapApiData(await requestJson<APIResponse<ExecutionSteerReceiptDTO>>(port,
-          steerPath(owner, record.executionId), { method: "POST", headers: workspaceHeader(owner.workspaceKey),
-            body: JSON.stringify(record.request) })), owner, record.executionId, request.operation_id)
-        : await sendMessage(port, owner.sessionId, record.request, owner.workspaceKey, owner.threadId);
+      accepted = await sendMessage(port, owner.sessionId, request, owner.workspaceKey, owner.threadId);
     } catch (error) {
-      let result: Awaited<ReturnType<typeof queryFrozenInput>>;
+      let result: ComposerInputAccepted | null;
       try {
-        result = await queryFrozenInput(port, record);
+        result = (await queryMessageSubmission(port, owner, request.operation_id)).accepted ?? null;
       } catch (queryError) {
         throw new MessageSubmissionUnknownError(request.operation_id, queryError);
       }
@@ -441,15 +428,7 @@ export async function submitFrozenMessage(port: number, record: FrozenMessageSub
         catch (storageError) { throw new MessageSubmissionUnknownError(request.operation_id, storageError); }
         throw new ThreadSelectionChangedError(error.message, { cause: error });
       }
-      else if (record.executionId && error instanceof HttpRequestError && error.status === 409
-        && error.detail && typeof error.detail === "object" && "code" in error.detail
-        && error.detail.code === "steer_target_expired") {
-        const reason = "reason" in error.detail && error.detail.reason === "replaced" ? "replaced" : "ended";
-        try { await retainSteerInput(owner, request.operation_id, record.executionId, "target_expired", undefined, reason); }
-        catch (storageError) { throw new MessageSubmissionUnknownError(request.operation_id, storageError); }
-        throw new MessageSubmissionRejectedError(request.operation_id, error);
-      }
-      else if (error instanceof HttpRequestError && [400, 422, ...(record.executionId ? [409] : [])].includes(error.status)) {
+      else if (error instanceof HttpRequestError && [400, 422].includes(error.status)) {
         // 消息入口在准入前拒绝且原身份查询未接收，才允许用户编辑为新操作。
         try { await rejectMessageSubmission(record, error.message); }
         catch (storageError) { throw new MessageSubmissionUnknownError(request.operation_id, storageError); }
@@ -457,11 +436,7 @@ export async function submitFrozenMessage(port: number, record: FrozenMessageSub
       } else throw new MessageSubmissionUnknownError(request.operation_id, error);
     }
     // 接收已确定时，清理失败仍按原身份恢复，不能让 Composer 生成新操作重发。
-    try {
-      if ("status" in accepted) {
-        await retainSteerInput(owner, request.operation_id, accepted.execution_id, accepted.status);
-      } else await releaseMessageSubmission(record);
-    }
+    try { await releaseMessageSubmission(record); }
     catch (error) { throw new MessageSubmissionUnknownError(request.operation_id, error); }
     return accepted;
   } finally {
@@ -478,18 +453,14 @@ export async function reconcileMessageSubmissions(port: number, owner: MessageSu
   const results: Array<{ record: FrozenMessageSubmission; accepted: ComposerInputAccepted | null }> = [];
   for (const record of records) {
     signal?.throwIfAborted();
-    if (record.state === "rejected" || record.state === "steer_not_applied"
+    if (record.state === "rejected"
       || activeMessageSubmissions.has(JSON.stringify([messageSubmissionKey(owner), record.request.operation_id]))) {
       results.push({ record, accepted: null }); continue;
     }
-    const result = await queryFrozenInput(port, record, signal);
+    const { accepted } = await queryMessageSubmission(port, owner, record.request.operation_id, signal);
     signal?.throwIfAborted();
-    if (result) {
-      if ("status" in result) {
-        await retainSteerInput(owner, record.request.operation_id, result.execution_id, result.status);
-      } else await releaseMessageSubmission(record);
-      results.push({ record, accepted: "disposition" in result ? result : null });
-    } else results.push({ record, accepted: null });
+    if (accepted) await releaseMessageSubmission(record);
+    results.push({ record, accepted: accepted ?? null });
   }
   return results;
 }
@@ -555,15 +526,28 @@ async function prepareSessionAttachments(port: number, sessionId: string, thread
   return frozenAttachments;
 }
 
-export async function sendTeamExecutionSteer(port: number, owner: MessageSubmissionOwner, executionId: string,
-  content: string, attachments: AttachmentRef[], teamId: string, skillRefs: string[] = []): Promise<ExecutionSteerReceiptDTO> {
-  const stable = await prepareSessionAttachments(port, owner.sessionId, owner.threadId, owner.workspaceKey, attachments);
-  const frozen = await freezeMessageSubmission(owner, {
-    operation_id: `op_${crypto.randomUUID().replaceAll("-", "")}`,
-    message: { role: "user", content, attachments: stable, metadata: {},
-      ...(skillRefs.length ? { skill_selection: { skill_refs: skillRefs } } : {}) },
-  }, executionId, teamId);
-  return submitFrozenMessage(port, frozen);
+export interface TeamMessageRequest {
+  operation_id: string;
+  target_thread_id: string;
+  content: string;
+  delivery: "queue" | "steer";
+}
+
+export async function sendTeamMessage(port: number, owner: Omit<MessageSubmissionOwner, "threadId">, teamId: string,
+  request: TeamMessageRequest): Promise<ExecutionSteerReceiptDTO | null> {
+  const accepted = unwrapApiData(await requestJson<APIResponse<{
+    state: "target_accepted";
+    target: { session_id: string; thread_id: string };
+    admission_id: string;
+    steer: ExecutionSteerReceiptDTO | null;
+  }>>(port, `/api/v1/sessions/${encodeURIComponent(owner.sessionId)}/teams/${encodeURIComponent(teamId)}/messages`,
+  { method: "POST", headers: workspaceHeader(owner.workspaceKey), body: JSON.stringify(request) }));
+  if (accepted.state !== "target_accepted" || accepted.target.session_id !== owner.sessionId ||
+    accepted.target.thread_id !== request.target_thread_id || (accepted.steer !== null) !== (request.delivery === "steer")) {
+    throw new Error("团队消息回执与原收件人或投递方式不一致");
+  }
+  return accepted.steer && validateSteerReceipt(accepted.steer, { ...owner, threadId: request.target_thread_id },
+    accepted.steer.execution_id, accepted.admission_id);
 }
 
 export async function replayMessageTurn(

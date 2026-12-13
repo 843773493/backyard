@@ -4,6 +4,7 @@ import os
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from typing import Any, cast
 
 from jsonschema import Draft202012Validator, ValidationError
@@ -78,6 +79,13 @@ def _parameter_source_keys(
     return keys
 
 
+@dataclass(slots=True)
+class _ModelOptions:
+    values: dict[str, Any]
+    protocol: ApiProtocol
+    parameter_keys: dict[str, str]
+
+
 class LlmResolution:
     """模型身份来自目录；选项、网络与来源只消费同一快照中的已解析节点。"""
 
@@ -136,17 +144,21 @@ class LlmResolution:
     def resolve_plan_member(
         self, graph: ConfigGraph, reference: ModelReferenceDTO, parameters: Mapping[str, Any],
     ) -> dict[str, Any]:
-        recipe = self.resolve_model_reference(graph, reference, expand_credentials=False)
+        return self.apply_plan_member_parameters(
+            self.resolve_model_reference(graph, reference, expand_credentials=False), parameters,
+        )
+
+    @staticmethod
+    def apply_plan_member_parameters(recipe: dict[str, Any], parameters: Mapping[str, Any]) -> dict[str, Any]:
+        protocol = parse_provider_api_mode(recipe).protocol
+        request = recipe.get("request_options", {})
+        effective = request.get("parameters", {})
         if parameters:
-            protocol = parse_provider_api_mode(recipe).protocol
-            request = recipe.setdefault("request_options", {})
-            merged = merge_request_parameter_layers(
-                request.get("parameters", {}), parameters, protocol=protocol,
-            )
-            validate_configured_parameters(merged)
-            validate_extra_body(merged, protocol=protocol)
-            output_token_reservation(merged, protocol=protocol)
-            request["parameters"] = merged
+            effective = merge_request_parameter_layers(effective, parameters, protocol=protocol)
+            validate_configured_parameters(effective)
+            validate_extra_body(effective, protocol=protocol)
+            recipe = {**recipe, "request_options": {**request, "parameters": effective}}
+        output_token_reservation(effective, protocol=protocol)
         return recipe
 
     def model_definition(self, graph: ConfigGraph, reference: ModelReferenceDTO) -> Mapping[str, Any]:
@@ -161,21 +173,28 @@ class LlmResolution:
         *, expand_credentials: bool = True,
     ) -> dict[str, Any]:
         model_ref = reference if isinstance(reference, ModelReferenceDTO) else ModelReferenceDTO.model_validate(dict(reference))
-        definition = self.model_definition(graph, model_ref)
+        options, _, _ = self._resolve_model(graph, model_ref)
+        return self._expand_model_credentials(options.values) if expand_credentials else options.values
+
+    def _resolve_model(
+        self, graph: ConfigGraph, reference: ModelReferenceDTO,
+    ) -> tuple[_ModelOptions, ResolvedNode, Mapping[str, Any]]:
+        definition = self.model_definition(graph, reference)
         if not isinstance(definition, Mapping) or not isinstance(definition.get("model"), str) or not definition["model"]:
-            raise ValueError(f"Model 缺少有效服务端名称: provider_id={model_ref.provider_id}, model_id={model_ref.model_id}")
-        node = graph.resolve_model(model_ref.provider_id, model_ref.model_id)
-        resolved = self._node_options(graph, node, model_name=definition["model"])
+            raise ValueError(f"Model 缺少有效服务端名称: provider_id={reference.provider_id}, model_id={reference.model_id}")
+        node = graph.resolve_model(reference.provider_id, reference.model_id)
+        options = self._node_options(graph, node, model_name=definition["model"])
+        resolved = options.values
         resolved["proxy_environment"] = graph.proxy_environment
         if resolved.get("auth") is not None:
-            resolved["auth_network"] = thaw(graph.resolve_provider(model_ref.provider_id).settings["network"])
-        resolved.update(provider_id=model_ref.provider_id, model_id=model_ref.model_id, model=definition["model"])
-        return self._expand_model_credentials(resolved) if expand_credentials else resolved
+            resolved["auth_network"] = thaw(graph.resolve_provider(reference.provider_id).settings["network"])
+        resolved.update(provider_id=reference.provider_id, model_id=reference.model_id, model=definition["model"])
+        return options, node, definition
 
     def resolve_provider(self, graph: ConfigGraph, provider_id: str) -> dict[str, Any]:
         """发现只消费 Provider 节点，不借用任意 Model。"""
         self._provider_definition(graph, provider_id)
-        resolved = self._node_options(graph, graph.resolve_provider(provider_id))
+        resolved = self._node_options(graph, graph.resolve_provider(provider_id)).values
         resolved["proxy_environment"] = graph.proxy_environment
         resolved["provider_id"] = provider_id
         return self._expand_model_credentials(resolved)
@@ -190,15 +209,16 @@ class LlmResolution:
             raise TypeError(f"Provider {provider_id} 必须是对象")
         return provider
 
-    def list_models(self, graph: ConfigGraph) -> list[dict[str, Any]]:
+    def list_models(self, graph: ConfigGraph, *, expand_credentials: bool = True) -> list[dict[str, Any]]:
         providers = self._workspace(graph)["llm"]["providers"]
-        return [self.resolve_model_reference(graph, ModelReferenceDTO(provider_id=provider_id, model_id=model_id))
+        return [self.resolve_model_reference(graph, ModelReferenceDTO(provider_id=provider_id, model_id=model_id),
+                                             expand_credentials=expand_credentials)
                 for provider_id, provider in providers.items() for model_id in provider["models"]]
 
     def get_model(self, reference: ModelReferenceDTO | Mapping[str, object]) -> dict[str, Any]:
         return self.resolve_model_reference(self._graph_provider(), reference)
 
-    def _node_options(self, graph: ConfigGraph, node: ResolvedNode, *, model_name: str | None = None) -> dict[str, Any]:
+    def _node_options(self, graph: ConfigGraph, node: ResolvedNode, *, model_name: str | None = None) -> _ModelOptions:
         options = node.settings["model_options"]
         if not isinstance(options, Mapping):
             raise TypeError("模型节点 model_options 必须是对象")
@@ -214,10 +234,11 @@ class LlmResolution:
         request = resolved.get("request_options", {})
         if not isinstance(request, dict):
             raise TypeError("request_options 必须是对象")
+        parameter_keys = {}
         if "parameters" in request:
             parameters = request["parameters"]
-            request["parameters"] = {wire: parameters[key] for wire, key in
-                                     _parameter_source_keys(node, parameters, mode.protocol).items()}
+            parameter_keys = _parameter_source_keys(node, parameters, mode.protocol)
+            request["parameters"] = {wire: parameters[key] for wire, key in parameter_keys.items()}
             validate_configured_parameters(request["parameters"])
             validate_extra_body(request["parameters"], protocol=mode.protocol)
         if "default_headers" in request:
@@ -231,15 +252,13 @@ class LlmResolution:
         except ValidationError as error:
             raise ValueError(f"模型选项校验失败: field={json_pointer(tuple(str(key) for key in error.absolute_path))}, rule={error.validator}") from error
         resolved["network"] = thaw(node.settings["network"])
-        return resolved
+        return _ModelOptions(resolved, mode.protocol, parameter_keys)
 
     def inspect_model_reference(self, graph: ConfigGraph, reference: ModelReferenceDTO) -> ConfigModelInspectionDTO:
-        resolved = self.resolve_model_reference(graph, reference, expand_credentials=False)
-        definition = self._provider_definition(graph, reference.provider_id)["models"][reference.model_id]
-        node = graph.resolve_model(reference.provider_id, reference.model_id)
+        options, node, definition = self._resolve_model(graph, reference)
         return ConfigModelInspectionDTO(
-            model_ref=reference, model=resolved["model"],
-            **self._inspect_node(graph, node, resolved, config_ref=definition["config_ref"]),
+            model_ref=reference, model=options.values["model"],
+            **self._inspect_node(graph, node, options, config_ref=definition["config_ref"]),
         )
 
     def inspect_provider(self, graph: ConfigGraph, provider_id: str) -> ConfigProviderInspectionDTO:
@@ -252,28 +271,22 @@ class LlmResolution:
     def inspect_plan_models(self, graph: ConfigGraph, plan_id: str) -> list[ConfigPlanModelOptionsDTO]:
         result = []
         for reference, _ in self.plan_members(self._workspace(graph), plan_id):
-            resolved = self.resolve_model_reference(graph, reference, expand_credentials=False)
-            protocol = parse_provider_api_mode(resolved).protocol
-            node = graph.resolve_model(reference.provider_id, reference.model_id)
-            raw = node.settings["model_options"].get("request_options", {}).get("parameters", {})
-            keys = _parameter_source_keys(node, raw, protocol)
+            options, node, _ = self._resolve_model(graph, reference)
             sources = {wire: graph.source_keys[node.origins.locate((*_REQUEST_PARAMETERS, key)).source_uri]
-                       for wire, key in keys.items()}
-            parameters = resolved.get("request_options", {}).get("parameters", {})
+                       for wire, key in options.parameter_keys.items()}
+            parameters = options.values.get("request_options", {}).get("parameters", {})
             result.append(ConfigPlanModelOptionsDTO(
-                model_ref=reference, protocol=protocol, parameter_sources=sources,
+                model_ref=reference, protocol=options.protocol, parameter_sources=sources,
                 parameters=cast(dict[str, object], redact_source_payload(parameters, ("settings", *_REQUEST_PARAMETERS))),
             ))
         return result
 
-    def _inspect_node(self, graph: ConfigGraph, node: ResolvedNode, resolved: dict[str, Any], *, config_ref: str) -> dict[str, Any]:
+    def _inspect_node(self, graph: ConfigGraph, node: ResolvedNode, model_options: _ModelOptions, *, config_ref: str) -> dict[str, Any]:
+        resolved = model_options.values
         options = {key: value for key, value in resolved.items()
                    if key not in {"provider_id", "model_id", "model", "credential_source", "network", "proxy_environment", "proxy_routes", "auth_network", "auth_proxy_routes"}}
-        protocol = parse_provider_api_mode(resolved).protocol
-        parameter_keys = _parameter_source_keys(
-            node, node.settings["model_options"].get("request_options", {}).get("parameters", {}),
-            protocol,
-        )
+        protocol = model_options.protocol
+        parameter_keys = model_options.parameter_keys
         origins: list[ConfigModelOptionOriginDTO] = []
         catalog = model_metadata(resolved["custom_llm_provider"], resolved["model"], owner_key=graph.owner_id) if "model" in resolved else None
         raw_mode = node.settings["model_options"]["api_mode"]

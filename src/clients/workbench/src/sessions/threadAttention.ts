@@ -1,19 +1,37 @@
 import { gatewayWorkspaceKey, workspaceRequestKey } from '../../../web/src/api/workspaceIdentity.js';
+import { observeThreadExecution } from '../../../web/src/api/jobs.js';
 import { observeTranscript } from '../../../web/src/hooks/session/useSessionMessageStream.js';
 import { readWorkspaceObservationState, subscribeWorkspaceObservation } from '../../../web/src/hooks/workspace/workspaceObservationLifecycle.js';
 import { sessionScopeKey } from '../../../web/src/state/session/sessionScope.js';
+import { errorMessage } from '../../../web/src/utils/errorMessage.js';
 import { Emitter } from '../../upstream/src/vs/base/common/event.js';
 import type { ThreadOwner } from '../workspace/agentApi.js';
 
 // 未读是当前工作台中已打开的 Thread 的阅读态，不写会话、磁盘或后端。
 const unread = new Map<string, string>();
+const running = new Map<string, string>();
 const pending = new Set<string>();
 const changed = new Emitter<string>();
-let sessions: ReadonlySet<string> = new Set();
+const activityChanged = new Emitter<void>();
+let activity: { unread: ReadonlySet<string>; running: ReadonlySet<string> } = {
+  unread: new Set(), running: new Set(),
+};
 
 function publish(key: string) {
-  sessions = new Set(unread.values());
+  activity = { ...activity, unread: new Set(unread.values()) };
   changed.fire(key);
+  activityChanged.fire();
+}
+
+function setRunning(key: string, sessionKey: string | null) {
+  if (sessionKey === null) {
+    if (!running.delete(key)) return;
+  } else {
+    if (running.get(key) === sessionKey) return;
+    running.set(key, sessionKey);
+  }
+  activity = { ...activity, running: new Set(running.values()) };
+  activityChanged.fire();
 }
 
 const tabKeyPrefix = 'boxteam-thread-key-';
@@ -21,10 +39,10 @@ const tabKeyPrefix = 'boxteam-thread-key-';
 export const threadAttention = {
   onDidChange: changed.event,
   subscribe(listener: () => void): () => void {
-    const registration = changed.event(listener);
+    const registration = activityChanged.event(listener);
     return () => registration.dispose();
   },
-  unreadSessions: () => sessions,
+  activity: () => activity,
   has: (key: string) => unread.has(key),
   acknowledge(key: string): void {
     pending.delete(key);
@@ -44,25 +62,41 @@ export const threadAttention = {
   observe(key: string, owner: ThreadOwner, isFocused: () => boolean, onError: (message: string) => void): () => void {
     const workspaceId = gatewayWorkspaceKey(owner);
     const sessionKey = sessionScopeKey(workspaceId, owner.sessionId);
+    const requestKey = workspaceRequestKey(owner);
     let stop: (() => void) | undefined;
     const sync = () => {
       if (readWorkspaceObservationState(workspaceId).paused) {
         stop?.(); stop = undefined;
-      } else {
-        stop ??= observeTranscript(0, {
-          workspaceId: workspaceRequestKey(owner), sessionId: owner.sessionId, threadId: owner.threadId,
-        }, {
-          newOutput: () => {
-            if (!isFocused() && !unread.has(key)) pending.add(key);
-          },
-          settled: () => {
-            if (!pending.delete(key)) return;
-            unread.set(key, sessionKey);
-            publish(key);
-          },
-          failure: onError,
-        });
+        return;
       }
+      if (stop) return;
+      const stopTranscript = observeTranscript(0, {
+        workspaceId: requestKey, sessionId: owner.sessionId, threadId: owner.threadId,
+      }, {
+        newOutput: () => {
+          if (!isFocused() && !unread.has(key)) pending.add(key);
+        },
+        settled: () => {
+          if (!pending.delete(key)) return;
+          unread.set(key, sessionKey);
+          publish(key);
+        },
+        failure: onError,
+      });
+      const controller = new AbortController();
+      stop = () => {
+        stopTranscript();
+        controller.abort();
+        setRunning(key, null);
+      };
+      void observeThreadExecution(0, requestKey, owner.sessionId, owner.threadId, {
+        control: snapshot => setRunning(key, snapshot.state === 'running' ? sessionKey : null),
+        disconnected: () => setRunning(key, null),
+      }, controller.signal).catch(error => {
+        if (controller.signal.aborted) return;
+        setRunning(key, null);
+        onError(errorMessage(error));
+      });
     };
     const unsubscribe = subscribeWorkspaceObservation(workspaceId, sync);
     sync();

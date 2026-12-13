@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from dataclasses import asdict
 from typing import TYPE_CHECKING, Any, cast
 
-from app.domain.model_plan import ExecutionModelPlanBinding
+from app.domain.model_plan import ExecutionModelPlanBinding, ModelPlan
 from app.runtime.network_proxy import ProxyRoutes
 from app.schemas.gateway.secrets import ResolvedSecret
 from app.schemas.internal_v2.agent import (
@@ -337,8 +337,11 @@ class ConfigPublicMixin:
         return cast(ExecutionModelPlanBinding,
                     prepare_config_for_persistence(thaw(self.get_agent_runtime_config(agent_id, model_plan_id))))
 
-    async def prepare_frozen_model_plan_binding(self, binding: Mapping[str, object]) -> tuple[ExecutionModelPlanBinding, dict[str, ResolvedSecret]]:
-        restored = cast(ExecutionModelPlanBinding, restore_environment_secret_references(dict(binding)))
+    def freeze_model_plan(self, agent_id: str, model_plan_id: str) -> ModelPlan:
+        return cast(ModelPlan, prepare_config_for_persistence(thaw(self.get_model_plan(agent_id, model_plan_id))))
+
+    async def prepare_frozen_model_plan_binding(self, binding: Mapping[str, object]) -> tuple[ModelPlan, dict[str, ResolvedSecret]]:
+        restored = cast(ModelPlan, restore_environment_secret_references(dict(binding)))
         return restored, await self.prepare_llm_credentials(restored["models"])
 
     async def resolve_workspace_proxy_routes(self, *, snapshot: ConfigSnapshot | None = None) -> ProxyRoutes:
@@ -350,9 +353,6 @@ class ConfigPublicMixin:
         password = (credentials[proxy.auth.password.removeprefix("secret:")].value.get_secret_value()
                     if isinstance(proxy, ExplicitProxy) and proxy.auth is not None else None)
         return ProxyRoutes.from_configuration(proxy, environment=graph.proxy_environment, password=password)
-
-    def get_default_agent_runtime_config(self) -> ExecutionModelPlanBinding:
-        return self.get_agent_runtime_config(self.get_default_agent_id())
 
     def development_test_tools_enabled(self) -> bool:
         config = self._get_effective_config()

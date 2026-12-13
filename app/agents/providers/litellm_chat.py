@@ -55,6 +55,7 @@ from app.agents.providers._format_check import (
     check_history_messages_accepted,
     validate_provider_format,
 )
+from app.agents.providers.chat_history_projection import finalize_chat_messages
 from app.agents.providers.litellm_history_projection import (
     LiteLLMHistoryProjectionMixin,
 )
@@ -81,7 +82,6 @@ from app.agents.providers.wire_finalize import (
     chat_send_params,
     chat_wire_profile,
     chat_wire_request_params,
-    finalize_chat_messages,
     finalize_chat_wire,
     wire_request_params,
 )

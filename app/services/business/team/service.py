@@ -7,7 +7,6 @@ from typing import TYPE_CHECKING
 
 from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
 
-from app.abstractions.communication import SessionCommunicationProtocol
 from app.abstractions.job_service import JobServiceProtocol
 from app.abstractions.session_read import SessionReaderProtocol
 from app.abstractions.session_subagent import (
@@ -20,7 +19,6 @@ from app.core.session_control_store.collaboration_fanout import (
     CollaborationFanoutRecord,
 )
 from app.core.shielded_cleanup import run_sync_shielded
-from app.domain.itemized.execution_admission import ExecutionAdmission
 from app.domain.itemized.execution_queue import TurnExecutionState
 from app.domain.itemized.runtime_wakeup import RuntimeExecutionWakeup
 from app.schemas.internal_v2.execution_control import ThreadExecutionControlRequest
@@ -40,7 +38,6 @@ from app.schemas.internal_v2.team import (
     TeamTaskStatus,
     TeamWorkMode,
 )
-from app.services.business.communication.admission import DirectedDelivery
 
 from .board_manager import TeamBoardManager
 from .messages import trusted_team_context
@@ -69,14 +66,14 @@ class TeamCoordinationService:
                  session_subagent_service: SessionSubagentProtocol,
                  thread_creation_factory: OwnerThreadCreationFactoryProtocol,
                  saver: RolloutCheckpointSaver, jobs: JobServiceProtocol,
-                 controls: SessionStopService, communication: SessionCommunicationProtocol) -> None:
+                 controls: SessionStopService) -> None:
         self._store = store
         self._boards = TeamBoardManager(store=store, factory=thread_creation_factory)
         self._sessions = session_service
         self._fanout = fanout
         self._subagents = session_subagent_service
         self._factory = thread_creation_factory
-        self._saver, self._jobs, self._controls, self._communication = saver, jobs, controls, communication
+        self._saver, self._jobs, self._controls = saver, jobs, controls
 
     async def create_team(self, *, requester_session_id: str, requester_thread_id: str, name: str) -> TeamBoardDTO:
         session = await self._sessions.get(requester_session_id)
@@ -184,17 +181,6 @@ class TeamCoordinationService:
                 action=action, expected_execution_id=state.pause_execution_id if action == "resume" else expected_execution_id,
             ))
         return task
-
-    async def steer_task(
-        self, *, source: ExecutionAdmission, tool_call_id: str, team_id: str, task_id: str,
-        expected_execution_id: str, text: str,
-    ) -> dict[str, object]:
-        return await self._communication.steer_team_task(
-            session_id=source.session_id, thread_id=source.thread_id, team_id=team_id, task_id=task_id,
-            operation_id=f"team-steer:{source.execution_id}:{tool_call_id}",
-            directed=DirectedDelivery("steer", expected_execution_id, source.execution_id),
-            text=required_text(text, "text"),
-        )
 
     async def _cancel_task(self, session_id: str, thread_id: str, team_id: str,
                            task_id: str, expected_execution_id: str | None) -> TeamTaskDTO:

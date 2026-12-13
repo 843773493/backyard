@@ -341,6 +341,7 @@ async def test_conversation_lifecycle_through_real_workbench(
     section8_browser_temporary_directory: str,
     section8_mcp_catalogs: dict[str, dict[str, Path]],
     section8_selection_contract: dict[str, object],
+    section8_ports: TestFilePorts,
 ) -> None:
     del request
     project_root = Path.cwd().resolve()
@@ -421,6 +422,8 @@ async def test_conversation_lifecycle_through_real_workbench(
             }
         )
         environment.update(section8_control.environment)
+        if "team_member_message" in section8_selection_contract["selected"] and section8_selection_contract["mode"] == "focus":
+            environment["BOXTEAM_TEAM_CONTRAST_CDP_PORT"] = str(section8_ports.port(61))
         with phase_path.open("a") as phase_output, browser_stdout_path.open("w") as browser_stdout, browser_stderr_path.open("w") as browser_stderr, capture_test_processes():
             print(f"{datetime.now(UTC).isoformat()} browser_driver_begin pid={os.getpid()}", file=phase_output, flush=True)
             process = await asyncio.to_thread(
@@ -589,7 +592,7 @@ async def test_conversation_lifecycle_through_real_workbench(
         covered_calls = set()
         audit_targets = []
         for scenario, node_name in (
-            ("basic_chat", "a"), ("child", "a"), ("team_turn", "a"),
+            ("basic_chat", "a"), ("child", "a"), ("team_turn", "a"), ("team_member_message", "a"),
             ("team_model_call", "c"), ("mcp_turn", "a"), ("mcp_model_call", "c"),
             ("background_mailbox", "a"), ("compaction", "a"),
         ):

@@ -158,7 +158,7 @@ class RolloutExecutionSteeringMixin:
                                operation_id: str, message_id: str, submission_hash: str,
                                payload: object, payload_kind: str,
                                extensions: Mapping[str, object] | None = None,
-                               source_execution_id: str | None = None,
+                               source_invocation_id: str | None = None,
                                source_kind: str | None = None,
                                checkpoint_ns: str = "") -> ExecutionSteerReceipt:
         for name, value in (("operation_id", operation_id), ("message_id", message_id),
@@ -203,12 +203,12 @@ class RolloutExecutionSteeringMixin:
             ).fetchone()[0]
             item = CanonicalItemRecord.create(
                 item_sequence=sequence, item_id=f"item-{message_id}",
-                semantic_kind="user_input" if source_execution_id is None else "runtime_notice",
+                semantic_kind="user_input" if source_invocation_id is None else "runtime_notice",
                 payload_kind=payload_kind, status="completed", payload=payload,
                 producer_ref={"producer_kind": "user", "producer_id": message_id, "invocation_id": execution_id}
-                if source_execution_id is None else {
+                if source_invocation_id is None else {
                     "producer_kind": "runtime", "producer_id": strict_text(source_kind, field="steer source_kind"),
-                    "invocation_id": source_execution_id,
+                    "invocation_id": source_invocation_id,
                 },
                 projection_identity=ItemProjectionIdentity(projection_message_id=message_id),
                 turn_id=turn_id, turn_scope=TurnScope.TURN_MEMBER, wire_role="user", extensions=extensions,

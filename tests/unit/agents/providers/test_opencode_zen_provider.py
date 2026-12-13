@@ -7,7 +7,6 @@
 """
 from __future__ import annotations
 
-from app.runtime.network_proxy import ProxyRoutes
 import pytest
 from langchain_core.messages import (
     AIMessage,
@@ -17,8 +16,9 @@ from langchain_core.messages import (
     message_chunk_to_message,
 )
 
+from app.agents.providers.chat_history_projection import normalize_chat_history_content
 from app.agents.providers.litellm_chat import BoxteamLiteLLMChatModel, _StreamPartState
-from app.agents.providers.wire_finalize import normalize_chat_history_content
+from app.runtime.network_proxy import ProxyRoutes
 
 
 @pytest.fixture

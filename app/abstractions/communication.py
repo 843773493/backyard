@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Protocol
+from typing import Literal, Protocol
 
-from app.schemas.internal_v2.communication import CommunicationReceipt, WithdrawMode
+from app.schemas.internal_v2.communication import (
+    CommunicationReceipt,
+    TeamMessageReceipt,
+    WithdrawMode,
+)
 from app.schemas.internal_v2.session_context import (
     SessionContextReadRequest,
     SessionContextReadResultDTO,
@@ -13,6 +17,7 @@ from app.schemas.internal_v2.session_context import (
 from app.services.business.communication.admission import (
     CommunicationPayload,
     DirectedDelivery,
+    TeamMessageDelivery,
 )
 from app.services.business.communication.wait import WaitSelector, WaitUntil
 
@@ -32,14 +37,10 @@ class SessionCommunicationProtocol(Protocol):
 
     async def send_team_member(
         self, *, session_id: str, thread_id: str, team_id: str,
-        target_thread_id: str | None, operation_id: str, payload: CommunicationPayload,
-        directed: DirectedDelivery | None = None, task_id: str | None = None,
-    ) -> CommunicationReceipt: ...
-
-    async def steer_team_task(
-        self, *, session_id: str, thread_id: str, team_id: str, task_id: str,
-        operation_id: str, directed: DirectedDelivery, text: str,
-    ) -> dict[str, object]: ...
+        target_thread_id: str, operation_id: str, payload: CommunicationPayload,
+        mode: TeamMessageDelivery = "queue", source_execution_id: str | None = None,
+        sender: Literal["agent", "user"] = "agent",
+    ) -> TeamMessageReceipt: ...
 
     async def withdraw(
         self, *, session_id: str, thread_id: str, target_session_id: str, target_workspace_id: str | None,

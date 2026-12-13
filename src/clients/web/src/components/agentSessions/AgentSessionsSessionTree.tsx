@@ -27,7 +27,7 @@ interface AgentSessionsSessionTreeProps {
   onToggleSession: (sessionId: string) => void;
   onToggleShowAllRoots: (treeId: string) => void;
   workspaceId?: string | null;
-  activeJobIdsBySession?: ReadonlyMap<string, string>;
+  runningSessionKeys?: ReadonlySet<string>;
   unreadSessionKeys?: ReadonlySet<string>;
 }
 
@@ -44,7 +44,7 @@ export default function AgentSessionsSessionTree({
   onToggleSession,
   onToggleShowAllRoots,
   workspaceId,
-  activeJobIdsBySession,
+  runningSessionKeys,
   unreadSessionKeys,
 }: AgentSessionsSessionTreeProps): ReactNode {
   const tree = useMemo(
@@ -80,7 +80,7 @@ export default function AgentSessionsSessionTree({
             expanded={expanded}
             showToggle={node.children.length > 0}
             onToggle={() => onToggleSession(sessionId)}
-            running={activeJobIdsBySession?.has(cacheKey) ?? false}
+            running={runningSessionKeys?.has(cacheKey) ?? false}
             unread={unreadSessionKeys?.has(cacheKey) ?? false}
           />
         </div>

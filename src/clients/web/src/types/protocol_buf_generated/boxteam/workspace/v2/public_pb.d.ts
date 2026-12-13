@@ -1884,6 +1884,53 @@ export declare type ConfigSourcePreflightDTO = Message<"boxteam.workspace.v2.Con
 export declare const ConfigSourcePreflightDTOSchema: GenMessage<ConfigSourcePreflightDTO>;
 
 /**
+ * @generated from message boxteam.workspace.v2.ConfigDefinitionCopyEditDTO
+ */
+export declare type ConfigDefinitionCopyEditDTO = Message<"boxteam.workspace.v2.ConfigDefinitionCopyEditDTO"> & {
+  /**
+   * @generated from field: repeated string path = 1;
+   */
+  path: string[];
+
+  /**
+   * @generated from field: google.protobuf.Struct value = 2;
+   */
+  value?: JsonObject | undefined;
+};
+
+/**
+ * Describes the message boxteam.workspace.v2.ConfigDefinitionCopyEditDTO.
+ * Use `create(ConfigDefinitionCopyEditDTOSchema)` to create a new message.
+ */
+export declare const ConfigDefinitionCopyEditDTOSchema: GenMessage<ConfigDefinitionCopyEditDTO>;
+
+/**
+ * @generated from message boxteam.workspace.v2.ConfigDefinitionCopyDTO
+ */
+export declare type ConfigDefinitionCopyDTO = Message<"boxteam.workspace.v2.ConfigDefinitionCopyDTO"> & {
+  /**
+   * @generated from field: string provider_id = 1;
+   */
+  providerId: string;
+
+  /**
+   * @generated from field: optional string model_id = 2;
+   */
+  modelId?: string | undefined;
+
+  /**
+   * @generated from field: repeated boxteam.workspace.v2.ConfigDefinitionCopyEditDTO edits = 3;
+   */
+  edits: ConfigDefinitionCopyEditDTO[];
+};
+
+/**
+ * Describes the message boxteam.workspace.v2.ConfigDefinitionCopyDTO.
+ * Use `create(ConfigDefinitionCopyDTOSchema)` to create a new message.
+ */
+export declare const ConfigDefinitionCopyDTOSchema: GenMessage<ConfigDefinitionCopyDTO>;
+
+/**
  * @generated from message boxteam.workspace.v2.ConfigActiveOptionsInspectionDTO
  */
 export declare type ConfigActiveOptionsInspectionDTO = Message<"boxteam.workspace.v2.ConfigActiveOptionsInspectionDTO"> & {

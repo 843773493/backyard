@@ -1214,7 +1214,7 @@ def _build_app_container(
         fanout=team_fanout_service,
         session_subagent_service=session_subagent_service,
         thread_creation_factory=thread_creation_factory,
-        saver=checkpointer, jobs=job_service, controls=session_stop_service, communication=session_communication_service,
+        saver=checkpointer, jobs=job_service, controls=session_stop_service,
     )
     team_fanout_service.bind_wakeup_finalizer(team_service.finalize_wakeup)
     dependency_provider.set_team_service(team_service)

@@ -30,7 +30,11 @@ from app.core.execution_identity import (
     set_current_gateway_id,
 )
 from app.domain.itemized.execution_queue import ComposerQueueInput, ExecutionQueueInput
-from app.domain.model_plan import ExecutionModelPlanBinding, agent_request_overrides
+from app.domain.model_plan import (
+    ExecutionModelPlanBinding,
+    ModelPlan,
+    agent_request_overrides,
+)
 from app.services.business.browser_resources.owner import BrowserResourceOwner
 from app.services.business.terminal_resources.owner import TerminalResourceOwner
 from app.services.infrastructure.config_service import ConfigService
@@ -96,8 +100,9 @@ class AgentModelSetup:
 
 
 def build_model_plan_candidates(
-    config_service: ConfigService, binding: ExecutionModelPlanBinding, *,
+    config_service: ConfigService, plan: ModelPlan, *,
     invocation_purpose: ProviderInvocationPurpose = "agent",
+    request_overrides: Mapping[str, object] | None = None,
     prompt_cache_key: str | None = None, gateway_id: str | None = None,
     release: Callable[[BaseChatModel], None],
 ) -> tuple[ProviderModelCandidate, ...]:
@@ -108,12 +113,11 @@ def build_model_plan_candidates(
         provider_build_failure,
     )
 
-    request_overrides = agent_request_overrides(binding) if invocation_purpose == "agent" else {}
     candidates = []
-    for index, recipe in enumerate(binding["models"]):
+    for index, recipe in enumerate(plan["models"]):
         try:
             provider = config_service.expand_llm_model(recipe)
-            model = build_model_from_provider(provider, request_overrides, prompt_cache_key=prompt_cache_key,
+            model = build_model_from_provider(provider, request_overrides or {}, prompt_cache_key=prompt_cache_key,
                                               gateway_id=gateway_id, invocation_purpose=invocation_purpose)
         except Exception as error:
             detail = provider_build_failure(recipe, error)
@@ -143,12 +147,13 @@ async def validate_agent_model_plan(
     models: list[BaseChatModel] = []
     try:
         with config_service.use_snapshot(config_service.get_snapshot()):
-            plan = config_service.get_agent_runtime_config(agent_id, model_plan_id)
+            plan = config_service.get_model_plan(agent_id, model_plan_id)
             try:
                 credentials = await config_service.prepare_llm_credentials(plan["models"])
                 with config_service.use_llm_credentials(credentials):
                     build_model_plan_candidates(
                         config_service, plan, gateway_id=gateway_id, release=models.append,
+                        request_overrides=config_service.get_agent_request_parameters(agent_id),
                     )
             except (RuntimeError, ValueError) as error:
                 raise ValueError(
@@ -174,34 +179,17 @@ async def queued_model_retry_delay(
     if not cooldowns.has_deferred_candidates():
         return None
 
-    from app.runtime.provider_model import (
-        provider_cooldown_identity,
-        validate_provider_configuration,
-    )
+    from app.runtime.provider_model import read_candidate_cooldown_identities
 
     request_token = set_current_request_id(queued.request_id)
     gateway_token = set_current_gateway_id(queued.gateway_id)
     try:
         with config_service.use_snapshot(config_service.get_snapshot()):
-            recipes = config_service.get_agent_runtime_config(queued.agent_id, queued.model_plan_id)["models"]
+            recipes = config_service.get_model_plan(queued.agent_id, queued.model_plan_id)["models"]
             credentials = await config_service.prepare_llm_credentials(recipes)
             with config_service.use_llm_credentials(credentials):
                 providers = [config_service.expand_llm_model(recipe) for recipe in recipes]
-        identities = []
-        for provider in providers:
-            api_mode, _ = validate_provider_configuration(provider)
-            authentication = provider.get("credential_source")
-            if provider["custom_llm_provider"] == "chatgpt":
-                from app.runtime.chatgpt_auth import (
-                    configure_litellm_chatgpt_auth_directory,
-                    ensure_chatgpt_oauth_ready,
-                )
-
-                account_id = await asyncio.to_thread(
-                    lambda: ensure_chatgpt_oauth_ready(configure_litellm_chatgpt_auth_directory())
-                )
-                authentication = f"oauth:chatgpt:{account_id}" if account_id else None
-            identities.append(provider_cooldown_identity(provider, api_mode, authentication))
+        identities = await asyncio.to_thread(read_candidate_cooldown_identities, providers)
     except (KeyError, ValueError, TypeError, RuntimeError, OSError, HTTPError):
         # 凭据和配置故障的公开错误仍由正式模型装配结算。
         logger.debug("队首无法判定模型冷却: agent_id=%s model_plan_id=%s", queued.agent_id, queued.model_plan_id)
@@ -209,7 +197,7 @@ async def queued_model_retry_delay(
     finally:
         reset_current_gateway_id(gateway_token)
         reset_current_request_id(request_token)
-    return cooldowns.plan_retry_delay(identities)
+    return cooldowns.plan_retry_delay(identities) if identities is not None else None
 
 
 def prepare_agent_model(
@@ -236,7 +224,7 @@ def prepare_agent_model(
 
         candidates = build_model_plan_candidates(
             config_service, binding, prompt_cache_key=prompt_cache_key,
-            gateway_id=gateway_id, release=release,
+            gateway_id=gateway_id, release=release, request_overrides=agent_request_overrides(binding),
         )
         return AgentModelSetup(
             model=candidates[0].model,

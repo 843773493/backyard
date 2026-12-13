@@ -10,7 +10,10 @@ import pytest
 
 from app.abstractions.browser_resources import BrowserRequestError
 from app.services.business.workspace_resources.owner import ResourceConflict
-from app.services.business.workspace_resources.records import ThreadRef
+from app.services.business.workspace_resources.records import (
+    OwnedResourceRecord,
+    ThreadRef,
+)
 from tests.support.resource_owners.browser import (
     BrowserOwnerFixture,
     build_browser_owner_fixture,
@@ -27,6 +30,39 @@ from tests.support.resource_owners.sessions import (
 @pytest.fixture
 def browser_owner(tmp_path: Path) -> BrowserOwnerFixture:
     return build_browser_owner_fixture(tmp_path)
+
+
+@pytest.mark.asyncio
+async def test_list_waits_for_creation_intent_to_register_its_lease(
+    browser_owner: BrowserOwnerFixture, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner = browser_owner.owner
+    await owner.recover(())
+    intent_saved = asyncio.Event()
+    resume_creation = asyncio.Event()
+    list_reached_lock = asyncio.Event()
+    save = owner._store.save
+    resource_lock = owner._resource_lock
+
+    async def save_and_pause(*records: OwnedResourceRecord) -> None:
+        await save(*records)
+        if not intent_saved.is_set():
+            intent_saved.set()
+            await resume_creation.wait()
+
+    def observe_list_lock(resource_id: str) -> asyncio.Lock:
+        list_reached_lock.set()
+        return resource_lock(resource_id)
+
+    monkeypatch.setattr(owner._store, "save", save_and_pause)
+    monkeypatch.setattr(owner, "_resource_lock", observe_list_lock)
+    async with asyncio.TaskGroup() as tasks:
+        creation = tasks.create_task(browser_owner.create())
+        await asyncio.wait_for(intent_saved.wait(), timeout=5)
+        listing = tasks.create_task(owner.list_resources())
+        await asyncio.wait_for(list_reached_lock.wait(), timeout=5)
+        resume_creation.set()
+    assert listing.result() == [creation.result()]
 
 
 @pytest.mark.asyncio

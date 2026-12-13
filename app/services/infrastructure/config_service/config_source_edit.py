@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import json
+import re
 from hashlib import sha256
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
+from uuid import uuid4
 
 import portalocker
 
+from app.agents.providers.request_parameters import REQUEST_PARAMETER_PROTOCOL_ALIASES
 from app.core.atomic_fs import atomic_write_bytes
 from app.core.config_migration_guard import require_settled_config_migration
 from app.core.config_sources import (
@@ -19,6 +22,8 @@ from app.core.config_sources import (
 )
 from app.core.workspace_identity import read_workspace_id
 from app.schemas.internal_v2.config import (
+    ConfigDefinitionCopyDTO,
+    ConfigDefinitionCopyEditDTO,
     ConfigPlanModelOptionsDTO,
     ConfigSourceDocumentDTO,
     ConfigSourceEditDTO,
@@ -36,6 +41,7 @@ from app.services.infrastructure.config import (
 )
 from app.services.infrastructure.config.policy import workspace_config_policy
 from app.services.infrastructure.config.source_document import (
+    copy_model_profile,
     inspect_config_nodes,
     parse_source_text,
     redact_source_payload,
@@ -50,7 +56,7 @@ from app.services.infrastructure.config.state import (
 from app.services.infrastructure.config.workspace_plugins import (
     workspace_plugin_entries,
 )
-from configs.inheritance.values import json_pointer, thaw
+from configs.inheritance.values import ResolvedNode, json_pointer, thaw
 from configs.plugin_parameters import plugin_parameters
 from configs.plugin_versions import project_plugin_versions
 
@@ -140,7 +146,7 @@ class ConfigSourceEditMixin:
                 continue
             if candidate.payload == payload and candidate.matches_source_edit_import(baseline, source_key=source_key):
                 verify_stable_config_file(file)
-                service._validate_agent_definition_references(snapshot)
+                service._validate_workspace_session_defaults(snapshot)
                 return candidate
         return None
 
@@ -234,6 +240,10 @@ class ConfigSourceEditMixin:
                         inherited_origins.append(ConfigSourceOriginDTO(
                             path=json_pointer(field_path), source_key=graph.source_keys[origin.source_uri], shadowed_sources=[],
                         ))
+        schema = service._load_schema()
+        definitions = schema["$defs"]
+        parameter_schema = {**definitions["modelRequestParameters"],
+                            "x-protocol-key-aliases": REQUEST_PARAMETER_PROTOCOL_ALIASES}
         return ConfigSourceDocumentDTO(
             gateway_id=gateway_id, workspace_id=workspace_id, source_key=source_key,
             layer=layer, writable=self._source_writable(source_key),
@@ -245,7 +255,7 @@ class ConfigSourceEditMixin:
             source_generation=record.source_generation if record is not None else None,
             active_revision=active.active_revision if active is not None else None,
             active_digest=active.effective_digest if active is not None else None,
-            json_schema=service._load_schema(),
+            json_schema={**schema, "$defs": {**definitions, "modelRequestParameters": parameter_schema}},
             effective=cast(dict[str, object], redact_source_payload(project_plugin_versions(
                 service._require_snapshot().to_dict(), "runtime"))),
             source_effective=cast(dict[str, object], redact_source_payload(project_plugin_versions(source_effective, "runtime"))),
@@ -406,6 +416,57 @@ class ConfigSourceEditMixin:
                 if provider_id is not None and provider_id in active_config["llm"]["providers"] else None,
         )
 
+    def prepare_definition_copy(
+        self, *, source_key: str, gateway_id: str, request: ConfigSourceEditRequest,
+        provider_id: str, model_id: str | None, name: str,
+    ) -> ConfigDefinitionCopyDTO:
+        """从同一候选图生成一次可撤销的草稿编辑。"""
+        name = name.strip()
+        if not name:
+            raise ValueError("复制名称不能为空")
+        _, candidate = self._preflight_source_edit(source_key, gateway_id, request)
+        graph = candidate.graph
+        providers = graph.resolve_scope().settings["workspace"]["llm"]["providers"]
+        if provider_id not in providers:
+            raise ValueError(f"Provider 不存在: {provider_id}")
+        provider = providers[provider_id]
+        provider_path = ["settings", "workspace", "llm", "providers"]
+        edits: list[ConfigDefinitionCopyEditDTO] = []
+        copied_provider = provider_id if model_id is not None else f"provider-{uuid4()}"
+
+        def profile_ref(node: ResolvedNode, config_ref: str, prefix: str) -> str:
+            settings = copy_model_profile(graph, node, config_ref, source_key)
+            if model_id is None and settings.get("extends") == f"context:provider/{provider_id}":
+                settings["extends"] = f"context:provider/{copied_provider}"
+            profile = f"{prefix}-{uuid4()}"
+            edits.append(ConfigDefinitionCopyEditDTO(path=["profiles", profile], value=settings))
+            return f"#/profiles/{profile}"
+
+        def copy_model(key: str) -> dict[str, object]:
+            model = cast(dict[str, object], thaw(provider["models"][key]))
+            model["config_ref"] = profile_ref(graph.resolve_model(provider_id, key), model["config_ref"], "model")
+            return model
+
+        copied_model = None
+        if model_id is not None:
+            if model_id not in provider["models"]:
+                raise ValueError(f"模型不存在: {provider_id}/{model_id}")
+            copied_model = (name if re.fullmatch(r"[a-zA-Z0-9._-]{1,64}", name) and name not in provider["models"]
+                            else f"model-{uuid4()}")
+            path = [*provider_path, provider_id, "models", copied_model]
+            value = {**copy_model(model_id), "name": name}
+        else:
+            path = [*provider_path, copied_provider]
+            value = {
+                "name": name,
+                "config_ref": profile_ref(graph.resolve_provider(provider_id), provider["config_ref"], "provider"),
+                "models": {key: copy_model(key) for key in provider["models"]},
+            }
+        edits.append(ConfigDefinitionCopyEditDTO(path=path, value=value))
+        for dependency in graph.dependencies.values():
+            verify_stable_config_file(dependency)
+        return ConfigDefinitionCopyDTO(provider_id=copied_provider, model_id=copied_model, edits=edits)
+
     async def save_source_edit(
         self, *, source_key: str, gateway_id: str, request: ConfigSourceEditRequest,
         service_plugin_runtime_manage: bool = True,
@@ -465,7 +526,8 @@ class ConfigSourceEditMixin:
                 elif claim is not None:
                     raise ConfigConflictError("已有配置 apply claim，禁止接受另一来源 intent")
                 require_plugin_permission()
-                service._validate_agent_definition_references(candidate)
+                # 配置图已冻结并预检；提交前只重查期间可能变化的本地默认值。
+                service._validate_workspace_session_defaults(candidate)
                 file = self._check_source_edit(source_key, gateway_id, request, accepted)
                 if accepted is None:
                     service._prepare_candidate(service._require_snapshot(), candidate, idempotency_key=request.idempotency_key, source_edit=intent)

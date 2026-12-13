@@ -79,6 +79,7 @@ app/runtime/
 - `agent_runtime.py::assemble_agent` 统一读取配置、注入依赖并解析 acquire 从精确 Thread authority 读取的冻结 selector，不再次读取 catalog；代 key 与实际图使用同一 selector。`graph_factory.py::assemble_deep_agent` 在真实执行的编译 worker 中加载实际装配实现，Workspace 启动不预加载执行图或 OpenAI 资源。本入口仅返回真实执行图，工具目录不进入 runtime 装配。闭集 selector 注册不得触发 SDK 导入。
 - `provider_model.py::encode_responses_payload` 仅在生成 Responses 正文时加载官方编码器；正文投影仍由 `wire_finalize.py` 持有。
 - `agent_runtime.py::prepare_agent_model` 只准备模型候选、路由和指令来源，返回具名字段的 `AgentModelSetup`，仅供正式执行使用；它不创建 Thread、工具或图。模型实现与路由依赖在该函数内加载，不能为读取声明导入 SDK。
+- 队首冷却查询通过 `provider_model.py` 复用正式装配的连接和账户身份。OAuth 查询只读现有凭据，账户未知时交原执行准入处理。
 - 正式 Thread 装配在模型构造成功后、解析候选能力之前，将其 `aclose` 登记到既有 Thread generation 的 `LifetimeScope`，后续绑定失败也能释放；先排空该代 lease 再关闭池。不为模型另建常驻回收器；直接使用低层模型工厂的调用方仍持有并关闭自己创建的模型。
 - 工具管理目录及其缓存归 `business/agent_tool_settings/catalog.py`，纯转换归 `mapping/tool_catalog.py`；runtime 不导出目录 DTO。压缩请求冻结当前选中模型的 recipe 与真实历史范围；后台 handler 独立构造模型，预算模拟不构造额外模型或图。
 - `context_compaction.py` 只编排原候选 owner 与 BackgroundTaskRegistry，不持有第二份任务状态。冻结 detail 后释放 Session gate，再提交原注册器；等待不持写事务。

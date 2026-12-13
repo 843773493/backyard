@@ -320,24 +320,60 @@ async def test_public_secret_reference_can_follow_endpoint_edit_and_source_copy(
 ) -> None:
     case = provider_case
     payload = parse_source_text((await case.document())["jsonc"])
-    provider = payload["settings"]["workspace"]["llm"]["providers"]["edit-primary"]
     options = payload["profiles"]["primary"]["settings"]["model_options"]
     reference = options["api_key"]
     options["endpoint"] = "https://changed.example/v1"
     await case.save(payload, "provider-endpoint-change")
     assert case.service.get_llm_model(PRIMARY)["api_key"] == reference
 
-    # 来源管理只保存公开引用；缺失的 vault 内容留给执行准备解析。
-    copied_provider = {**deepcopy(provider), "config_ref": "#/profiles/copied"}
-    copied_provider["models"]["main"]["config_ref"] = "context:provider/copied"
-    copied = {"config_version": 6, "extends": "user:workspace_local", "settings": {"workspace": {
-        "llm": {"providers": {"copied": copied_provider}}}},
-        "profiles": {"copied": deepcopy(payload["profiles"]["primary"])}}
     workspace_url = "/api/v1/config/sources/workspace_root_mutable_override"
-    override = await case.save(copied, "provider-copy-reference", url=workspace_url)
-    assert parse_source_text(override["jsonc"])["settings"]["workspace"]["llm"]["providers"]["copied"] == copied_provider
-    assert case.service.get_llm_model({"provider_id": "copied", "model_id": "main"})["api_key"] == reference
-    assert "copied" not in parse_source_text(case.source.read_text())["settings"]["workspace"]["llm"]["providers"]
+    document = await case.document(url=workspace_url)
+    draft = parse_source_text(document["jsonc"])
+    request = _request(document, draft, "provider-copy-draft")
+    params = {"provider_id": "edit-primary", "name": "副本"}
+    original_source = case.source.read_bytes()
+    preview = await case.client.post(workspace_url + "/definition-copy", params=params, json=request)
+    assert preview.status_code == 200, preview.text
+    copy = preview.json()["data"]
+    copy_id = copy["provider_id"]
+    assert copy_id != "edit-primary"
+    assert (await case.document(url=workspace_url))["jsonc"] == document["jsonc"]
+    for edit in copy["edits"]:
+        parent = draft
+        for part in edit["path"][:-1]:
+            parent = parent.setdefault(part, {})
+        parent[edit["path"][-1]] = edit["value"]
+    definition = draft["settings"]["workspace"]["llm"]["providers"][copy_id]
+    assert draft["profiles"][definition["models"]["main"]["config_ref"].split("/")[-1]]["extends"] == f"context:provider/{copy_id}"
+    assert draft["profiles"][definition["config_ref"].split("/")[-1]]["settings"]["model_options"]["api_key"] == reference
+    await case.save(draft, "provider-copy-reference", url=workspace_url)
+    assert case.service.get_llm_model({"provider_id": copy_id, "model_id": "main"})["api_key"] == reference
+    assert case.source.read_bytes() == original_source
+
+    document = await case.document(url=workspace_url)
+    draft = parse_source_text(document["jsonc"])
+    model_copy = await case.client.post(workspace_url + "/definition-copy",
+        params={"provider_id": copy_id, "model_id": "main", "name": "other-preset"},
+        json=_request(document, draft, "model-copy-draft"))
+    assert model_copy.status_code == 200, model_copy.text
+    model_preview = model_copy.json()["data"]
+    assert (model_preview["provider_id"], model_preview["model_id"]) == (copy_id, "other-preset")
+    profile_edit, model_edit = model_preview["edits"]
+    assert profile_edit["value"] == {"extends": f"context:provider/{copy_id}", "settings": {}}
+    assert model_edit["path"][-3:] == [copy_id, "models", "other-preset"]
+    assert model_edit["value"] == {"model": "primary-model", "name": "other-preset",
+                                     "config_ref": "#/profiles/" + profile_edit["path"][-1]}
+
+    provider_profile = definition["config_ref"].split("/")[-1]
+    draft["profiles"][provider_profile]["settings"]["model_options"]["request_options"] = {
+        "default_headers": {"X-Test": "private-copy-header"},
+    }
+    refused = await case.client.post(workspace_url + "/definition-copy",
+        params={"provider_id": copy_id, "name": "拒绝复制"},
+        json=_request(document, draft, "blocked-copy-draft"))
+    assert refused.status_code == 422, refused.text
+    assert "字面凭据" in refused.text
+    assert "private-copy-header" not in refused.text
 
 
 async def test_selected_model_preflight_reports_values_and_both_origins_without_saving(
@@ -624,6 +660,28 @@ async def test_source_preflight_and_save_reject_invalid_current_references_and_s
             assert "field=model_plan_by_agent" in response.text
     assert case.source.read_bytes() == original and case.service.get_snapshot() is snapshot
     assert (await case.document(key="provider-rejected"))["edit"] is None
+
+
+async def test_plan_preflight_checks_inherited_output_limits_even_without_member_overrides(provider_case: ProviderCase) -> None:
+    case = provider_case
+    document = await case.document()
+    payload = parse_source_text(document["jsonc"])
+    options = payload["profiles"]["primary"]["settings"]["model_options"]
+    options["request_options"] = {"parameters": {"max_tokens": 64, "max_completion_tokens": 96}}
+    original = case.source.read_bytes()
+    snapshot = case.service.get_snapshot()
+    request = _request(document, payload, "conflicting-inherited-limits")
+    for method, suffix in (("POST", "/preflight"), ("PUT", "")):
+        rejected = await case.client.request(method, URL + suffix, json=request)
+        assert rejected.status_code == 422, rejected.text
+        assert "/llm/model_plans/edit-main/primary" in rejected.text and "多个非空长度参数" in rejected.text
+    assert case.source.read_bytes() == original and case.service.get_snapshot() is snapshot
+
+    primary = payload["settings"]["workspace"]["llm"]["model_plans"]["edit-main"]["primary"]
+    primary["request_options"] = {"parameters": {"max_tokens": None}}
+    await case.save(payload, "select-one-inherited-limit")
+    bound = case.service.freeze_model_plan_binding("default", "edit-main")
+    assert bound["models"][0]["request_options"]["parameters"] == {"max_tokens": None, "max_completion_tokens": 96}
 
 
 async def test_source_retries_same_accepted_edit_after_replace_failure(

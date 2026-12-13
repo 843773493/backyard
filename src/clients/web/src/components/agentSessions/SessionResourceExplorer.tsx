@@ -21,7 +21,7 @@ import type { CatalogProjectedNode } from "../../state/session/sessionCatalogPro
 import SessionActivityIndicator from "./SessionActivityIndicator";
 import SessionStatusBadges from "./SessionStatusBadges";
 import {
-  buildSessionActivityBadges,
+  buildSessionActivity,
   type SessionActivityBadge,
   type SessionActivityNode,
 } from "../../state/session/sessionActivityBadges";
@@ -90,7 +90,7 @@ interface SessionResourceExplorerProps {
   onOpenDiagnostic: (title: string, detail: string) => void;
   onOpenWorkspaceMenu: (workspace: GatewayWorkspace, x: number, y: number) => void;
   onOpenSessionMenu: (session: Session, workspaceId: string, x: number, y: number) => void;
-  activeJobIdsBySession: ReadonlyMap<string, string>;
+  runningSessionKeys: ReadonlySet<string>;
   unreadSessionKeys: ReadonlySet<string>;
   onRequestAddWorkspace: (parentNodeId?: string) => void;
   onOpenConnectionManager: () => void;
@@ -124,7 +124,6 @@ function buildSessionActivityNodes(
       nodes.push({
         id: `workspace:${workspaceId}`,
         parentId: parentWorkspaceId ? `workspace:${parentWorkspaceId}` : parentNodeId,
-        kind: "workspace",
         sessionKey: null,
         workspaceId,
       });
@@ -133,7 +132,6 @@ function buildSessionActivityNodes(
     nodes.push({
       id: `navigation:${node.node_id}`,
       parentId: parentNodeId,
-      kind: "workspace_folder",
       sessionKey: null,
       workspaceId: null,
     });
@@ -146,13 +144,12 @@ function buildSessionActivityNodes(
         parentId: item.parent_node_id !== null
           ? `catalog:${workspaceId}:${item.parent_node_id}`
           : `workspace:${workspaceId}`,
-        kind: isSession ? "session" : "folder",
         sessionKey: isSession && item.session_id
           ? sessionScopeKey(workspaceId, item.session_id)
           : null,
         workspaceId: null,
       });
-      if (!isSession) visitBranch(workspaceId, item.node_id);
+      if (!isSession || item.has_children) visitBranch(workspaceId, item.node_id);
     }
   };
   for (const workspace of workspaces) visitBranch(gatewayWorkspaceKey(workspace), null);
@@ -189,7 +186,7 @@ export default function SessionResourceExplorer({
   onOpenDiagnostic,
   onOpenWorkspaceMenu,
   onOpenSessionMenu,
-  activeJobIdsBySession,
+  runningSessionKeys,
   unreadSessionKeys,
   onRequestAddWorkspace,
   onOpenConnectionManager,
@@ -230,13 +227,13 @@ export default function SessionResourceExplorer({
   const catalogTarget = useCatalogReveal(apiPort, catalogReveal, explorer);
   const navigationNodes = explorer.navigation?.nodes ?? [];
   // 待看与运行状态沿导航树向上汇总，折叠节点承载整棵子树的提示；展开后交给更深一层。
-  const activityBadges = useMemo(() => buildSessionActivityBadges({
+  const activity = useMemo(() => buildSessionActivity({
     nodes: buildSessionActivityNodes(navigationNodes, workspaces, explorer.branches),
     expandedIds: explorer.expandedIds,
     unreadSessionKeys,
-    runningSessionKeys: new Set(activeJobIdsBySession.keys()),
+    runningSessionKeys,
   }), [
-    activeJobIdsBySession,
+    runningSessionKeys,
     explorer.branches,
     explorer.expandedIds,
     navigationNodes,
@@ -450,6 +447,15 @@ export default function SessionResourceExplorer({
     return parts.length > 0 ? parts.join(' · ') : undefined;
   };
 
+  const activityTooltip = (id: string, title: string): string => {
+    const counts = activity.countsByNode.get(id);
+    return counts ? [
+      title,
+      t('navigation.activity.unreadCount', formatNumber(counts.unread)),
+      t('navigation.activity.runningCount', formatNumber(counts.running)),
+    ].join('\n') : title;
+  };
+
   const renderCatalogIcon = (
     icon: string | null,
     loading: boolean,
@@ -617,7 +623,7 @@ export default function SessionResourceExplorer({
     const opening = sessionCacheKey !== null
       && sessionCacheKey === openingSession?.sessionKey;
     const unread = sessionCacheKey !== null && unreadSessionKeys.has(sessionCacheKey);
-    const badge = activityBadges.get(expansionId);
+    const badge = activity.badges.get(expansionId);
     const openNode = () => {
       if (!node.session_id || !sessionCacheKey) {
         throw new Error(t('navigation.catalog.sessionIdMissing', node.node_id));
@@ -727,7 +733,7 @@ export default function SessionResourceExplorer({
             onOpenSessionMenu(session, workspaceId, event.clientX, event.clientY);
           }}
         >
-          <button
+          <TooltipButton
             type="button"
             className={`session-resource-main-action${canExpand ? " session-resource-expand-toggle" : ""}`}
             ref={workspaceId === catalogTarget.workspaceId && node.node_id === catalogTarget.nodeId ? catalogTarget.reveal : undefined}
@@ -735,7 +741,7 @@ export default function SessionResourceExplorer({
             aria-busy={loading || (!canExpand && opening) || undefined}
             aria-label={canExpand ? expandLabel : node.name}
             aria-description={activityDescription(badge, isFolder)}
-            title={isFolder ? node.name : sessionCatalogHoverTitle(node)}
+            tooltip={activityTooltip(expansionId, isFolder ? node.name : sessionCatalogHoverTitle(node))}
             disabled={!available}
             onClick={canExpand ? () => explorer.toggleExpanded(expansionId, workspaceId, node.node_id) : openNode}
             onDoubleClick={canExpand ? undefined : pinNode}
@@ -752,7 +758,7 @@ export default function SessionResourceExplorer({
                 {node.pending_state === "committed" ? t('navigation.catalog.committed') : node.state === "deleting" ? t('navigation.catalog.deleting') : node.pending_state === "accepted" ? t('navigation.catalog.waitingToCommit') : t('navigation.catalog.syncing')}
               </span>
             ) : null}
-          </button>
+          </TooltipButton>
           {canExpand && expanded ? renderCatalogFreshness(workspaceId, node.node_id) : null}
           {badge ? <SessionStatusBadges {...badge} /> : null}
           {isFolder && canExpand && node.folder_id && sessionCreationReady(workspaceId)
@@ -813,7 +819,8 @@ export default function SessionResourceExplorer({
     };
     const targetKey = sessionResourceDropTargetKey(target);
     const childWorkspaces = workspaceChildren.get(workspaceId) ?? [];
-    const badge = activityBadges.get(`workspace:${workspaceId}`);
+    const activityId = `workspace:${workspaceId}`;
+    const badge = activity.badges.get(activityId);
     const activityLabel = activityDescription(badge, true);
     const statusLabel = status ? t('navigation.workspace.status', status.label) : host;
     return (
@@ -821,7 +828,6 @@ export default function SessionResourceExplorer({
         <div
           className={`session-resource-row row-with-actions workspace${ready ? " ready" : ""}${active ? " active-workspace" : ""}${removing ? " removing" : ""}${dropTargetClass(targetKey)}${dragItem?.nodeId === node.node_id ? " dragging" : ""}`}
           aria-current={active ? "location" : undefined}
-          title={hoverTitle}
           aria-grabbed={dragItem?.nodeId === node.node_id}
           draggable={!workspaceSwitching && !unavailable && !removing}
           style={{ paddingLeft: `${depth * 12 + 4}px` }}
@@ -851,13 +857,14 @@ export default function SessionResourceExplorer({
             }
           }}
         >
-          <button
+          <TooltipButton
             type="button"
             className="session-resource-main-action session-resource-expand-toggle"
             aria-expanded={expanded}
             aria-busy={loading || undefined}
             aria-label={t(expanded ? 'navigation.workspace.collapse' : 'navigation.workspace.expand', node.name)}
             aria-description={[statusLabel, activityLabel].filter(Boolean).join(' · ') || undefined}
+            tooltip={activityTooltip(activityId, hoverTitle)}
             disabled={removing}
             onClick={() => explorer.toggleExpanded(`workspace:${workspaceId}`, workspaceId, null)}
           >
@@ -866,7 +873,7 @@ export default function SessionResourceExplorer({
             {metaLabel ? (
               <span className="session-resource-workspace-meta" aria-hidden="true">{metaLabel}</span>
             ) : null}
-          </button>
+          </TooltipButton>
           {!removing && expanded ? renderCatalogFreshness(workspaceId, null) : null}
           {badge ? <SessionStatusBadges {...badge} /> : null}
           {ready ? renderNewSessionButton(() => onCreateCatalogSession(workspaceId, node.name)) : null}
@@ -905,7 +912,8 @@ export default function SessionResourceExplorer({
       workspaceFolderEditor?.mode === "rename" && workspaceFolderEditor.nodeId === node.node_id
         ? workspaceFolderEditor
         : null;
-    const badge = activityBadges.get(expansionId);
+    const badge = activity.badges.get(expansionId);
+    const tooltip = activityTooltip(expansionId, node.name);
     return (
       <li key={node.node_id} role="treeitem" aria-expanded={expanded}>
         <div
@@ -937,23 +945,25 @@ export default function SessionResourceExplorer({
             refreshWorkspaceNavigationInBackground();
           }}
         >
-          <button
+          <TooltipButton
             type="button"
             className="session-resource-expand-toggle"
             aria-expanded={expanded}
             aria-label={t(expanded ? 'navigation.workspace.collapseFolder' : 'navigation.workspace.expandFolder', node.name)}
             aria-description={activityDescription(badge, true)}
+            tooltip={tooltip}
             onClick={() => explorer.toggleExpanded(expansionId)}
           >
             <span className="session-resource-node-icon" aria-hidden="true">
               {/* 工作区文件夹用资料库文件夹区分于「会话目录」的普通文件夹。 */}
               <span className={`codicon ${expanded ? "codicon-folder-opened" : "codicon-folder-library"}`} />
             </span>
-          </button>
+          </TooltipButton>
           {activeEditor ? (
             renderWorkspaceFolderNameInput(activeEditor)
           ) : (
-            <button type="button" className="session-resource-label" onClick={() => explorer.toggleExpanded(expansionId)}>{node.name}</button>
+            <TooltipButton type="button" className="session-resource-label" tooltip={tooltip}
+              onClick={() => explorer.toggleExpanded(expansionId)}>{node.name}</TooltipButton>
           )}
           {badge ? <SessionStatusBadges {...badge} /> : null}
           {!activeEditor ? <TooltipButton
@@ -1041,7 +1051,7 @@ export default function SessionResourceExplorer({
             <span title={item.relative_path}>{item.workspace_name} / {item.relative_path}</span>
             {item.node_kind === "session" && item.session_id ? (
               <SessionActivityIndicator
-                running={activeJobIdsBySession.has(
+                running={runningSessionKeys.has(
                   sessionScopeKey(item.workspace_id, item.session_id),
                 )}
                 unread={unreadSessionKeys.has(

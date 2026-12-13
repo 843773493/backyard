@@ -274,6 +274,17 @@ class ConfigSourcePreflightDTO(BaseModel):
     active_provider_options: ConfigProviderInspectionDTO | None = None
 
 
+class ConfigDefinitionCopyEditDTO(BaseModel):
+    path: list[str]
+    value: dict[str, object]
+
+
+class ConfigDefinitionCopyDTO(BaseModel):
+    provider_id: str
+    model_id: str | None = None
+    edits: list[ConfigDefinitionCopyEditDTO]
+
+
 class ConfigStartupContractDTO(BaseModel):
     """Workspace 启动 pending 所需的元数据；不返回候选 payload。"""
 

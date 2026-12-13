@@ -120,7 +120,7 @@ SessionDefaults 文件独立于配置来源 CAS。设置／清除默认和配置
 
 - 新增 `GET /api/v1/workspaces/{workspace_id}/model-plans`，返回该工作区身份、同一 active revision／digest 的方案列表和各成员完整引用及名称。工具准确率面板打开需要选模型时，经同一读取显式加 `include_models=true`，从同一快照补所有已配置模型的简要定义（稳定引用、显示名及服务端名），包含尚未加入方案的模型。目录直接投影定义，不借 LiteLLM 能力目录猜实际配置，也不用会展开凭据的全量接入解析。Composer 默认不读取额外模型。Settings 编辑者仍通过原来源文档读取父链、所选层及草稿。定义读取不构造 SDK／Graph、不展开密钥、不探测上游。
 - 方案写入继续 `/api/v1/config/sources/{source_key}` 原来源草稿、预检、CAS、保存与 active／pending，不建另一组 CRUD 或独立数据库。
-- 成员参数默认值通过 `POST /api/v1/config/sources/{source_key}/model-options` 对所选来源草稿和祖先只读解析。完整 Workspace 候选仍由原保存预检检查。
+- 成员参数默认值通过 `GET /api/v1/config/sources/{source_key}/model-options` 读取所选来源及其祖先；有本地草稿时，使用同一路径的 POST 和原编辑基线预览。完整 Workspace 候选仍由原保存预检检查。
 - SessionUpdateRequest 的 model 改为 model_plan_id；SessionDTO／导航投影的 current_model 改为 current_model_plan_id。原 Session API 路径不变，旧写字段拒绝，不双读写。
 - AgentDTO 移除人工模型目录 models 及单个 model 字段，返回有效 default_model_plan_id 及可选 workspace_default_model_plan_id，后者仅在本工作区有覆盖时存在。Agent 定义的来源与配置默认继续从来源文档读。工具准确率选择器用已配置模型简表，选中后继续原单模型测试 API；单模型 inspection 仍是查询已知引用详情的入口。
 - 工作区默认统一走 `/api/v1/agents/{agent_id}/workspace-default-model-plan`。PUT 带必需的 model_plan_id 设置覆盖，DELETE 清除该 Agent 的覆盖；两种操作走同一个 SessionDefaults 读改写并返回完整 Agent 列表。不用旧路由、空字符串或 Protobuf 无法区分的 null／缺省表示清除。

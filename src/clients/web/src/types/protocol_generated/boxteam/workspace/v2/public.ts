@@ -459,6 +459,17 @@ export interface ConfigSourcePreflightDTO {
   active_provider_options?: ConfigProviderInspectionDTO | undefined;
 }
 
+export interface ConfigDefinitionCopyEditDTO {
+  path: string[];
+  value: { [key: string]: any } | undefined;
+}
+
+export interface ConfigDefinitionCopyDTO {
+  provider_id: string;
+  model_id?: string | undefined;
+  edits: ConfigDefinitionCopyEditDTO[];
+}
+
 export interface ConfigActiveOptionsInspectionDTO {
   gateway_id: string;
   workspace_id: string;
@@ -7861,6 +7872,83 @@ export const ConfigSourcePreflightDTO: MessageFns<ConfigSourcePreflightDTO> = {
       (object.active_provider_options !== undefined && object.active_provider_options !== null)
         ? ConfigProviderInspectionDTO.fromPartial(object.active_provider_options)
         : undefined;
+    return message;
+  },
+};
+
+function createBaseConfigDefinitionCopyEditDTO(): ConfigDefinitionCopyEditDTO {
+  return { path: [], value: undefined };
+}
+
+export const ConfigDefinitionCopyEditDTO: MessageFns<ConfigDefinitionCopyEditDTO> = {
+  fromJSON(object: any): ConfigDefinitionCopyEditDTO {
+    return {
+      path: globalThis.Array.isArray(object?.path)
+        ? object.path.map((e: any) => globalThis.String(e))
+        : [],
+      value: isObject(object.value) ? object.value : undefined,
+    };
+  },
+
+  toJSON(message: ConfigDefinitionCopyEditDTO): unknown {
+    const obj: any = {};
+    if (message.path?.length) {
+      obj.path = message.path;
+    }
+    if (message.value !== undefined) {
+      obj.value = message.value;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ConfigDefinitionCopyEditDTO>, I>>(base?: I): ConfigDefinitionCopyEditDTO {
+    return ConfigDefinitionCopyEditDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ConfigDefinitionCopyEditDTO>, I>>(object: I): ConfigDefinitionCopyEditDTO {
+    const message = createBaseConfigDefinitionCopyEditDTO();
+    message.path = object.path?.map((e) => e) || [];
+    message.value = object.value ?? undefined;
+    return message;
+  },
+};
+
+function createBaseConfigDefinitionCopyDTO(): ConfigDefinitionCopyDTO {
+  return { provider_id: "", model_id: undefined, edits: [] };
+}
+
+export const ConfigDefinitionCopyDTO: MessageFns<ConfigDefinitionCopyDTO> = {
+  fromJSON(object: any): ConfigDefinitionCopyDTO {
+    return {
+      provider_id: isSet(object.provider_id) ? globalThis.String(object.provider_id) : "",
+      model_id: isSet(object.model_id) ? globalThis.String(object.model_id) : undefined,
+      edits: globalThis.Array.isArray(object?.edits)
+        ? object.edits.map((e: any) => ConfigDefinitionCopyEditDTO.fromJSON(e))
+        : [],
+    };
+  },
+
+  toJSON(message: ConfigDefinitionCopyDTO): unknown {
+    const obj: any = {};
+    if (message.provider_id !== "") {
+      obj.provider_id = message.provider_id;
+    }
+    if (message.model_id !== undefined) {
+      obj.model_id = message.model_id;
+    }
+    if (message.edits?.length) {
+      obj.edits = message.edits.map((e) => ConfigDefinitionCopyEditDTO.toJSON(e));
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ConfigDefinitionCopyDTO>, I>>(base?: I): ConfigDefinitionCopyDTO {
+    return ConfigDefinitionCopyDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ConfigDefinitionCopyDTO>, I>>(object: I): ConfigDefinitionCopyDTO {
+    const message = createBaseConfigDefinitionCopyDTO();
+    message.provider_id = object.provider_id ?? "";
+    message.model_id = object.model_id ?? undefined;
+    message.edits = object.edits?.map((e) => ConfigDefinitionCopyEditDTO.fromPartial(e)) || [];
     return message;
   },
 };

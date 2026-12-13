@@ -55,7 +55,6 @@ DIRECT_AGENT_COLLABORATION_TOOL_NAMES = frozenset(
         "assign_team_task",
         "update_team_task",
         "control_team_task",
-        "steer_team_task",
         "send_message_to_team",
     }
 )

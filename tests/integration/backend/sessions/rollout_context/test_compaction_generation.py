@@ -133,7 +133,7 @@ async def compaction_runtime_case(generation_case):
         assert frozen == model_plan
         return frozen, {}
 
-    def freeze_model_plan_binding(agent_id, plan_id):
+    def freeze_model_plan(agent_id, plan_id):
         assert agent_id == "default" and plan_id == "summary"
         return model_plan
 
@@ -147,7 +147,7 @@ async def compaction_runtime_case(generation_case):
         expand_llm_model=expand_llm_model, use_llm_credentials=nullcontext,
         get_snapshot=lambda: recipe,
         use_snapshot=lambda snapshot: nullcontext(snapshot),
-        freeze_model_plan_binding=freeze_model_plan_binding,
+        freeze_model_plan=freeze_model_plan,
         get_compaction_policy=CompactionPolicy,
     )
     store = BackgroundWorkStore(sessions_dir=saver._storage.storage.sessions_dir)

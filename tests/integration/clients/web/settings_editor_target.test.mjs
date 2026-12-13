@@ -162,16 +162,21 @@ const { SettingsContextHeader } = evaluate(await source('src/settings/header.ts'
 });
 const { definitionObject, definitionValue } = evaluate(await source('../web/src/components/settings/ConfigurationEntities.tsx', true),
   ['definitionObject', 'definitionValue'], {});
-const { sourcePlanChoices } = evaluate(await source('src/settings/models/modelPlans.tsx', true),
-  ['modelPlansPath', 'string', 'sourcePlanChoices'], { definitionObject, definitionValue });
+const { sourcePlanOptions } = evaluate(await source('src/settings/models/modelPlans.tsx', true),
+  ['modelPlansPath', 'string', 'sourcePlanChoices', 'sourceModelChoices', 'referenceOf', 'identity', 'planOptions', 'sourcePlanOptions'],
+  { definitionObject, definitionValue, modelReferenceKey: ref => JSON.stringify([ref.provider_id, ref.model_id]) });
 const { agentDraftPath, sourceAgentEntries } = evaluate(await source('src/settings/models/agents.tsx', true),
   ['string', 'pointer', 'agentDraftPath', 'sourceAgentEntries'], { definitionObject, definitionValue });
 let chooseCredentialImplementation = async () => '';
 const { ConfigurationEntityView } = evaluate(await source('src/settings/models/entities.tsx', true), ['ConfigurationEntityView'],
-  { Disposable, definitionObject, definitionValue, parse, sourcePlanChoices, generateUuid: () => '00000000-0000-4000-8000-000000000001',
-    localProfilePath: () => undefined, agentDraftPath, sourceAgentEntries, chooseProviderCredential: (...args) => chooseCredentialImplementation(...args) },
-  ['create', 'createAgent', 'input', 'addModel', 'createModelNode', 'copyNode', 'setSecret', 'check', 'nodeKey', 'rememberNode',
-    'nodeReady', 'editNode', 'editNodeFields', 'selectProvider', 'assertDraftParent']);
+  { Disposable, definitionObject, definitionValue, parse, sourcePlanOptions, generateUuid: () => '00000000-0000-4000-8000-000000000001',
+    agentDraftPath, sourceAgentEntries },
+  ['create', 'createAgent', 'input', 'check', 'assertDraftParent']);
+const { ProviderSettings } = evaluate(await source('src/settings/models/providers.tsx', true), ['ProviderSettings'],
+  { Disposable, definitionObject, definitionValue, generateUuid: () => '00000000-0000-4000-8000-000000000001',
+    localProfilePath: () => undefined, chooseProviderCredential: (...args) => chooseCredentialImplementation(...args) },
+  ['create', 'inputName', 'addModel', 'createModelNode', 'copyDefinition', 'setSecret', 'check', 'nodeKey', 'rememberNode',
+    'nodeReady', 'editNode', 'editNodeFields', 'selectProvider', 'commitConnection']);
 const parseSearchQuery = evaluate(await source('workbench/contrib/preferences/browser/settingsTreeModels.ts'),
   ['tagRegex', 'extensionRegex', 'featureRegex', 'idRegex', 'languageRegex', 'parseQuery'], {
     MODIFIED_SETTING_TAG, POLICY_SETTING_TAG, AGENTS_WINDOW_SETTING_TAG, ENABLE_LANGUAGE_FILTER,
@@ -884,8 +889,8 @@ scenario('新 Provider 只建立独立 profile 与目录引用，不请求凭据
       source_effective: { llm: { providers: { team: { models: {} } } } }, layers: [] },
     editDocumentPaths: values => { edits.push(values); version++; } };
   chooseCredentialImplementation = async () => { credentialRequests++; return 'secret:created'; };
-  const view = Object.assign(new ConfigurationEntityView(), { kind: 'providers', source, check() {}, render() {}, nodeTargets: new Map(),
-    lifetime: { token: CancellationToken.None }, input: async () => 'team' });
+  const view = Object.assign(new ProviderSettings(), { kind: 'providers', source, check() {}, actions: { refresh() {} }, nodeTargets: new Map(),
+    lifetime: { token: CancellationToken.None }, inputName: async () => 'team' });
   try {
     await view.create();
     expect(edits).toHaveLength(1);
@@ -914,7 +919,7 @@ scenario('服务模板只补缺失字段，手填不猜协议，协议编辑不�
     const source = { readDraft: () => ({ profiles: { provider: { settings: { model_options: local } } } }),
       model: { textEditorModel: { getVersionId: () => version } },
       editDocumentPaths: values => { edits.push(values); version++; } };
-    const view = Object.assign(new ConfigurationEntityView(), { source, check() {}, render() {}, nodeTargets: new Map(), connectionEdits: new Map() });
+    const view = Object.assign(new ProviderSettings(), { source, check() {}, actions: { refresh() {} }, nodeTargets: new Map(), connectionEdits: new Map(), connectionCommits: new Map() });
     view.rememberNode({ provider_id: 'team' }, { path: ['profiles', 'provider'], resolved: inherited });
     try {
       view.selectProvider('team', choice);
@@ -933,10 +938,10 @@ scenario('凭据选择只向原脏草稿写公开引用，零保存且拒绝选�
       model: { textEditorModel: { getVersionId: () => version } },
       editDocumentPaths: values => { edits.push(values); version++; } };
     chooseCredentialImplementation = async () => { if (concurrent) version++; return 'secret:sec_' + '1'.repeat(32); };
-    const view = Object.assign(new ConfigurationEntityView(), { source, check() {},
+    const view = Object.assign(new ProviderSettings(), { source, check() {},
       lifetime: { token: CancellationToken.None }, connectionEdits: new Map(), connectionCommits: new Map(),
       nodeTargets: new Map([[JSON.stringify(['team', undefined]), { version: 1, path: ['profiles', 'provider'], options: {} }]]),
-      render() {},
+      actions: { refresh() {} },
       commitConnection: id => commits.push(id) });
     try {
       if (concurrent) {
@@ -952,40 +957,26 @@ scenario('凭据选择只向原脏草稿写公开引用，零保存且拒绝选�
   }
 });
 
-scenario('Model 稳定键局部添加和复制，草稿变化时不写入过期预设', async () => {
-  for (const copy of [false, true]) {
-    const edits = [], inputs = ['new-model'];
-    let version = 1;
-    const preset = { model: 'server-model', name: '预设显示名' };
-    const source = { readDraft: () => ({ config_version: 5, settings: { workspace: { llm: { providers: {} } } }, profiles: {} }),
-      document: { writable: true, workspace_id: 'workspace', source_key: 'workspace',
-        source_effective: { llm: { providers: { team: { models: {} } } } } },
-      model: { textEditorModel: { getVersionId: () => version } },
-      preflightDraft: async (_signal, selector) => ({ candidate: { llm: { providers: { team: { models: { preset } } } } },
-        ...(selector.model_id ? { model_options: { config_ref: 'context:provider/team', local_settings: {}, chain: [] } } : {}) }),
-      editDocumentPaths: values => { edits.push(values); version++; } };
-    const view = Object.assign(new ConfigurationEntityView(), { source, check() {}, render() {}, nodeTargets: new Map(),
-      lifetime: { signal: new AbortController().signal }, input: async () => inputs.shift() });
-    try {
-      await view.addModel('team', copy ? undefined : 'new-model', copy ? 'preset' : undefined);
-      expect(edits).toHaveLength(1);
-      const [profile, model] = edits[0];
-      expect(profile.path[0]).toBe('profiles');
-      const profileId = profile.path[1];
-      expect(profile.value).toEqual({ extends: 'context:provider/team', settings: {} });
-      expect(model.path).toEqual(['settings', 'workspace', 'llm', 'providers', 'team', 'models', 'new-model']);
-      expect(model.value).toMatchObject({ ...(copy ? { ...preset, name: 'new-model' } : { model: 'new-model' }) });
-      expect(model.value.config_ref).toBe(`#/profiles/${profileId}`);
-      inputs.splice(0, inputs.length, 'stale');
-      source.preflightDraft = async (_signal, selector) => ({
-        candidate: { llm: { providers: { team: { models: { preset } } } } },
-        ...(selector.model_id ? { model_options: { config_ref: 'context:provider/team', local_settings: {}, chain: [] } } : {}),
-      });
-      view.input = async () => { version++; return 'stale'; };
-      await expect(view.addModel('team', undefined, 'preset')).rejects.toThrow(t('configuration.entities.definitionChanged', 'stale'));
-      expect(edits).toHaveLength(1);
-    } finally { view.dispose(); }
-  }
+scenario('新建 Model 写独立 profile，复制前拒绝已经变化的草稿', async () => {
+  const edits = [];
+  let version = 1;
+  const source = { readDraft: () => ({}), document: { writable: true, workspace_id: 'workspace' },
+    model: { textEditorModel: { getVersionId: () => version } },
+    workspaceDraftKey: () => String(version),
+    editDocumentPaths: values => { edits.push(values); version++; } };
+  const view = Object.assign(new ProviderSettings(), { source, check() {}, actions: { refresh() {} }, nodeTargets: new Map(),
+    lifetime: { signal: new AbortController().signal }, inputName: async () => { version++; return 'stale'; } });
+  try {
+    view.addModel('team', 'new-model');
+    expect(edits).toHaveLength(1);
+    const [profile, model] = edits[0];
+    expect(profile.path[0]).toBe('profiles');
+    expect(profile.value).toEqual({ extends: 'context:provider/team', settings: {} });
+    expect(model.path).toEqual(['settings', 'workspace', 'llm', 'providers', 'team', 'models', 'new-model']);
+    expect(model.value).toEqual({ model: 'new-model', config_ref: `#/profiles/${profile.path[1]}` });
+    await expect(view.copyDefinition('team', 'preset')).rejects.toThrow(t('configuration.entities.definitionChanged', 'preset'));
+    expect(edits).toHaveLength(1);
+  } finally { view.dispose(); }
 });
 
 function childServices(source, configurationCalls) {

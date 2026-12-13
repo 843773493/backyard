@@ -427,6 +427,17 @@ message ConfigSourcePreflightDTO {
   optional ConfigProviderInspectionDTO active_provider_options = 8;
 }
 
+message ConfigDefinitionCopyEditDTO {
+  repeated string path = 1;
+  google.protobuf.Struct value = 2;
+}
+
+message ConfigDefinitionCopyDTO {
+  string provider_id = 1;
+  optional string model_id = 2;
+  repeated ConfigDefinitionCopyEditDTO edits = 3;
+}
+
 message ConfigActiveOptionsInspectionDTO {
   string gateway_id = 1;
   string workspace_id = 2;

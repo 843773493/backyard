@@ -91,11 +91,19 @@ def derived_case():
         recover_derived_thread=recover, cancel=cancel, changes=changes)
     handler = SimpleNamespace(kind=DerivedExecutionHandler.kind, version=DerivedExecutionHandler.version,
         read_input=lambda _: state.frozen, completed_result=lambda _: None)
-    config = SimpleNamespace(freeze_model_plan_binding=lambda agent_id, plan_id: {
-            "model_plan_id": plan_id, "config_revision": "config-first",
-            "system_prompt": "冻结规则", "runtime_identity_description": "本地运行时",
+    def freeze_model_plan(agent_id, plan_id):
+        return {
+            "model_plan_id": plan_id, "model_plan_name": "目标方案", "config_revision": "config-first",
             "models": [{"provider_id": "primary", "model_id": "default", "model": state.model}],
-        })
+        }
+
+    config = SimpleNamespace(
+        freeze_model_plan=freeze_model_plan,
+        freeze_model_plan_binding=lambda agent_id, plan_id: {
+            **freeze_model_plan(agent_id, plan_id), "system_prompt": "冻结规则",
+            "runtime_identity_description": "本地运行时",
+        },
+    )
     service = DerivedExecutionService(registry=registry, handler=handler,
         store=SimpleNamespace(admission=admission, resolve_thread=lambda *_: None),
         saver=SimpleNamespace(freeze_derived_input=freeze_input, read_derived_input=lambda *_: state.frozen, discard_derived_input=release),
@@ -131,23 +139,29 @@ async def test_retry_reuses_first_source_model_deadline_and_allows_promotion(der
 
 
 @pytest.mark.asyncio
-async def test_parent_derived_uses_frozen_agent_and_plan_under_its_own_input_identity(derived_case):
+@pytest.mark.parametrize("explicit_plan", [None, "alternate"])
+async def test_parent_derived_uses_frozen_agent_and_plan_under_its_own_input_identity(derived_case, explicit_plan):
     service, state, request = derived_case
     parent_plan = {
         "model_plan_id": "parent-plan", "config_revision": "parent-revision",
-        "system_prompt": "父执行指令", "runtime_identity_description": "父执行运行时",
+        "system_prompt": "父执行指令", "runtime_identity_description": "父执行运行时", "reasoning_effort": None,
         "models": [{"provider_id": "parent-provider", "model_id": "parent-model"}],
     }
     agent_token = set_current_agent_id("parent-agent")
     plan_token = set_current_model_plan_binding(parent_plan)
     try:
-        accepted = await service.submit(request)
+        accepted = await service.submit(request.model_copy(update={"model_plan_id": explicit_plan}))
     finally:
         reset_current_model_plan_binding(plan_token)
         reset_current_agent_id(agent_token)
 
     assert state.handle.agent_id == "parent-agent"
-    assert state.frozen.model_plan == parent_plan
+    expected = parent_plan if explicit_plan is None else {
+        **parent_plan,
+        "model_plan_id": explicit_plan, "model_plan_name": "目标方案", "config_revision": "config-first",
+        "models": [{"provider_id": "primary", "model_id": "default", "model": "first-model"}],
+    }
+    assert state.frozen.model_plan == expected
     assert state.frozen.plan_id == accepted.task_id.replace("derived-", "derived-plan-", 1)
 
 

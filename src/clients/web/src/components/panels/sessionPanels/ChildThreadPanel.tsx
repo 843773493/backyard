@@ -41,7 +41,6 @@ export default function ChildThreadPanel({
   onMembershipChange,
   loadMembershipChanges,
   onTaskControl,
-  onTaskSteer,
   submissionScope,
   conversation,
 }: {
@@ -262,7 +261,7 @@ export default function ChildThreadPanel({
             <ChildThreadTeamCard key={team.team_id} team={team} threads={threads}
               availableMembers={unassignedThreads}
               onAddMember={onMembershipChange && (threadId => onMembershipChange(threadId, team.team_id, "join"))}
-              loadMembershipChanges={loadMembershipChanges} onTaskControl={onTaskControl} onTaskSteer={onTaskSteer}
+              loadMembershipChanges={loadMembershipChanges} onTaskControl={onTaskControl}
               submissionScope={submissionScope} />
           ))}
           {displayedThreads.map((thread) => {

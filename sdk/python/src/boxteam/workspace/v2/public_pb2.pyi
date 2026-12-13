@@ -781,6 +781,24 @@ class ConfigSourcePreflightDTO(_message.Message):
     active_provider_options: ConfigProviderInspectionDTO
     def __init__(self, document: _Optional[_Union[ConfigSourceDocumentDTO, _Mapping]] = ..., candidate: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., candidate_digest: _Optional[str] = ..., changed_paths: _Optional[_Iterable[str]] = ..., model_options: _Optional[_Union[ConfigModelInspectionDTO, _Mapping]] = ..., active_model_options: _Optional[_Union[ConfigModelInspectionDTO, _Mapping]] = ..., provider_options: _Optional[_Union[ConfigProviderInspectionDTO, _Mapping]] = ..., active_provider_options: _Optional[_Union[ConfigProviderInspectionDTO, _Mapping]] = ...) -> None: ...
 
+class ConfigDefinitionCopyEditDTO(_message.Message):
+    __slots__ = ("path", "value")
+    PATH_FIELD_NUMBER: _ClassVar[int]
+    VALUE_FIELD_NUMBER: _ClassVar[int]
+    path: _containers.RepeatedScalarFieldContainer[str]
+    value: _struct_pb2.Struct
+    def __init__(self, path: _Optional[_Iterable[str]] = ..., value: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ...) -> None: ...
+
+class ConfigDefinitionCopyDTO(_message.Message):
+    __slots__ = ("provider_id", "model_id", "edits")
+    PROVIDER_ID_FIELD_NUMBER: _ClassVar[int]
+    MODEL_ID_FIELD_NUMBER: _ClassVar[int]
+    EDITS_FIELD_NUMBER: _ClassVar[int]
+    provider_id: str
+    model_id: str
+    edits: _containers.RepeatedCompositeFieldContainer[ConfigDefinitionCopyEditDTO]
+    def __init__(self, provider_id: _Optional[str] = ..., model_id: _Optional[str] = ..., edits: _Optional[_Iterable[_Union[ConfigDefinitionCopyEditDTO, _Mapping]]] = ...) -> None: ...
+
 class ConfigActiveOptionsInspectionDTO(_message.Message):
     __slots__ = ("gateway_id", "workspace_id", "active_revision", "active_digest", "source_baseline", "provider_options", "model_options")
     class SourceBaselineEntry(_message.Message):

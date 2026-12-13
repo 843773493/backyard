@@ -1033,7 +1033,9 @@ class WorkspaceResourceOwner:
         return []
 
     def _resource_lock(self, resource_id: str) -> asyncio.Lock:
-        self._require_owned_resource_record(resource_id)
+        # 创建意图先于租约登记发布；先取得原锁，再检查租约和资源状态。
+        if resource_id not in self._store.ids():
+            raise KeyError(f"外部资源 owner 资源不存在: {resource_id}")
         return self._resource_locks[resource_id]
 
     def _require_owned_resource_record(self, resource_id: str) -> OwnedResourceRecord:

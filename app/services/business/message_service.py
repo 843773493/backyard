@@ -340,19 +340,19 @@ class MessageService:
 
     def accept_execution_steer(
         self, session_id: str, thread_id: str, message: MessageDTO | PreparedInternalMessage, *,
-        execution_id: str, operation_id: str, submission_hash: str, source_execution_id: str | None = None,
+        execution_id: str, operation_id: str, submission_hash: str, source_invocation_id: str | None = None,
     ) -> ExecutionSteerReceipt:
         if self._checkpointer is None:
             raise RuntimeError("接受补充输入缺少 canonical owner")
         is_user = isinstance(message, MessageDTO)
         if isinstance(message, MessageDTO):
-            if message.role != MessageRole.user or source_execution_id is not None:
+            if message.role != MessageRole.user or source_invocation_id is not None:
                 raise ValueError("用户补充输入必须提供真实 user 消息")
             payload, extensions = self._user_input_content(message)
             message_id = message.message_id
         else:
-            if source_execution_id is None:
-                raise ValueError("协作补充输入缺少来源执行")
+            if source_invocation_id is None:
+                raise ValueError("协作插话缺少来源操作身份")
             payload = message.content
             extensions = message_annotations(message.metadata)
             message_id = create_prefixed_id("msg")
@@ -360,7 +360,7 @@ class MessageService:
             session_id, thread_id, execution_id=execution_id, operation_id=operation_id,
             message_id=message_id, submission_hash=submission_hash, payload=payload,
             payload_kind="text" if isinstance(payload, str) else "structured_content",
-            extensions=extensions, source_execution_id=source_execution_id,
+            extensions=extensions, source_invocation_id=source_invocation_id,
             source_kind=None if is_user else str(message.metadata["source"]),
         )
         if is_user and self._attachment_store is not None:

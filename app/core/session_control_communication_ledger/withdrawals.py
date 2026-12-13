@@ -82,6 +82,7 @@ def select_withdrawal_candidates(
     where = """i.source_gateway_id=? AND i.source_workspace_id=? AND i.source_session_id=? AND i.source_thread_id=?
                AND i.target_thread_id=? AND json_extract(i.collaboration_json,'$.team.team_id') IS ?
                AND json_extract(i.collaboration_json,'$.team.source_revision') IS ?
+               AND json_extract(i.collaboration_json,'$.team.sender') IS NULL
                AND (CASE WHEN i.kind='reply' THEN ? = 1 ELSE ? = 1 END)
                AND i.acceptance_sequence < ?"""
     # 绑定后的候选从原 live queue / active Steer 出发，不比较每一条已结算历史。

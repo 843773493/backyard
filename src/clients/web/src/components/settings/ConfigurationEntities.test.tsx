@@ -8,7 +8,7 @@ import { t } from '../../../../shared/core/i18n/index.js';
 import { ConfigSourceDocumentDTO, ConfigSourcePreflightDTO } from '../../types/protocol_generated/boxteam/workspace/v2/public.js';
 import { ConfigurationEntities, localProfilePath } from './ConfigurationEntities';
 import { ConfigurationProxyFields } from './ConfigurationProxyFields.js';
-import { ModelOptionFields } from './ModelOptionFields.js';
+import { ModelOptionFields, ModelRequestParameterFields } from './ModelOptionFields.js';
 import { installGatewayFetch, restoreGatewayTestEnvironment, TEST_GATEWAY_WORKSPACE_REQUEST_TARGET } from '../../tests/fixtures/session/gatewayEnvironment.js';
 
 function sourceDocument(): ConfigSourceDocumentDTO {
@@ -39,6 +39,22 @@ const providerDraft = (options: Record<string, unknown> = {}, modelOptions: Reco
 } } } }, { provider: profile(options), main: profile(modelOptions) });
 const callbacks = { onSelect() {}, onEdit() {}, onOpenSource() {}, isNodeReady: () => true, async onPrepareOptions() {} };
 const flush = () => new Promise<void>(resolve => setTimeout(resolve, 0));
+
+test('重复输出参数保留原始键并可逐项恢复继承', () => {
+  const onEdit = mock(() => {});
+  const view = create(<ModelRequestParameterFields schema={{
+    'x-key-aliases': { max_tokens: 'max_output_tokens' },
+    'x-protocol-key-aliases': { responses: { max_completion_tokens: 'max_output_tokens' } },
+  }} protocol="responses" local={{ max_output_tokens: 8, max_completion_tokens: 16 }}
+    inherited={{ max_output_tokens: 32 }} disabled={false} onEdit={onEdit} />);
+  const duplicate = view.root.findByProps({ 'data-parameter': 'max_completion_tokens' });
+  expect(view.root.findByProps({ role: 'alert' }).children.join('')).toBe(t('configuration.options.parameterAliasConflict'));
+  expect(duplicate.findByType('input').props.defaultValue).toBe('16');
+  const restore = duplicate.findAllByType('button').find(button => button.children.includes(t('configuration.entities.restoreField')));
+  expect(restore).toBeDefined();
+  act(() => restore!.props.onClick());
+  expect(onEdit).toHaveBeenCalledWith('max_completion_tokens', undefined);
+});
 
 test('来源、节点准备及实际目录请求的失败均显示安全短摘要，不改原原因', async () => {
   const reason = `配置读取失败 Authorization: Bearer model-form-secret\n${'完整诊断'.repeat(100)}`;

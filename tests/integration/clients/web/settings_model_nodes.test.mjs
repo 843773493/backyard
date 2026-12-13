@@ -10,7 +10,7 @@ import { definitionObject, definitionValue, localProfilePath } from '../../../..
 import { TestRunContext } from '../../../harness/js/run-context.mjs';
 
 const run = await TestRunContext.fromTestFile('tests/integration/clients/web/settings_model_nodes.test.mjs').prepare();
-const paths = ['src/clients/workbench/src/settings/models/entities.tsx', 'src/clients/workbench/src/settings/sources/editor.ts'];
+const paths = ['src/clients/workbench/src/settings/models/providers.tsx', 'src/clients/workbench/src/settings/sources/editor.ts'];
 const sources = await Promise.all(paths.map(path => readFile(path, 'utf8')));
 const printer = ts.createPrinter();
 const methods = (index, name, names) => {
@@ -25,11 +25,11 @@ const methods = (index, name, names) => {
 const compile = source => ts.transpile(source, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None });
 let uuid = 0;
 const Editor = new Function('definitionObject', 'definitionValue', 'localProfilePath', 'generateUuid', 't', compile(`class Editor {
-${methods(0, 'ConfigurationEntityView', ['nodeKey', 'rememberNode', 'nodeReady', 'inspectOptions', 'prepareNodes', 'prepareNode', 'editNode', 'editNodeFields', 'commitConnection', 'createModelNode', 'copyNode', 'copyProvider'])}
+${methods(0, 'ProviderSettings', ['nodeKey', 'rememberNode', 'nodeReady', 'inspectOptions', 'prepareNodes', 'prepareNode', 'editNode', 'editNodeFields', 'commitConnection', 'createModelNode', 'copyDefinition'])}
 }
 `) + '\nreturn Editor;')(definitionObject, definitionValue, localProfilePath, () => `uuid-${++uuid}`, t);
 const Source = new Function('parseTree', 'applyEdits', 'setProperty', 't', compile(`class Source {
-${methods(1, 'SourceSettings', ['editDocumentPaths'])}
+${methods(1, 'SourceSettings', ['editDocumentPaths', 'workspaceDraftKey'])}
 }
 `) + '\nreturn Source;')(parseTree, applyEdits, setProperty, t);
 
@@ -38,6 +38,20 @@ afterAll(() => writeFile(join(run.artifactsDir, 'source-fingerprint.json'), JSON
 })) }, null, 2) + '\n'));
 
 const uri = 'boxteam://user/local/resources/config/workspace';
+
+test('方案预览的草稿身份忽略状态补读，跟踪正文与参与来源变化', () => {
+  let version = 1;
+  const source = Object.assign(new Source(), { model: { textEditorModel: { getVersionId: () => version } } });
+  const user = { layer_digest: 'user-1' }, workspace = { layer_digest: 'workspace-1' };
+  const initial = { writable: true, file_digest: 'local-1', source_baseline: { user, workspace } };
+  const key = source.workspaceDraftKey(initial);
+  expect(source.workspaceDraftKey({ ...initial, status: { restart_required: true },
+    source_baseline: { workspace: { ...workspace }, user: { ...user } } })).toBe(key);
+  expect(source.workspaceDraftKey({ ...initial, source_baseline: { workspace, user: { layer_digest: 'user-2' } } })).not.toBe(key);
+  version++;
+  expect(source.workspaceDraftKey(initial)).not.toBe(key);
+});
+
 const nodeId = source => `${source}|${uri}#/profiles/original`;
 function fixture({ shared = false, owner = 'workspace', document, modelId, parentRef = 'context:workspace' } = {}) {
   let raw = JSON.stringify(document ?? { config_version: 4, extends: 'user:workspace_local', settings: { workspace: { llm: { providers: {
@@ -62,7 +76,7 @@ function fixture({ shared = false, owner = 'workspace', document, modelId, paren
       provider_options: inspection, model_options: inspection }; },
   });
   Object.assign(editor, { source, nodeTargets: new Map(), connectionEdits: new Map(), connectionCommits: new Map(),
-    lifetime: { signal: new AbortController().signal }, check() {}, render() {}, input: async () => '复制服务' });
+    lifetime: { signal: new AbortController().signal }, check() {}, actions: { refresh() {} }, inputName: async () => '复制服务' });
   source.inspectOptions = (...args) => source.preflightDraft(...args);
   return { editor, source, selector, inspection, history, selections, get value() { return parse(raw); },
     externalEdit(edit) { raw = JSON.stringify(edit(parse(raw))); version++; editor.nodeTargets.clear(); },
@@ -112,15 +126,23 @@ test('本地独占节点直接修改，任意外部原文变化后必须重新�
 
 test('父边可连续编辑，独立streaming写入同一Model节点', async () => {
   const state = fixture({ modelId: 'main' });
-  await state.editor.prepareNodes(state.selector, new AbortController().signal);
+  const signal = new AbortController().signal;
+  const inspect = state.source.inspectOptions;
+  state.source.inspectOptions = (...args) => {
+    if (state.value.profiles.original.extends === 'user:') throw new Error('无效父节点');
+    return inspect(...args);
+  };
+  await state.editor.prepareNodes(state.selector, signal);
   state.editor.editNode(state.selector, ['extends'], 'user:');
-  await state.editor.prepareNodes(state.selector, new AbortController().signal);
+  await expect(state.editor.prepareNodes(state.selector, signal)).rejects.toThrow('无效父节点');
+  expect(state.editor.nodeReady(state.selector)).toBe(false);
+  expect(state.editor.nodeReady(state.selector, true)).toBe(true);
   state.editor.editNode(state.selector, ['extends'], 'user:workspace#/profiles/base');
-  await state.editor.prepareNodes(state.selector, new AbortController().signal);
+  await state.editor.prepareNodes(state.selector, signal);
   state.editor.editNode(state.selector, ['model_options', 'api_mode', 'streaming'], false);
   expect(state.value.profiles.original.extends).toBe('user:workspace#/profiles/base');
   expect(state.value.profiles.original.settings.model_options.api_mode.streaming).toBe(false);
-  expect(state.selections).toEqual([state.selector, state.selector, state.selector]);
+  expect(state.selections).toEqual([state.selector, state.selector]);
 });
 
 test('推理格式写入时同一次修改移除本节点冗余布尔值', async () => {
@@ -182,33 +204,35 @@ test('未填完整连接的新Provider增加Model后仍可同步补端点，不�
   expect(state.value.profiles.original.settings.model_options.endpoint).toBe('https://ready.example/v1');
 });
 
-test('复制节点只复制本地定义并保留明确父边，禁止复制脱敏占位符', () => {
-  const state = fixture({ parentRef: 'user:workspace#/profiles/custom' });
-  expect(state.editor.copyNode(state.inspection)).toEqual({ extends: 'user:workspace#/profiles/custom', settings: state.inspection.local_settings });
-  state.inspection.local_settings.model_options.api_key = 'boxteam-redacted:/profiles/original/settings/model_options/api_key';
-  expect(() => state.editor.copyNode(state.inspection)).toThrow(t('configuration.node.copySecret'));
-});
-
-test('复制Provider为每个Model创建独立节点，明确外部父边不因解析成同节点而改写', async () => {
-  const state = fixture({ parentRef: 'context:provider/service' });
-  state.inspection.local_settings = { model_options: { endpoint: 'https://local.example/v1' } };
-  const modelInspection = { ...state.inspection, node_id: 'model-node', chain: [
-    ...state.inspection.chain, { node_id: 'model-node', parent_id: state.inspection.node_id, source_key: 'user', source_uri: uri, definition_path: '/profiles/model', reference: 'user:workspace#/profiles/model' },
-  ] };
-  state.source.preflightDraft = async (_signal, selector) => ({ candidate: state.value.settings.workspace,
-    provider_options: state.inspection, model_options: selector.model_id ? modelInspection : undefined });
-  await state.editor.copyProvider('service');
-  const providers = state.value.settings.workspace.llm.providers;
-  const copyId = Object.keys(providers).find(id => !['service', 'sibling'].includes(id));
-  expect(copyId).toBeDefined();
-  const copy = providers[copyId], copiedProvider = state.value.profiles[copy.config_ref.slice('#/profiles/'.length)];
-  expect(copy.config_ref).not.toBe(providers.service.config_ref);
-  expect(copy.models.main.config_ref).not.toBe(providers.service.models.main.config_ref);
-  expect(copiedProvider.settings).toEqual(state.inspection.local_settings);
-  const copiedModel = state.value.profiles[copy.models.main.config_ref.slice('#/profiles/'.length)];
-  expect(copiedModel.extends).toBe('user:workspace#/profiles/original');
-  expect(copiedModel.extends).not.toBe(`context:provider/${copyId}`);
+test('Provider 只请求一次复制编辑并原子写入草稿，来源变化后拒绝旧编辑', async () => {
+  const state = fixture();
+  const before = state.value;
+  const edits = [
+    { path: ['profiles', 'copy'], value: { extends: 'context:workspace', settings: {} } },
+    { path: ['settings', 'workspace', 'llm', 'providers', 'copy'],
+      value: { name: '复制服务', config_ref: '#/profiles/copy', models: {} } },
+  ];
+  let requests = 0;
+  state.source.prepareDefinitionCopy = async (provider, model, label) => {
+    expect([provider, model, label]).toEqual(['service', undefined, '复制服务']);
+    requests++;
+    return { provider_id: 'copy', edits };
+  };
+  await state.editor.copyDefinition('service');
+  expect(requests).toBe(1);
+  expect(state.value.settings.workspace.llm.providers.copy).toEqual(edits[1].value);
   expect(state.history).toHaveLength(1);
+  state.undo();
+  expect(state.value).toEqual(before);
+
+  const prepare = state.source.prepareDefinitionCopy;
+  state.source.prepareDefinitionCopy = async (...args) => {
+    const result = await prepare(...args);
+    state.source.document.source_baseline = { workspace: { uri, layer_digest: 'changed' } };
+    return result;
+  };
+  await expect(state.editor.copyDefinition('service')).rejects.toThrow(t('configuration.entities.definitionChanged', 'service'));
+  expect(state.history).toHaveLength(0);
 });
 
 test('节点预检失败向调用者抛出且不写入，后续明确编辑仍可继续', async () => {
@@ -248,11 +272,4 @@ test('准备尚未完成或原文已变时不能编辑，旧回执不会重新�
   await expect(prepared).rejects.toThrow(t('configuration.entities.definitionChanged', 'service'));
   expect(state.editor.nodeReady(state.selector)).toBe(false);
   expect(state.history).toHaveLength(0);
-});
-
-
-test('复制直接继承Provider的Model只保留上下文边，不复制Provider定义', () => {
-  const state = fixture({ modelId: 'main' });
-  state.inspection.config_ref = 'context:provider/service';
-  expect(state.editor.copyNode(state.inspection)).toEqual({ extends: 'context:provider/service', settings: {} });
 });

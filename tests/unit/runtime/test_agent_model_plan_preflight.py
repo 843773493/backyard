@@ -33,9 +33,12 @@ class _ConfigProbe:
     def use_snapshot(self, snapshot: object):
         return nullcontext()
 
-    def get_agent_runtime_config(self, agent_id: str, model_plan_id: str) -> dict[str, object]:
+    def get_model_plan(self, agent_id: str, model_plan_id: str) -> dict[str, object]:
         self.requests.append((agent_id, model_plan_id))
         return self.plan
+
+    def get_agent_request_parameters(self, agent_id: str) -> dict[str, object]:
+        return {}
 
     async def prepare_llm_credentials(self, recipes: object) -> dict[str, object]:
         self.credential_requests.append(recipes)

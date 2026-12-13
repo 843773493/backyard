@@ -48,7 +48,6 @@ def test_default_team_tool_group_exposes_board_and_session_reuse_operations():
         "assign_team_task",
         "update_team_task",
         "control_team_task",
-        "steer_team_task",
     ]
     schemas = {tool.name: tool.args for tool in tools}
     assert "startup_prompt" in schemas["create_team_member"]

@@ -16,7 +16,6 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
-from dataclasses import asdict
 from functools import partial
 
 from app.abstractions.state_conflict import (
@@ -120,7 +119,7 @@ class CommunicationLedgerService:
                 payload_hash=strip_sha256_prefix(request_preimage_hash),
                 content=request.payload.content, queue_dispatch_policy=request.payload.queue_dispatch_policy,
                 request_id=request_id, target_ref=target_ref,
-                collaboration_json=(None if request.delivery is None else canonical_json_bytes(asdict(request.delivery)).decode()),
+                collaboration_json=(None if request.delivery is None else canonical_json_bytes(request.delivery.preimage()).decode()),
             )
             if record.state == "cancelled" and record.abort_reason in {"source-archived", "target-archived"}:
                 raise SessionArchiveConflictError(
@@ -146,7 +145,7 @@ class CommunicationLedgerService:
         payload: CommunicationPayload,
         request_id: str,
         delivery: CollaborationDelivery | None = None,
-        assert_target_execution: Callable[[], None] | None = None,
+        assert_target_execution: Callable[[], object] | None = None,
     ) -> CommunicationInboxRecord:
         """target 侧 acceptance：gate 内建立 communication_target lease 并
         create-or-get inbox。
@@ -164,7 +163,9 @@ class CommunicationLedgerService:
         payload_hash = communication_preimage_hash(target=target, payload=payload, collaboration=delivery)
         team = None if delivery is None else delivery.team
 
-        require_team = None if team is None else partial(self.require_team_binding, source, target, team)
+        require_team = (None if team is None else partial(
+            self.require_team_binding, source, target, team, coordinator=delivery.directed is not None,
+        ))
         identity = f"communication-target|{communication_id}"
         prior_lease = self._store.find_lease_by_operation(identity)
         scope = self.settlement(prior_lease) if prior_lease is not None and prior_lease.state in {"settling", "completed"} else self._write_admission(self._session_id)
@@ -200,14 +201,14 @@ class CommunicationLedgerService:
                 reply_to_communication_id=payload.reply_to_communication_id,
                 payload_hash=strip_sha256_prefix(payload_hash),
                 content=payload.content, queue_dispatch_policy=payload.queue_dispatch_policy, request_id=request_id,
-                collaboration_json=(None if delivery is None else canonical_json_bytes(asdict(delivery)).decode()),
+                collaboration_json=(None if delivery is None else canonical_json_bytes(delivery.preimage()).decode()),
                 require_team=require_team,
             )
         return record
 
     def require_team_binding(
         self, source: GlobalThreadAddress, target: GlobalThreadAddress, team: TeamCommunicationScope,
-        connection: sqlite3.Connection,
+        connection: sqlite3.Connection, *, coordinator: bool = False,
     ) -> None:
         """已持 Session gate；在受理、首次打断和撤回提交处核对同一团队资格。"""
         if ((source.gateway_id, source.workspace_id, source.session_id) !=
@@ -222,6 +223,8 @@ class CommunicationLedgerService:
             raise ClientStateConflictError("团队成员已离开，不能使用旧资格操作通信") from error
         if revisions != (team.source_revision, team.target_revision):
             raise ClientStateConflictError("团队登记身份已改变，不能使用旧资格操作通信")
+        if coordinator and team.source_revision != 0:
+            raise ClientStateConflictError("只有团队协调者可以控制成员 Thread 的活动执行")
         if team.task_id is not None:
             task = self._store.collaboration_task_activity(team.team_id, team.task_id, connection=connection)
             if (team.source_revision != 0 or task["thread_id"] != target.thread_id

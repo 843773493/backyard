@@ -16,7 +16,6 @@ from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 from app.core.failures import report_failure
 from app.core.identifier import create_prefixed_id
 from app.core.shielded_cleanup import run_sync_shielded
-from app.domain.model_plan import agent_request_overrides
 from app.runtime.provider_model import build_model_from_provider
 from app.schemas.internal_v2.model_reference import ModelReferenceDTO
 from app.schemas.internal_v2.tool_test import (
@@ -104,7 +103,7 @@ class ToolTestService:
         snapshot = self._config_service.get_snapshot()
         with self._config_service.use_snapshot(snapshot):
             agent_id = self._config_service.resolve_agent_id(request.agent_id)
-            request_overrides = agent_request_overrides(self._config_service.get_agent_behavior(agent_id))
+            request_overrides = self._config_service.get_agent_request_parameters(agent_id)
             references = request.model_refs or [
                 ModelReferenceDTO(provider_id=model["provider_id"], model_id=model["model_id"])
                 for model in self._config_service.list_llm_models()

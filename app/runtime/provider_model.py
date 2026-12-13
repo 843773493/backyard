@@ -17,7 +17,6 @@ from app.agents.providers.request_parameters import (
     normalize_request_parameters,
     output_token_reservation,
     validate_configured_parameters,
-    validate_extra_body,
 )
 from app.core.execution_identity import get_current_gateway_id
 from app.core.failures import (
@@ -121,9 +120,7 @@ def build_model_from_provider(
         request_overrides,
         protocol=api_mode.protocol,
     )
-    validate_extra_body(parameters, protocol=api_mode.protocol)
-    output_token_reservation(parameters, protocol=api_mode.protocol)
-    authentication = provider.get("credential_source")
+    account_id = None
     chatgpt_auth_directory = None
     if provider["custom_llm_provider"] == "chatgpt":
         from app.runtime.chatgpt_auth import (
@@ -133,8 +130,7 @@ def build_model_from_provider(
         )
 
         chatgpt_auth_directory = configure_litellm_chatgpt_auth_directory()
-        credential = prepare_chatgpt_oauth(chatgpt_auth_directory, routes=provider["auth_proxy_routes"])
-        authentication = f"oauth:chatgpt:{credential.account_id}" if credential.account_id else None
+        account_id = prepare_chatgpt_oauth(chatgpt_auth_directory, routes=provider["auth_proxy_routes"]).account_id
         ensure_litellm_chatgpt_model_capabilities(provider["model"])
 
     validate_reasoning_effort_supported(
@@ -161,7 +157,8 @@ def build_model_from_provider(
             prompt_cache_key=prompt_cache_key,
             invocation_purpose=invocation_purpose,
         )
-    model.cooldown_identity = provider_cooldown_identity(provider, api_mode, authentication)
+    authentication = _authentication_identity(provider, account_id)
+    model.cooldown_identity = _cooldown_identity(provider, api_mode, authentication)
     source_gateway = gateway_id or get_current_gateway_id()
     if source_gateway and authentication and provider.get("endpoint"):
         endpoint = httpx.URL(provider["endpoint"])
@@ -190,7 +187,26 @@ def build_model_from_provider(
     return model
 
 
-def provider_cooldown_identity(
+def _authentication_identity(provider: Mapping[str, Any], account_id: str | None) -> str | None:
+    if provider["custom_llm_provider"] == "chatgpt":
+        return f"oauth:chatgpt:{account_id}" if account_id else None
+    return provider.get("credential_source")
+
+
+def read_candidate_cooldown_identities(providers: Sequence[dict[str, Any]]) -> list[str] | None:
+    """读取与正式模型相同的身份；认证未知时交正式装配处理。"""
+    account_id = None
+    if any(provider["custom_llm_provider"] == "chatgpt" for provider in providers):
+        from app.runtime.chatgpt_auth import read_ready_chatgpt_account
+
+        account_id = read_ready_chatgpt_account()
+        if account_id is None:
+            return None
+    return [_cooldown_identity(provider, validate_provider_configuration(provider)[0],
+                               _authentication_identity(provider, account_id)) for provider in providers]
+
+
+def _cooldown_identity(
     provider: Mapping[str, Any], api_mode: ProviderApiMode, authentication: str | None,
 ) -> str:
     proxy = provider.get("proxy_routes")

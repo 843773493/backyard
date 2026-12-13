@@ -2,7 +2,7 @@ import { t } from '../../../../shared/core/i18n/index.js';
 import type { GatewayConfigSourceDocumentDTO, GatewayConfigSourceEditRequest, GatewayConfigSourcePreflightDTO, GatewayConfigSourcesDTO } from '../../../../web/src/types/protocol_generated/boxteam/gateway/v2/public.js';
 import type { ConfigSourceDocumentDTO, ConfigSourceEditRequest } from '../../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
 import type { GatewayRequestTarget, GatewayWorkspaceRequestTarget } from '../../../../web/src/api/workspaceIdentity.js';
-import { getConfigSourceDocument, inspectSourcePlanModels, watchConfigChanges, listConfigSources, preflightConfigSource, saveConfigSource } from '../../../../web/src/api/configSources.js';
+import { getConfigSourceDocument, inspectSourcePlanModels, watchConfigChanges, listConfigSources, preflightConfigSource, prepareConfigDefinitionCopy, saveConfigSource } from '../../../../web/src/api/configSources.js';
 import { watchPluginConfigurationSchemas } from '../../../../web/src/api/pluginConfigurationSchemas.js';
 import { gateway } from '../../workspace/agentApi.js';
 import type { PluginConfigurationSchemasDTO } from '../../../../web/src/types/protocol_generated/boxteam/gateway/v2/service_plugin.js';
@@ -84,6 +84,10 @@ export class ConfigurationSourceOwner {
   async inspectPlanModels(sourceKey: string, planId: string, intent: SourceIntent | undefined, signal?: AbortSignal) {
     if (!this.target.workspace_id || (intent && !('workspace_id' in intent))) throw new Error(t('configuration.entities.workspaceRequired'));
     return inspectSourcePlanModels(this.workspace, sourceKey, planId, intent, signal);
+  }
+  prepareDefinitionCopy(intent: SourceIntent, providerId: string, modelId: string | undefined, name: string, signal: AbortSignal) {
+    if (!this.target.workspace_id || !('workspace_id' in intent)) throw new Error(t('configuration.entities.workspaceRequired'));
+    return prepareConfigDefinitionCopy(this.workspace, intent, providerId, modelId, name, signal);
   }
   async preflight(intent: SourceIntent, signal?: AbortSignal, modelRef?: { provider_id: string; model_id?: string }) {
     if (this.target.workspace_id) return preflightConfigSource(0, this.workspace, intent as ConfigSourceEditRequest, signal, modelRef);

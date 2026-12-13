@@ -69,7 +69,7 @@ class ConfigSnapshotMixin:
             schema = self._load_schema(schema_path)
             if validate_schema:
                 validate_config_payload(config, schema=schema)
-                self._llm_resolution.list_models(graph)
+                models = self._llm_resolution.list_models(graph, expand_credentials=False)
             workspace_plugin_bindings_for_root(config, workspace_root=cast("ConfigService", self)._workspace_root)
             config = bound_plugin_configuration(config)
             resources = cast(dict[str, object], config["resources"])
@@ -92,7 +92,7 @@ class ConfigSnapshotMixin:
                 origins=self._graph_origins(graph),
             )
             if validate_schema:
-                self._validate_agent_definition_references(snapshot)
+                self._validate_agent_definition_references(snapshot, models=models)
             return snapshot
         except Exception as error:
             if import_sources:
@@ -107,8 +107,8 @@ class ConfigSnapshotMixin:
         snapshot = self._require_snapshot()
         try:
             validate_config_payload(snapshot.to_dict(), schema=self._load_schema())
-            self._llm_resolution.list_models(snapshot.graph)
-            self._validate_agent_definition_references(snapshot)
+            models = self._llm_resolution.list_models(snapshot.graph, expand_credentials=False)
+            self._validate_agent_definition_references(snapshot, models=models)
             self._validate_agent_tool_policies(snapshot.to_dict())
         except Exception as error:
             if self._loaded_source == "source":

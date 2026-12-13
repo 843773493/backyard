@@ -52,9 +52,9 @@ from app.agents.providers.openai_response_history import (
     _responses_usage_metadata,
     _without_server_state,
 )
+from app.agents.providers.request_parameters import WIRE_EXCLUDED_KEYS
 from app.agents.providers.stream_normalization import message_chunk_has_semantic_delta
 from app.agents.providers.wire_finalize import (
-    WIRE_EXCLUDED_KEYS,
     finalize_responses_body,
     responses_send_params,
     responses_wire_profile,

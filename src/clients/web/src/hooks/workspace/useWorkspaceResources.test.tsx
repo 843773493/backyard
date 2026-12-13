@@ -79,10 +79,10 @@ describe("工作区连接 owner 镜像", () => {
     const list = stubList().mockResolvedValueOnce({ workspace_id: "backend-uuid", items: [kept] })
       .mockResolvedValueOnce({ workspace_id: "backend-uuid", items: [kept, temporary] });
     const mounted = await mount("terminal", runResourceAction, "workspace");
-    expect(list.mock.calls).toEqual([[49_945, "gateway-a", "terminal", undefined, "workspace"]]);
+    expect(list.mock.calls).toEqual([[49_945, "gateway-a", "terminal", expect.any(AbortSignal), "workspace"]]);
     expect(mounted.current().items).toEqual([kept]);
     await mounted.showAll();
-    expect(list.mock.calls[1]).toEqual([49_945, "gateway-a", "terminal", undefined, undefined]);
+    expect(list.mock.calls[1]).toEqual([49_945, "gateway-a", "terminal", expect.any(AbortSignal), undefined]);
     expect(mounted.current().items).toEqual([kept, temporary]);
   });
   test("快照失败保留错误并有界补读，不依赖下一次变化", async () => {
@@ -208,7 +208,7 @@ describe("工作区连接 owner 镜像", () => {
     const createBrowser = spyOn(api, "createWorkspaceBrowser").mockResolvedValue(created);
     restores.push(() => createBrowser.mockRestore());
     const mounted = await mount("browser");
-    expect(list).toHaveBeenCalledWith(49_945, "gateway-a", "browser", undefined, undefined);
+    expect(list).toHaveBeenCalledWith(49_945, "gateway-a", "browser", expect.any(AbortSignal), undefined);
     const thread = { session_id: "ses_owner", thread_id: "thr_actual" };
     await act(async () => { await mounted.current().createResource(thread, "workspace"); });
     expect(createBrowser).toHaveBeenCalledWith(49_945, "gateway-a", thread, "workspace");
@@ -227,6 +227,36 @@ describe("工作区连接 owner 镜像", () => {
     await act(async () => { oldList.resolve({ workspace_id: "backend-uuid", items: [resource()] }); });
     expect(mounted.current().items).toEqual([promoted]);
     expect(mounted.current().loading).toBe(false);
+  });
+
+  test.each([true, false])("读取先完成为 %s 时，旧写入回执不能覆盖较新的 owner", async (readFirst) => {
+    const snapshot = deferred<Awaited<ReturnType<typeof api.listWorkspaceResources>>>();
+    const write = deferred<WorkspaceResourceDTO>();
+    const authoritative = { ...resource(3), status: "terminated" };
+    const list = stubList();
+    const control = spyOn(api, "controlWorkspaceResource").mockReturnValue(write.promise);
+    restores.push(() => control.mockRestore());
+    const mounted = await mount();
+    list.mockReturnValueOnce(snapshot.promise);
+    let read!: Promise<void>;
+    let operation!: Promise<WorkspaceResourceDTO>;
+    act(() => {
+      operation = mounted.current().runResourceAction(resource(), "promote");
+      read = mounted.current().refresh(false);
+    });
+    const finishRead = () => act(async () => {
+      snapshot.resolve({ workspace_id: "backend-uuid", items: [authoritative] });
+      await read;
+    });
+    const finishWrite = () => act(async () => { write.resolve(resource(2)); await operation; });
+    if (readFirst) {
+      await finishRead();
+      await finishWrite();
+    } else {
+      await finishWrite();
+      await finishRead();
+    }
+    expect(mounted.current().items).toEqual([authoritative]);
   });
 
   test("管理进行中仍补读其他资源，并拒绝同资源重叠写入", async () => {
@@ -291,7 +321,7 @@ describe("工作区连接 owner 镜像", () => {
     await expect(mounted.current().runResourceAction(kept, "delete")).rejects.toThrow("尚未完成");
     await act(async () => { deletion.resolve({ ...kept, status: "deleted" }); await operation; });
     expect(mounted.current().items).toEqual([resource()]);
-    expect(list.mock.calls[1]).toEqual([49_945, "gateway-a", "terminal", undefined, undefined]);
+    expect(list.mock.calls[1]).toEqual([49_945, "gateway-a", "terminal", expect.any(AbortSignal), undefined]);
     expect(control).toHaveBeenCalledTimes(1);
   });
 
@@ -307,6 +337,24 @@ describe("工作区连接 owner 镜像", () => {
     await act(async () => { await mounted.current().refresh(false); });
     expect(mounted.current().error).toContain("409 版本冲突");
     await act(async () => { await mounted.current().refresh(); });
+    expect(mounted.current().error).toBeNull();
+  });
+
+  test("只在同一资源的同一操作成功时清除错误", async () => {
+    stubList();
+    const other = resource(1, "term_other");
+    const stopped = { ...resource(2), status: "terminated" };
+    const control = spyOn(api, "controlWorkspaceResource").mockRejectedValueOnce(new Error("终端暂被占用"))
+      .mockResolvedValueOnce(other).mockResolvedValueOnce(resource(2)).mockResolvedValueOnce(stopped);
+    restores.push(() => control.mockRestore());
+    const mounted = await mount();
+    await act(async () => { await expect(mounted.current().runResourceAction(resource(), "stop")).rejects.toThrow("终端暂被占用"); });
+    await act(async () => { await mounted.current().runResourceAction(other, "stop"); });
+    expect(mounted.current().error).toContain("终端暂被占用");
+    await act(async () => { await mounted.current().runResourceAction(resource(), "promote"); });
+    expect(mounted.current().error).toContain("终端暂被占用");
+    await act(async () => { await mounted.current().runResourceAction(resource(2), "stop"); });
+    expect(mounted.current().items[0]).toEqual(stopped);
     expect(mounted.current().error).toBeNull();
   });
 
@@ -381,14 +429,68 @@ describe("工作区连接 owner 镜像", () => {
     expect(mounted.current().error).toContain("停止失败");
     expect(list).toHaveBeenCalledTimes(2);
     await act(async () => {
-      await mounted.current().refresh();
+      const manual = mounted.current().refresh();
       mounted.notify();
       failedRead.resolve({ workspace_id: "backend-uuid", items: [resource()] });
-      await failure;
+      await Promise.all([manual, failure]);
     });
     expect(list).toHaveBeenCalledTimes(3);
     expect(mounted.current().error).toBeNull();
     expect(mounted.current().isResourceBusy(resource())).toBe(true);
     await act(async () => { write.resolve(resource(2)); await writing; });
+  });
+
+  test("排队的手动刷新保留点击后发生的错误，失败行等到该批补读结清才解锁", async () => {
+    const other = resource(1, "term_other");
+    const snapshot = { workspace_id: "backend-uuid", items: [resource(), other] };
+    const first = deferred<typeof snapshot>();
+    const followup = deferred<typeof snapshot>();
+    const list = stubList().mockResolvedValueOnce(snapshot).mockReturnValueOnce(first.promise).mockReturnValueOnce(followup.promise);
+    const control = spyOn(api, "controlWorkspaceResource").mockRejectedValueOnce(new Error("停止受阻"))
+      .mockResolvedValueOnce({ ...other, status: "deleted" });
+    restores.push(() => control.mockRestore());
+    const mounted = await mount();
+    let manual!: Promise<void>;
+    let failure!: Promise<string>;
+    await act(async () => {
+      mounted.notify();
+      manual = mounted.current().refresh();
+      failure = mounted.current().runResourceAction(resource(), "stop").then(() => "", String);
+    });
+    expect(mounted.current().error).toContain("停止受阻");
+    await act(async () => { first.resolve(snapshot); });
+    expect(list).toHaveBeenCalledTimes(3);
+    expect(mounted.current().isResourceBusy(resource())).toBe(true);
+    await expect(mounted.current().runResourceAction(resource(), "stop")).rejects.toThrow("尚未完成");
+    await act(async () => { await mounted.current().runResourceAction(other, "delete"); });
+    await act(async () => {
+      followup.resolve(snapshot);
+      expect(await failure).toContain("停止受阻");
+      await manual;
+    });
+    expect(list).toHaveBeenCalledTimes(3);
+    expect(mounted.current().items).toEqual([resource()]);
+    expect(mounted.current().error).toContain("停止受阻");
+    expect(mounted.current().isResourceBusy(resource())).toBe(false);
+  });
+
+  test.each([true, false])("切换终端显示范围会结清回读并释放原行（已排队：%s）", async (queued) => {
+    const kept = { ...resource(), retention_scope: "workspace" as const };
+    const snapshot = { workspace_id: "backend-uuid", items: [kept] };
+    const first = deferred<typeof snapshot>();
+    const list = stubList().mockResolvedValue(snapshot).mockResolvedValueOnce(snapshot).mockReturnValueOnce(first.promise);
+    const control = spyOn(api, "controlWorkspaceResource").mockRejectedValueOnce(new Error("停止失败"));
+    restores.push(() => control.mockRestore());
+    const mounted = await mount("terminal", runResourceAction, "workspace");
+    let failure!: Promise<string>;
+    if (queued) act(() => mounted.notify());
+    await act(async () => { failure = mounted.current().runResourceAction(kept, "stop").then(() => "", String); });
+    expect(mounted.current().isResourceBusy(kept)).toBe(true);
+    await mounted.showAll();
+    expect(await failure).toContain("停止失败");
+    expect(mounted.current().isResourceBusy(kept)).toBe(false);
+    expect(list.mock.calls[1]?.[3]?.aborted).toBe(true);
+    await act(async () => { first.resolve(snapshot); });
+    expect(list).toHaveBeenCalledTimes(3);
   });
 });

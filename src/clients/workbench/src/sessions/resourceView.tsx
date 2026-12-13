@@ -25,7 +25,6 @@ import { resourceActionCommand } from '../resources/runtimeActions.js';
 import { TaskView } from './taskView.js';
 import type { TaskViewIntent } from '../../../web/src/components/workspace/persistentTasks/PersistentTasks.js';
 import { ThreadDebugSummary } from '../debug/threadSummary.js';
-import { sendTeamExecutionSteer } from '../../../web/src/api/session/sessionMessages.js';
 import { useArchiveFilter, useArchivePage } from './navigation/useArchivePage.js';
 import ChildThreadPanel, { ChildThreadRowButton } from '../../../web/src/components/panels/sessionPanels/ChildThreadPanel.js';
 import type { useChildThreadLoader } from '../../../web/src/hooks/session/useChildThreadLoader.js';
@@ -242,14 +241,6 @@ export function ResourceView({ input, runtime, editors, groupId, commands, activ
             await controlTeamTask(0, requestKey, owner.sessionId, teamId, taskId, action, executionId);
           } finally {
             await children.refresh({ silent: true });
-          }
-        }}
-        onTaskSteer={async (teamId, threadId, executionId, text) => {
-          try {
-            await sendTeamExecutionSteer(0, { workspaceKey: requestKey, sessionId: owner.sessionId, threadId }, executionId, text, [], teamId);
-          } catch (error: unknown) {
-            await children.refresh({ silent: true });
-            throw error;
           }
         }}
         onMembershipChange={async (threadId, teamId, action) => {

@@ -1,14 +1,18 @@
 import { useEffect, useState } from "react";
 import { failureSummary } from "../../../../../shared/core/failurePresentation";
 import { formatNumber, t } from "../../../../../shared/core/i18n/index.js";
-import { MessageSubmissionRejectedError, MessageSubmissionUnknownError } from "../../../api/session/sessionMessages";
+import { HttpRequestError } from "../../../api/http";
+import { observeThreadExecution } from "../../../api/jobs";
+import { queryExecutionSteer, sendTeamMessage, type TeamMessageRequest } from "../../../api/session/sessionMessages";
+import { workspaceOwnerFromKey } from "../../../api/workspaceIdentity";
 import type { listTeamMembershipChanges, TeamTaskControlAction } from "../../../api/session/sessions";
 import type { ChildThreadList, ChildThreadSummary } from "../../../types/backend";
 import type { MessageSubmissionOwner } from "../../../state/messageSubmissions/storage";
 import { errorMessage } from "../../../utils/errorMessage";
 import { formatDateTime } from "../../../utils/format";
 import WorkspaceFileReferenceLink from "../../chat/WorkspaceFileReferenceLink";
-import MessageSubmissionRecovery from "../../composer/MessageSubmissionRecovery";
+import { browserViewKey, readBrowserView, subscribeBrowserViews, updateBrowserView } from "../../../state/browserViewStore";
+import type { ExecutionSteerReceiptDTO } from "../../../types/protocol_generated/boxteam/workspace/v2/public";
 
 type MembershipChanges = Awaited<ReturnType<typeof listTeamMembershipChanges>>;
 type LoadMembershipChanges = (teamId: string, signal: AbortSignal) => Promise<MembershipChanges>;
@@ -16,7 +20,6 @@ type LoadMembershipChanges = (teamId: string, signal: AbortSignal) => Promise<Me
 export interface ChildThreadTeamActions {
   loadMembershipChanges?: LoadMembershipChanges;
   onTaskControl?: (teamId: string, taskId: string, action: TeamTaskControlAction, executionId: string | null) => Promise<void>;
-  onTaskSteer?: (teamId: string, threadId: string, executionId: string, text: string) => Promise<void>;
   submissionScope?: { owner: Omit<MessageSubmissionOwner, "threadId">; port: number; onAccepted: () => void };
 }
 
@@ -25,14 +28,18 @@ export function isUnsettledTeamTask(task: ChildThreadList["teams"][number]["task
 }
 
 export default function ChildThreadTeamCard({
-  team, threads, availableMembers, onAddMember, loadMembershipChanges, onTaskControl, onTaskSteer, submissionScope,
+  team, threads, availableMembers, onAddMember, loadMembershipChanges, onTaskControl, submissionScope,
 }: ChildThreadTeamActions & {
   team: ChildThreadList["teams"][number];
   threads: ChildThreadSummary[];
   availableMembers: ChildThreadSummary[];
   onAddMember?: (threadId: string) => Promise<void>;
 }) {
-  const recoveryThreads = new Set(team.tasks.map(task => task.assignee_thread_id));
+  const [recipient, setRecipient] = useState<string | null>(null);
+  const memberIds = new Set(team.members.map(member => member.thread_id));
+  const sendButton = (threadId: string) => submissionScope && memberIds.has(threadId) && threadId !== team.coordinator_thread_id
+    ? <button type="button" className="child-thread-report-link"
+      onClick={() => setRecipient(threadId)}>{t("child.teamMessage")}</button> : null;
   return (
     <article className="child-thread-item" role="listitem" data-team-id={team.team_id} data-team-version={team.version}>
       <div className="child-thread-copy"><strong>{team.name}</strong><small>{t("child.teamVersion", formatNumber(team.version))}</small></div>
@@ -40,6 +47,7 @@ export default function ChildThreadTeamCard({
       {team.members.map((member) => (
         <div key={member.thread_id} className="child-thread-runtime" data-team-member-thread-id={member.thread_id}>
           {member.role} · {member.work_mode === "read_only" ? t("child.readOnly") : t("child.writable")} · {member.thread_id}
+          {sendButton(member.thread_id)}
         </div>
       ))}
       {onAddMember ? <TeamMemberPicker threads={availableMembers} onAdd={onAddMember} /> : null}
@@ -50,25 +58,181 @@ export default function ChildThreadTeamCard({
           {task.execution_state ? <div>{t(taskExecutionLabels[task.execution_state])}</div> : null}
           {onTaskControl ? (
             <TeamTaskControls task={task}
-              control={(action, id) => onTaskControl(team.team_id, task.task_id, action, id)}
-              steer={onTaskSteer && ((threadId, id, input) => onTaskSteer(team.team_id, threadId, id, input))} />
+              control={(action, id) => onTaskControl(team.team_id, task.task_id, action, id)} />
           ) : null}
+          {sendButton(task.assignee_thread_id)}
           {task.plan_reference ? <div><WorkspaceFileReferenceLink target={`./${task.plan_reference}`} exact>{task.plan_reference}</WorkspaceFileReferenceLink></div> : null}
           {task.summary ? <div>{task.summary}</div> : null}
           {task.error ? <div className="failure-summary" role="alert">{failureSummary(task.error)}</div> : null}
         </div>
       ))}
-      {submissionScope && [...recoveryThreads].map(threadId => <MessageSubmissionRecovery key={threadId}
-        port={submissionScope.port} owner={{ ...submissionScope.owner, threadId }} teamId={team.team_id}
-        onAccepted={submissionScope.onAccepted} render={({ rows, feedback }) => rows.length ? <div className="child-thread-runtime">
-          <strong>{threads.find(thread => thread.thread_id === threadId)?.title ?? threadId}</strong>
-          <div aria-label={t("composer.submission.label")} className="composer-submission-recovery" role="list">
-            {feedback}{rows}
-          </div>
-        </div> : null} />)}
+      {submissionScope ? <TeamMessageForm scope={submissionScope} teamId={team.team_id}
+        recipient={recipient} recipientLabel={threadId => threads.find(thread => thread.thread_id === threadId)?.title ?? threadId}
+        onClose={() => setRecipient(null)} /> : null}
       {loadMembershipChanges ? <TeamMembershipHistory team={team} threads={threads} load={loadMembershipChanges} /> : null}
     </article>
   );
+}
+
+interface TeamMessageSubmission {
+  request: TeamMessageRequest;
+  steer?: ExecutionSteerReceiptDTO;
+  error?: string;
+}
+
+function TeamMessageForm({ scope, teamId, recipient, recipientLabel, onClose }: {
+  scope: NonNullable<ChildThreadTeamActions["submissionScope"]>;
+  teamId: string;
+  recipient: string | null;
+  recipientLabel: (threadId: string) => string;
+  onClose: () => void;
+}) {
+  const { owner, port, onAccepted } = scope;
+  const workspace = workspaceOwnerFromKey(owner.workspaceKey);
+  const key = browserViewKey(workspace.gatewayId, "team-message-submissions", workspace.workspaceId, owner.sessionId, teamId);
+  const [records, setRecords] = useState<TeamMessageSubmission[]>([]);
+  const [draft, setDraft] = useState("");
+  const [mode, setMode] = useState<TeamMessageRequest["delivery"]>("queue");
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState("");
+  const [notice, setNotice] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    let revision = 0;
+    const read = () => {
+      const started = ++revision;
+      void readBrowserView<TeamMessageSubmission[]>(key).then(result => {
+        if (active && started === revision) setRecords(result ?? []);
+      }, error => { if (active) setFailure(errorMessage(error)); });
+    };
+    read();
+    const unsubscribe = subscribeBrowserViews(changed => { if (changed === key) read(); });
+    return () => { active = false; unsubscribe(); };
+  }, [key]);
+
+  async function update(request: TeamMessageRequest, record?: TeamMessageSubmission, fresh = false) {
+    await updateBrowserView<TeamMessageSubmission[]>(key, current => {
+      const original = current?.find(item => item.request.operation_id === request.operation_id);
+      // 迟到的 HTTP 响应不能恢复另一窗口已经结算的操作。
+      if (!fresh && (!original || (original.steer && record &&
+        (!record.steer || original.steer.revision >= record.steer.revision)))) return current;
+      const remaining = (current ?? []).filter(item => item !== original);
+      if (record) return [...remaining, record];
+      return remaining.length ? remaining : undefined;
+    });
+  }
+
+  async function submit(request: TeamMessageRequest, fresh: boolean) {
+    setBusy(true);
+    setFailure("");
+    setNotice("");
+    try {
+      if (fresh) {
+        await update(request, { request }, true);
+        setDraft("");
+        setMode("queue");
+        onClose();
+      }
+      let steer: ExecutionSteerReceiptDTO | null;
+      try {
+        steer = await sendTeamMessage(port, owner, teamId, request);
+      } catch (error) {
+        if (error instanceof HttpRequestError && [400, 403, 404, 409, 422].includes(error.status)) {
+          await update(request, { request, error: errorMessage(error) });
+        } else {
+          setFailure(t("composer.submission.unknown"));
+        }
+        return;
+      }
+      await update(request, steer && steer.status !== "applied" ? { request, steer } : undefined);
+      setNotice(t(request.delivery === "queue" ? "child.teamMessageQueued" : "child.teamMessageAccepted"));
+      onAccepted();
+    } catch (error) {
+      setFailure(errorMessage(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <>
+    {recipient ? <form className="child-thread-team-picker" onSubmit={event => {
+      event.preventDefault();
+      if (busy || !draft.trim()) return;
+      void submit({ target_thread_id: recipient, content: draft, delivery: mode,
+        operation_id: `op_${crypto.randomUUID().replaceAll("-", "")}` }, true);
+    }}>
+      <textarea className="child-thread-team-control" rows={2} autoFocus
+        aria-label={t("child.teamMessageTo", recipientLabel(recipient))} placeholder={t("child.teamMessageTo", recipientLabel(recipient))}
+        value={draft} disabled={busy} onChange={event => setDraft(event.target.value)} />
+      <select className="child-thread-team-control" aria-label={t("child.teamMessageDelivery")}
+        value={mode} disabled={busy} onChange={event => setMode(event.target.value === "steer" ? "steer" : "queue")}>
+        <option value="queue">{t("child.teamMessageQueue")}</option>
+        <option value="steer">{t("child.teamMessageSteer")}</option>
+      </select>
+      <button type="submit" className="child-thread-report-link" disabled={busy || !draft.trim()}>{t("child.teamMessageSend")}</button>
+      <button type="button" className="child-thread-report-link" disabled={busy} onClick={onClose}>{t("dialogs.cancel")}</button>
+    </form> : null}
+    {failure ? <div role="alert" className="failure-summary">{failure}</div> : null}
+    {notice ? <div role="status">{notice}</div> : null}
+    {records.map(record => {
+      const { request, steer, error } = record;
+      const pending = steer?.status === "pending";
+      const rejected = Boolean(error || steer?.status === "not_applied");
+      const report = (cause: unknown) => setFailure(errorMessage(cause));
+      return <div key={request.operation_id} className="child-thread-runtime">
+        <strong>{recipientLabel(request.target_thread_id)}</strong>
+        <div>{request.content}</div>
+        <div role={rejected ? "alert" : "status"}>{error ?? t(pending ? "composer.steer.pending"
+          : rejected ? "composer.steer.not_applied" : "composer.submission.waitingStatus")}</div>
+        {pending && <TeamMessageSteerObservation owner={{ ...owner, threadId: request.target_thread_id }}
+          port={port} steer={steer} onSettled={result => {
+            void update(request, result.status === "applied" ? undefined : { request, steer: result }).catch(report);
+          }} onError={report} />}
+        {rejected ? <button type="button" className="child-thread-report-link" disabled={busy}
+          onClick={() => void update(request).catch(report)}>{t("child.dismiss")}</button> : null}
+        {!pending && !rejected ? <button type="button" className="child-thread-report-link" disabled={busy}
+          onClick={() => void submit(request, false)}>{t("composer.submission.retry")}</button> : null}
+      </div>;
+    })}
+  </>;
+}
+
+function TeamMessageSteerObservation({ owner, port, steer, onSettled, onError }: {
+  owner: MessageSubmissionOwner;
+  port: number;
+  steer: ExecutionSteerReceiptDTO;
+  onSettled: (result: ExecutionSteerReceiptDTO) => void;
+  onError: (error: unknown) => void;
+}) {
+  const { workspaceKey, sessionId, threadId } = owner;
+  const { operation_id: operationId, execution_id: executionId, revision } = steer;
+  useEffect(() => {
+    const controller = new AbortController();
+    let readStarted = false;
+    const settled = (result: ExecutionSteerReceiptDTO) => {
+      if (!controller.signal.aborted && result.operation_id === operationId && result.status !== "pending") {
+        controller.abort();
+        onSettled(result);
+      }
+    };
+    const report = (error: unknown) => { if (!controller.signal.aborted) onError(error); };
+    void observeThreadExecution(port, workspaceKey, sessionId, threadId, {
+      steer: settled,
+      control: snapshot => {
+        if (readStarted || (snapshot.steer_revision ?? -1) < revision ||
+          snapshot.pending_steers.some(item => item.operation_id === operationId)) return;
+        readStarted = true;
+        void queryExecutionSteer(port, { workspaceKey, sessionId, threadId }, executionId, operationId, controller.signal)
+          .then(result => {
+            if (!result) throw new Error(`原插话回执不存在：${operationId}`);
+            settled(result);
+          }).catch(report).finally(() => { readStarted = false; });
+      },
+    }, controller.signal).catch(report);
+    return () => controller.abort();
+  }, [workspaceKey, sessionId, threadId, port, operationId, executionId, revision]);
+  return null;
 }
 
 function TeamMemberPicker({ threads, onAdd }: {
@@ -117,14 +281,12 @@ const taskExecutionLabels: Record<string, "child.queued" | "child.status.running
   queued: "child.queued", running: "child.status.running", paused: "child.teamPaused", finished: "child.teamExecutionFinished",
 };
 
-function TeamTaskControls({ task, control, steer }: {
+function TeamTaskControls({ task, control }: {
   task: ChildThreadList["teams"][number]["tasks"][number];
   control: (action: TeamTaskControlAction, executionId: string | null) => Promise<void>;
-  steer?: (threadId: string, executionId: string, text: string) => Promise<void>;
 }) {
   const [pending, setPending] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
-  const [draft, setDraft] = useState<{ executionId: string; text: string } | null>(null);
   const [cancelTarget, setCancelTarget] = useState<{ executionId: string | null } | null>(null);
   const executionId = task.execution_id ?? null;
   const running = task.status !== "failed" && task.execution_state === "running";
@@ -134,7 +296,6 @@ function TeamTaskControls({ task, control, steer }: {
     setFailure(null);
     try {
       await operation();
-      setDraft(null);
       setCancelTarget(null);
     } catch (error: unknown) {
       setFailure(errorMessage(error));
@@ -149,10 +310,6 @@ function TeamTaskControls({ task, control, steer }: {
     <div>
       {actions.map(action => <button type="button" key={action} disabled={pending} className="child-thread-report-link"
         onClick={() => void invoke(() => control(action, executionId))}>{t(labels[action])}</button>)}
-      {running && steer && executionId ? (
-        <button type="button" disabled={pending} className="child-thread-report-link"
-          onClick={() => setDraft({ executionId, text: "" })}>{t("child.teamSteer")}</button>
-      ) : null}
       {!cancelTarget ? (
         <button type="button" disabled={pending} className="child-thread-report-link"
           onClick={() => setCancelTarget({ executionId })}>{t("child.teamCancel")}</button>
@@ -164,29 +321,6 @@ function TeamTaskControls({ task, control, steer }: {
           <button type="button" disabled={pending} className="child-thread-report-link"
             onClick={() => setCancelTarget(null)}>{t("child.dismiss")}</button>
         </div>
-      ) : null}
-      {draft && steer ? (
-        <form onSubmit={event => {
-          event.preventDefault();
-          if (running && draft.executionId === executionId && draft.text.trim()) {
-            void invoke(async () => {
-              try {
-                await steer(task.assignee_thread_id, draft.executionId, draft.text);
-              } catch (error) {
-                // 已冻结的输入由原操作恢复，保留草稿会让下一次点击生成另一操作。
-                if (error instanceof MessageSubmissionUnknownError || error instanceof MessageSubmissionRejectedError) setDraft(null);
-                throw error;
-              }
-            });
-          }
-        }}>
-          <textarea aria-label={t("child.teamSteer")} value={draft.text} disabled={pending}
-            onChange={event => setDraft({ ...draft, text: event.target.value })} />
-          <button type="submit" disabled={pending || !running || draft.executionId !== executionId || !draft.text.trim()}
-            className="child-thread-report-link">{t("child.teamSendSteer")}</button>
-          <button type="button" disabled={pending} className="child-thread-report-link"
-            onClick={() => setDraft(null)}>{t("child.dismiss")}</button>
-        </form>
       ) : null}
       {failure ? <div role="alert" className="failure-summary">{failure}</div> : null}
     </div>

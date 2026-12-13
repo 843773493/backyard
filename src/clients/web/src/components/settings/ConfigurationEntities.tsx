@@ -71,7 +71,7 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
   onSetSecret?: (id: string, modelId?: string) => void; pendingSubmission?: string; onQuerySubmission?: () => void;
   draftVersion?: number;
   onInspectModel?: (reference: ConfigurationSelector, signal: AbortSignal) => Promise<ConfigurationOptionsReceipt>;
-  isNodeReady: (selector: ConfigurationSelector) => boolean;
+  isNodeReady: (selector: ConfigurationSelector, forParent?: boolean) => boolean;
   onPrepareOptions: (selector: ConfigurationSelector, signal: AbortSignal, showDefaults: boolean) => Promise<ConfigurationOptionsReceipt | void>;
   catalogTarget?: GatewayWorkspaceRequestTarget; catalogSignal?: AbortSignal;
   onProviderTemplate?: (id: string, choice: CatalogChoice) => void;
@@ -240,7 +240,7 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
     return <details className="configuration-node-reference"><summary>{t('configuration.node.title')}</summary>
       {field(t('configuration.node.reference'), [...node.prefix, 'config_ref'])}
       <label className="configuration-entity-field">{t('configuration.node.parent')}
-        <input value={text(profile.extends)} disabled={!editable || !onEditNodeParent || !node.ready}
+        <input value={text(profile.extends)} disabled={!editable || !onEditNodeParent || !isNodeReady(node.selector, true)}
           onChange={event => onEditNodeParent?.(node.selector, event.target.value || undefined)} /></label>
       {profile.extends === undefined && parent ? <p>{t('configuration.node.currentParent', parent.reference)}</p> : null}
       <p>{t('configuration.node.isolation')}</p>

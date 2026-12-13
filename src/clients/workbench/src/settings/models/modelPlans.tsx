@@ -25,7 +25,7 @@ export function sourcePlanChoices(draft: DefinitionObject | undefined, document:
 
 export const planRemovalLabel = (inherits: boolean) => t(inherits ? 'configuration.plan.restoreInherited' : 'configuration.plan.remove');
 
-export function sourceModelChoices(draft: DefinitionObject | undefined, document: ConfigSourceDocumentDTO) {
+function sourceModelChoices(draft: DefinitionObject | undefined, document: ConfigSourceDocumentDTO) {
   const path = ['llm', 'providers'];
   const local = definitionObject(definitionValue(draft, ['settings', 'workspace', ...path]));
   const inherited = definitionObject(definitionValue(document.source_inherited, path));
@@ -36,7 +36,7 @@ export function sourceModelChoices(draft: DefinitionObject | undefined, document
     return [...new Set([...Object.keys(inheritedModels), ...Object.keys(localModels)])].sort().map(modelId => {
       const model = { ...definitionObject(inheritedModels[modelId]), ...definitionObject(localModels[modelId]) };
       return { reference: { provider_id: providerId, model_id: modelId }, name: string(model.name),
-        model: string(model.model) ?? '', providerName: string(provider.name), adapter: string(provider.custom_llm_provider) } satisfies ModelReferenceChoice;
+        model: string(model.model) ?? '', providerName: string(provider.name) } satisfies ModelReferenceChoice;
     });
   });
 }
@@ -51,9 +51,8 @@ const identity = (value: unknown) => {
   return ref && modelReferenceKey(ref);
 };
 
-export function sourcePlanOptions(draft: DefinitionObject | undefined, document: ConfigSourceDocumentDTO) {
-  const models = new Map(sourceModelChoices(draft, document).map(model => [modelReferenceKey(model.reference), model]));
-  return sourcePlanChoices(draft, document).map(plan => {
+function planOptions(plans: ReturnType<typeof sourcePlanChoices>, models: ReadonlyMap<string, ModelReferenceChoice>) {
+  return plans.map(plan => {
     const key = identity(plan.local.primary ?? plan.inherited.primary);
     const model = key ? models.get(key) : undefined;
     return { id: plan.id, label: plan.name, description: model
@@ -61,9 +60,15 @@ export function sourcePlanOptions(draft: DefinitionObject | undefined, document:
   });
 }
 
-function SessionNamingSettings({ document, draft, onEdit, onChoose }: {
+export function sourcePlanOptions(draft: DefinitionObject | undefined, document: ConfigSourceDocumentDTO) {
+  return planOptions(sourcePlanChoices(draft, document),
+    new Map(sourceModelChoices(draft, document).map(model => [modelReferenceKey(model.reference), model])));
+}
+
+function SessionNamingSettings({ document, draft, plans, onEdit, onChoose }: {
   document: ConfigSourceDocumentDTO;
   draft?: DefinitionObject;
+  plans: ReturnType<typeof planOptions>;
   onEdit(key: string, value: unknown): void;
   onChoose: OpenSettingDropdown;
 }) {
@@ -97,7 +102,7 @@ function SessionNamingSettings({ document, draft, onEdit, onChoose }: {
       { id: 'manual', label: t('configuration.naming.manual') },
       { id: 'automatic', label: t('configuration.naming.automatic') },
     ])}
-    {choice('model_plan_id', t('workbench.settings.modelPlans'), sourcePlanOptions(draft, document))}
+    {choice('model_plan_id', t('workbench.settings.modelPlans'), plans)}
     {choice('input_scope', t('configuration.naming.inputScope'), [
       { id: 'latest_user_message', label: t('configuration.naming.latest') },
       { id: 'recent_context', label: t('configuration.naming.recent') },
@@ -134,14 +139,14 @@ function PlanMemberParameters({ document, member, source, disabled, override, mo
         protocol={model?.protocol}
         local={override ? undefined : memberParameters} inherited={definitionObject(model?.parameters)}
         inheritedMember={override ? { parameters: memberParameters, source } : undefined}
-        disabled={disabled || !model || Boolean(override)} onEdit={onEdit}
+        disabled={disabled || Boolean(override)} onEdit={onEdit}
         inheritedSource={key => model?.parameter_sources[key]} />
     </> : null}
   </details>;
 }
 
-export function ModelPlanSettings({ document, draft, draftVersion, selectedId, error, dirty, onSelect, onEdit, onEditNaming, onChoose, prepareModelChoice, inspectPlanModels, onRemove, onMore }: {
-  document: ConfigSourceDocumentDTO; draft?: DefinitionObject; draftVersion: number; selectedId?: string; error?: string; dirty: boolean;
+export function ModelPlanSettings({ document, draft, draftKey, selectedId, error, dirty, onSelect, onEdit, onEditNaming, onChoose, prepareModelChoice, inspectPlanModels, onRemove, onMore }: {
+  document: ConfigSourceDocumentDTO; draft?: DefinitionObject; draftKey: string; selectedId?: string; error?: string; dirty: boolean;
   onSelect(id: string): void; onEdit(id: string, path: (string | number)[], value: unknown): void;
   onEditNaming(key: string, value: unknown): void;
   onChoose: OpenSettingDropdown;
@@ -167,9 +172,10 @@ export function ModelPlanSettings({ document, draft, draftVersion, selectedId, e
     }
   }, [listFocus]);
   const models = sourceModelChoices(draft, document);
+  const modelsByKey = new Map(models.map(model => [modelReferenceKey(model.reference), model]));
   const labelOf = (value: unknown) => {
     const id = identity(value);
-    const model = models.find(choice => modelReferenceKey(choice.reference) === id);
+    const model = id === undefined ? undefined : modelsByKey.get(id);
     return model ? [model.name || model.model || t('configuration.modelPicker.unnamedModel'), model.providerName].filter(Boolean).join(' · ')
       : id === undefined ? undefined : t('configuration.modelPicker.missingModel');
   };
@@ -179,10 +185,10 @@ export function ModelPlanSettings({ document, draft, draftVersion, selectedId, e
   const fallbackValue = read('fallbacks');
   const fallbacks = Array.isArray(fallbackValue) ? fallbackValue : [];
   const [openMembers, setOpenMembers] = useState<{ planId: string; keys: Set<string> }>();
-  const [preview, setPreview] = useState<{ document: ConfigSourceDocumentDTO; version: number; planId: string;
+  const [preview, setPreview] = useState<{ draftKey: string; planId: string;
     models?: Map<string, ConfigPlanModelOptionsDTO>; error?: string }>();
   const planId = selected?.id;
-  const current = preview?.document === document && preview.version === draftVersion && preview.planId === planId ? preview : undefined;
+  const current = preview?.draftKey === draftKey && preview.planId === planId ? preview : undefined;
   const inspect = detail && planId !== undefined && openMembers?.planId === planId
     && [primary, ...fallbacks].some(member => {
       const key = identity(member);
@@ -193,15 +199,15 @@ export function ModelPlanSettings({ document, draft, draftVersion, selectedId, e
     const controller = new AbortController();
     const timer = setTimeout(() => void inspectPlanModels(planId, controller.signal).then(
       models => {
-        if (!controller.signal.aborted) setPreview({ document, version: draftVersion, planId,
+        if (!controller.signal.aborted) setPreview({ draftKey, planId,
           models: new Map(models.flatMap(model => model.model_ref ? [[modelReferenceKey(model.model_ref), model]] : [])) });
       },
       error => {
-        if (!controller.signal.aborted) setPreview({ document, version: draftVersion, planId, error: errorSummary(error) });
+        if (!controller.signal.aborted) setPreview({ draftKey, planId, error: errorSummary(error) });
       },
     ), 180);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [inspect, planId, current, document, draftVersion, inspectPlanModels]);
+  }, [inspect, planId, current, draftKey, inspectPlanModels]);
   const edit = (field: string, value: unknown) => { if (selected) onEdit(selected.id, [field], value); };
   const parameterEditor = (member: unknown, field: 'primary' | 'fallbacks', index?: number) => {
     const reference = referenceOf(member);
@@ -261,7 +267,7 @@ export function ModelPlanSettings({ document, draft, draftVersion, selectedId, e
   return <section className={`configuration-entity-content configuration-plans${selected && detail ? ' configuration-plans-detail' : ''}`}>
     {error ? <p className="bt-error-notice" role="alert">{error}</p> : null}
     {dirty || document.status?.restart_required ? <small role="status">{t(dirty ? 'configuration.plan.unsaved' : 'configuration.plan.pending')}</small> : null}
-    <SessionNamingSettings document={document} draft={draft} onEdit={onEditNaming} onChoose={onChoose} />
+    <SessionNamingSettings document={document} draft={draft} plans={planOptions(entries, modelsByKey)} onEdit={onEditNaming} onChoose={onChoose} />
     <div className="configuration-entity-columns">
       <div className="configuration-agent-sidebar">
         {entries.length > 1 || query ? <input className="configuration-list-search" type="search"

@@ -86,7 +86,7 @@ class ContextCompactionService:
         selection = await self._session_service.thread_selection(session_id, owner.thread_id)
         handle = await self._summarization_compactor.request(
             owner, agent_id=selection.agent_id,
-            model_plan=self._config.freeze_model_plan_binding(selection.agent_id, selection.model_plan_id),
+            model_plan=self._config.freeze_model_plan(selection.agent_id, selection.model_plan_id),
             item_ids=ids, manual=True,
         )
         if handle is None:

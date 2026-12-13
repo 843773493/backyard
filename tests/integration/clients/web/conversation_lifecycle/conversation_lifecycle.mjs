@@ -1,8 +1,10 @@
 import { observeRealtime } from '../../../../support/workbench/realtime.mjs';
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { appendFile, chmod, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
+import { promisify } from "node:util";
 import process from "node:process";
 import { chromium } from "playwright";
 import { expect } from "playwright/test";
@@ -39,6 +41,7 @@ function section8ScenarioRegistry(surfaces, facts) {
     child: { default: true, run: () => runChildFifoAndResidency(surfaces.a) },
     runtime_shared_resources: { default: true, run: () => runRuntimeSharedResources(surfaces.a) },
     background_mailbox: { default: true, run: () => runBackgroundMailboxRecovery(surfaces.a) },
+    team_member_message: { default: true, run: () => runTeamMemberMessage(surfaces.a) },
     team_turn: { default: true, run: async () => runTeamActivation(surfaces.a, "turn", await teamTarget()) },
     team_model_call: { default: true, run: async () => runTeamActivation(surfaces.c, "model_call", await teamTarget()) },
     mcp_turn: { default: true, run: () => runMcpActivation(surfaces.a, "turn") },
@@ -138,6 +141,7 @@ const expectedGatewayId = standaloneSelfTest ? "" : requiredEnvironment("BOXTEAM
 const resultPath = standaloneSelfTest ? "" : requiredEnvironment("BOXTEAM_BROWSER_RESULT_PATH");
 const screenshotPath = standaloneSelfTest ? "" : requiredEnvironment("BOXTEAM_BROWSER_SCREENSHOT_PATH");
 const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined;
+const teamContrastPort = process.env.BOXTEAM_TEAM_CONTRAST_CDP_PORT;
 const TRANSCRIPT_NAVIGATION_TIMEOUT_MS = 60_000;
 const FORK_OPERATION_DEADLINE_MS = 60_000;
 const FORK_HISTORY_VALIDATION_TIMEOUT_MS = 60_000;
@@ -10128,6 +10132,81 @@ async function runSkillUntrack(surface) {
   }
 }
 
+async function runTeamMemberMessage(surface) {
+  const owner = await createProductSession(surface, "按成员 Thread 发送团队消息");
+  await openCatalogWorkspace(owner);
+  await selectSession(owner);
+  const teamPath = `/api/v1/sessions/${owner.sessionId}/teams`;
+  const { team_id: teamId } = (await ownerApi(owner, teamPath, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "成员消息验收" }),
+  }, 201)).data;
+  const request = await freezeForkRequest(owner, { creationKind: "new_child_thread" });
+  const fork = await requestForkResponse(owner, request);
+  assert.equal(fork.backendState, "completed");
+  assert.equal(fork.body.data.session.session_id, owner.sessionId);
+  const member = { ...owner, threadId: fork.body.data.thread_id, child: true };
+  const joined = (await ownerApi(owner, `${teamPath}/${teamId}/members/${member.threadId}/join`, { method: "POST" })).data;
+  assert.ok(joined.members.some(entry => entry.thread_id === member.threadId));
+  assert.deepEqual(joined.tasks, []);
+
+  const calls = await planChatCalls(owner.sessionId, member.threadId, [
+    toolResponse("team-message-read", "read_file", { path: "README.md" }),
+    finalResponse("team-message-final", "已看到插话并完成复核。"),
+  ]);
+  const operation_id = `${calls[0]}:tool-call:team-message-read`;
+  const phase = "canonical.tool_result.before_commit";
+  await testControl({ action: "arm", operation_id, phase });
+  try {
+    const threads = await openOwnerThreads(owner);
+    await threads.locator(`.child-thread-item[data-thread-id="${member.threadId}"] .child-thread-main`).click();
+    const prompt = await sendOwnerPrompt(member, "读一下 README。");
+    await testControl({ action: "acknowledged", operation_id, phase });
+    const memberMessage = "请在这个工具批次完成后复核结果";
+    const teamCard = (await openOwnerThreads(owner)).locator(`[data-team-id="${teamId}"]`);
+    const memberRow = teamCard.locator(`[data-team-member-thread-id="${member.threadId}"]`);
+    await memberRow.getByRole("button", { name: "发消息", exact: true }).click();
+    await expect(teamCard.getByRole("combobox", { name: "投递方式", exact: true })).toHaveValue("queue");
+    await teamCard.getByRole("textbox", { name: /^发给 / }).fill(memberMessage);
+    await teamCard.getByRole("combobox", { name: "投递方式", exact: true }).selectOption("steer");
+    if (teamContrastPort) {
+      await owner.page.waitForFunction(() => performance.getEntriesByName("code/didHandleExtensionPoint/themes", "mark").length > 0);
+      for (const [theme, scheme] of [["Light Modern", "vs"], ["Dark Modern", "vs-dark"]]) {
+        const selected = owner.page.evaluate(() => globalThis.workbench.commands.executeCommand("workbench.action.selectTheme"));
+        await owner.page.locator(".quick-input-widget input").fill(theme);
+        await owner.page.locator(".quick-input-list .monaco-list-row").filter({ hasText: theme }).first().click();
+        await selected;
+        await expect(owner.page.locator(".monaco-workbench")).toHaveClass(new RegExp(`(?:^| )${scheme}(?: |$)`));
+        const { stdout, stderr } = await promisify(execFile)("bun", ["run", "check:theme-contrast", "--", owner.page.url(),
+          "--cdp", `http://127.0.0.1:${teamContrastPort}`,
+          "--selector", `.boxteam-react-surface >> [data-team-id="${teamId}"]`],
+        { timeout: 45_000, encoding: "utf8" });
+        await writeFile(join(dirname(resultPath), `team-message-contrast-${scheme}.log`), `${stdout}${stderr}`);
+        await owner.page.screenshot({ path: join(dirname(resultPath), `team-message-${scheme}.png`) });
+      }
+    }
+    const posted = owner.page.waitForResponse(response => response.request().method() === "POST"
+      && new URL(response.url()).pathname === `/api/v1/sessions/${owner.sessionId}/teams/${teamId}/messages`);
+    await teamCard.getByRole("button", { name: "发送", exact: true }).click();
+    const sent = await posted;
+    assert.equal(sent.status(), 200, await sent.text());
+    const messagePayload = sent.request().postDataJSON();
+    assert.deepEqual(Object.keys(messagePayload).sort(), ["content", "delivery", "operation_id", "target_thread_id"]);
+    assert.equal(messagePayload.target_thread_id, member.threadId);
+    const messageReceipt = (await sent.json()).data;
+    assert.equal(messageReceipt.steer.status, "pending");
+    assert.equal(messageReceipt.steer.turn_id, prompt.turnId);
+    await expect(teamCard.getByText(memberMessage, { exact: true })).toBeVisible();
+    await testControl({ action: "release", operation_id, phase });
+    await waitForJobStatus(member, prompt.jobId);
+    await expect(teamCard.getByText(memberMessage, { exact: true })).toHaveCount(0);
+    assert.ok(!JSON.stringify((await modelRequest(calls[0])).request.messages).includes(memberMessage));
+    assert.ok(JSON.stringify((await modelRequest(calls[1])).request.messages).includes(memberMessage));
+    return { sessionId: owner.sessionId, threadId: member.threadId, operationId: messagePayload.operation_id, messageReceipt };
+  } finally {
+    await testControl({ action: "release", operation_id, phase });
+  }
+}
+
 async function runTeamActivation(surface, boundary, foreign) {
   const owner = await createProductSession(surface, `团队激活边界 ${boundary}`);
   const teamId = `team_${await testControl({ action: "next_uuid", namespace: "team" })}`;
@@ -12133,7 +12212,8 @@ if (diagnosticResponseLifetimeSelfTest) {
   process.stdout.write("controlled restart classifier self-test passed\n");
 } else {
 try {
-  browser = await browserStartup("browser_launch", () => chromium.launch({ executablePath, headless: true, timeout: 30_000 }));
+  browser = await browserStartup("browser_launch", () => chromium.launch({ executablePath, headless: true, timeout: 30_000,
+    args: teamContrastPort ? [`--remote-debugging-port=${teamContrastPort}`] : undefined }));
   context = await browserStartup("browser_context", () => browser.newContext({ viewport: { width: 1920, height: 1100 } }));
   page = await browserStartup("browser_page", () => context.newPage());
   page.setDefaultTimeout(30_000);

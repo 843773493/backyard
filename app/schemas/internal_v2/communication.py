@@ -8,13 +8,14 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
-from app.schemas.canonical_params import CanonicalWorkspaceId
+from app.schemas.canonical_params import CanonicalThreadId, CanonicalWorkspaceId
 from app.schemas.gateway.federation_targets import (
     ContextGrantTarget,
     ForkGrantTarget,
     ResourceNavigationGrantTarget,
     TextMutationGrantTarget,
 )
+from app.schemas.internal_v2.message import ExecutionSteerReceiptDTO
 from app.schemas.internal_v2.resource_navigation import ResourceNavigationRequest
 from app.schemas.internal_v2.session_context import (
     SessionContextReadRequest,
@@ -73,6 +74,19 @@ class CommunicationReceipt(BaseModel):
     admission_id: str
     state: Literal["target_accepted"] = "target_accepted"
     accepted_at: str = Field(description="target 首次持久接受此通信的 UTC 时刻，与 inbox.created_at 同源；重放保留原值，不表示 execution 或 Job 开始。")
+
+
+class TeamMessageRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    target_thread_id: CanonicalThreadId
+    operation_id: str = Field(pattern=r"^op_[0-9a-f]{32}$")
+    content: str = Field(min_length=1)
+    delivery: Literal["queue", "steer"] = "queue"
+
+
+class TeamMessageReceipt(CommunicationReceipt):
+    steer: ExecutionSteerReceiptDTO | None = None
 
 
 class ThreadActivityRequest(BaseModel):

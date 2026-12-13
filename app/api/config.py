@@ -35,6 +35,7 @@ from app.schemas.gateway.service_plugin import PluginBinding
 from app.schemas.internal_v2.common import APIResponse
 from app.schemas.internal_v2.config import (
     ConfigActiveOptionsInspectionDTO,
+    ConfigDefinitionCopyDTO,
     ConfigDTO,
     ConfigEventDTO,
     ConfigEventsDTO,
@@ -353,6 +354,29 @@ async def preflight_config_source(
         result = await config_service.preflight_source_edit(source_key=source_key,
             gateway_id=require_current_gateway_id("配置来源预检"), request=payload, model_ref=model_ref,
             provider_id=provider_id)
+    except ConfigConflictError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    except (ValueError, TypeError) as error:
+        raise HTTPException(status_code=422, detail=source_validation_error_detail(error)) from error
+    return APIResponse(data=result, request_id=request_id)
+
+
+@router.post("/sources/{source_key}/definition-copy", response_model=APIResponse[ConfigDefinitionCopyDTO], summary="准备配置定义副本")
+def prepare_config_definition_copy(
+    source_key: str,
+    payload: ConfigSourceEditRequest,
+    config_service: Annotated[ConfigService, Depends(get_config_service)],
+    provider_id: str = Query(min_length=1),
+    model_id: str | None = Query(default=None, min_length=1),
+    name: str = Query(min_length=1),
+    _: str = Depends(verify_local_token),
+    request_id: str = Depends(get_request_id),
+):
+    try:
+        result = config_service.prepare_definition_copy(
+            source_key=source_key, gateway_id=require_current_gateway_id("配置定义复制"),
+            request=payload, provider_id=provider_id, model_id=model_id, name=name,
+        )
     except ConfigConflictError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     except (ValueError, TypeError) as error:

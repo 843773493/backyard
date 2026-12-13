@@ -180,6 +180,7 @@ HTTP_JSON_DESCRIPTORS: Mapping[str, str] = {
         "CompactionCatalogPreviewRequest", "CompactionCatalogMatchDTO", "CompactionCatalogPreviewDTO",
         "CompactionCatalogAdoptRequest", "CompactionCatalogMutationDTO",
         "ConfigSourceEditRequest", "ConfigSourceDocumentDTO", "ConfigSourcePreflightDTO", "ConfigEventDTO",
+        "ConfigDefinitionCopyDTO", "ConfigDefinitionCopyEditDTO",
         "LlmDiscoverRequest", "LlmDiscoverResultDTO", "LlmModelCatalogDTO", "LlmProvidersDTO",
         "LlmTestRequest", "LlmTestStartDTO", "LlmTestDeltaDTO", "LlmTestResultDTO",
     )

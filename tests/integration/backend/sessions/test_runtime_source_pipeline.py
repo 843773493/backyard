@@ -962,18 +962,18 @@ async def test_team_messages_use_exact_backend_inbox_for_both_directions(
     assert "团队协调者发给成员" in _wire_text(case.request(child_send)["messages"])
     assert "团队成员发给协调者" in _wire_text(case.request(parent_receives)["messages"])
     communication = case.container.session_communication_service
-    original_accept = communication.accept
+    original_accept = communication._accept
     frozen = asyncio.get_running_loop().create_future()
     release = asyncio.Event()
     late_content = "旧登记身份的迟到消息"
 
-    async def wait_before_accept(request, **kwargs):
+    async def wait_before_accept(request, delivery):
         if request.payload.content == late_content:
-            frozen.set_result((request.communication_id, kwargs["team"].target_revision))
+            frozen.set_result((request.communication_id, delivery.team.target_revision))
             await release.wait()
-        return await original_accept(request, **kwargs)
+        return await original_accept(request, delivery)
 
-    monkeypatch.setattr(communication, "accept", wait_before_accept)
+    monkeypatch.setattr(communication, "_accept", wait_before_accept)
     late_call, completed_call = await case.plan(session, [
         _tool_reply("send_message_to_team", {"team_id": team_id, "target_thread_id": child,
                     "content": late_content}, "late-after-rejoin"),
@@ -1000,6 +1000,91 @@ async def test_team_messages_use_exact_backend_inbox_for_both_directions(
         with pytest.raises(KeyError):
             owner.control_store.get_communication_inbox(stale_id)
     case.write_actual("team-direct-inbox", {"coordinator": parent_receipt, "member": child_receipt, "stale": refused})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source_case", [{"managed_gateway": True}], indirect=True)
+async def test_user_team_message_retries_original_steer_and_queues_while_paused(
+    source_case: RuntimeSourceCase,
+) -> None:
+    case = source_case
+    assert case.gateway_id is not None
+    case.client.headers["X-BoxTeam-Gateway-Id"] = case.gateway_id
+    _, member, intent = await _team_child(case)
+    session_id, thread_id = intent.session_id, member["thread_id"]
+    with case.container.thread_initial_execution_service._factory.for_owner_session(session_id) as owner:
+        board, = owner.control_store.collaboration_boards()
+        team_id = json.loads(board)["team_id"]
+    first_call, = await case.plan(session_id, [
+        _tool_reply("read_file", {"path": "README.md"}, "team-member-read"),
+    ], thread_id=thread_id)
+    tool = first_call + ":tool-call:team-member-read"
+    phase = "canonical.tool_result.before_commit"
+    case.control.arm(tool, phase)
+    params = {"session_id": session_id, "thread_id": thread_id}
+    path = f"/api/v1/sessions/{session_id}/teams/{team_id}/messages"
+    steer = {"target_thread_id": thread_id, "operation_id": f"op_{uuid4().hex}", "content": "用户从团队面板插话",
+             "delivery": "steer"}
+    queued_call = None
+    try:
+        running = await case.client.post(f"/api/v1/sessions/{session_id}/threads/{thread_id}/messages",
+            json=with_message_run_operation_id({"message": {"content": "处理普通会话工作，并未分派团队任务"},
+                                                "run": {"agent_id": "default"}}))
+        assert running.status_code == 200, running.text
+        await asyncio.to_thread(case.control.acknowledged, tool, phase, 25)
+        first = await case.client.post(path, json=steer)
+        assert first.status_code == 200, first.text
+        receipt = first.json()["data"]
+        assert receipt["steer"]["status"] == "pending"
+        execution_id = receipt["steer"]["execution_id"]
+        conflict = await case.client.post(path, json={**steer, "content": "同身份不能改写正文"})
+        assert conflict.status_code == 409, conflict.text
+        paused = await case.client.post("/api/v1/jobs/control", params=params,
+                                      json={"action": "pause", "expected_execution_id": execution_id})
+        assert paused.status_code == 200, paused.text
+        rejected = await case.client.post(path, json={**steer, "operation_id": f"op_{uuid4().hex}"})
+        assert rejected.status_code == 409, rejected.text
+        queued = await case.client.post(path, json={**steer, "operation_id": f"op_{uuid4().hex}",
+                                                    "delivery": "queue", "content": "暂停期间普通发给成员"})
+        assert queued.status_code == 200, queued.text
+        queued_receipt = queued.json()["data"]
+        assert queued_receipt["steer"] is None
+        case.control.release(tool, phase)
+        async with asyncio.timeout(25):
+            while (await case.client.get("/api/v1/jobs/control", params=params)).json()["data"]["state"] != "paused":
+                await asyncio.sleep(0.05)
+        retry = await case.client.post(path, json=steer)
+        assert retry.status_code == 200, retry.text
+        result = retry.json()["data"]
+        assert result["communication_id"] == receipt["communication_id"]
+        assert result["steer"]["execution_id"] == execution_id
+        assert result["steer"]["turn_id"] == receipt["steer"]["turn_id"]
+        assert result["steer"]["status"] == "not_applied"
+        with case.container.thread_initial_execution_service._factory.for_owner_session(session_id) as owner:
+            store = owner.control_store
+            await _wait_until(lambda: store.get_communication_inbox(queued_receipt["communication_id"]).state == "execution_bound")
+            inbox = store.get_communication_inbox(queued_receipt["communication_id"])
+            assert json.loads(inbox.collaboration_json)["team"]["sender"] == "user"
+        _, queued_call = await case.plan(session_id, [
+            {"content": "原 Turn 恢复后完成"},
+            {"content": "收到暂停期间排队的团队消息"},
+        ], thread_id=thread_id)
+        case.control.arm(queued_call, "model.response_ready")
+        resumed = await case.client.post("/api/v1/jobs/control", params=params,
+                                        json={"action": "resume", "expected_execution_id": execution_id})
+        assert resumed.status_code == 200, resumed.text
+        await asyncio.to_thread(case.control.acknowledged, queued_call, "model.response_ready", 25)
+        assert "暂停期间普通发给成员" in _wire_text(case.request(queued_call)["messages"])
+        replay_after_resume = await case.client.post(path, json=steer)
+        assert replay_after_resume.status_code == 200, replay_after_resume.text
+        assert replay_after_resume.json()["data"] == result
+        case.control.release(queued_call, "model.response_ready")
+        await _job(case, inbox.job_id)
+        case.write_actual("user-team-messages", {"first": receipt, "paused_retry": result, "queued": queued_receipt})
+    finally:
+        case.control.release(tool, phase)
+        if queued_call is not None:
+            case.control.release(queued_call, "model.response_ready")
 
 
 @pytest.mark.asyncio
@@ -1053,8 +1138,8 @@ async def test_team_controls_share_steer_and_check_membership_at_interrupt_commi
         target = {"team_id": team_id, "task_id": task_id}
         inspect_call, steer_call, queue_call, _ = await case.plan(session, [
             _tool_reply("inspect_thread_activity", target, "inspect-assignment"),
-            _tool_reply("steer_team_task", {**target, "expected_execution_id": execution_id,
-                        "text": "团队补充沿当前工具批次交付"}, "steer-assignment"),
+            _tool_reply("send_message_to_team", {"team_id": team_id, "target_thread_id": child, "delivery": "steer",
+                        "content": "团队补充沿当前工具批次交付"}, "steer-assignment"),
             _tool_reply("send_message_to_team", {"team_id": team_id, "target_thread_id": child,
                         "content": "用于验证撤回资格的排队输入"}, "queue-team-message"),
             {"content": "已交付补充"},
@@ -1064,7 +1149,7 @@ async def test_team_controls_share_steer_and_check_membership_at_interrupt_commi
         activity = case.tool_result(inspect_call + ":tool-call:inspect-assignment")
         steer = case.tool_result(steer_call + ":tool-call:steer-assignment")
         assert activity["can_steer"] and activity["execution"]["execution_id"] == execution_id
-        assert steer["status"] == "pending" and steer["execution_id"] == execution_id
+        assert steer["steer"]["status"] == "pending" and steer["steer"]["execution_id"] == execution_id
         queued_id = case.tool_result(queue_call + ":tool-call:queue-team-message")["communication_id"]
         with case.container.thread_initial_execution_service._factory.for_owner_session(session) as owner:
             await _wait_until(lambda: owner.control_store.get_communication_inbox(queued_id).state == "execution_bound")
@@ -1076,8 +1161,8 @@ async def test_team_controls_share_steer_and_check_membership_at_interrupt_commi
         assert "团队补充沿当前工具批次交付" in wire and "assigned-read" in wire
 
         command_call, settle_call, _ = await case.plan(session, [
-            _tool_reply("send_message_to_team", {**target, "execution_id": execution_id,
-                        "content": "已撤权，不可进入目标"}, "interrupt-assignment"),
+            _tool_reply("send_message_to_team", {"team_id": team_id, "target_thread_id": child,
+                        "delivery": "interrupt_then_send", "content": "已撤权，不可进入目标"}, "interrupt-assignment"),
             _tool_reply("update_team_task", {**target, "status": "failed",
                         "summary": "等待打断提交期间，协调者提前结清原任务"}, "settle-assignment"),
             {"content": "原团队任务已结算"},
@@ -1101,6 +1186,12 @@ async def test_team_controls_share_steer_and_check_membership_at_interrupt_commi
         monkeypatch.setattr(communication, "_withdraw_one", wait_before_withdraw)
         gateway_token = set_current_gateway_id(case.gateway_id)
         try:
+            activity = await communication.inspect_team(
+                session_id=session, thread_id=main_thread, team_id=team_id, target_thread_id=child,
+                task_id=task_id, communication_id=None,
+            )
+            assert activity["task"]["status"] == "failed"
+            assert activity["execution"]["execution_id"] == execution_id and activity["can_steer"]
             withdraw_args = {"session_id": session, "thread_id": main_thread, "target_session_id": session,
                              "target_workspace_id": None, "communication_id": queued_id, "team_id": team_id, "target_thread_id": child}
             pending_withdrawal = asyncio.create_task(communication.withdraw(**withdraw_args))

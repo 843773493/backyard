@@ -254,7 +254,8 @@ class SessionMessageOrchestrator:
 
     async def submit_collaboration_steer(
         self, session_id: str, thread_id: str, execution_id: str, *, operation_id: str,
-        source_execution_id: str, message: PreparedInternalMessage,
+        source_execution_id: str | None, message: PreparedInternalMessage,
+        assert_team_control: Callable[[], None] | None = None,
     ) -> ExecutionSteerReceiptDTO:
         submission_hash = sha256_jcs({
             "schema": "execution-steer-submission:v1", "operation": "collaboration_steer",
@@ -263,12 +264,13 @@ class SessionMessageOrchestrator:
         })
         return await self._submit_steer(
             session_id, thread_id, execution_id, operation_id, submission_hash, message,
-            source_execution_id=source_execution_id,
+            source_invocation_id=source_execution_id or operation_id, assert_team_control=assert_team_control,
         )
 
     async def _submit_steer(
         self, session_id: str, thread_id: str, execution_id: str, operation_id: str, submission_hash: str,
-        input_message: MessageCreateRequest | PreparedInternalMessage, *, source_execution_id: str | None = None,
+        input_message: MessageCreateRequest | PreparedInternalMessage, *, source_invocation_id: str | None = None,
+        assert_team_control: Callable[[], None] | None = None,
     ) -> ExecutionSteerReceiptDTO:
         async def read_receipt() -> ExecutionSteerReceipt | None:
             return await run_sync_shielded(
@@ -307,10 +309,12 @@ class SessionMessageOrchestrator:
 
                     try:
                         async with self._session_service.session_write_admission(session_id, thread_id=thread_id):
+                            if assert_team_control is not None:
+                                assert_team_control()
                             receipt = await run_sync_shielded(
                                 self._message_service.accept_execution_steer, session_id, thread_id, message,
                                 execution_id=execution_id, operation_id=operation_id,
-                                submission_hash=submission_hash, source_execution_id=source_execution_id,
+                                submission_hash=submission_hash, source_invocation_id=source_invocation_id,
                             )
                         return receipt
                     finally:

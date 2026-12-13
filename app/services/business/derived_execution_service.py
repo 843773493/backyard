@@ -178,11 +178,9 @@ class DerivedExecutionService:
                     model_plan_id = request.model_plan_id or current_plan_id
                     if model_plan_id is None:
                         raise RuntimeError("派生执行缺少冻结模型方案")
-                    model_plan = self._config.freeze_model_plan_binding(agent_id, model_plan_id)
-                    if parent_plan is not None:
-                        model_plan = {**parent_plan, **{key: model_plan[key] for key in (
-                            "models", "model_plan_id", "model_plan_name", "config_revision",
-                        )}}
+                    model_plan = (self._config.freeze_model_plan_binding(agent_id, model_plan_id)
+                                  if parent_plan is None else
+                                  {**parent_plan, **self._config.freeze_model_plan(agent_id, model_plan_id)})
                 initial_sources = () if bounded_text is not None else freeze_initial_derived_sources(
                     agent_id=agent_id, runtime_config=model_plan,
                     config_revision=model_plan["config_revision"],

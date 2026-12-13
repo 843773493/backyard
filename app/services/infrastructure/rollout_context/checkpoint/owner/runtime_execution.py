@@ -146,11 +146,11 @@ class RuntimeExecutionOwnerMixin:
                                operation_id: str, message_id: str, submission_hash: str,
                                payload: object, payload_kind: str,
                                extensions: Mapping[str, object] | None = None,
-                               source_execution_id: str | None = None, source_kind: str | None = None) -> ExecutionSteerReceipt:
+                               source_invocation_id: str | None = None, source_kind: str | None = None) -> ExecutionSteerReceipt:
         return self._storage.executions.accept_execution_steer(
             session_id, thread_id, execution_id=execution_id, operation_id=operation_id,
             message_id=message_id, submission_hash=submission_hash, payload=payload,
-            payload_kind=payload_kind, extensions=extensions, source_execution_id=source_execution_id, source_kind=source_kind,
+            payload_kind=payload_kind, extensions=extensions, source_invocation_id=source_invocation_id, source_kind=source_kind,
         )
 
     def withdraw_execution_steer(self, session_id: str, thread_id: str, operation_id: str) -> bool:

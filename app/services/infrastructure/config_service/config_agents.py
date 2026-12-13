@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
 from app.domain.model_plan import (
-    AGENT_REQUEST_PARAMETER_KEYS,
     AgentBehavior,
+    AgentRequestParameters,
     ExecutionModelPlanBinding,
+    ModelPlan,
+    agent_request_overrides,
 )
 from app.services.infrastructure.config.llm_resolution import LlmResolution
 from app.services.infrastructure.config.snapshot import ConfigSnapshot
@@ -82,14 +84,17 @@ class ConfigAgentsMixin:
                         if source_graph is None:
                             source_graph = graph.at_scope(node)
                         source_graph.resolve_provider(ref.provider_id)
-                        source_graph.resolve_model(ref.provider_id, ref.model_id)
                         if validate:
                             parameters = value.get("request_options", {}).get("parameters", {})
                             service._llm_resolution.resolve_plan_member(source_graph, ref, parameters)
+                        else:
+                            source_graph.resolve_model(ref.provider_id, ref.model_id)
                     except (ValueError, TypeError) as error:
                         raise ValueError(f"模型方案成员无效: source={source}, field={path}, {error}") from error
 
-    def _validate_agent_definition_references(self, snapshot: ConfigSnapshot) -> None:
+    def _validate_agent_definition_references(
+        self, snapshot: ConfigSnapshot, *, models: Sequence[dict[str, Any]] = (),
+    ) -> None:
         service = cast("ConfigService", self)
         graph = snapshot.graph
         config = snapshot.read_only
@@ -102,11 +107,15 @@ class ConfigAgentsMixin:
             if plan_id not in config["llm"]["model_plans"]:
                 origin = scope.origins.locate(("workspace", "agents", agent_id, "model_plan_id"))
                 raise ValueError(f"Agent 引用了不存在的模型方案: source={graph.source_keys[origin.source_uri]}, field=/agents/{agent_id}/model_plan_id, model_plan_id={plan_id}")
+        recipes = {(model["provider_id"], model["model_id"]): model for model in models}
         for plan_id in config["llm"]["model_plans"]:
             for index, (reference, parameters) in enumerate(LlmResolution.plan_members(config, plan_id)):
                 path = ("primary",) if index == 0 else ("fallbacks", str(index - 1))
                 try:
-                    service._llm_resolution.resolve_plan_member(graph, reference, parameters)
+                    key = (reference.provider_id, reference.model_id)
+                    if key not in recipes:
+                        recipes[key] = service._llm_resolution.resolve_model_reference(graph, reference, expand_credentials=False)
+                    LlmResolution.apply_plan_member_parameters(recipes[key], parameters)
                 except (ValueError, TypeError) as error:
                     origin = scope.origins.locate(("workspace", "llm", "model_plans", plan_id, *path))
                     raise ValueError(f"模型方案成员无效: source={graph.source_keys[origin.source_uri]}, field=/llm/model_plans/{plan_id}/{'/'.join(path)}; {error}") from error
@@ -196,7 +205,6 @@ class ConfigAgentsMixin:
         resolved_agent_id = self.validate_agent_id(agent_id)
         target_agent = cast("ConfigService", self)._require_snapshot().read_only["agents"][resolved_agent_id]
         instructions = target_agent["instructions"]
-        model_cfg = target_agent.get("model", {})
         execution_cfg = target_agent.get("execution", {})
         if not isinstance(execution_cfg, Mapping):
             raise TypeError(f"agent {resolved_agent_id} 的 execution 配置必须是对象")
@@ -210,16 +218,16 @@ class ConfigAgentsMixin:
                 "execution.require_delegated_report 必须是布尔值"
             )
 
-        behavior: dict[str, Any] = {
+        return {
             "system_prompt": instructions["system_prompt"],
             # 未配置说明时只有软件身份事实；不在 Python 另设提示词正文兜底。
             "runtime_identity_description": instructions.get("runtime_identity", {}).get("description", ""),
             "require_delegated_report": require_delegated_report,
         }
-        for option_name in AGENT_REQUEST_PARAMETER_KEYS:
-            if option_name in model_cfg:
-                behavior[option_name] = model_cfg[option_name]
-        return cast(AgentBehavior, behavior)
+
+    def get_agent_request_parameters(self, agent_id: str) -> AgentRequestParameters:
+        snapshot = cast("ConfigService", self)._require_snapshot()
+        return agent_request_overrides(snapshot.read_only["agents"][self.validate_agent_id(agent_id)].get("model", {}))
 
     def resolve_agent_model_plan_id(self, agent_id: str | None, model_plan_id: str | None = None) -> str:
         snapshot = cast("ConfigService", self)._require_snapshot()
@@ -236,9 +244,9 @@ class ConfigAgentsMixin:
             raise ValueError(f"模型方案不存在: model_plan_id={plan_id}")
         return plan_id
 
-    def get_agent_runtime_config(
+    def get_model_plan(
         self, agent_id: str | None = None, model_plan_id: str | None = None,
-    ) -> ExecutionModelPlanBinding:
+    ) -> ModelPlan:
         service = cast("ConfigService", self)
         snapshot = service._require_snapshot()
         with service.use_snapshot(snapshot):
@@ -247,12 +255,23 @@ class ConfigAgentsMixin:
                        else self.resolve_agent_model_plan_id(agent_id, model_plan_id))
             members = LlmResolution.plan_members(snapshot.read_only, plan_id)
             return {
-                **self.get_agent_behavior(agent_id),
                 "model_plan_id": plan_id,
                 "config_revision": snapshot.revision,
                 "model_plan_name": snapshot.read_only["llm"]["model_plans"][plan_id]["name"],
                 "models": [service._llm_resolution.resolve_plan_member(snapshot.graph, ref, parameters)
                            for ref, parameters in members],
+            }
+
+    def get_agent_runtime_config(
+        self, agent_id: str | None = None, model_plan_id: str | None = None,
+    ) -> ExecutionModelPlanBinding:
+        service = cast("ConfigService", self)
+        with service.use_snapshot(service._require_snapshot()):
+            resolved_agent_id = self.validate_agent_id(agent_id)
+            return {
+                **self.get_agent_behavior(resolved_agent_id),
+                **self.get_agent_request_parameters(resolved_agent_id),
+                **self.get_model_plan(resolved_agent_id, model_plan_id),
             }
 
 

@@ -195,7 +195,7 @@ async function renderExplorer(options: {
         onOpenDiagnostic={(title, detail) => diagnostics.push({ title, detail })}
         onOpenWorkspaceMenu={() => undefined}
         onOpenSessionMenu={() => undefined}
-        activeJobIdsBySession={new Map()}
+        runningSessionKeys={new Set()}
         unreadSessionKeys={new Set()}
         onRequestAddWorkspace={() => undefined}
         onOpenConnectionManager={() => undefined}

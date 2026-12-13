@@ -4,6 +4,7 @@ import type { GatewayRequestTarget } from "./workspaceIdentity";
 import { consumeRealtimeSubscription } from "./stream/realtime";
 import { validateConfigEventDTO, validateGatewayConfigEventDTO } from "../../../../shared/sseRuntimeValidators.js";
 import type { APIResponse, ConfigSourcesDTO } from "../types/backend";
+import type { ConfigDefinitionCopyDTO } from "../types/protocol_generated/boxteam/workspace/v2/public.js";
 import type { ConfigReloadStatusDTO, ConfigSourceDocumentDTO, ConfigSourceEditRequest, ConfigSourcePreflightDTO, LlmDiscoverRequest, LlmTestRequest, LlmTestStartDTO, LlmTestDeltaDTO, LlmTestResultDTO } from "../types/protocol_generated/boxteam/workspace/v2/public";
 import { LlmProbeObservationDTO, LlmDiscoverResultDTO, LlmModelCatalogDTO } from "../types/protocol_generated/boxteam/workspace/v2/public";
 import type { LlmProvidersDTO } from "../types/protocol_generated/boxteam/workspace/v2/public";
@@ -200,6 +201,17 @@ export async function preflightConfigSource(port: number, target: GatewayWorkspa
   if (selector?.model_id !== undefined && (result.model_options?.model_ref?.provider_id !== selector.provider_id
       || result.model_options.model_ref.model_id !== selector.model_id)) throw new Error("模型选项回执不属于原模型");
   return result;
+}
+
+export async function prepareConfigDefinitionCopy(target: GatewayWorkspaceRequestTarget, intent: ConfigSourceEditRequest,
+  providerId: string, modelId: string | undefined, name: string, signal: AbortSignal): Promise<ConfigDefinitionCopyDTO> {
+  if (intent.gateway_id !== target.gateway_id || intent.workspace_id !== target.workspace_id) throw new Error("配置编辑意图不属于原 Gateway／工作区");
+  const query = new URLSearchParams({ provider_id: providerId, name });
+  if (modelId !== undefined) query.set("model_id", modelId);
+  return unwrapApiData(await requestJson<APIResponse<ConfigDefinitionCopyDTO>>(0,
+    `/api/v1/config/sources/${encodeURIComponent(intent.source_key)}/definition-copy?${query}`, {
+      method: "POST", headers: gatewayWorkspaceRequestHeaders(target), body: JSON.stringify(intent), cache: "no-store", signal,
+    }));
 }
 
 export async function saveConfigSource(port: number, target: GatewayWorkspaceRequestTarget, intent: ConfigSourceEditRequest,

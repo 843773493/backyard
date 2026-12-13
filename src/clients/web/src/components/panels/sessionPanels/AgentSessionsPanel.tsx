@@ -111,7 +111,7 @@ interface AgentSessionsPanelProps {
   onSelectWorkspaceSession: (workspaceId: string, sessionId: string) => void | Promise<void>;
   onPinSession?: (workspaceId: string, sessionId: string) => void;
   sessionAttachmentSummaries: Map<string, SessionAttachmentSummary>;
-  activeJobIdsBySession: ReadonlyMap<string, string>;
+  runningSessionKeys: ReadonlySet<string>;
   unreadSessionKeys: ReadonlySet<string>;
   onCreateSession: (workspaceId?: string | null, parentNodeId?: string) => Promise<void>;
   onCreateSessionFolder: (
@@ -183,7 +183,7 @@ export default function AgentSessionsPanel({
   onSelectWorkspaceSession,
   onPinSession,
   sessionAttachmentSummaries,
-  activeJobIdsBySession,
+  runningSessionKeys,
   unreadSessionKeys,
   onCreateSession,
   onCreateSessionFolder,
@@ -416,7 +416,7 @@ export default function AgentSessionsPanel({
               onOpenDiagnostic={onOpenDiagnostic}
               onOpenWorkspaceMenu={openWorkspaceMenu}
               onOpenSessionMenu={openSessionMenu}
-              activeJobIdsBySession={activeJobIdsBySession}
+              runningSessionKeys={runningSessionKeys}
               unreadSessionKeys={unreadSessionKeys}
               onRequestAddWorkspace={openWorkspaceAdd}
               onOpenConnectionManager={onOpenGatewayControl}
@@ -453,7 +453,7 @@ export default function AgentSessionsPanel({
                           workspaceId={
                             activeGatewayWorkspaceId
                           }
-                          activeJobIdsBySession={activeJobIdsBySession}
+                          runningSessionKeys={runningSessionKeys}
                           unreadSessionKeys={unreadSessionKeys}
                           treeId={`section:${section.id}`}
                           collapsedSessionIds={collapsedSessionIds}

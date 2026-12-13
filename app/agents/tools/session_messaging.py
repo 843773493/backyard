@@ -15,8 +15,12 @@ from app.schemas.internal_v2.pending_request import QueueDispatchPolicy
 from app.services.business.communication.admission import (
     CommunicationPayload,
     DirectedDelivery,
+    TeamMessageDelivery,
 )
-from app.services.business.communication.errors import CommunicationRelayRefused
+from app.services.business.communication.errors import (
+    CommunicationContractError,
+    CommunicationRelayRefused,
+)
 
 
 class InspectThreadInput(BaseModel):
@@ -148,10 +152,12 @@ class SendTeamMessageInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     team_id: str
-    target_thread_id: str | None = None
+    target_thread_id: str = Field(description="收件团队成员的 Thread ID")
     content: str
-    task_id: str | None = None
-    execution_id: str | None = None
+    delivery: TeamMessageDelivery = Field(
+        default="queue",
+        description="queue 普通排队，暂停时也可发送；steer 在当前 Turn 立即插话；interrupt_then_send 结束当前执行后作为新输入。后两项仅协调者可用。",
+    )
 
 
 def create_send_team_message_tool(
@@ -159,23 +165,22 @@ def create_send_team_message_tool(
     invocation_context: ToolInvocationContext,
 ) -> BaseTool:
     @tool("send_message_to_team", args_schema=SendTeamMessageInput)
-    async def send_message_to_team(team_id: str, content: str, target_thread_id: str | None = None,
-                                   task_id: str | None = None, execution_id: str | None = None) -> dict[str, object]:
-        """按成员普通排队，或由协调者指定任务和 execution_id 打断后发送；不改绑任务。"""
+    async def send_message_to_team(team_id: str, target_thread_id: str, content: str,
+                                   delivery: TeamMessageDelivery = "queue") -> dict[str, object]:
+        """给团队成员 Thread 发消息。默认普通发送；需立即调整对方当前工作时显式选择 steer。"""
         source = invocation_context.thread_binding
         if source is None or source.session_id != session_id:
             raise RuntimeError("团队发送缺少精确 source Thread binding")
         try:
             receipt = await communication_service.send_team_member(
                 session_id=source.session_id, thread_id=source.thread_id, team_id=team_id,
-                target_thread_id=target_thread_id, task_id=task_id, operation_id=invocation_context.require_operation_id("team-send"),
-                directed=(DirectedDelivery("interrupt_then_send", execution_id, require_current_execution_admission().execution_id)
-                          if execution_id is not None else None),
+                target_thread_id=target_thread_id, operation_id=invocation_context.require_operation_id("team-send"),
+                mode=delivery, source_execution_id=(None if delivery == "queue" else require_current_execution_admission().execution_id),
                 payload=CommunicationPayload(content),
             )
-        except ClientStateConflictError as error:
+        except (ClientStateConflictError, CommunicationContractError, PermissionError, ValueError) as error:
             raise ToolException(str(error)) from error
-        return receipt.model_dump(mode="json")
+        return receipt.model_dump(mode="json", exclude_none=True)
     return send_message_to_team
 
 

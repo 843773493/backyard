@@ -144,7 +144,7 @@ def mapped_chat_parameters(
     _import_litellm()
     from litellm.utils import get_optional_params
 
-    from app.agents.providers.wire_finalize import WIRE_EXCLUDED_KEYS
+    from app.agents.providers.request_parameters import WIRE_EXCLUDED_KEYS
 
     params = {key: value for key, value in parameters.items() if key not in WIRE_EXCLUDED_KEYS}
     extra_body = params.pop("extra_body", None)

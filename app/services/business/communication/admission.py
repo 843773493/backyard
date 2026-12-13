@@ -26,6 +26,7 @@ from app.services.business.communication.addresses import (
 from app.services.business.communication.errors import CommunicationContractError
 
 CommunicationKind = Literal["question", "reply", "progress", "result"]
+TeamMessageDelivery = Literal["queue", "steer", "interrupt_then_send"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,13 +61,20 @@ class CommunicationPayload:
 class DirectedDelivery:
     mode: Literal["steer", "interrupt_then_send"]
     execution_id: str
-    source_execution_id: str
+    source_execution_id: str | None
 
 
 @dataclass(frozen=True, slots=True)
 class CollaborationDelivery:
     directed: DirectedDelivery | None = None
     team: TeamCommunicationScope | None = None
+
+    def preimage(self) -> dict[str, object]:
+        team = None if self.team is None else asdict(self.team)
+        if team is not None and team["sender"] == "agent":
+            # 已受理的 Agent 通信仍按原预像结算；只为用户来源增加显式标记。
+            del team["sender"]
+        return {"directed": None if self.directed is None else asdict(self.directed), "team": team}
 
 
 @dataclass(frozen=True, slots=True)
@@ -156,7 +164,7 @@ def communication_preimage_hash(
             "kind": payload.kind,
             "reply_to_communication_id": payload.reply_to_communication_id,
             "queue_dispatch_policy": payload.queue_dispatch_policy,
-            **({"collaboration": asdict(collaboration)} if collaboration is not None else {}),
+            **({"collaboration": collaboration.preimage()} if collaboration is not None else {}),
         },
         sort_keys=True,
         ensure_ascii=False,

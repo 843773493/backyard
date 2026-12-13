@@ -114,7 +114,7 @@ class SingleProviderRuntimeConfig:
     def list_llm_models(self) -> list[dict[str, Any]]:
         return [{"provider_id": "provider_only", "model_id": "general", "model": "model-only", "api_key": "test-key"}]
 
-    def get_agent_behavior(self, agent_id: str) -> dict[str, Any]:
+    def get_agent_request_parameters(self, agent_id: str) -> dict[str, Any]:
         assert agent_id == "default"
         return {}
 

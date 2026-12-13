@@ -66,6 +66,7 @@ async def test_temporary_parameter_nodes_match_sealed_hash_and_actual_sdk_body(
     try:
         invalid_parameters = [
             ({"extra_body": {"temperature": 0}}, "extra_body"),
+            ({"vendor_switch": None, "extra_body": {"vendor_switch": True}}, "extra_body.*vendor_switch"),
             ({"max_tokens": 16, "max_output_tokens": 16}, "别名重复"),
         ]
         if protocol == "responses":
@@ -76,6 +77,8 @@ async def test_temporary_parameter_nodes_match_sealed_hash_and_actual_sdk_body(
                 ({"extra_body": {"verbosity": "low"}}, "extra_body.*verbosity"),
                 ({"extra_body": {"response_format": {"type": "json_object"}}}, "extra_body.*response_format"),
             ])
+        else:
+            invalid_parameters.append(({"max_tokens": 16, "max_completion_tokens": 17}, "多个非空长度参数"))
         for parameters, error in invalid_parameters:
             with dispatch_execution_scope(saver, session_id, turn_id), pytest.raises(ValueError, match=error):
                 invalid = request.override(model_settings=parameters)

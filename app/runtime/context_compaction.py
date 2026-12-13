@@ -436,10 +436,10 @@ class AgentSummarizationCompactor:
     ) -> None:
         from langchain_core.messages import message_to_dict
 
+        from app.agents.providers.chat_history_projection import finalize_chat_messages
         from app.agents.providers.request_budget import estimate_wire_input
         from app.agents.providers.wire_finalize import (
             ChatWireProfile,
-            finalize_chat_messages,
         )
         from app.domain.context_compaction import ContextBudget, InputTokenEstimate
         from app.services.infrastructure.rollout_context.provider.native_request import (

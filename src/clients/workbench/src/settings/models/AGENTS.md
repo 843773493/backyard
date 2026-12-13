@@ -13,3 +13,7 @@
 ## 规范
 
 常用编辑走现有设置模型，候选来自实际工作区或同一来源的草稿。
+
+`entities.tsx` 持有 Settings Pane 的工具栏和分类切换，`providers.tsx` 持有 Provider／Model 的节点编辑与连接探测。保存沿 `SourceSettings` 的原来源文本模型。方案预览按来源基线和草稿版本失效。
+
+Provider／Model 复制从配置服务取得同一候选图生成的编辑，界面一次应用到原草稿。配置继承、引用重绑定和可复制凭据由配置服务判定。

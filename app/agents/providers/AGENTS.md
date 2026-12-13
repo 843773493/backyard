@@ -48,7 +48,7 @@ def test_xxx_provider_format():
 
 ### 4. 历史消息只在所属请求生成边界投影
 
-历史消息的协议转换统一由 `wire_finalize.py` 实现，不在调用方另写 role、媒体或 reasoning 映射。正式 Agent 直接消费本次封存的最终正文；封存作用域完整核对正文和引用，发送时只核对当前参数、profile 与执行归属，不重建历史或重复计算全文摘要。Anthropic Messages 正文经 `runtime/anthropic_messages.py` 直接进入 LiteLLM 的 HTTP 传输与响应解析，不再交回 Chat 输入转换。显式非 Agent 模型测试在发送前生成一次正文，也使用同一发送入口；`_convert_messages_to_dicts` 供历史格式自检复用。`_format_check.check_history_messages_accepted` 覆盖消息转换合同。
+最终正文由 `wire_finalize.py` 组装，Chat 历史消息的 role、媒体和 reasoning 映射统一由 `chat_history_projection.py` 实现。正式 Agent 直接消费本次封存的最终正文；封存作用域完整核对正文和引用，发送时只核对当前参数、profile 与执行归属，不重建历史或重复计算全文摘要。Anthropic Messages 正文经 `runtime/anthropic_messages.py` 直接进入 LiteLLM 的 HTTP 传输与响应解析，不再交回 Chat 输入转换。显式非 Agent 模型测试在发送前生成一次正文，也使用同一发送入口；`_convert_messages_to_dicts` 供历史格式自检复用。`_format_check.check_history_messages_accepted` 覆盖消息转换合同。
 
 ### 5. 工具结果媒体必须经过 `project_tool_message_content`
 

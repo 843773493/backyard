@@ -11,6 +11,18 @@ const CREATE_RESOURCE = Symbol("createResource");
 const PERSISTENT_BROWSER = Symbol("persistentBrowser");
 type ResourceWriteKey = string | typeof CREATE_RESOURCE | typeof PERSISTENT_BROWSER;
 type RetentionScope = "thread" | "workspace";
+type WriteAction = ResourceAction | "create" | "openPersistentBrowser" | "setBrowserPolicy";
+
+interface ResourceOperationError {
+  version: number;
+  resourceId: ResourceWriteKey;
+  action: WriteAction;
+  message: string;
+}
+
+type RefreshBatch = Pick<ReturnType<typeof Promise.withResolvers<void>>, "promise" | "resolve"> & {
+  clearErrorVersion?: number;
+};
 
 function resourceWriteKey(resource: WorkspaceResourceDTO): ResourceWriteKey {
   return resource.kind === "browser" && resource.metadata?.persistent === true ? PERSISTENT_BROWSER : resource.resource_id;
@@ -18,16 +30,22 @@ function resourceWriteKey(resource: WorkspaceResourceDTO): ResourceWriteKey {
 
 function applyResourceReceipts(items: WorkspaceResourceDTO[], receipts: WorkspaceResourceDTO[], retentionScope: RetentionScope | undefined) {
   if (!receipts.length) return items;
-  const changedIds = new Set(receipts.map(resource => resource.resource_id));
+  const replacements = new Map(receipts.map(resource => [resource.resource_id, resource]));
+  for (const resource of items) {
+    const receipt = replacements.get(resource.resource_id);
+    if (receipt && receipt.owner_revision < resource.owner_revision) replacements.delete(resource.resource_id);
+  }
+  if (!replacements.size) return items;
   return [
-    ...receipts.filter(resource => resource.status !== "deleted" && (!retentionScope || resource.retention_scope === retentionScope)),
-    ...items.filter(resource => !changedIds.has(resource.resource_id)),
+    ...[...replacements.values()].filter(resource => resource.status !== "deleted" && (!retentionScope || resource.retention_scope === retentionScope)),
+    ...items.filter(resource => !replacements.has(resource.resource_id)),
   ];
 }
 
 interface ResourceListRead {
+  batch: RefreshBatch;
   receipts: Map<string, WorkspaceResourceDTO>;
-  queuedRefresh?: "manual" | "automatic";
+  queued?: RefreshBatch;
 }
 
 export function useWorkspaceResources(apiPort: number, workspaceId: WorkspaceRequestSelection | null, kind: WorkspaceConnectionKind, enabled: boolean,
@@ -36,53 +54,60 @@ export function useWorkspaceResources(apiPort: number, workspaceId: WorkspaceReq
   const [loading, setLoading] = useState(false);
   const [pendingOperations, setPendingOperations] = useState<ReadonlySet<ResourceWriteKey>>(new Set());
   const [readError, setReadError] = useState<string | null>(null);
-  const [operationError, setOperationError] = useState<string | null>(null);
+  const [operationError, setOperationError] = useState<ResourceOperationError | null>(null);
   const operationErrorVersion = useRef(0);
   const writes = useMemo(() => new Set<ResourceWriteKey>(), [apiPort, workspaceId, kind]);
-  const scope = useMemo(() => ({ retentionScope, writes, observing: false,
+  const scope = useMemo(() => ({ retentionScope, writes, observer: null as AbortController | null,
     retry: undefined as ReturnType<typeof setTimeout> | undefined,
-    pending: null as ResourceListRead | null }), [writes, retentionScope]);
+    pending: null as ResourceListRead | null }), [writes, retentionScope, enabled]);
   const scopeRef = useRef(scope);
   scopeRef.current = scope;
-  const refresh = useCallback(async (manual = true, attempt = 0): Promise<void> => {
-    if (!workspaceId || scopeRef.current !== scope) return;
-    clearTimeout(scope.retry);
-    if (scope.pending) {
-      if (manual) scope.pending.queuedRefresh = "manual";
-      else scope.pending.queuedRefresh ??= "automatic";
+  const readList = useCallback(async (batch: RefreshBatch, attempt = 0): Promise<void> => {
+    if (!workspaceId || scopeRef.current !== scope || !scope.observer) {
+      batch.resolve();
       return;
     }
-    const errorVersion = operationErrorVersion.current;
-    const read: ResourceListRead = { receipts: new Map() };
+    const read: ResourceListRead = { batch, receipts: new Map() };
     scope.pending = read;
     setLoading(true);
     try {
-      const result = await listWorkspaceResources(apiPort, workspaceId, kind, undefined, retentionScope);
+      const result = await listWorkspaceResources(apiPort, workspaceId, kind, scope.observer.signal, retentionScope);
       if (scopeRef.current === scope && scope.pending === read) {
-        // 清单可以和写入并行。只在本次读取中收到的完整写回执覆盖这份清单。
+        // 只合并读取期间收到的回执，较旧的授权版本不能覆盖清单。
         setItems(applyResourceReceipts(result.items, [...read.receipts.values()].reverse(), retentionScope));
         setReadError(null);
-        if (manual && operationErrorVersion.current === errorVersion) setOperationError(null);
+        setOperationError(error => error?.version === batch.clearErrorVersion ? null : error);
       }
     } catch (cause) {
       if (scopeRef.current === scope && scope.pending === read) {
         setReadError(errorMessage(cause));
         // 只恢复失败的读取，最多两次；写入不重放，也不恢复周期轮询。
-        if (scope.observing && attempt < 2 && (!(cause instanceof HttpRequestError)
+        if (!read.queued && attempt < 2 && (!(cause instanceof HttpRequestError)
           || cause.status === 409 || cause.status >= 500)) {
-          scope.retry = setTimeout(() => void refresh(manual, attempt + 1), 1000 * 2 ** attempt);
+          scope.retry = setTimeout(() => void readList({
+            ...Promise.withResolvers<void>(), clearErrorVersion: batch.clearErrorVersion,
+          }, attempt + 1), 1000 * 2 ** attempt);
         }
       }
     } finally {
       if (scope.pending === read) {
         scope.pending = null;
-        if (scopeRef.current === scope) {
-          setLoading(false);
-          if (read.queuedRefresh) void refresh(read.queuedRefresh === "manual");
-        }
+        if (read.queued) void readList(read.queued);
+        else if (scopeRef.current === scope) setLoading(false);
       }
+      batch.resolve();
     }
   }, [apiPort, scope, workspaceId, kind, retentionScope]);
+  const refresh = useCallback((manual = true): Promise<void> => {
+    if (scopeRef.current !== scope || !scope.observer) return Promise.resolve();
+    clearTimeout(scope.retry);
+    const read = scope.pending;
+    const batch: RefreshBatch = read?.queued ?? Promise.withResolvers<void>();
+    if (manual) batch.clearErrorVersion = operationErrorVersion.current;
+    if (read) read.queued = batch;
+    else void readList(batch);
+    return batch.promise;
+  }, [readList, scope]);
   const refreshRef = useRef(refresh);
   refreshRef.current = refresh;
   const [renderedScope, setRenderedScope] = useState(scope);
@@ -98,8 +123,8 @@ export function useWorkspaceResources(apiPort: number, workspaceId: WorkspaceReq
   }
   useEffect(() => {
     if (!enabled || !workspaceId) return;
-    scope.observing = true;
     const controller = new AbortController();
+    scope.observer = controller;
     const observe = async () => {
       try {
         await observeWorkspaceResources(apiPort, workspaceId, () => void refresh(false), controller.signal, kind);
@@ -109,9 +134,18 @@ export function useWorkspaceResources(apiPort: number, workspaceId: WorkspaceReq
       }
     };
     void observe();
-    return () => { scope.pending = null; scope.observing = false; clearTimeout(scope.retry); controller.abort(); };
+    return () => {
+      const read = scope.pending;
+      scope.pending = null;
+      scope.observer = null;
+      clearTimeout(scope.retry);
+      controller.abort();
+      read?.batch.resolve();
+      read?.queued?.resolve();
+    };
   }, [enabled, refresh, scope, workspaceId, kind, apiPort]);
-  const writeResource = useCallback(async (key: ResourceWriteKey, operation: () => Promise<WorkspaceResourceDTO>) => {
+  const writeResource = useCallback(async (key: ResourceWriteKey, resourceId: ResourceWriteKey, action: WriteAction,
+    operation: () => Promise<WorkspaceResourceDTO>) => {
     if (!workspaceId || scopeRef.current.writes !== writes) throw new Error(t("resources.errors.missingWorkspace"));
     if (writes.has(key)) throw new Error(t("resources.errors.operationInProgress"));
     writes.add(key);
@@ -122,16 +156,19 @@ export function useWorkspaceResources(apiPort: number, workspaceId: WorkspaceReq
         result = await operation();
       } catch (cause) {
         if (scopeRef.current.writes === writes) {
-          ++operationErrorVersion.current;
-          setOperationError(resourceOperationError(cause));
+          setOperationError({ resourceId, action, version: ++operationErrorVersion.current, message: resourceOperationError(cause) });
           await refreshRef.current(false);
         }
         throw cause;
       }
       const current = scopeRef.current;
       if (current.writes !== writes) throw new Error(t("resources.errors.workspaceChanged"));
-      current.pending?.receipts.set(result.resource_id, result);
+      const receipts = current.pending?.receipts;
+      if (receipts && result.owner_revision >= (receipts.get(result.resource_id)?.owner_revision ?? 0)) {
+        receipts.set(result.resource_id, result);
+      }
       setItems(items => applyResourceReceipts(items, [result], current.retentionScope));
+      setOperationError(error => error?.resourceId === resourceId && error.action === action ? null : error);
       return result;
     } finally {
       writes.delete(key);
@@ -140,7 +177,8 @@ export function useWorkspaceResources(apiPort: number, workspaceId: WorkspaceReq
   }, [workspaceId, writes]);
   const runResourceAction = useCallback(async (resource: WorkspaceResourceDTO, action: ResourceAction, thread?: ResourceThreadRef) => {
     const run = (selected: ResourceAction, ref?: ResourceThreadRef) =>
-      writeResource(resourceWriteKey(resource), () => controlWorkspaceResource(apiPort, workspaceId!, resource, selected, ref));
+      writeResource(resourceWriteKey(resource), resource.resource_id, selected,
+        () => controlWorkspaceResource(apiPort, workspaceId!, resource, selected, ref));
     const route = typeof workspaceId === "string" ? undefined : workspaceId ?? undefined;
     const workspaceKey = route ? gatewayWorkspaceKey(route) : workspaceId as string;
     const result = await dispatchControl(action, { workspaceKey, route, resource, run }, thread);
@@ -149,13 +187,16 @@ export function useWorkspaceResources(apiPort: number, workspaceId: WorkspaceReq
     return result;
   }, [apiPort, dispatchControl, writeResource, workspaceId]);
   const createResource = useCallback((thread: ResourceThreadRef | null, retentionScope: RetentionScope) =>
-    writeResource(CREATE_RESOURCE, () => (kind === "terminal" ? createWorkspaceTerminal : createWorkspaceBrowser)(apiPort, workspaceId!, thread, retentionScope)),
+    writeResource(CREATE_RESOURCE, CREATE_RESOURCE, "create",
+      () => (kind === "terminal" ? createWorkspaceTerminal : createWorkspaceBrowser)(apiPort, workspaceId!, thread, retentionScope)),
     [apiPort, writeResource, workspaceId, kind]);
-  const openPersistentBrowser = useCallback(() => writeResource(PERSISTENT_BROWSER, () => openPersistentWorkspaceBrowser(apiPort, workspaceId!)),
+  const openPersistentBrowser = useCallback(() => writeResource(PERSISTENT_BROWSER, PERSISTENT_BROWSER, "openPersistentBrowser",
+    () => openPersistentWorkspaceBrowser(apiPort, workspaceId!)),
     [apiPort, writeResource, workspaceId]);
   const setBrowserPolicy = useCallback((resource: WorkspaceResourceDTO, policy: BrowserResourcePolicy) =>
-    writeResource(resourceWriteKey(resource), () => setWorkspaceBrowserPolicy(apiPort, workspaceId!, resource, policy)), [apiPort, writeResource, workspaceId]);
-  return { items, loading, error: [operationError, readError].filter(Boolean).join("；") || null,
+    writeResource(resourceWriteKey(resource), resource.resource_id, "setBrowserPolicy",
+      () => setWorkspaceBrowserPolicy(apiPort, workspaceId!, resource, policy)), [apiPort, writeResource, workspaceId]);
+  return { items, loading, error: [operationError?.message, readError].filter(Boolean).join("；") || null,
     isResourceBusy: (resource: WorkspaceResourceDTO) => pendingOperations.has(resourceWriteKey(resource)),
     isCreatePending: pendingOperations.has(CREATE_RESOURCE),
     isPersistentBrowserPending: pendingOperations.has(PERSISTENT_BROWSER),

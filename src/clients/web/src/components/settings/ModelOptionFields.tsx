@@ -11,6 +11,7 @@ interface OptionSchema {
   enum?: unknown[];
   properties?: Record<string, OptionSchema>;
   "x-key-aliases"?: Record<string, string>;
+  "x-protocol-key-aliases"?: Record<string, Record<string, string>>;
 }
 
 type OptionPath = string[];
@@ -142,9 +143,13 @@ export function ModelRequestParameterFields({ schema, protocol, local, inherited
   const entries = (value: unknown) => value && typeof value === 'object' && !Array.isArray(value)
     ? Object.entries(value) as [string, unknown][] : [];
   // 同一 Responses 上限只展示一行；已有 JSON 属性保留原写法。
-  const canonical = (key: string) => protocol === 'responses' && key === 'max_completion_tokens'
-    ? 'max_output_tokens' : schema?.['x-key-aliases']?.[key] ?? key;
-  const index = (value: unknown) => new Map(entries(value).map(([key, item]) => [canonical(key), { key, item }]));
+  const protocolAliases = typeof protocol === 'string' ? schema?.['x-protocol-key-aliases']?.[protocol] : undefined;
+  const canonical = (key: string) => {
+    const wire = Object.hasOwn(protocolAliases ?? {}, key) ? protocolAliases![key] : key;
+    const configAliases = schema?.['x-key-aliases'];
+    return Object.hasOwn(configAliases ?? {}, wire) ? configAliases![wire] : wire;
+  };
+  const index = (value: unknown) => Map.groupBy(entries(value), ([key]) => canonical(key));
   const own = index(local), member = index(inheritedMember?.parameters);
   const lower = new Map([...index(inherited), ...member]);
   const sourceOf = (key: string) => member.has(canonical(key)) ? inheritedMember?.source : inheritedSource?.(key);
@@ -152,10 +157,13 @@ export function ModelRequestParameterFields({ schema, protocol, local, inherited
   const reasoning = 'reasoning_effort';
   keys.delete(reasoning);
   const efforts = schema?.properties?.[reasoning]?.enum ?? [];
-  const effort = own.get(reasoning)?.item, lowerEffort = lower.get(reasoning)?.item;
+  const effort = own.get(reasoning)?.[0][1], lowerEffort = lower.get(reasoning)?.[0][1];
   const effortSource = sourceOf(reasoning);
   const omitValue = ':omit';
-  const edit = (name: string, value: unknown) => onEdit(own.get(name)?.key ?? name, value);
+  const edit = (name: string, value: unknown) => {
+    const local = own.get(canonical(name));
+    onEdit(local?.length === 1 ? local[0][0] : name, value);
+  };
   const addParameter = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const form = event.currentTarget;
@@ -165,7 +173,8 @@ export function ModelRequestParameterFields({ schema, protocol, local, inherited
     try { value = JSON.parse(input.value); }
     catch (error) { input.setCustomValidity(error instanceof Error ? error.message : String(error)); input.reportValidity(); return; }
     if (!name.value.trim()) { name.setCustomValidity(t('configuration.entities.required')); name.reportValidity(); return; }
-    edit(canonical(name.value.trim()), value);
+    const key = name.value.trim();
+    edit(own.has(canonical(key)) ? key : canonical(key), value);
     form.reset();
   };
   return <>
@@ -186,15 +195,20 @@ export function ModelRequestParameterFields({ schema, protocol, local, inherited
     </label> : null}
     <details className="configuration-option-section"><summary>{t('configuration.options.parameters')}</summary>
       <p>{t('configuration.options.parametersHint')}</p>
-      {[...keys].map(name => {
-        const value = own.get(name)?.item, parent = lower.get(name);
-        return <section key={name} className="configuration-request-parameter" data-parameter={name}>
-          <strong>{name}</strong><small>{t(value === undefined ? 'configuration.entities.inherit' : value === null ? 'configuration.options.omitted' : 'configuration.options.explicit')}</small>
-          <JsonOption label={t('configuration.options.parameterValue', name)} value={value} inherited={parent?.item}
-            inheritedSource={parent && sourceOf(parent.key)} disabled={disabled}
-            onEdit={next => edit(name, next)}
-            actions={<button type="button" disabled={disabled} onClick={() => edit(name, null)}>{t('configuration.options.omit')}</button>} />
-        </section>;
+      {[...keys].flatMap(name => {
+        const local = own.get(name), parent = lower.get(name)?.[0];
+        const conflict = (local?.length ?? 0) > 1;
+        const rows = (local ?? [[name, undefined] as const]).map(([key, value]) => {
+          const label = conflict ? key : name;
+          return <section key={key} className="configuration-request-parameter" data-parameter={label}>
+            <strong>{label}</strong><small>{t(value === undefined ? 'configuration.entities.inherit' : value === null ? 'configuration.options.omitted' : 'configuration.options.explicit')}</small>
+            <JsonOption label={t('configuration.options.parameterValue', label)} value={value} inherited={parent?.[1]}
+              inheritedSource={parent && sourceOf(parent[0])} disabled={disabled}
+              onEdit={next => onEdit(key, next)}
+              actions={<button type="button" disabled={disabled} onClick={() => onEdit(key, null)}>{t('configuration.options.omit')}</button>} />
+          </section>;
+        });
+        return conflict ? [<small role="alert" key={`alias-conflict-${name}`}>{t('configuration.options.parameterAliasConflict')}</small>, ...rows] : rows;
       })}
       <form className="configuration-parameter-add" onSubmit={addParameter}>
         <label className="configuration-entity-field">{t('configuration.options.parameterName')}

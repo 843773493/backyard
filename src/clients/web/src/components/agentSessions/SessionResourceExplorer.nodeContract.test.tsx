@@ -91,7 +91,7 @@ async function renderWithBranchItem(
         onOpenDiagnostic={onOpenDiagnostic}
         onOpenWorkspaceMenu={() => undefined}
         onOpenSessionMenu={() => undefined}
-        activeJobIdsBySession={new Map()}
+        runningSessionKeys={new Set()}
         unreadSessionKeys={new Set()}
         onRequestAddWorkspace={() => undefined}
         onOpenConnectionManager={() => undefined}
@@ -294,7 +294,7 @@ test("真实搜索流按完整 owner 隔离同 UUID 会话的运行、未读与�
   let searchCalls = 0;
   const tree = await renderWithBranchItem([], () => undefined, {
     props: { workspaces: [first, second], searchOpen: true, searchQuery: "同名会话",
-      activeJobIdsBySession: new Map([[sessionScopeKey(gatewayWorkspaceKey(first), sessionId), "job-first"]]),
+      runningSessionKeys: new Set([sessionScopeKey(gatewayWorkspaceKey(first), sessionId)]),
       unreadSessionKeys: new Set([sessionScopeKey(gatewayWorkspaceKey(second), sessionId)]) },
     respond: ({ path, init }) => {
       if (path === "/api/gateway/search/workspaces") return apiSuccessResponse({ items: [], folders: [], complete: true });

@@ -13,6 +13,7 @@ from app.runtime.chatgpt_auth import (
     ensure_chatgpt_oauth_ready,
     ensure_litellm_chatgpt_model_capabilities,
     is_chatgpt_oauth_provider,
+    read_ready_chatgpt_account,
 )
 
 
@@ -227,6 +228,33 @@ def test_expired_chatgpt_auth_fails_fast_without_valid_codex_auth(
         assert "codex login" in str(error)
     else:
         raise AssertionError("过期凭据必须快速失败")
+
+
+def test_cooldown_account_read_never_imports_or_replaces_codex_credentials(monkeypatch, tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    boxteam_home = tmp_path / "boxteam-home"
+    _set_test_home(monkeypatch, home)
+    monkeypatch.setenv("BOXTEAM_HOME", str(boxteam_home))
+    monkeypatch.delenv("CHATGPT_TOKEN_DIR", raising=False)
+    monkeypatch.delenv("CHATGPT_AUTH_FILE", raising=False)
+    _write_codex_auth(home / ".codex" / "auth.json")
+    auth_file = boxteam_home / "auth" / "chatgpt" / "auth.json"
+    assert read_ready_chatgpt_account() is None
+    assert not auth_file.exists()
+    assert "CHATGPT_TOKEN_DIR" not in os.environ
+
+    token_dir = configure_litellm_chatgpt_auth_directory()
+    assert read_ready_chatgpt_account() == "account-1"
+    original = json.loads(auth_file.read_bytes())
+    expired = json.dumps({**original, "expires_at": 0, "account_id": "expired-account"}).encode()
+    auth_file.write_bytes(expired)
+    assert read_ready_chatgpt_account() is None
+    assert auth_file.read_bytes() == expired
+    assert ensure_chatgpt_oauth_ready(token_dir) == "account-1"
+    auth_file.write_bytes(b"[]")
+    with pytest.raises(TypeError, match="JSON 对象"):
+        read_ready_chatgpt_account()
+    assert auth_file.read_bytes() == b"[]"
 
 
 @pytest.fixture(params=[False, True], ids=["log-ok", "log-failed"])

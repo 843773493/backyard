@@ -68,7 +68,7 @@ function NavigationView({ editors, groups, notifications, storage, commands, bin
   const [workspaceDetails, setWorkspaceDetails] = useState<WorkspaceDetailsTarget | null>(null);
   const [diagnostic, setDiagnostic] = useState<{ title: string; detail: string } | null>(null);
   const [channelTarget, setChannelTarget] = useState<(GatewayWorkspaceRequestTarget & { session_id: string; entryGatewayId: string; sessionTitle?: string; workspaceName: string }) | null>(null);
-  const unreadSessions = useSyncExternalStore(threadAttention.subscribe, threadAttention.unreadSessions);
+  const sessionActivity = useSyncExternalStore(threadAttention.subscribe, threadAttention.activity);
   const [selectedSessionKey, setSelectedSessionKey] = useState<string | null>(() => {
     const input = editors.activeEditor;
     return input instanceof ThreadInput && input.owner.workspaceKey
@@ -307,7 +307,7 @@ function NavigationView({ editors, groups, notifications, storage, commands, bin
       onCopySessionInformation={copySession} onCopyWorkspaceInformation={copyWorkspace} onSelectWorkspaceSession={openSession}
       onPinSession={(workspaceKey, sessionId) => { void openSession(workspaceKey, sessionId, { pinned: true, sideBySide: gesture.current.sideBySide }).catch(cause => reportError(String(cause))); }}
       sessionAttachmentSummaries={state.sessionAttachmentSummaries}
-      activeJobIdsBySession={state.activeJobIdsBySession} unreadSessionKeys={unreadSessions}
+      runningSessionKeys={sessionActivity.running} unreadSessionKeys={sessionActivity.unread}
       onCreateSession={actions.createSessionInCatalog}
       onCreateSessionFolder={actions.createSessionFolder} onSessionFolderDeleted={async workspaceKey => {
         await runtime.refreshGatewayWorkspaceSessions(workspaceKey); actions.invalidateSessionCatalog(workspaceKey);

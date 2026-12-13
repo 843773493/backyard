@@ -68,12 +68,18 @@ for (const scenario of ['closed', 'legacy-closed', 'no-receipt', 'not-delivered'
     const powerShell = path.join(system, 'System32/WindowsPowerShell/v1.0');
     const active = path.join(root, '.boxteam-updates/active.json');
     for (const directory of [root, powerShell, artifacts]) mkdirSync(directory, { recursive: true });
+    writeFileSync(path.join(workspace, 'System.dll'), 'NSIS 原生插件');
     const receipt = { closed: 'accepted', 'not-delivered': 'no-instance', vetoed: 'close-vetoed',
       'save-failed': 'save-failed', 'accepted-but-running': 'accepted' }[scenario];
     writeFileSync(path.join(powerShell, 'powershell.exe'), '#!/bin/sh\nexec node "$0.mjs" "$@"\n', { mode: 0o755 });
     writeFileSync(path.join(powerShell, 'powershell.exe.mjs'), `
 import { readFileSync } from 'node:fs';
 import { reportWindowsDesktopQuit } from ${JSON.stringify(pathToFileURL(helper).href)};
+if (process.cwd() !== ${JSON.stringify(path.join(system, 'System32'))}) {
+  throw Error('退出命令继承了安装器的临时目录');
+}
+// POSIX 用相对 Unix socket 模拟 Windows 全局命名管道，两端须在同一目录解析。
+process.chdir(${JSON.stringify(workspace)});
 const transaction = JSON.parse(readFileSync(${JSON.stringify(active)}, 'utf8'));
 if (transaction.id !== process.env.BOXTEAM_INSTALL_QUIT) throw Error('请求与回执不是同一安装事务');
 ${receipt ? `await reportWindowsDesktopQuit(transaction, ${JSON.stringify(receipt)});` : ''}

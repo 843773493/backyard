@@ -43,6 +43,7 @@ export async function reportWindowsDesktopQuit(transaction, status) {
 async function closeInstalledDesktop(root, boxteamHome) {
   const windowsRoot = process.env.SystemRoot;
   if (!windowsRoot) throw new Error('无法确定 Windows 系统目录');
+  const systemDirectory = path.join(windowsRoot, 'System32');
   const updateRoot = path.join(root, '.boxteam-updates');
   await mkdir(updateRoot, { recursive: true });
   if ((await lstat(updateRoot)).isSymbolicLink() ||
@@ -80,7 +81,8 @@ async function closeInstalledDesktop(root, boxteamHome) {
     // 不发送回执，但仍通过同一个事务授权关闭，并以原进程句柄退出为成功条件。
     await writeFile(active, JSON.stringify({ id, boxteamHome, desktopQuitReceipt: true }), { flag: 'wx' });
     try {
-      await promisify(execFile)(path.join(windowsRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+      // NSIS 的工作目录包含原生 System.dll，不能交给 Add-Type 解析 .NET 引用。
+      await promisify(execFile)(path.join(systemDirectory, 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
       ['-NoProfile', '-NonInteractive', '-Command', String.raw`
         $ErrorActionPreference = 'Stop'
         [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
@@ -138,7 +140,8 @@ async function closeInstalledDesktop(root, boxteamHome) {
             throw "BOXTEAM_DESKTOP_EXIT_TIMEOUT pid=$($process.Id)"
           }
         }
-      `], { windowsHide: true, timeout: 60_000, signal: wait.signal, env: { ...process.env, BOXTEAM_NO_PAUSE: '1',
+      `], { cwd: systemDirectory, windowsHide: true, timeout: 60_000, signal: wait.signal,
+        env: { ...process.env, BOXTEAM_NO_PAUSE: '1',
         BOXTEAM_INSTALL_LAUNCHER: path.join(root, 'BoxTeam.exe'),
         BOXTEAM_INSTALL_DESKTOP: path.join(root, 'runtime', 'desktop', 'boxteam.exe'), BOXTEAM_INSTALL_QUIT: id,
       } }).catch(error => {

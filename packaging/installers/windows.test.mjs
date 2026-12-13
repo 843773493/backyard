@@ -13,16 +13,28 @@ const output = path.resolve('out/tests/packaging/installers/windows');
 // Wine 中替换 Restart Manager 的占用观察，程序替换执行真实 NSIS。
 const restartManager = String.raw`
 #include <windows.h>
+#include <wchar.h>
+static BOOL programFiles;
 __declspec(dllexport) DWORD WINAPI RmStartSession(DWORD *session, DWORD flags, WCHAR *key) {
+  programFiles=FALSE;
   *session = 123; lstrcpyW(key,L"fixture"); return 0;
 }
 __declspec(dllexport) DWORD WINAPI RmRegisterResources(DWORD session, UINT count, LPCWSTR *files, UINT apps, void *processes, UINT services, LPCWSTR *names) {
-  return session == 123 && count == 1 && files && files[0] && files[0][0] ? 0 : 87;
+  if (session != 123 || count != 1 || !files || !files[0] || !files[0][0]) return 87;
+  if (lstrcmpiW(wcsrchr(files[0], L'\\') + 1,L"node.exe") == 0) programFiles=TRUE;
+  return 0;
 }
 __declspec(dllexport) DWORD WINAPI RmEndSession(DWORD session) { return session == 123 ? 0 : 87; }
 __declspec(dllexport) DWORD WINAPI RmGetList(DWORD session, UINT *needed, UINT *count, void *processes, DWORD *reasons) {
   if (session != 123 || *count != 0 || processes != NULL) return 87;
   if (GetEnvironmentVariableW(L"BOXTEAM_TEST_RM_FAILURE",NULL,0)) return 5;
+  if (programFiles && GetEnvironmentVariableW(L"BOXTEAM_TEST_RESIDUAL_RUNTIME",NULL,0)) {
+    *needed=5; return ERROR_MORE_DATA;
+  }
+  if (programFiles && GetEnvironmentVariableW(L"BOXTEAM_TEST_TRANSIENT_RUNTIME",NULL,0)) {
+    SetEnvironmentVariableW(L"BOXTEAM_TEST_TRANSIENT_RUNTIME",NULL);
+    *needed=1; return ERROR_MORE_DATA;
+  }
   WCHAR desktop[MAX_PATH];
   if (GetEnvironmentVariableW(L"BOXTEAM_TEST_DESKTOP",desktop,MAX_PATH) &&
       GetFileAttributesW(desktop) != INVALID_FILE_ATTRIBUTES) { *needed=1; return ERROR_MORE_DATA; }
@@ -198,6 +210,12 @@ await compileWindowsInstaller({ projectRoot: process.cwd(), packageRoot, output,
       expect(readFileSync(path.join(installed, 'launcher/version.txt'), 'utf8')).toBe('1.2.4');
       expect(existsSync(path.join(installed, '.boxteam-incoming'))).toBe(false);
     }
+    const residualLog = path.join(artifacts, `${sequence}.install.log`);
+    expect(run(wine, [third, '/S'], { ...environment, BOXTEAM_TEST_RESIDUAL_RUNTIME: '1' }).status).not.toBe(0);
+    expect(readFileSync(residualLog, 'utf8')).toContain('仍有 5 个进程使用此 BoxTeam 安装目录。若 BoxTeam 已关闭，请启动原版本');
+    expect(version()).toBe('1.2.4');
+    expect(readFileSync(path.join(installed, 'runtime/version.txt'), 'utf8')).toBe('1.2.4');
+    expect(existsSync(path.join(installed, '.boxteam-incoming'))).toBe(false);
     const desktop = path.join(workspace, 'desktop-running');
     writeFileSync(desktop, '');
     const withDesktop = { ...environment, BOXTEAM_TEST_DESKTOP: windowsPath(desktop) };
@@ -233,7 +251,7 @@ await compileWindowsInstaller({ projectRoot: process.cwd(), packageRoot, output,
     expect(existsSync(path.join(installed, '.boxteam-previous'))).toBe(false);
     expect(existsSync(path.join(installed, '.boxteam-incoming'))).toBe(false);
     rmSync(path.join(installed, 'runtime/chromium'), { recursive: true });
-    expect(run(wine, [third, '/S'], withDesktop).status).toBe(0);
+    expect(run(wine, [third, '/S'], { ...withDesktop, BOXTEAM_TEST_TRANSIENT_RUNTIME: '1' }).status).toBe(0);
     expect(existsSync(desktop)).toBe(false);
     expect(version()).toBe('1.2.5');
     expect(reused.map(fileId)).toEqual(previousIds);

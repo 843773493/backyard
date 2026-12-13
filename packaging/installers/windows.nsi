@@ -365,7 +365,7 @@ Function RollbackInstallation
         Call LogMessage
         Return
       ${EndIf}
-      Call CheckProgramFiles
+      Call RequireProgramFilesReleased
     ${EndIf}
   !endif
   ${If} $Replacing != ""
@@ -521,10 +521,10 @@ Section "BoxTeam" MainSection
       ${If} $0 != 0
         !insertmacro Fail "" "后台未确认停止（$0），原程序未替换。详见安装日志。"
       ${EndIf}
+      Call RequireProgramFilesReleased
     !else
       Call CloseInstalledApplications
     !endif
-    Call CheckProgramFiles
   ${EndIf}
   ClearErrors
   CreateDirectory "$Backup"
@@ -624,7 +624,6 @@ Section "Uninstall"
   StrCpy $LifecycleNode "$INSTDIR\runtime\node\node.exe"
   StrCpy $LifecycleScript "$INSTDIR\launcher\windows-lifecycle.mjs"
   Call un.CloseInstalledApplications
-  Call un.CheckProgramFiles
   StrCpy $RemovalFailed 0
   !insertmacro ProgramEntries UninstallEntry
   ${If} $RemovalFailed == 1

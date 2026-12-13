@@ -309,10 +309,14 @@ async def test_basic_chat_tool_loop_through_real_browser_composer(
                        if namespace.startswith("model_call/")) == 4
         first_request, second_request = [record["request"] for record in recorded]
         first_messages = first_request["messages"]
-        assert first_messages[0]["role"] == "system"
-        assert first_messages[1] == {"role": "user", "content": result["sentMessage"]}
-        # CSM 来源按合同使用独立 user 帧；工具续轮须逐字保留已封存前缀。
-        assert all(message["role"] == "user" for message in first_messages[1:])
+        system, *source_frames, user_message = first_messages
+        assert system["role"] == "system"
+        assert user_message == {"role": "user", "content": result["sentMessage"]}
+        # CSM 来源先于用户输入，工具续轮逐字保留已封存前缀。
+        assert source_frames
+        for frame in source_frames:
+            assert frame["role"] == "user"
+            assert parse_root_section(frame["content"], tag="context_sources")["sources"]
         assert second_request["messages"][:-2] == first_messages
         assistant, tool_result = second_request["messages"][-2:]
         assert [assistant["role"], tool_result["role"]] == ["assistant", "tool"]
@@ -367,8 +371,8 @@ async def test_basic_chat_tool_loop_through_real_browser_composer(
             user_inputs = [message["content"] for message in messages if message["role"] == "user"]
             assert call["message"] in user_inputs
             assert calls[1 - index]["message"] not in user_inputs
-            assert messages[0] == first_messages[0]
-            assert messages[1] == first_messages[1]
+            assert messages[0] == system
+            assert user_inputs.index(user_message["content"]) < user_inputs.index(call["message"])
             # fork 复制 canonical 对话，CSM 在 child 首次执行时独立激活，位置不属于继承前缀。
             assert [message for message in messages if message["role"] in {"assistant", "tool"}] == [
                 assistant, tool_result,

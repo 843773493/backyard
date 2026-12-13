@@ -2,6 +2,8 @@
 
 存放仓库正式测试、跨客户端场景、运行基础设施与测试套件注册。unit、contracts、integration 和 e2e 按验证目标归属；目录层级不代表外部依赖的真实性，也不是证据强度排名。
 
+执行测试前阅读[测试与验证约定](../docs/architecture/testing-and-verification.md)，包括进程保护、隔离和产物路径。
+
 ```text
 tests/
 ├── conftest.py   共享配置、工作区路径与进程生命周期 fixture

@@ -1,5 +1,15 @@
 # 通用指引
 
+## 按任务查阅
+
+修改前阅读目标目录适用的 `AGENTS.md`，并按涉及的边界查阅对应设计。OpenSpec 保存对外行为、协议与验收场景，`docs/architecture/` 说明模块职责和实际链路，`.codex/skills/` 提供可按需启用的操作流程。引用原有约定，避免在多个入口各维护一份。
+
+- Gateway、联邦、跨端请求、资源打开或实时订阅：[跨端路由与资源归属](docs/architecture/cross-end-routing.md)。
+- 前端面板、导航和扩展窗口的数据范围：[主窗口区域与数据层级](docs/architecture/main-window-data-scopes.md)。
+- 测试、真实工作台验收、进程保护及产物：[测试与验证约定](docs/architecture/testing-and-verification.md)。
+- 进程归属、开发服务和发行运行时：[运行时与分发架构](docs/architecture/runtime-distribution.md)。
+- worktree、dev、release 与升级边界：[共享 worktree 与发布迁移约定](docs/architecture/worktree-and-release-policy.md)。实施格式迁移时同时查阅[版本升级与迁移技能](.codex/skills/version-upgrade-conventions/SKILL.md)。
+
 ## 开发标准
 
 1. **彻底根除双轨**
@@ -70,67 +80,12 @@
 
 ### 测试、验证与交付
 
-1. **按行为和风险选择验证**
-   - 验证应证明用户要求的行为，以及本次改动可能影响的既有行为。
-   - 按需选择定向单元测试或最小复现、相关集成测试、静态分析与类型检查、受影响包的构建、真实浏览器或手动验证。
-   - 这是检查范围的选择顺序，不是固定执行顺序；跨层签名、DTO或生成类型变化时，优先完成真实类型检查。
-
-2. **完整实现后集中验证**
-   - 同一业务改动先迁齐声明、权威写入方、直接和间接消费者及测试，再集中验证，避免每改一个字段都重复长测试或构建。
-   - 每个代码改动批次必须完成相关静态分析；涉及浏览器前端时，必须完成真实类型检查及 `bun run --cwd src/clients/web build`。
-   - 同批产品测试已经对相同源码完成所需构建时，可以复用该构建结果。
-
-3. **优先短而有判别力的检查**
-   - 优先运行预计约60秒内完成、能够证明当前行为的定向检查，再根据结果扩大验证。
-   - 60秒是选择偏好，不得据此缩减必要场景、数据规模或并发条件。
-   - 短检查应覆盖真实入口及关键状态转换。手动给helper提供metadata，只能证明helper消费正确，不能证明真实业务入口取得了metadata。
-   - 跨层改动同时核真实序列化结果、相关更新顺序和后续消费者，避免只验证类型声明或单个分支。
-
-4. **扩大验证须有明确理由**
-   - 全仓或全套测试不是所有任务的默认完成条件。
-   - 共享合同、公开API、核心公共模块、数据库、权限、跨模块重构及发布准备，应根据影响范围补充相应验证。
-   - 用户明确要求或任务已约定的验收门仍必须完成；局部通过不能替代原完整验收。
-   - 昂贵检查未运行时，说明原因、未验证范围及下一项最有价值的检查。
-
-5. **失败先归因，再修复**
-   - 检查失败不自动授权扩大修复范围。先依据源码、原始输出和实际失败阶段，判断是否由当前改动引入，并属于已授权任务。
-   - 修复本次改动导致的失败；既存、无关、环境或疑似偶发问题，应报告证据，不擅自扩展任务。
-   - 用户已授权的全仓排错或架构整理，按该授权范围判断，不局限于最近一个文件。
-
-6. **避免无证据的重复运行**
-   - 没有可能影响结果的源码、配置或环境变化，不重复运行同一个失败检查。
-   - 每轮修复应指出新的原因证据，或已有证据如何支持本次修复；优先读取已有原件，不为补统计重复长跑。
-   - 已通过检查可按实际源码依赖复用；相关依赖变化后，补跑受影响部分。
-   - 同一失败反复出现且没有可行动的新证据时，停止该失败链的无效重试，报告已确认事实；其他不依赖它的工作继续推进。
-
-7. **保持测试的证明能力**
-   - 不得仅为通过而修改测试。只有需求行为改变，或证据证明测试本身错误时，才调整预期。
-   - 不得放宽身份、顺序、冲突、错误归属或业务期限等断言掩盖问题。
-   - 新测试应区分正确实现与已知错误实现，不编写仅复述实现或匹配注释文字的测试。
-
-8. **保留可核验的证据**
-   - 所有测试必须使用进程外超时与内存保护，遵守现有工作区及产物目录规范。
-   - 保留准确命令、源码版本或指纹、原始输出、实际退出码和未完成阶段；不要覆盖旧运行结果。
-   - 包装脚本成功、进程启动、局部测试通过或任务勾选，均不能代替业务验收。
-   - 验证不能运行时，说明具体原因；不得用主观信心替代观察结果。
-
-9. **真实验证产品入口**
-   - 服务启动或健康接口成功，不代表用户功能可用。
-   - Web验证应经过实际Gateway、目标工作区和页面初始化链路；涉及交互时执行真实浏览器操作。
-   - 使用浏览器MCP时，至少实际调用创建或打开页面等工具；用户需要检查时保留窗口。
-
-10. **交付前检查差异**
-    - 检查症状补丁、重复实现、隐式回退、宽泛异常吞噬、第二事实源、死代码、未说明的行为变化、薄弱测试、安全回归和无关改动。
-    - 修复明确属于当前范围的问题，保留其他人的独有改动。
-    - 完成条件是请求结果及重要适用验证通过，不要求仓库所有检查全部为绿；明确列出未通过和未验证范围。
+- 变更先迁齐生产入口和消费者再集中验证。每批代码做相关静态分析，浏览器前端必须做真实类型检查、`bun run --cwd src/clients/web build` 和下文要求的主题对比度检查。
+- 涉及交互时走实际客户端、Gateway 和工作区。按影响选择验证，保留命令、源码版本、输出和退出码，报告未通过与未验证的范围。详细验收规则见[测试与验证约定](docs/architecture/testing-and-verification.md#测试验证与交付)。
 
 ### 测试进程保护
 
-**跑任何测试都要带进程外保护，不能裸 `bun test` / `pytest`。** 2026-09-27 实测确证：当工作树的测试文件与生产代码不匹配（例如只覆盖测试文件、没覆盖对应的生产修复）时，`useSessionMessageStream.test.tsx` 的 410 重连用例会进入永不收敛的紧循环，内存无界增长（t=66s 已 6.9GB 仍在涨），曾把整机 16GB 吃到 OOM。此时 bun 自带 `--timeout` 和进程内 preload 看门狗都会失效——事件循环被紧循环占死，实测 preload 只跑到 1 个 tick；保护必须做在进程外：
-   - 优先走 `bun run test:matrix -- --suite=<id>`，runner 已内置数据段内存上限和硬超时。
-   - 临时命令用 `timeout <秒> bash -c 'ulimit -d 4194304; exec "$@"' bash <命令>`；`ulimit -d` 上限对 bun 立即生效（实测无界分配 5s 内 `RangeError: Out of memory`），且不会误杀正常用例（整仓 1179 用例在此上限下全绿）。
-   - `ulimit -v` 对 bun 不可用（0 秒 abort）；`Bun.spawn` 的 `rlimit` 选项被静默忽略（实测设 1GB 仍分配 8GB）。
-   - 探针与变异实验必须整体 `git archive` 解包，不要手工只覆盖测试文件，避免测试与生产错配；单文件跑优先，且始终带超时。
+- 每次测试都使用进程外超时及内存保护。优先使用 `bun run test:matrix -- --suite=<id>`；临时命令使用 `timeout <秒> bash -c 'ulimit -d 4194304; exec "$@"' bash <命令>`。运行探针或变异实验前阅读[测试进程保护细则](docs/architecture/testing-and-verification.md#测试进程保护)。
 
 ### 代码组织
 
@@ -206,7 +161,7 @@
 
 ### 架构原则
 
-1. 浏览器前端默认请求同源 `/api`：Vite 将请求转发到 Workspace Gateway，Gateway 再路由到当前激活工作区的 FastAPI 后端；不要假设 `src/clients/web` 直接访问 8010。
+1. 浏览器前端默认请求同源 `/api`，开发模式由 Vite 转发到 Workspace Gateway。前端把显式选择的连接随请求交给入口 Gateway，由 Gateway 判定连接归属、可用性和歧义。工作区及资源身份继续使用来源 Gateway 和工作区 UUID。涉及跨端上下游时阅读[跨端路由与资源归属](docs/architecture/cross-end-routing.md)。
 2. Workspace Gateway 只负责工作区注册、目标生命周期和透明代理，不实现 Agent 业务逻辑，也不直接读写工作区 `.boxteam/` 业务数据。
 3. 工作区后端中，`JobService` 调度 `AgentExecutionService`，`AgentExecutionService` 驱动 `DeepAgent` 执行内置工具。
 4. Gateway 自有接口使用 `/api/gateway/*`，工作区业务接口使用 `/api/v1/*`；浏览器访问后者时仍先经过 Gateway。
@@ -242,22 +197,11 @@
 
 ### 测试工作区隔离
 
-1. 仓库正式测试脚本的运行工作区必须写入 `out/tests/<与 tests/ 下测试文件相同的路径（去掉测试文件后缀）>/workspace/`。例如 `tests/integration/workspace_services/mcp/test_mini_mcp.py` 对应 `out/tests/integration/workspace_services/mcp/test_mini_mcp/workspace/`。
-2. Codex/Agent 为当前开发任务执行的临时 Web UI、浏览器、E2E 探索或 subagent 真实操作不属于仓库正式测试脚本；这类临时操作只能使用当前用户明确允许的默认工作区，或使用 `out/tests/temp/YYYY/MM/DD/<task_name>/workspace/` 下的临时隔离工作区。
-3. 测试需要独立工作区时，从 `tests/fixtures/workspaces/` 选择合适的完整测试工作区 fixture 复制到上述对应的 `workspace/`，再使用复制后的目录；不要直接修改或注册 fixture 源目录。
-4. 禁止把本项目根目录注册为测试工作区，也禁止为了测试在项目根目录产生 `.boxteam/`、会话、运行时状态或其他测试数据。
-5. 向 subagent 委派临时 Web 或 E2E 操作时，任务说明必须明确指定 `out/tests/temp/YYYY/MM/DD/<task_name>/` 下的工作区和产物目录，不能让 subagent 自行选择目录，也不能新增项目根目录工作区；让 subagent 运行仓库正式测试脚本时，沿用该脚本在 `out/tests/` 下的正式输出路径。
+- 正式测试按测试文件路径在 `out/tests/` 下隔离；Agent 临时 UI、E2E 和诊断使用 `out/tests/temp/YYYY/MM/DD/<task_name>/`。禁止注册项目根目录为测试工作区。启动测试或委派临时操作前阅读[测试工作区隔离细则](docs/architecture/testing-and-verification.md#测试工作区隔离)。
 
 ### 测试产物管理
 
-1. 仓库正式测试脚本产生的工作区、日志和可复查产物，统一放在 `out/tests/<同名测试路径>/`；目录结构必须镜像 `tests/` 下的测试文件路径并去掉 `.py` 后缀。需要保留多次运行证据时，可在 `artifacts/YYYY/MM/DD/<run_id>/` 下区分各次运行，日期按运行开始时的 UTC 日期确定；`workspace/`、`runtime/`、锁文件及协调状态保持稳定路径，不随日期迁移。
-   - 插件与公共 UI 的包内测试通过原测试矩阵运行。产物按测试文件的仓库相对路径镜像到 `out/tests/plugins/` 或 `out/tests/packages/ui/`，去掉文件扩展名。跨宿主测试继续沿 `tests/` 的原路径。
-2. Codex/Agent 在开发过程中自行创建的一次性诊断、截图、录屏、HTML 快照、浏览器下载、Playwright trace、审查报告、临时日志和临时工作区，统一放在 `out/tests/temp/YYYY/MM/DD/<task_name>/`；其中隔离工作区使用 `workspace/`，其余产物使用 `artifacts/`。日期统一取任务首次创建时的 UTC 日期并冻结；跨天继续或恢复同一任务时沿用原目录，不按执行当天新建。 整理既有目录时，不移动仍被进程使用的路径，待任务结束后再归档。
-3. **严禁在项目根目录生成或保存任何测试图片、截图、录屏或其他测试文件。** 同样不得把临时产物直接放在 `out/tests/` 顶层、`src/`、`app/`、`asset/` 或 `reference_repo/` 中。
-4. `asset/` 是只读测试模板目录，不是测试输出目录。正式测试只能写入自己的 `out/tests/<同名测试路径>/`；Agent 临时任务只能写入 `out/tests/temp/YYYY/MM/DD/<task_name>/`，二者不得混用。
-5. Agent 调用截图、浏览器或审查工具前必须显式设置 `out/tests/temp/YYYY/MM/DD/<task_name>/artifacts/`；仓库正式测试脚本则必须显式设置自己的 `out/tests/<同名测试路径>/artifacts/`。不得依赖工具默认当前目录。
-6. Agent 临时任务结束时必须列出本次生成的产物；纯临时产物应主动删除，用户需要查看的临时产物可以保留在对应的 `out/tests/temp/YYYY/MM/DD/<task_name>/`。仓库正式测试脚本的输出默认保留，以便复查，不得按 Agent 临时产物规则自动删除。
-7. 测试生成的二进制文件默认不得加入 Git。只有用户明确要求将其作为长期测试基线或产品资源时，才允许提交，并应放入语义明确的专用目录而不是 `out/tests/` 运行输出目录。
+- 测试证据写入对应的 `artifacts/`，禁止把测试产物写入项目根。启动截图、浏览器或审查工具前显式指定产物目录，具体路径、保留与提交规则见[测试产物管理细则](docs/architecture/testing-and-verification.md#测试产物管理)。
 
 ### 参考仓库
 
@@ -266,13 +210,7 @@
 
 ### 运行时说明
 
-1. 在 JS/TS 环境中使用 `bun`；使用 `bun install` 安装依赖，使用 `bun run dev` 启动本地开发环境。
-2. `bun run dev` 等价于 `bun run workspace dev start`：从根 worktree 启动 Vite 与 Browser 前端，从固定 `out/worktrees/dev/` 启动 Launcher、Gateway、Workspace 与辅助后端；Terminal attach 资源由 Gateway 发布，Terminal 插件由 Gateway 管理。Home 默认属于 dev。根源码自测使用 `bun run dev:root`；显式指定后端使用 `bun run dev --backend-root <绝对源码路径>`，状态与停止命令传同一选项。启动器用 `BOXTEAM_PROJECT_ROOT` 绑定后端、`BOXTEAM_FRONTEND_ROOT` 绑定前端，展示两侧路径和实际 Home；Linux 使用 transient user-systemd unit，Windows/macOS 使用 detached 进程组。基础端口为后端 8010、Vite 8011、Gateway 8014、Browser 辅助端口 8015/8016；固定 dev 默认偏移 100，实际以管理记录为准。默认监听 `127.0.0.1`，跨机访问需显式设置 `BOXTEAM_DEV_LISTEN_HOST`。
-3. `scripts/launch/dev.mjs` 启动前核对所选端口布局；默认包括 8010–8016 和调试端口 8002。发现占用直接报错，不按端口杀进程。实例启停由其已有 manager/launcher 归属管理；其他任务或开发者实例占用时选择独立布局。需要验证完整 Web 产品时统一重启本实例，不只重启后端而保留旧 Gateway 或旧前端；固定 dev 使用 `bun run workspace dev start|stop|status`。
-4. `bun run dev` 在完整服务就绪后返回，`bun run dev:status` 查看状态，`bun run dev:stop` 停止并回收对应平台的服务组。只有需要前台调试整组进程时才使用 `bun run dev:foreground`；任一关键进程退出时仍会停止其余进程。
-5. 验证 Web 可用性不能只检查 8010 健康接口或 8011 HTML。至少应通过 8011 实际请求 `/api/gateway/health`、`/api/gateway/workspaces` 和 `/api/v1/workspace`，确认页面初始化链路、激活工作区以及响应头/响应体 `request_id` 均正确；涉及交互时还应进行真实浏览器测试。
-6. 在 Python 环境中使用 `uv`；使用 `uv sync` 安装依赖。仅调试单个工作区后端时可使用 `uv run uvicorn app.main:app --host 127.0.0.1 --port 8010`，但这不代表 Gateway 和 Web 全链路已经启动。
-7. 工作区后端 API 文档位于 http://127.0.0.1:8010/api/v1/docs；Gateway API 文档位于 http://127.0.0.1:8014/api/gateway/docs。
+- 从固定 dev 或隔离的根源码启动，按原管理器选择和停止实例。默认 `bun run dev` 启动根前端及固定 dev 后端，`bun run dev:root` 自测根源码。启动或验证服务前阅读[源码实例运行与验证](docs/architecture/runtime-distribution.md#源码实例运行与验证)。
 
 ### 配置
 

@@ -14,6 +14,16 @@ BoxTeam 区分“代码从哪里来”和“以什么方式运行”，不为每
 
 共享根、固定 dev/release 与日期实验 worktree 通过 `bun run worktree` 管理，固定源码实例通过 `bun run workspace` 选择。职责、命令与迁移支持规则见 [worktree 与发布迁移约定](worktree-and-release-policy.md)。正式发布入口检查固定来源及提交，验收证据另外显式登记。
 
+## 源码实例运行与验证
+
+1. 在 JS/TS 环境中使用 `bun`；使用 `bun install` 安装依赖，使用 `bun run dev` 启动本地开发环境。
+2. `bun run dev` 等价于 `bun run workspace dev start`：从根 worktree 启动 Vite 与 Browser 前端，从固定 `out/worktrees/dev/` 启动 Launcher、Gateway、Workspace 与辅助后端；Terminal attach 资源由 Gateway 发布，Terminal 插件由 Gateway 管理。Home 默认属于 dev。根源码自测使用 `bun run dev:root`；显式指定后端使用 `bun run dev --backend-root <绝对源码路径>`，状态与停止命令传同一选项。启动器用 `BOXTEAM_PROJECT_ROOT` 绑定后端、`BOXTEAM_FRONTEND_ROOT` 绑定前端，展示两侧路径和实际 Home；Linux 使用 transient user-systemd unit，Windows/macOS 使用 detached 进程组。基础端口为后端 8010、Vite 8011、Gateway 8014、Browser 辅助端口 8015/8016；固定 dev 默认偏移 100，实际以管理记录为准。默认监听 `127.0.0.1`，跨机访问需显式设置 `BOXTEAM_DEV_LISTEN_HOST`。
+3. `scripts/launch/dev.mjs` 启动前核对所选端口布局；默认包括 8010–8016 和调试端口 8002。发现占用直接报错，不按端口杀进程。实例启停由其已有 manager/launcher 归属管理；其他任务或开发者实例占用时选择独立布局。需要验证完整 Web 产品时统一重启本实例，不只重启后端而保留旧 Gateway 或旧前端；固定 dev 使用 `bun run workspace dev start|stop|status`。
+4. `bun run dev` 在完整服务就绪后返回，`bun run dev:status` 查看状态，`bun run dev:stop` 停止并回收对应平台的服务组。只有需要前台调试整组进程时才使用 `bun run dev:foreground`；任一关键进程退出时仍会停止其余进程。
+5. 验证 Web 可用性不能只检查 8010 健康接口或 8011 HTML。至少应通过 8011 实际请求 `/api/gateway/health`、`/api/gateway/workspaces` 和 `/api/v1/workspace`，确认页面初始化链路、激活工作区以及响应头/响应体 `request_id` 均正确；涉及交互时还应进行真实浏览器测试。
+6. 在 Python 环境中使用 `uv`；使用 `uv sync` 安装依赖。仅调试单个工作区后端时可使用 `uv run uvicorn app.main:app --host 127.0.0.1 --port 8010`，但这不代表 Gateway 和 Web 全链路已经启动。
+7. 工作区后端 API 文档位于 http://127.0.0.1:8010/api/v1/docs；Gateway API 文档位于 http://127.0.0.1:8014/api/gateway/docs。
+
 ## 进程所有权
 
 ```text

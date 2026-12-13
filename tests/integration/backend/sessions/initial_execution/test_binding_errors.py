@@ -16,7 +16,7 @@ from app.abstractions.state_conflict import SessionArchiveConflictError
 from app.agents.graph_binding import compute_capability_profile_hash
 from app.container import AppContainer
 from app.core.identifier import create_prefixed_id
-from app.core.job_context import reset_current_model_plan, set_current_model_plan
+from app.core.job_context import reset_current_model_plan_binding, set_current_model_plan_binding
 from app.core.session_control_store import SessionControlStore, ThreadExecutionIntent
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
 from app.schemas.internal_v2.session import SessionCreateRequest, ThreadArchiveRequest
@@ -235,7 +235,7 @@ async def test_temporary_stop_rejects_first_delegation_publication(
     key = _derive_delegation_id(**request)
 
     async def while_closed() -> None:
-        token = set_current_model_plan({"model_plan_id": selection.model_plan_id})
+        token = set_current_model_plan_binding({"model_plan_id": selection.model_plan_id})
         try:
             # 如果委派越过准入，阻止它继续绑定或触发模型，以便只观察首次发布。
             with patch.object(container.session_subagent_service, "_bind_owner", side_effect=RuntimeError("published")):
@@ -245,7 +245,7 @@ async def test_temporary_stop_rejects_first_delegation_publication(
                         description="验证停止期间的委派发布",
                     )
         finally:
-            reset_current_model_plan(token)
+            reset_current_model_plan_binding(token)
         with pytest.raises(KeyError):
             store.get_thread_creation_record(key)
         assert store.list_initial_execution_intents() == (intent,)

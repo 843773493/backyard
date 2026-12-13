@@ -118,7 +118,7 @@ try {
   await page.reload({ waitUntil: 'domcontentloaded' });
   await expect(page.getByTestId("workspace-navigation-root-drop-target")).toBeVisible();
   // 刷新按钮先于工作区镜像出现；等产品导航实际读到刚创建的 Session 后再发起搜索。
-  await expect(page.getByRole('button', { name: /^展开会话 消息原文定位验收/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: '消息原文定位验收', exact: true })).toBeVisible();
   expect(await page.locator(threadSelector(child)).count()).toBe(0);
   const quick = page.locator('.quick-input-widget'), input = quick.locator('input').first();
   await command('workbench.action.quickOpen', query);

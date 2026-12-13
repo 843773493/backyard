@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { chromium } from 'playwright';
@@ -45,7 +46,7 @@ async function open(session) {
   return thread;
 }
 const menu = () => page.locator('.action-widget:not(.action-list-submenu-panel)');
-const modelLabels = { default: '日常方案', backup: '备用方案' };
+const modelLabels = { default: '默认', backup: '备用方案' };
 const row = model => menu().locator('.monaco-list-row').filter({ has: page.locator('.title', { hasText: new RegExp(`^${modelLabels[model] ?? `picker-${model}`}$`) }) });
 async function picker(thread) {
   await thread.locator('.composer-model-pill').click();
@@ -252,31 +253,7 @@ async function measureProbeBudget(panel) {
   }
 }
 
-try {
-  const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH, headless: true });
-  scope.addCleanup('Chromium', () => browser.close());
-  const context = await browser.newContext({ viewport: { width: 1400, height: 950 } });
-  scope.addCleanup('BrowserContext', () => context.close());
-  page = await context.newPage();
-  const observer = await observePage(page, perf, context);
-  if (observer.close) scope.addCleanup('页面性能观察', () => observer.close());
-  page.setDefaultTimeout(10000);
-  page.on('pageerror', error => result.pageErrors.push(String(error)));
-  page.on('request', request => {
-    if (request.method() !== 'GET') result.requests.push({ path: new URL(request.url()).pathname, method: request.method() });
-  });
-  await page.goto(fixture.baseUrl, { waitUntil: 'domcontentloaded' });
-  await expect(page.locator('#workbench .monaco-workbench')).toBeVisible({ timeout: 30000 });
-  await page.waitForFunction(() => Boolean(globalThis.workbench?.commands?.executeCommand));
-  token = await page.evaluate(async () => (await (await fetch('/api/gateway/auth/local-credential')).json()).data.token);
-  const health = await api('/api/gateway/health'), workspaces = await api('/api/gateway/workspaces');
-  const active = workspaces.data.active_workspace;
-  fixture.gatewayId = active.gateway_id; fixture.workspaceId = active.workspace_id;
-  headers = { 'X-BoxTeam-Target-Gateway-Id': active.gateway_id, 'X-BoxTeam-Workspace-Id': active.workspace_id };
-  const workspace = await api('/api/v1/workspace');
-  assert.equal(health.data.gateway_id, active.gateway_id);
-  assert.equal(workspace.data.workspace_id, active.workspace_id);
-  result.initialization = [health, workspaces, workspace].map(value => value.requestId);
+async function verifyPicker() {
   result.phase = 'six-sessions-through-product';
   for (let index = 0; index < 6; index++) {
     const created = await api('/api/v1/sessions', { method: 'POST', body: JSON.stringify({ title: `模型隔离 ${index}`, agent_id: 'default' }) });
@@ -411,12 +388,125 @@ try {
   await measureProbeBudget(panel);
   result.phase = 'native-settings-narrow-and-extreme-drag';
   await verifyModelLayouts();
-  assert.deepEqual(result.pageErrors, []);
   for (const [url, budget] of Object.entries(result.apiBudgets)) {
     assert(budget.p95 <= 500 && budget.max <= 1500, `${url}: ${JSON.stringify(budget)}`);
   }
   assert(result.composerOpenMs.every(sample => sample.elapsedMs <= 2000), JSON.stringify(result.composerOpenMs));
   assert(result.settingsOpenMs <= 2000, `模型设置可编辑耗时: ${result.settingsOpenMs}`);
+}
+
+async function verifyMemberParameters() {
+  result.phase = 'configured-model-reference-picker';
+  await command('boxteam.settings.modelPlans', { version: 2, gateway_id: fixture.gatewayId,
+    workspace_id: fixture.workspaceId, source_key: 'workspace_root_mutable_override', name: '模型布局工作区' }, 'default');
+  const planForm = page.locator('.configuration-entities[data-definition-kind="modelPlans"]:visible');
+  const primary = planForm.getByRole('button', { name: '主模型', exact: true });
+  await primary.click();
+  const references = planForm.getByRole('dialog', { name: '主模型', exact: true });
+  const search = references.getByRole('searchbox', { name: '搜索模型或服务', exact: true });
+  await expect(search).toBeFocused();
+  await expect(references.getByRole('button', { name: /日常助手/ })).toHaveAttribute('aria-pressed', 'true');
+  await expect(references.getByRole('button', { name: /备用助手/ })).toHaveCount(0);
+  await references.getByRole('button', { name: '返回服务列表' }).click();
+  await expect(references.getByRole('button', { name: '团队模型服务', exact: true })).toBeVisible();
+  await search.fill('picker-model-6');
+  await expect(references.getByRole('button', { name: /picker-model-6.*catalog-/ }).first()).toBeVisible();
+  await page.keyboard.press('ArrowDown');
+  await expect(references.locator('button:focus')).toHaveAttribute('data-model-picker-row', 'true');
+  await page.screenshot({ path: path.join(fixture.artifacts, 'configured-model-reference-picker.png') });
+  await page.keyboard.press('Escape');
+  await expect(references).toHaveCount(0);
+  await expect(primary).toBeFocused();
+  result.phase = 'model-plan-member-request-parameters';
+  const memberEditors = planForm.locator('details.configuration-option-section').filter({
+    has: page.getByText('模型请求覆盖', { exact: true }),
+  });
+  const memberRequests = [];
+  const recordMemberRequest = request => {
+    const url = new URL(request.url());
+    if (url.pathname.endsWith('/model-options')) memberRequests.push([request.method(), url.searchParams.get('plan_id')]);
+  };
+  page.on('request', recordMemberRequest);
+  const primaryParameters = memberEditors.nth(0);
+  await primaryParameters.getByText('模型请求覆盖', { exact: true }).click();
+  await primaryParameters.getByText('请求参数', { exact: true }).click();
+  const outputLimit = primaryParameters.locator('[data-parameter="max_output_tokens"]');
+  const outputValue = outputLimit.getByLabel('max_output_tokens 的 JSON 值', { exact: true });
+  await expect(outputValue).toBeEnabled();
+  await expect(outputValue).toHaveValue('37');
+  await expect(primaryParameters.locator('[data-parameter="max_completion_tokens"], [data-parameter="max_tokens"]')).toHaveCount(0);
+  const fallbackParameters = memberEditors.nth(1);
+  await fallbackParameters.getByText('模型请求覆盖', { exact: true }).click();
+  await fallbackParameters.getByText('请求参数', { exact: true }).click();
+  const temperature = fallbackParameters.locator('[data-parameter="temperature"]');
+  await expect(temperature).toContainText('默认值：0');
+  assert.deepEqual(memberRequests, [['GET', 'default']]);
+  await outputValue.fill('41');
+  const draftPreview = page.waitForResponse(response => response.request().method() === 'POST'
+    && new URL(response.url()).pathname.endsWith('/model-options'));
+  await outputLimit.getByRole('button', { name: '应用', exact: true }).click();
+  assert.equal((await draftPreview).status(), 200);
+  await expect(outputValue).toBeEnabled();
+  await expect(temperature).toContainText('默认值：0');
+  assert.deepEqual(memberRequests, [['GET', 'default'], ['POST', 'default']]);
+  result.memberPreviewRequests = memberRequests;
+  page.off('request', recordMemberRequest);
+  const omitTemperature = temperature.getByRole('button', { name: '不发送此参数', exact: true });
+  await expect(omitTemperature).toBeDisabled();
+  await fallbackParameters.getByRole('button', { name: '在此来源覆盖整个备用列表', exact: true }).click();
+  await expect(omitTemperature).toBeEnabled();
+  await omitTemperature.click();
+  const saved = page.waitForResponse(response => response.request().method() === 'PUT'
+    && new URL(response.url()).pathname === '/api/v1/config/sources/workspace_root_mutable_override');
+  await planForm.getByRole('button', { name: '保存来源', exact: true }).click();
+  const response = await saved;
+  assert.equal(response.status(), 200, await response.text());
+  const plan = (await api('/api/v1/config/sources/workspace_root_mutable_override')).data.source_effective.llm.model_plans.default;
+  assert.deepEqual(plan.primary.request_options.parameters, { max_completion_tokens: 41 });
+  assert.deepEqual(plan.fallbacks[0].request_options.parameters, { temperature: null });
+  assert.deepEqual(plan.fallbacks[1], { provider_id: 'primary', model_id: 'catalog-only' });
+  result.memberParametersSaved = true;
+  for (const theme of ['initial', 'toggled']) {
+    if (theme === 'toggled') await command('workbench.action.toggleLightDarkThemes');
+    const scan = execFileSync('bun', ['run', 'check:theme-contrast', '--', page.url(), '--cdp',
+      `http://127.0.0.1:${fixture.cdpPort}`, '--selector', '.boxteam-react-surface >> .configuration-plans'], {
+      encoding: 'utf8', timeout: 25000,
+    });
+    await writeFile(path.join(fixture.artifacts, `model-plan-contrast-${theme}.log`), scan);
+    await page.screenshot({ path: path.join(fixture.artifacts, `model-plan-parameters-${theme}.png`) });
+  }
+  await command('workbench.action.toggleLightDarkThemes');
+}
+
+try {
+  const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH, headless: true,
+    args: fixture.cdpPort ? [`--remote-debugging-port=${fixture.cdpPort}`] : [] });
+  scope.addCleanup('Chromium', () => browser.close());
+  const context = await browser.newContext({ viewport: { width: 1400, height: 950 } });
+  scope.addCleanup('BrowserContext', () => context.close());
+  page = await context.newPage();
+  const observer = await observePage(page, perf, context);
+  if (observer.close) scope.addCleanup('页面性能观察', () => observer.close());
+  page.setDefaultTimeout(10000);
+  page.on('pageerror', error => result.pageErrors.push(String(error)));
+  page.on('request', request => {
+    if (request.method() !== 'GET') result.requests.push({ path: new URL(request.url()).pathname, method: request.method() });
+  });
+  await page.goto(fixture.baseUrl, { waitUntil: 'domcontentloaded' });
+  await expect(page.locator('#workbench .monaco-workbench')).toBeVisible({ timeout: 30000 });
+  await page.waitForFunction(() => Boolean(globalThis.workbench?.commands?.executeCommand));
+  token = await page.evaluate(async () => (await (await fetch('/api/gateway/auth/local-credential')).json()).data.token);
+  const health = await api('/api/gateway/health'), workspaces = await api('/api/gateway/workspaces');
+  const active = workspaces.data.active_workspace;
+  fixture.gatewayId = active.gateway_id; fixture.workspaceId = active.workspace_id;
+  headers = { 'X-BoxTeam-Target-Gateway-Id': active.gateway_id, 'X-BoxTeam-Workspace-Id': active.workspace_id };
+  const workspace = await api('/api/v1/workspace');
+  assert.equal(health.data.gateway_id, active.gateway_id);
+  assert.equal(workspace.data.workspace_id, active.workspace_id);
+  result.initialization = [health, workspaces, workspace].map(value => value.requestId);
+  if (fixture.scenario === 'member-parameters') await verifyMemberParameters();
+  else await verifyPicker();
+  assert.deepEqual(result.pageErrors, []);
   result.phase = 'complete';
 } catch (error) { failure = error; result.failure = String(error.stack ?? error); }
 finally {

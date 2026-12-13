@@ -75,12 +75,12 @@ from app.agents.providers.provider_http_client import (
     build_provider_http_handler,
     build_provider_openai_client,
 )
-from app.agents.providers.request_parameters import merge_request_parameters
 from app.agents.providers.response_normalization import canonicalize_ai_message
 from app.agents.providers.stream_normalization import message_chunk_has_semantic_delta
 from app.agents.providers.wire_finalize import (
     chat_send_params,
     chat_wire_profile,
+    chat_wire_request_params,
     finalize_chat_messages,
     finalize_chat_wire,
     wire_request_params,
@@ -112,7 +112,6 @@ from app.runtime.litellm_runtime import (
     ChatLiteLLM,
     litellm,
     prepare_model_request,
-    validate_reasoning_effort_supported,
 )
 from app.runtime.network_proxy import ProxyRoutes
 from app.runtime.provider_errors import classify_provider_failure
@@ -503,7 +502,7 @@ class BoxteamLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
         profile = chat_wire_profile(self)
         sealed = read_sealed_provider_request(
             invocation_purpose=self.invocation_purpose, profile=profile,
-            params=wire_request_params(self, params),
+            params=chat_wire_request_params(self, params),
         )
         if self.custom_llm_provider == "anthropic":
             if sealed is None:
@@ -1241,23 +1240,14 @@ class BoxteamLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
 def build_litellm_chat_model(
     *,
     provider: dict[str, Any],
-    runtime_config: dict[str, Any],
-    request_options: dict[str, Any],
+    request_parameters: dict[str, Any],
+    extra_headers: dict[str, str],
     prompt_cache_key: str | None = None,
     invocation_purpose: ProviderInvocationPurpose = "agent",
 ) -> BoxteamLiteLLMChatModel:
     model_name = provider["model"]
 
     api_mode = parse_provider_api_mode(provider)
-    request_parameters = merge_request_parameters(
-        request_options.get("parameters", {}),
-        {key: runtime_config[key] for key in ("temperature", "top_p", "max_output_tokens", "reasoning_effort") if key in runtime_config},
-        protocol=api_mode.protocol,
-    )
-    validate_reasoning_effort_supported(
-        model=provider["model"], custom_llm_provider=provider["custom_llm_provider"],
-        parameters=request_parameters,
-    )
     capabilities = parse_provider_capabilities(provider)
     if prompt_cache_key is not None and PROMPT_CACHE_KEY in capabilities:
         request_parameters["prompt_cache_key"] = prompt_cache_key
@@ -1281,6 +1271,6 @@ def build_litellm_chat_model(
 
     if provider.get("endpoint"):
         kwargs["api_base"] = provider["endpoint"]
-    if request_options.get("default_headers"):
-        kwargs["extra_headers"] = request_options["default_headers"]
+    if extra_headers:
+        kwargs["extra_headers"] = extra_headers
     return BoxteamLiteLLMChatModel(**kwargs)

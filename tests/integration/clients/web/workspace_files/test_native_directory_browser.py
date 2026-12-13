@@ -29,6 +29,7 @@ from tests.support.communication.cases import (
 from tests.support.communication.cases import (
     communication_triad as communication_triad,  # noqa: PLC0414 - 独立 Gateway 与真实 SSH 路由
 )
+from tests.support.ports import integration_ports_for_file
 from tests.support.processes.gateway import (
     close_gateway_process,
     start_gateway_process,
@@ -222,7 +223,7 @@ async def test_chat_file_references_preserve_native_and_uri_targets(communicatio
 
 
 @pytest.mark.asyncio
-async def test_gateway_directory_selector_registers_uri_after_native_input_and_reload(communication_case):
+async def test_gateway_directory_selector_registers_uri_after_native_input_and_reload(communication_case, request):
     case = communication_case
     # 跟随通信装具每轮重建的工作区，避免上轮新建的目录跳过本轮创建流程。
     directory = case.workspace / "选择 目录% Ω"
@@ -244,8 +245,13 @@ async def test_gateway_directory_selector_registers_uri_after_native_input_and_r
         assert response.status_code == 200, response.text
         assert response.json()["request_id"] == response.headers["X-Request-ID"]
     before = await case.client.get("/api/gateway/workspaces")
+    folder_name = "新工作区分组"
+    created_folder = await case.client.post("/api/gateway/workspace-navigation/folders", json={"name": folder_name})
+    assert created_folder.status_code == 200, created_folder.text
+    folder_id = next(item["node_id"] for item in created_folder.json()["data"]["nodes"] if item["name"] == folder_name)
     result = await _browse(case, {"directory_selection": True, "directory": str(directory),
-        "directory_name": directory.name, "target_name": target.name},
+        "directory_name": directory.name, "target_name": target.name, "folder_id": folder_id,
+        "cdp_port": integration_ports_for_file(Path(request.node.path)).port(22)},
         case.artifacts / f"run-{os.getpid()}/directory-selection")
     assert result["request"]["root_path"] == result["target_uri"]
     assert result["creation_request"]["create_directory"] is True
@@ -257,6 +263,11 @@ async def test_gateway_directory_selector_registers_uri_after_native_input_and_r
     created = [item for item in after.json()["data"]["items"] if item["workspace_id"] not in previous]
     assert {item["name"] for item in created} == {target.name, missing.name} and len(created) == 2
     assert all(item["managed"] is True and item["status"] == "ready" for item in created)
+    navigation = await case.client.get("/api/gateway/workspace-navigation")
+    assert navigation.status_code == 200, navigation.text
+    children = [item for item in navigation.json()["data"]["nodes"] if item["parent_node_id"] == folder_id]
+    assert [item["workspace"]["workspace_id"] for item in children] == [result["created_workspace_id"]]
+    assert children[0]["name"] == missing.name
     assert str(directory) not in after.text
     # 真实控制面根绑定必须精确指向所选目录；不允许按 URI 文本拼出另一个目录。
     rows = _registry(case.workspace)

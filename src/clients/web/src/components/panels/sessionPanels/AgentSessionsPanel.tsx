@@ -207,8 +207,8 @@ export default function AgentSessionsPanel({
     locationName: string;
   } | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
-  const [workspaceAddOpen, setWorkspaceAddOpen] = useState(false);
-  const openWorkspaceAdd = useCallback(() => setWorkspaceAddOpen(true), []);
+  const [workspaceAdd, setWorkspaceAdd] = useState<{ parentNodeId?: string } | null>(null);
+  const openWorkspaceAdd = useCallback((parentNodeId?: string) => setWorkspaceAdd({ parentNodeId }), []);
   const [searchQuery, setSearchQuery] = useState('');
   const searchInput = useRef<HTMLInputElement>(null);
   useEffect(() => {
@@ -559,12 +559,12 @@ export default function AgentSessionsPanel({
           onRename={setRenamingWorkspace} onRemove={onRemoveWorkspace}
           onOpenSettings={onOpenWorkspaceSettings} onOpenLogs={onOpenWorkspaceLogs} /> : null}
         <WorkspaceAddDialog
-          open={workspaceAddOpen}
+          open={workspaceAdd !== null}
           apiPort={apiPort}
           workspaces={gatewayWorkspaces}
-          onClose={() => setWorkspaceAddOpen(false)}
+          onClose={() => setWorkspaceAdd(null)}
           onOpenConnectionManager={onOpenGatewayControl}
-          onAdd={onAddWorkspace}
+          onAdd={payload => onAddWorkspace({ ...payload, navigation_parent_node_id: workspaceAdd?.parentNodeId })}
         />
         <WarmActionDialog
           open={sessionFolderDialog !== null}

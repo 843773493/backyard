@@ -91,8 +91,9 @@ export function useComposerSelection({
       } : undefined,
     },
     model: {
-      name: plan?.name ?? planId ?? undefined, isAgentDefault: planId === agent?.default_model_plan_id,
-      invalid: planInvalid, pending: !selection || pending === "pending", unconfirmed: pending === "unconfirmed",
+      name: plan?.name, isAgentDefault: planId === agent?.default_model_plan_id,
+      invalid: planInvalid, pending: !selection || pending === "pending", catalogLoading: Boolean(!plan && catalog?.loading),
+      catalogError: !plan && catalog?.error ? errorMessage(catalog.error) : undefined, unconfirmed: pending === "unconfirmed",
       onOpen: openModelPicker,
     },
   };

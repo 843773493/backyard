@@ -290,7 +290,7 @@ class TurnProjectionReadMixin:
             turn_id, status, final_item_id, historical_session_id, historical_thread_id,
             last_execution_id, execution_id, execution_session_id,
             execution_thread_id, execution_turn_id, job_id, created_at, changed_at, root_item_id, started_at, task_trigger,
-            model_requests,
+            model_requests, composer_operation_id,
         ) in v2_turns:
             turn_id = strict_text(turn_id, field="turn_records.turn_id")
             historical_owner = (
@@ -342,6 +342,7 @@ class TurnProjectionReadMixin:
             projection["status"] = _V2_TO_HISTORY_STATUS[status]
             projection["execution_id"] = last_execution_id
             projection["root_input_item_id"] = root_item_id
+            projection["composer_operation_id"] = composer_operation_id
             # 历史 Turn 以旧应用类型名持久化；对外统一为持久任务语义。
             projection["task_trigger"] = normalize_task_trigger(task_trigger)
             if model_requests:

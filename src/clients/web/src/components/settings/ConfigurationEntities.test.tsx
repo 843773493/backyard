@@ -159,7 +159,8 @@ test('稳定键列表保留继承模型，局部覆盖不会整体替换目录',
   const html = renderToStaticMarkup(<ConfigurationEntities selectedId="team" selectedModelId="alternate"
     draft={draft({ llm: { providers: { team: { models: { main: { name: '本层名称' } } } } } })} document={sourceDocument()} {...callbacks} />);
   expect(html).toContain('data-model-id="alternate"'); expect(html).toContain('placeholder="upstream-alternate"');
-  expect(html).toContain('<strong>本层名称</strong>'); expect(html).toContain('<strong>other</strong>');
+  expect(html).toContain('<strong>本层名称</strong>'); expect(html).toContain(`<strong>${t('configuration.modelPicker.unnamedProvider')}</strong>`);
+  expect(html).not.toContain('<strong>other</strong>');
 });
 
 test('Tab 只采纳空字段的有效建议，不截获反向导航、手填和只读输入', () => {
@@ -209,22 +210,18 @@ test('Tab 补全继承的 JSON 供继续编辑，应用后才提交字段', () =
 
 test('思考强度以单一语义键写入请求参数，原始参数列表不重复展示', () => {
   const onEdit = mock();
-  const schema = {
-    properties: {
-      request_options: { properties: { parameters: { properties: {
-        reasoning_effort: { enum: ['none', 'low', 'medium', 'high', 'xhigh', 'max'] },
-      } } } },
-    },
-  };
-  const view = create(<ModelOptionFields schema={schema} scope="model" disabled={false} onEdit={onEdit}
-    read={path => path.join('.') === 'request_options.parameters.reasoning_effort' ? 'high' : undefined}
+  const parameterSchema = { properties: { reasoning_effort: { enum: [null, 'none', 'low', 'medium', 'high', 'xhigh', 'max'] } } };
+  const view = create(<ModelOptionFields schema={{}} parameterSchema={parameterSchema} scope="model" disabled={false} onEdit={onEdit}
+    read={path => path.join('.') === 'request_options.parameters' ? { reasoning_effort: 'high' } : undefined}
     inherited={() => undefined} />);
   const select = view.root.findByProps({ 'aria-label': t('configuration.options.reasoningEffort') });
   expect(select.props.value).toBe('high');
   select.props.onChange({ target: { value: 'xhigh' } });
+  select.props.onChange({ target: { value: ':omit' } });
   select.props.onChange({ target: { value: '' } });
   expect(onEdit.mock.calls).toEqual([
     [['request_options', 'parameters', 'reasoning_effort'], 'xhigh'],
+    [['request_options', 'parameters', 'reasoning_effort'], null],
     [['request_options', 'parameters', 'reasoning_effort'], undefined],
   ]);
   // 原始参数编辑器不再重复提供同名输入，只有这一个下拉控件。
@@ -253,7 +250,7 @@ test('配置和模型菜单传递精确身份，不在正文重复放删除按�
   const view = create(<ConfigurationEntities selectedId="team" selectedModelId="main"
     draft={providerDraft()} document={sourceDocument()} {...callbacks} onShowActions={onShowActions} />);
   const anchor = {} as HTMLElement;
-  view.root.findByProps({ 'aria-label': t('configuration.entities.definitionActions', 'team') }).props.onClick({ currentTarget: anchor });
+  view.root.findByProps({ 'aria-label': t('configuration.entities.definitionActions', t('configuration.modelPicker.unnamedProvider')) }).props.onClick({ currentTarget: anchor });
   view.root.findByProps({ 'aria-label': t('configuration.entities.modelActions', 'my-model') }).props.onClick({ currentTarget: anchor });
   expect(onShowActions.mock.calls).toEqual([['team', undefined, anchor], ['team', 'main', anchor]]);
   expect(view.root.findAllByType('button').some(button => button.children.includes(t('configuration.entities.copyModel')))).toBe(false);

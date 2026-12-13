@@ -19,7 +19,10 @@ from app.agents.model_call_execution import DerivedModelRequest, ModelCallExecut
 from app.agents.model_call_graph import run_derived_agent
 from app.core.execution_admission_context import execution_admission_scope
 from app.core.identifier import create_uuid_hex
-from app.core.job_context import reset_current_model_plan, set_current_model_plan
+from app.core.job_context import (
+    reset_current_model_plan_binding,
+    set_current_model_plan_binding,
+)
 from app.core.path_utils import SessionCatalogComponents, workspace_context
 from app.core.phase_observer import observe_phase
 from app.core.session_thread_context import session_thread_owner_scope
@@ -187,7 +190,7 @@ class DerivedExecutionHandler:
                 policy = policies[tool_id]
                 return policy.execution_enabled and not policy.confirmation_required
 
-            runtime, credentials = await self._config.prepare_frozen_model_plan(frozen.model_plan)
+            runtime, credentials = await self._config.prepare_frozen_model_plan_binding(frozen.model_plan)
             with self._config.use_llm_credentials(credentials):
                 candidates = await run_sync_shielded(
                     build_model_plan_candidates, self._config, runtime, invocation_purpose="derived",
@@ -195,7 +198,7 @@ class DerivedExecutionHandler:
                     release=lambda model: resources.push_async_callback(run_cleanup_shielded, model.aclose),
                 )
             model = candidates[0].model
-            resources.callback(reset_current_model_plan, set_current_model_plan(frozen.model_plan))
+            resources.callback(reset_current_model_plan_binding, set_current_model_plan_binding(frozen.model_plan))
             reference = DerivedExecutionReference(frozen.task_id, frozen.plan_id)
             owner = ModelCallExecution(checkpointer=self._saver, session_id=frozen.session_id, thread_id=frozen.thread_id)
             items = ()

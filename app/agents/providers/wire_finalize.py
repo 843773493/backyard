@@ -309,6 +309,8 @@ def finalize_responses_body(
     from app.runtime.provider_model import encode_responses_payload
 
     params = deepcopy(dict(payload))
+    extra_body = params.pop("extra_body", None)
+    temperature = params.get("temperature")
     sealed_fields = (
         {key: params.pop(key) for key in ("input", "tools") if key in params}
         if messages is None
@@ -317,6 +319,8 @@ def finalize_responses_body(
     body = encode_responses_payload(
         messages if messages is not None else (), params
     )
+    if temperature is not None and "temperature" not in body:
+        raise ValueError("当前 Responses 模型与推理设置不支持显式 temperature")
     if messages is None:
         body.pop("input")
         body.update(sealed_fields)
@@ -324,6 +328,8 @@ def finalize_responses_body(
     if merge_system_to_instructions:
         body = merge_system_messages_into_instructions(body)
     validate_provider_system_scope(body)
+    if extra_body is not None:
+        body["extra_body"] = extra_body
     return body
 
 
@@ -353,10 +359,12 @@ def finalize_responses_wire(
         payload["tools"] = [dict(tool) for tool in tools]
     if instructions is not None:
         payload["instructions"] = instructions
-    return finalize_responses_body(
+    body = finalize_responses_body(
         payload,
         merge_system_to_instructions=merge_system_to_instructions,
     )
+    body.update(body.pop("extra_body", {}))
+    return body
 
 
 def finalize_provider_wire(
@@ -639,12 +647,14 @@ def chat_send_params(
 def wire_request_params(
     model: object,
     params: Mapping[str, Any],
+    *,
+    preserve_extra_body: bool = False,
 ) -> dict[str, Any]:
     """把 adapter 发送参数归一成真实 HTTP body 的语义视图。
 
     本地回环实测（litellm-http-body-probe）：LiteLLM 在真实请求里 ① 去掉
     "<custom_llm_provider>/" 的 model 前缀；② OpenAI 将 ``extra_body`` 展开为顶层键，
-    Anthropic 保留该对象，完整正文另经原 SDK 的协议转换；
+    Anthropic 保留该对象，Responses 在正式参数完成编码后展开；
     ③ 丢弃 ``api_key``/``api_base``/``organization``/``extra_headers``/``timeout``
     与路由键 ``custom_llm_provider``/``base_model``；④ 丢弃 None 值。封存 preimage
     必须与真实 body 同形，否则发送侧与封存侧会出现第二份事实。
@@ -654,7 +664,7 @@ def wire_request_params(
     if extra_body is not None:
         if not isinstance(extra_body, Mapping):
             raise TypeError("provider extra_body 必须是对象")
-        if getattr(model, "custom_llm_provider", None) == "anthropic":
+        if preserve_extra_body or getattr(model, "custom_llm_provider", None) == "anthropic":
             merged["extra_body"] = dict(extra_body)
         else:
             merged.update(extra_body)
@@ -672,17 +682,9 @@ def _effective_model(model: object, params: Mapping[str, Any]) -> str:
     return name
 
 
-def chat_wire_params(
-    model: object,
-    *,
-    stop: Sequence[str] | None = None,
-    kwargs: Mapping[str, Any] | None = None,
-    stream: bool | None = None,
-) -> dict[str, Any]:
-    """Chat 封存参数视图：真实发送参数归一成 HTTP body 语义后再进 request hash。"""
-    send_params = chat_send_params(model, stop=stop, kwargs=kwargs, stream=stream)
+def chat_wire_request_params(model: object, send_params: Mapping[str, Any]) -> dict[str, Any]:
+    """封存和发送校验共用 SDK 映射后的参数视图。"""
     if getattr(model, "custom_llm_provider", None) != "anthropic":
-        # 实际线格式字段（max_tokens 别名、思考强度等）由 SDK 决定；封存参数必须带同一结果。
         from app.runtime.litellm_runtime import mapped_chat_parameters
 
         send_params = mapped_chat_parameters(
@@ -690,7 +692,18 @@ def chat_wire_params(
             custom_llm_provider=str(getattr(model, "custom_llm_provider", "") or ""),
             parameters=send_params,
         )
-    params = wire_request_params(model, send_params)
+    return wire_request_params(model, send_params)
+
+
+def chat_wire_params(
+    model: object,
+    *,
+    stop: Sequence[str] | None = None,
+    kwargs: Mapping[str, Any] | None = None,
+    stream: bool | None = None,
+) -> dict[str, Any]:
+    """Chat 封存仅从上下文投影接收消息和工具。"""
+    params = chat_wire_request_params(model, chat_send_params(model, stop=stop, kwargs=kwargs, stream=stream))
     reject_sealed_overrides(params, CHAT_SEALED_KEYS, protocol="Chat Completions")
     return params
 
@@ -721,6 +734,7 @@ def responses_wire_params(
             "include": list(profile.include),
             "store": profile.store,
         },
+        preserve_extra_body=True,
     )
     reject_sealed_overrides(params, RESPONSES_SEALED_KEYS, protocol="Responses")
     return params
@@ -866,6 +880,7 @@ __all__ = [
     "chat_send_params",
     "chat_wire_params",
     "chat_wire_profile",
+    "chat_wire_request_params",
     "finalize_chat_messages",
     "finalize_chat_wire",
     "finalize_provider_wire",

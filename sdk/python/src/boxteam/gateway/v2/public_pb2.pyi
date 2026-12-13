@@ -129,16 +129,18 @@ class CreateFederationManagedWorkspaceRequest(_message.Message):
     def __init__(self, root_path: _Optional[str] = ..., name: _Optional[str] = ..., create_directory: _Optional[bool] = ...) -> None: ...
 
 class CreateGatewayManagedWorkspaceRequest(_message.Message):
-    __slots__ = ("root_path", "name", "create_directory", "gateway_connection_id")
+    __slots__ = ("root_path", "name", "create_directory", "gateway_connection_id", "navigation_parent_node_id")
     ROOT_PATH_FIELD_NUMBER: _ClassVar[int]
     NAME_FIELD_NUMBER: _ClassVar[int]
     CREATE_DIRECTORY_FIELD_NUMBER: _ClassVar[int]
     GATEWAY_CONNECTION_ID_FIELD_NUMBER: _ClassVar[int]
+    NAVIGATION_PARENT_NODE_ID_FIELD_NUMBER: _ClassVar[int]
     root_path: str
     name: str
     create_directory: bool
     gateway_connection_id: str
-    def __init__(self, root_path: _Optional[str] = ..., name: _Optional[str] = ..., create_directory: _Optional[bool] = ..., gateway_connection_id: _Optional[str] = ...) -> None: ...
+    navigation_parent_node_id: str
+    def __init__(self, root_path: _Optional[str] = ..., name: _Optional[str] = ..., create_directory: _Optional[bool] = ..., gateway_connection_id: _Optional[str] = ..., navigation_parent_node_id: _Optional[str] = ...) -> None: ...
 
 class PortForwardEndpoint(_message.Message):
     __slots__ = ("host_id", "address", "port")
@@ -1095,18 +1097,20 @@ class GatewayManagedWorkspaceDTO(_message.Message):
     def __init__(self, gateway_id: _Optional[str] = ..., workspace_id: _Optional[str] = ..., name: _Optional[str] = ..., status: _Optional[str] = ..., removable: _Optional[bool] = ..., system_default: _Optional[bool] = ...) -> None: ...
 
 class GatewayManagedWorkspaceListDTO(_message.Message):
-    __slots__ = ("gateway_connection_id", "gateway_id", "gateway_name", "connection_kind", "items")
+    __slots__ = ("gateway_connection_id", "gateway_id", "gateway_name", "connection_kind", "items", "created_workspace_id")
     GATEWAY_CONNECTION_ID_FIELD_NUMBER: _ClassVar[int]
     GATEWAY_ID_FIELD_NUMBER: _ClassVar[int]
     GATEWAY_NAME_FIELD_NUMBER: _ClassVar[int]
     CONNECTION_KIND_FIELD_NUMBER: _ClassVar[int]
     ITEMS_FIELD_NUMBER: _ClassVar[int]
+    CREATED_WORKSPACE_ID_FIELD_NUMBER: _ClassVar[int]
     gateway_connection_id: str
     gateway_id: str
     gateway_name: str
     connection_kind: str
     items: _containers.RepeatedCompositeFieldContainer[GatewayManagedWorkspaceDTO]
-    def __init__(self, gateway_connection_id: _Optional[str] = ..., gateway_id: _Optional[str] = ..., gateway_name: _Optional[str] = ..., connection_kind: _Optional[str] = ..., items: _Optional[_Iterable[_Union[GatewayManagedWorkspaceDTO, _Mapping]]] = ...) -> None: ...
+    created_workspace_id: str
+    def __init__(self, gateway_connection_id: _Optional[str] = ..., gateway_id: _Optional[str] = ..., gateway_name: _Optional[str] = ..., connection_kind: _Optional[str] = ..., items: _Optional[_Iterable[_Union[GatewayManagedWorkspaceDTO, _Mapping]]] = ..., created_workspace_id: _Optional[str] = ...) -> None: ...
 
 class GatewayRemoteConnectionSummaryDTO(_message.Message):
     __slots__ = ("gateway_connection_id", "gateway_id", "name", "host", "port", "username", "ssh_config_host", "remote_gateway_port", "config_event_cursor", "config_reload_state", "restart_required", "candidate_ref")

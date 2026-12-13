@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { t } from '../../../../shared/core/i18n/index.js';
+import ModelReferencePicker from './ModelReferencePicker.js';
 import AnchoredOverlay from '../overlays/AnchoredOverlay.js';
 import TooltipButton from '../overlays/TooltipButton.js';
 import { modelMetadataDetails } from './modelMetadata.js';
@@ -100,8 +101,8 @@ function baselineKey(document: ConfigSourceDocumentDTO | LlmProbeObservationDTO)
 }
 
 /** 只保留本表单的临时观察；配置修改仍交回同一个来源文本模型。 */
-export function ModelConnectionProbe({ providerId, models, selectedModelId, document, editor, onImport, onApplyMode, canApplyMode, onOpenSource, content }: {
-  providerId: string; models: { id: string; model: string }[]; selectedModelId?: string;
+export function ModelConnectionProbe({ providerId, providerName, models, selectedModelId, document, editor, onImport, onApplyMode, canApplyMode, onOpenSource, content }: {
+  providerId: string; providerName: string; models: { id: string; name: string; model: string }[]; selectedModelId?: string;
   document: ConfigSourceDocumentDTO; editor: ModelProbeEditor;
   onImport: (models: LlmDiscoveredModelDTO[], version: number) => void;
   onApplyMode: (modelId: string, streaming: boolean) => void;
@@ -284,6 +285,11 @@ export function ModelConnectionProbe({ providerId, models, selectedModelId, docu
   const hasMetadata = catalog?.result.models.some(item => Boolean(item.metadata));
   const visible = catalog?.result.models.filter(item => !configured.has(item.model) && (!hasMetadata || modelFilter === 'all' || Boolean(item.metadata))
     && `${item.model} ${item.name ?? ''}`.toLowerCase().includes(search.toLowerCase())) ?? [];
+  const modelName = (id: string) => {
+    const model = models.find(item => item.id === id);
+    return model ? model.name && model.name !== model.model ? `${model.name} · ${model.model}` : model.model
+      : t('configuration.modelPicker.missingModel');
+  };
   const missing = models.filter(model => !catalog?.result.models.some(item => item.model === model.model));
   const observation = (value: LlmProbeObservationDTO) => <small>{value.mode} · {value.protocol} · {value.endpoint} · {value.observed_at}
     {value.request_url ? <> · {t('configuration.probe.requestUrl')}: <code>{value.request_url}</code></> : null}
@@ -365,7 +371,7 @@ export function ModelConnectionProbe({ providerId, models, selectedModelId, docu
         catch (cause) { setError(cause); }
       }}>{t('configuration.probe.importSelected')}</button>
       </> : null}
-      {missing.length ? <p>{t('configuration.probe.notReturned', missing.map(model => model.id).join(', '))}</p> : null}
+      {missing.length ? <p>{t('configuration.probe.notReturned', missing.map(model => modelName(model.id)).join(', '))}</p> : null}
     </details> : null}
     {content.renderModels(testAction)}
     <details className="configuration-probe-more"><summary>{t('configuration.probe.diagnostics')}</summary>
@@ -382,8 +388,8 @@ export function ModelConnectionProbe({ providerId, models, selectedModelId, docu
       <label className="configuration-entity-field">{t('configuration.probe.keyScope')}
         <select value={secretScope} disabled={actualMode === 'active' || Boolean(testing) || discovering} onChange={event => {
           setSecretScope(event.target.value as 'provider' | 'model'); changeSecret('');
-        }}><option value="provider">{providerId}</option>
-          {selectedModelId ? <option value="model">{providerId} / {selectedModelId}</option> : null}</select>
+        }}><option value="provider">{providerName}</option>
+          {selectedModelId ? <option value="model">{modelName(selectedModelId)}</option> : null}</select>
       </label>
       <label className="configuration-entity-field">{t('configuration.probe.temporaryKey')}
         <input type="password" autoComplete="off" value={secret} disabled={actualMode === 'active'} onChange={event => {
@@ -396,11 +402,16 @@ export function ModelConnectionProbe({ providerId, models, selectedModelId, docu
       </label>
     </details>
     <p>{t('configuration.probe.testHint')}</p>
-    <div className="configuration-probe-models">{models.map(model => <label key={model.id}>
-      <input type="checkbox" checked={testSelection.has(model.id)} onChange={event => setTestSelection(previous => {
-        const next = new Set(previous); if (event.target.checked) next.add(model.id); else next.delete(model.id); return next;
-      })} /> {model.id} · {model.model}
-    </label>)}</div>
+    {models.length ? <ModelReferencePicker multiple label={t('configuration.modelPicker.choose')}
+      caption={testSelection.size ? t('configuration.modelPicker.selected', testSelection.size) : t('configuration.modelPicker.choose')}
+      choices={models.map(model => ({ name: model.name, model: model.model, providerName,
+        reference: { provider_id: providerId, model_id: model.id } }))}
+      selected={models.filter(model => testSelection.has(model.id)).map(model => ({ provider_id: providerId, model_id: model.id }))}
+      onChoose={({ model_id }) => setTestSelection(previous => {
+        const next = new Set(previous);
+        if (next.has(model_id)) next.delete(model_id); else next.add(model_id);
+        return next;
+      })} /> : null}
     <div className="configuration-probe-actions">{(['stream', 'complete', 'both'] as const).map(action => <ProbeAction key={action}
       label={t(`configuration.probe.test.${action}`)} stopLabel={t('configuration.probe.stop')}
       active={testing === action} disabled={Boolean(testing) || !selectedModelId}
@@ -411,7 +422,7 @@ export function ModelConnectionProbe({ providerId, models, selectedModelId, docu
         onStop={() => stop(batch.current)} />
     </div>
     {Object.entries(tests).filter(([, entry]) => entry.placement === 'diagnostics').map(([key, entry]) => <section key={key} className="configuration-probe-result" data-probe-model={entry.modelId}>
-      <p role="status">{entry.modelId} · {t(`configuration.probe.test.${entry.mode}`)} · {t(`configuration.probe.status.${entry.status}`)}
+      <p role="status">{modelName(entry.modelId)} · {t(`configuration.probe.test.${entry.mode}`)} · {t(`configuration.probe.status.${entry.status}`)}
         {testStale(entry) ? ` · ${t('configuration.probe.stale')}` : ''}</p>
       {renderTestDetails(entry)}
     </section>)}

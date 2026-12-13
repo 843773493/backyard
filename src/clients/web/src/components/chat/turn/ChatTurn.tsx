@@ -70,7 +70,7 @@ function ChatTurn({
         onOpenAttachment={onOpenAttachment}
         onForkConversation={onForkConversation}
       />
-      <div className="chat-assistant-row chat-assistant-content">
+      {(!conversation.localTranscriptEcho || conversation.turnId) && <div className="chat-assistant-row chat-assistant-content">
         <ChatTurnResponseBody
           apiPort={apiPort}
           conversation={conversation}
@@ -80,7 +80,7 @@ function ChatTurn({
           onOpenAttachment={onOpenAttachment}
           onForkConversation={onForkConversation}
         />
-      </div>
+      </div>}
     </article></ChatItemOwnerContext.Provider>
   );
 }

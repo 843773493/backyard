@@ -43,6 +43,31 @@ class WorkspaceNavigationStore:
             nodes=ordered,
         )
 
+    def require_folder(self, node_id: str) -> None:
+        self._require_folder(self.read_nodes(), node_id)
+
+    def place_created_workspace(
+        self, workspace_key: WorkspaceKey, parent_node_id: str, targets: tuple[WorkspaceTarget, ...],
+    ) -> None:
+        nodes = self.read_nodes()
+        self._require_folder(nodes, parent_node_id)
+        self._synchronize_workspace_refs(nodes, targets)
+        node = next((
+            item for item in nodes if item.workspace is not None
+            and (item.workspace.gateway_id, item.workspace.workspace_id) == workspace_key
+        ), None)
+        if node is None:
+            raise KeyError(f"新工作区未在入口 Gateway 登记: {workspace_key}")
+        node.position = max(
+            (item.position for item in nodes if item.parent_node_id == parent_node_id and item is not node), default=-1,
+        ) + 1
+        node.parent_node_id = parent_node_id
+        self._persist(nodes, targets)
+
+    def _require_folder(self, nodes: list[WorkspaceNavigationNodeDTO], node_id: str) -> None:
+        if self._require_node(nodes, node_id).kind != "workspace_folder":
+            raise ValueError(f"工作区导航父节点必须是文件夹: {node_id}")
+
     def create_folder(
         self,
         payload: WorkspaceFolderCreateRequest,

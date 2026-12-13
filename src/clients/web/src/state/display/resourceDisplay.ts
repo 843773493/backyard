@@ -7,7 +7,9 @@ import type {
 import { formatDateTime } from "../../utils/format";
 import { truncateDisplayText } from "../../utils/displayText";
 
-export type ResourceDisplay = Omit<SessionResource, "session_id"> & { session_id?: string };
+export type ResourceDisplayAction = SessionResourceAction | "stop";
+export type ResourceDisplay<Action extends ResourceDisplayAction = ResourceDisplayAction> =
+  Omit<SessionResource, "session_id" | "available_actions"> & { session_id?: string; available_actions: Action[] };
 
 const ACTION_LABELS: Record<SessionResourceAction, string> = {
   pause: t("resources.action.pause"),
@@ -19,18 +21,18 @@ const ACTION_LABELS: Record<SessionResourceAction, string> = {
 
 export function actionLabelForKind(
   kind: SessionResourceKind,
-  action: SessionResourceAction,
+  action: ResourceDisplayAction,
 ): string {
-  if (kind === "terminal" && action === "cancel") {
+  if (kind === "terminal" && (action === "stop" || action === "cancel")) {
     return t("resources.action.terminate");
   }
-  if (kind === "browser" && action === "cancel") {
+  if (kind === "browser" && (action === "stop" || action === "cancel")) {
     return t("resources.action.close");
   }
   if (kind === "browser" && action === "resume") {
     return t("resources.action.reopen");
   }
-  return ACTION_LABELS[action];
+  return action === "stop" ? t("resources.stopResource") : ACTION_LABELS[action];
 }
 
 export function resourceActionStatusLabel(
@@ -53,13 +55,6 @@ export function resourceActionStatusLabel(
     return t("resources.operation.reopenBrowser");
   }
   return actionLabelForKind(kind, action);
-}
-
-export function actionLabel(
-  resource: ResourceDisplay,
-  action: SessionResourceAction,
-): string {
-  return actionLabelForKind(resource.kind, action);
 }
 
 export function kindLabel(kind: SessionResourceKind): string {

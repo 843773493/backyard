@@ -13,14 +13,22 @@ import httpx
 import pytest
 from langchain_core.messages import AIMessage
 
-from app.agents.providers.wire_finalize import chat_wire_profile, chat_wire_params, responses_wire_profile, responses_wire_params
 from app.agents.model_call_execution import (
     DerivedModelRequest,
     DerivedModelResult,
     ModelCallExecution,
 )
-from app.agents.model_capability_routing import ProviderModelCandidate, RejectedModelResponse
 from app.agents.model_call_graph import run_derived_agent
+from app.agents.model_capability_routing import (
+    ProviderModelCandidate,
+    RejectedModelResponse,
+)
+from app.agents.providers.wire_finalize import (
+    chat_wire_params,
+    chat_wire_profile,
+    responses_wire_params,
+    responses_wire_profile,
+)
 from app.core.execution_admission_context import execution_admission_scope
 from app.core.path_utils import get_session_path_resolver
 from app.core.session_thread_context import session_thread_owner_scope
@@ -113,7 +121,7 @@ async def summary_model(request, monkeypatch):
         "endpoint": provider_request.url.removesuffix(suffix), "api_key": "test-key", "custom_llm_provider": adapter,
         "api_mode": {"protocol": protocol, "model_info": {}, "supports_reasoning": {}},
         "proxy_routes": ProxyRoutes.from_configuration(DirectProxy()),
-    }, runtime_config={}, invocation_purpose="compaction")
+    }, request_overrides={}, invocation_purpose="compaction")
     monkeypatch.setattr(httpx, "AsyncHTTPTransport", forbidden_transport)
     monkeypatch.setattr(httpx, "HTTPTransport", forbidden_transport)
     try:

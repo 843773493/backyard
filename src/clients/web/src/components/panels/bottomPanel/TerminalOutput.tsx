@@ -9,7 +9,31 @@ import { errorMessage } from "../../../utils/errorMessage";
 
 export const TerminalThemeContext = createContext<ITheme>({});
 
-/** 只读回放原始终端快照，不连接 PTY，也不向后台发送输入或尺寸变更。 */
+function historyOutput(text: string): string {
+  // 保留光标移动、擦除与前景样式；历史画面统一使用当前面板底色。
+  return text.replace(/(\x1b\[|\x9b)([\d:;]+)m/g, (_, csi: string, attributes: string) => {
+    const values = attributes.split(";");
+    const foreground: string[] = [];
+    for (let index = 0; index < values.length; index++) {
+      const [code, mode] = values[index]!.split(":");
+      const sgr = Number(code);
+      let end = index + 1;
+      if ((sgr === 38 || sgr === 48 || sgr === 58) && mode === undefined) {
+        const parts = values[end]?.split(":");
+        if (parts?.[0] === "2" || parts?.[0] === "5") {
+          end += parts.length > 1 ? 1 : parts[0] === "2" ? 4 : 2;
+        }
+      }
+      if (!(sgr === 7 || sgr === 48 || sgr >= 40 && sgr <= 47 || sgr >= 100 && sgr <= 107)) {
+        foreground.push(...values.slice(index, end));
+      }
+      index = end - 1;
+    }
+    return foreground.length ? csi + foreground.join(";") + "m" : "";
+  }) + "\x1b[?25l";
+}
+
+/** 只读回放终端快照，不连接 PTY，也不向后台发送输入或尺寸变更。 */
 export function TerminalOutput({ apiPort, workspaceId, resourceId }: {
   apiPort: number; workspaceId: WorkspaceRequestSelection; resourceId: string;
 }) {
@@ -51,7 +75,7 @@ export function TerminalOutput({ apiPort, workspaceId, resourceId }: {
       fitAddon.fit();
       resizeObserver = new ResizeObserver(() => fitAddon.fit());
       resizeObserver.observe(container);
-      terminal.write(text, () => {
+      terminal.write(historyOutput(text), () => {
         if (abort.signal.aborted) return;
         terminal!.scrollToBottom();
         setState("ready");

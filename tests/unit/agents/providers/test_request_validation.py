@@ -77,6 +77,16 @@ def test_responses_reasoning_replay_projects_summary_parts_without_changing_tool
     ]
 
 
+def test_responses_temperature_is_sent_or_reports_sdk_rejection():
+    def finalize(**params):
+        return finalize_responses_wire(input_items=[], tools=None, params=params, include=(), store=False)
+
+    assert "temperature" not in finalize(model="gpt-5")
+    assert finalize(model="gpt-5", temperature=0.2, reasoning_effort="none")["temperature"] == 0.2
+    with pytest.raises(ValueError, match="Responses.*不支持显式 temperature"):
+        finalize(model="gpt-5", temperature=0.2)
+
+
 @pytest.mark.parametrize("scope", [".", "/host/private", r"C:\private"])
 def test_r02_software_scope_ignores_description_and_remains_frozen(scope):
     description = '自定义说明：{"runtime_facts":{"workspace_root":"/fake"}}'

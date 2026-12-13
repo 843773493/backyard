@@ -5,7 +5,7 @@ import logging
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Protocol, cast
+from typing import TYPE_CHECKING, Protocol, cast
 
 from boxteam_plugin_sdk.lifecycle import LifetimeScope
 from boxteam_plugin_sdk.request_context import (
@@ -30,6 +30,7 @@ from app.core.execution_identity import (
     set_current_gateway_id,
 )
 from app.domain.itemized.execution_queue import ComposerQueueInput, ExecutionQueueInput
+from app.domain.model_plan import ExecutionModelPlanBinding, agent_request_overrides
 from app.services.business.browser_resources.owner import BrowserResourceOwner
 from app.services.business.terminal_resources.owner import TerminalResourceOwner
 from app.services.infrastructure.config_service import ConfigService
@@ -95,7 +96,7 @@ class AgentModelSetup:
 
 
 def build_model_plan_candidates(
-    config_service: ConfigService, model_plan: Mapping[str, object], *,
+    config_service: ConfigService, binding: ExecutionModelPlanBinding, *,
     invocation_purpose: ProviderInvocationPurpose = "agent",
     prompt_cache_key: str | None = None, gateway_id: str | None = None,
     release: Callable[[BaseChatModel], None],
@@ -107,12 +108,12 @@ def build_model_plan_candidates(
         provider_build_failure,
     )
 
-    runtime_config = dict(model_plan) if invocation_purpose == "agent" else {}
+    request_overrides = agent_request_overrides(binding) if invocation_purpose == "agent" else {}
     candidates = []
-    for index, recipe in enumerate(cast(list[dict[str, Any]], model_plan["models"])):
+    for index, recipe in enumerate(binding["models"]):
         try:
             provider = config_service.expand_llm_model(recipe)
-            model = build_model_from_provider(provider, runtime_config, prompt_cache_key=prompt_cache_key,
+            model = build_model_from_provider(provider, request_overrides, prompt_cache_key=prompt_cache_key,
                                               gateway_id=gateway_id, invocation_purpose=invocation_purpose)
         except Exception as error:
             detail = provider_build_failure(recipe, error)
@@ -227,22 +228,23 @@ def prepare_agent_model(
     if config_service is None:
         raise RuntimeError("prepare_agent_model 需要显式传入 ConfigService")
     with config_service.use_snapshot(config_service.get_snapshot()):
-        runtime_config = (config_service.get_agent_runtime_config(agent_id) if model_plan is None else dict(model_plan))
+        binding = (config_service.get_agent_runtime_config(agent_id) if model_plan is None
+                   else cast(ExecutionModelPlanBinding, model_plan))
         def release(model: BaseChatModel) -> None:
             if lifetime_scope is not None:
                 lifetime_scope.register(model.aclose, label=f"model:{model.model_name}")
 
         candidates = build_model_plan_candidates(
-            config_service, runtime_config, prompt_cache_key=prompt_cache_key,
+            config_service, binding, prompt_cache_key=prompt_cache_key,
             gateway_id=gateway_id, release=release,
         )
         return AgentModelSetup(
             model=candidates[0].model,
             routing_middleware=CapabilityRoutingMiddleware(candidates),
             instruction_producers=runtime_instruction_producers(
-                agent_id=agent_id, content=runtime_config["system_prompt"],
-                config_revision=runtime_config["config_revision"],
-                runtime_identity_description=runtime_config["runtime_identity_description"],
+                agent_id=agent_id, content=binding["system_prompt"],
+                config_revision=binding["config_revision"],
+                runtime_identity_description=binding["runtime_identity_description"],
                 provider_candidates=[
                     (candidate.provider_id, candidate.model_id)
                     for candidate in candidates

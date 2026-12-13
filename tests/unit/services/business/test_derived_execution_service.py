@@ -19,9 +19,9 @@ from app.core.execution_identity import (
 from app.core.identifier import create_prefixed_id
 from app.core.job_context import (
     reset_current_agent_id,
-    reset_current_model_plan,
+    reset_current_model_plan_binding,
     set_current_agent_id,
-    set_current_model_plan,
+    set_current_model_plan_binding,
 )
 from app.core.session_control_store.contracts import ThreadSelection
 from app.domain.background_work import BackgroundTaskHandle
@@ -91,7 +91,7 @@ def derived_case():
         recover_derived_thread=recover, cancel=cancel, changes=changes)
     handler = SimpleNamespace(kind=DerivedExecutionHandler.kind, version=DerivedExecutionHandler.version,
         read_input=lambda _: state.frozen, completed_result=lambda _: None)
-    config = SimpleNamespace(freeze_model_plan=lambda agent_id, plan_id: {
+    config = SimpleNamespace(freeze_model_plan_binding=lambda agent_id, plan_id: {
             "model_plan_id": plan_id, "config_revision": "config-first",
             "system_prompt": "冻结规则", "runtime_identity_description": "本地运行时",
             "models": [{"provider_id": "primary", "model_id": "default", "model": state.model}],
@@ -139,11 +139,11 @@ async def test_parent_derived_uses_frozen_agent_and_plan_under_its_own_input_ide
         "models": [{"provider_id": "parent-provider", "model_id": "parent-model"}],
     }
     agent_token = set_current_agent_id("parent-agent")
-    plan_token = set_current_model_plan(parent_plan)
+    plan_token = set_current_model_plan_binding(parent_plan)
     try:
         accepted = await service.submit(request)
     finally:
-        reset_current_model_plan(plan_token)
+        reset_current_model_plan_binding(plan_token)
         reset_current_agent_id(agent_token)
 
     assert state.handle.agent_id == "parent-agent"

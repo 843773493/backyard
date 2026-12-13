@@ -463,6 +463,13 @@ message ConfigModelInspectionDTO {
   bool shared = 13;
 }
 
+message ConfigPlanModelOptionsDTO {
+  ModelReferenceDTO model_ref = 1;
+  string protocol = 2;
+  google.protobuf.Struct parameters = 3;
+  map<string, string> parameter_sources = 4;
+}
+
 message ConfigProviderInspectionDTO {
   string provider_id = 1;
   google.protobuf.Struct options = 2;
@@ -873,6 +880,7 @@ message ThreadExecutionControlDTO {
   optional int64 steer_revision = 10;
   repeated ExecutionSteerReceiptDTO pending_steers = 11;
   optional string turn_id = 12;
+  optional string composer_operation_id = 13;
 }
 
 message JobDTO {
@@ -3611,6 +3619,8 @@ message TurnDetailDTO {
   reserved "task_notice";
   TurnModelRequestDTO last_model_request = 36;
   TurnModelRequestDTO first_model_request = 37;
+  // 开启这一轮的 Composer 操作，用于与发送端回显交接。
+  optional string composer_operation_id = 38;
 }
 
 // 原历史视图的工具结果元数据；发现不读 canonical 正文。
@@ -3942,6 +3952,7 @@ message TurnSummaryDTO {
   reserved "task_notice";
   TurnModelRequestDTO last_model_request = 37;
   TurnModelRequestDTO first_model_request = 38;
+  optional string composer_operation_id = 39;
 }
 
 // 从同一次请求的已提交消息组投影，缺少上游事实时保持未知。

@@ -2037,6 +2037,37 @@ export declare type ConfigModelInspectionDTO = Message<"boxteam.workspace.v2.Con
 export declare const ConfigModelInspectionDTOSchema: GenMessage<ConfigModelInspectionDTO>;
 
 /**
+ * @generated from message boxteam.workspace.v2.ConfigPlanModelOptionsDTO
+ */
+export declare type ConfigPlanModelOptionsDTO = Message<"boxteam.workspace.v2.ConfigPlanModelOptionsDTO"> & {
+  /**
+   * @generated from field: boxteam.workspace.v2.ModelReferenceDTO model_ref = 1;
+   */
+  modelRef?: ModelReferenceDTO | undefined;
+
+  /**
+   * @generated from field: string protocol = 2;
+   */
+  protocol: string;
+
+  /**
+   * @generated from field: google.protobuf.Struct parameters = 3;
+   */
+  parameters?: JsonObject | undefined;
+
+  /**
+   * @generated from field: map<string, string> parameter_sources = 4;
+   */
+  parameterSources: { [key: string]: string };
+};
+
+/**
+ * Describes the message boxteam.workspace.v2.ConfigPlanModelOptionsDTO.
+ * Use `create(ConfigPlanModelOptionsDTOSchema)` to create a new message.
+ */
+export declare const ConfigPlanModelOptionsDTOSchema: GenMessage<ConfigPlanModelOptionsDTO>;
+
+/**
  * @generated from message boxteam.workspace.v2.ConfigProviderInspectionDTO
  */
 export declare type ConfigProviderInspectionDTO = Message<"boxteam.workspace.v2.ConfigProviderInspectionDTO"> & {
@@ -3854,6 +3885,11 @@ export declare type ThreadExecutionControlDTO = Message<"boxteam.workspace.v2.Th
    * @generated from field: optional string turn_id = 12;
    */
   turnId?: string | undefined;
+
+  /**
+   * @generated from field: optional string composer_operation_id = 13;
+   */
+  composerOperationId?: string | undefined;
 };
 
 /**
@@ -15676,6 +15712,13 @@ export declare type TurnDetailDTO = Message<"boxteam.workspace.v2.TurnDetailDTO"
    * @generated from field: boxteam.workspace.v2.TurnModelRequestDTO first_model_request = 37;
    */
   firstModelRequest?: TurnModelRequestDTO | undefined;
+
+  /**
+   * 开启这一轮的 Composer 操作，用于与发送端回显交接。
+   *
+   * @generated from field: optional string composer_operation_id = 38;
+   */
+  composerOperationId?: string | undefined;
 };
 
 /**
@@ -17072,6 +17115,11 @@ export declare type TurnSummaryDTO = Message<"boxteam.workspace.v2.TurnSummaryDT
    * @generated from field: boxteam.workspace.v2.TurnModelRequestDTO first_model_request = 38;
    */
   firstModelRequest?: TurnModelRequestDTO | undefined;
+
+  /**
+   * @generated from field: optional string composer_operation_id = 39;
+   */
+  composerOperationId?: string | undefined;
 };
 
 /**

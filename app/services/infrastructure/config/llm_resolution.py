@@ -9,10 +9,12 @@ from typing import Any, cast
 from jsonschema import Draft202012Validator, ValidationError
 from referencing import Registry
 
-from app.agents.provider_api_mode import parse_provider_api_mode
+from app.agents.provider_api_mode import ApiProtocol, parse_provider_api_mode
 from app.agents.providers.request_parameters import (
+    merge_request_parameter_layers,
     normalize_request_headers,
-    normalize_request_parameters,
+    output_token_reservation,
+    request_parameter_key,
     validate_configured_parameters,
     validate_extra_body,
 )
@@ -21,6 +23,7 @@ from app.schemas.gateway.secrets import ResolvedSecret
 from app.schemas.internal_v2.config import (
     ConfigModelInspectionDTO,
     ConfigModelOptionOriginDTO,
+    ConfigPlanModelOptionsDTO,
     ConfigProviderInspectionDTO,
 )
 from app.schemas.internal_v2.model_reference import ModelReferenceDTO
@@ -38,6 +41,7 @@ from configs.network import ExplicitProxy, NetworkSettings
 
 _REASONING_FORMAT = ("model_options", "api_mode", "supports_reasoning")
 _REASONING_CAPABILITY = ("model_options", "api_mode", "model_info", "supports_reasoning")
+_REQUEST_PARAMETERS = ("model_options", "request_options", "parameters")
 
 
 def _reasoning_format_overrides_inherited_capability(node: ResolvedNode) -> bool:
@@ -51,6 +55,27 @@ def _reasoning_format_overrides_inherited_capability(node: ResolvedNode) -> bool
         return False
     return next(parent.node_id for parent in reversed(node.chain)
                 if parent.node_id in {format_owner, capability_owner}) == format_owner
+
+
+def _parameter_source_keys(
+    node: ResolvedNode, parameters: Mapping[str, Any], protocol: ApiProtocol,
+) -> dict[str, str]:
+    """配置图保留通用键和原始来源；同一线上键取叶子协议下最近的声明。"""
+    keys: dict[str, str] = {}
+    for key in parameters:
+        wire_key = request_parameter_key(key, protocol=protocol)
+        if wire_key in keys:
+            previous = keys[wire_key]
+            origin = node.origins.locate((*_REQUEST_PARAMETERS, key))
+            previous_origin = node.origins.locate((*_REQUEST_PARAMETERS, previous))
+            if origin.node_id == previous_origin.node_id:
+                raise ValueError(f"请求参数别名重复: {origin.pointer} 与 {previous_origin.pointer}")
+            latest = next(layer for layer in reversed(node.chain)
+                          if layer.node_id in {origin.node_id, previous_origin.node_id})
+            if latest.node_id == previous_origin.node_id:
+                continue
+        keys[wire_key] = key
+    return keys
 
 
 class LlmResolution:
@@ -89,20 +114,40 @@ class LlmResolution:
         if not isinstance(agents, Mapping) or default_agent_id not in agents:
             raise ValueError(f"default_agent 引用了不存在的 Agent: {default_agent_id}")
         agent = agents[default_agent_id]
-        primary = self.plan_references(config, agent["model_plan_id"])[0]
+        primary, _ = self.plan_members(config, agent["model_plan_id"])[0]
         return self.model_definition(graph, primary)["model"]
 
     @staticmethod
-    def plan_references(workspace: Mapping[str, Any], plan_id: str) -> tuple[ModelReferenceDTO, ...]:
+    def member_reference(member: Mapping[str, Any]) -> ModelReferenceDTO:
+        return ModelReferenceDTO.model_validate({key: member[key] for key in ModelReferenceDTO.model_fields if key in member})
+
+    @staticmethod
+    def plan_members(workspace: Mapping[str, Any], plan_id: str) -> tuple[tuple[ModelReferenceDTO, Mapping[str, Any]], ...]:
         plans = workspace["llm"]["model_plans"]
         if plan_id not in plans:
             raise ValueError(f"模型方案不存在: model_plan_id={plan_id}")
         plan = plans[plan_id]
-        refs = tuple(ModelReferenceDTO.model_validate(dict(value)) for value in
-                     (plan["primary"], *plan.get("fallbacks", ())))
-        if len(set(refs)) != len(refs):
+        members = tuple((LlmResolution.member_reference(member), member.get("request_options", {}).get("parameters", {}))
+                        for member in (plan["primary"], *plan.get("fallbacks", ())))
+        if len({reference for reference, _ in members}) != len(members):
             raise ValueError(f"模型方案包含重复候选: model_plan_id={plan_id}")
-        return refs
+        return members
+
+    def resolve_plan_member(
+        self, graph: ConfigGraph, reference: ModelReferenceDTO, parameters: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        recipe = self.resolve_model_reference(graph, reference, expand_credentials=False)
+        if parameters:
+            protocol = parse_provider_api_mode(recipe).protocol
+            request = recipe.setdefault("request_options", {})
+            merged = merge_request_parameter_layers(
+                request.get("parameters", {}), parameters, protocol=protocol,
+            )
+            validate_configured_parameters(merged)
+            validate_extra_body(merged, protocol=protocol)
+            output_token_reservation(merged, protocol=protocol)
+            request["parameters"] = merged
+        return recipe
 
     def model_definition(self, graph: ConfigGraph, reference: ModelReferenceDTO) -> Mapping[str, Any]:
         provider = self._provider_definition(graph, reference.provider_id)
@@ -170,7 +215,9 @@ class LlmResolution:
         if not isinstance(request, dict):
             raise TypeError("request_options 必须是对象")
         if "parameters" in request:
-            request["parameters"] = normalize_request_parameters(request["parameters"], protocol=mode.protocol)
+            parameters = request["parameters"]
+            request["parameters"] = {wire: parameters[key] for wire, key in
+                                     _parameter_source_keys(node, parameters, mode.protocol).items()}
             validate_configured_parameters(request["parameters"])
             validate_extra_body(request["parameters"], protocol=mode.protocol)
         if "default_headers" in request:
@@ -202,9 +249,31 @@ class LlmResolution:
         return ConfigProviderInspectionDTO(provider_id=provider_id,
             **self._inspect_node(graph, node, resolved, config_ref=definition["config_ref"]))
 
+    def inspect_plan_models(self, graph: ConfigGraph, plan_id: str) -> list[ConfigPlanModelOptionsDTO]:
+        result = []
+        for reference, _ in self.plan_members(self._workspace(graph), plan_id):
+            resolved = self.resolve_model_reference(graph, reference, expand_credentials=False)
+            protocol = parse_provider_api_mode(resolved).protocol
+            node = graph.resolve_model(reference.provider_id, reference.model_id)
+            raw = node.settings["model_options"].get("request_options", {}).get("parameters", {})
+            keys = _parameter_source_keys(node, raw, protocol)
+            sources = {wire: graph.source_keys[node.origins.locate((*_REQUEST_PARAMETERS, key)).source_uri]
+                       for wire, key in keys.items()}
+            parameters = resolved.get("request_options", {}).get("parameters", {})
+            result.append(ConfigPlanModelOptionsDTO(
+                model_ref=reference, protocol=protocol, parameter_sources=sources,
+                parameters=cast(dict[str, object], redact_source_payload(parameters, ("settings", *_REQUEST_PARAMETERS))),
+            ))
+        return result
+
     def _inspect_node(self, graph: ConfigGraph, node: ResolvedNode, resolved: dict[str, Any], *, config_ref: str) -> dict[str, Any]:
         options = {key: value for key, value in resolved.items()
                    if key not in {"provider_id", "model_id", "model", "credential_source", "network", "proxy_environment", "proxy_routes", "auth_network", "auth_proxy_routes"}}
+        protocol = parse_provider_api_mode(resolved).protocol
+        parameter_keys = _parameter_source_keys(
+            node, node.settings["model_options"].get("request_options", {}).get("parameters", {}),
+            protocol,
+        )
         origins: list[ConfigModelOptionOriginDTO] = []
         catalog = model_metadata(resolved["custom_llm_provider"], resolved["model"], owner_key=graph.owner_id) if "model" in resolved else None
         raw_mode = node.settings["model_options"]["api_mode"]
@@ -217,14 +286,14 @@ class LlmResolution:
                 for key, item in value.items():
                     visit(item, (*path, key))
                 return
-            canonical = (path[:2] + ("max_output_tokens",) + path[3:]
-                         if path[:2] == ("request_options", "parameters") and len(path) >= 3 and path[2] == "max_tokens" else path)
+            source_path = (path[:2] + (parameter_keys[path[2]],) + path[3:]
+                           if path[:2] == _REQUEST_PARAMETERS[1:] and len(path) >= 3 else path)
             if path == _REASONING_CAPABILITY[1:] and derived_capability:
                 origins.append(ConfigModelOptionOriginDTO(path=json_pointer(path), source_key="api_mode.supports_reasoning",
                     definition="builtin", definition_path="/api_mode/supports_reasoning"))
                 return
             try:
-                origin = node.origins.locate(("model_options", *canonical))
+                origin = node.origins.locate(("model_options", *source_path))
             except KeyError:
                 if path[:2] not in {("api_mode", "model_info"), ("api_mode", "supports_reasoning")}:
                     raise ValueError(f"模型选项缺少可核对来源: {json_pointer(path)}") from None
@@ -239,11 +308,17 @@ class LlmResolution:
         options["endpoint"] = public_endpoint(options["endpoint"])
         chain = inspect_config_nodes(graph, node.chain)
         local = graph.local_settings(node)
-        inherited = node.parent.settings if node.parent is not None else {}
-
-        def public_settings(settings: Mapping[str, ConfigValue]) -> dict[str, object]:
+        def public_settings(settings: Mapping[str, ConfigValue]) -> dict[str, Any]:
             selected = {key: thaw(value) for key, value in settings.items() if key in {"network", "model_options"}}
-            return cast(dict[str, object], redact_source_payload({"settings": selected})["settings"])
+            return cast(dict[str, Any], redact_source_payload({"settings": selected})["settings"])
+
+        inherited = public_settings(node.parent.settings) if node.parent is not None else {}
+        inherited_request = inherited.get("model_options", {}).get("request_options", {})
+        if node.parent is not None and "parameters" in inherited_request:
+            parameters = inherited_request["parameters"]
+            inherited_request["parameters"] = {
+                wire: parameters[key] for wire, key in _parameter_source_keys(node.parent, parameters, protocol).items()
+            }
 
         providers = self._workspace(graph)["llm"]["providers"]
         selected_count = 0
@@ -252,7 +327,7 @@ class LlmResolution:
             selected_count += sum(graph.resolve_model(provider_id, model_id).node_id == node.node_id
                                   for model_id in provider["models"])
         return {"config_ref": config_ref, "node_id": node.node_id, "chain": chain, "shared": selected_count > 1,
-            "local_settings": public_settings(local), "inherited_settings": public_settings(inherited),
+            "local_settings": public_settings(local), "inherited_settings": inherited,
             "options": redact_source_payload(options, ("settings", "model_options")), "origins": origins,
             "network": public_settings(node.settings)["network"],
             "catalog_url": None if resolved.get("auth") is not None else public_endpoint(str(model_catalog_url(resolved)))}

@@ -6,6 +6,7 @@ import type {
   ToolTestRun,
 } from "../../types/toolTesting";
 import TooltipButton from "../overlays/TooltipButton";
+import { modelReferenceKey } from "../../utils/modelReference";
 import { groupModelVisibilityTarget } from "./toolSelectionState";
 
 export interface ToolGroup {
@@ -246,12 +247,12 @@ export default function AgentToolTree({
                         <div className="composer-tool-provider-results">
                           {run.models.map((provider) => (
                             <span
-                              key={`${provider.model_ref.provider_id} / ${provider.model_ref.model_id}`}
+                              key={modelReferenceKey(provider.model_ref)}
                               title={
                                 t("composer.tools.providerSummary", provider.passed, provider.failed, provider.model_calls, provider.reasoning_only_calls, provider.transient_retries)
                               }
                             >
-                              {`${provider.model_ref.provider_id} / ${provider.model_ref.model_id}`} · {provider.model} · {provider.success_rate}%
+                              {provider.model} · {provider.success_rate}%
                               {t("composer.tools.modelCalls", provider.model_calls)}
                               {provider.reasoning_only_calls > 0
                                 ? t("composer.tools.reasoningCalls", provider.reasoning_only_calls)
@@ -269,7 +270,7 @@ export default function AgentToolTree({
                           <ul>
                             {failedAttempts.map((attempt) => (
                               <li key={attempt.attempt_id}>
-                                <strong>{`${attempt.model_ref.provider_id} / ${attempt.model_ref.model_id}`} · {attempt.case_id}</strong>
+                                <strong>{attempt.model} · {attempt.case_id}</strong>
                                 <span>{attempt.error || attempt.detail}</span>
                               </li>
                             ))}

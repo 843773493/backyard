@@ -17,7 +17,7 @@ from app.agents.graph_binding import (
 )
 from app.container import AppContainer
 from app.core import thread_creation
-from app.core.job_context import reset_current_model_plan, set_current_model_plan
+from app.core.job_context import reset_current_model_plan_binding, set_current_model_plan_binding
 from app.core.session_control_store import SessionControlStore
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
 from app.core.thread_creation import ThreadCreationService
@@ -304,7 +304,7 @@ async def test_delegated_publication_failure_keeps_safe_durable_reason(
 
     async def delegate():
         # 创建、冻结身份和成员登记都由正式委派入口完成；故障先于 Job binding。
-        token = set_current_model_plan({"model_plan_id": selection.model_plan_id})
+        token = set_current_model_plan_binding({"model_plan_id": selection.model_plan_id})
         try:
             return await startup_container.session_subagent_service.delegate(
                 parent_session_id=session_id, parent_thread_id=parent_thread_id,
@@ -313,7 +313,7 @@ async def test_delegated_publication_failure_keeps_safe_durable_reason(
                 subagent_type="general-purpose",
             )
         finally:
-            reset_current_model_plan(token)
+            reset_current_model_plan_binding(token)
 
     error_type = SessionDeletionPendingError if failure_kind == "deletion" else RuntimeError
     with monkeypatch.context() as failure, caplog.at_level(logging.ERROR):

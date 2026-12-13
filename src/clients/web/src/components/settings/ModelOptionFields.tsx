@@ -10,6 +10,7 @@ interface OptionSchema {
   maximum?: number;
   enum?: unknown[];
   properties?: Record<string, OptionSchema>;
+  "x-key-aliases"?: Record<string, string>;
 }
 
 type OptionPath = string[];
@@ -89,8 +90,8 @@ function ContextCapacityInput({ id, value, suggested, minimum, maximum, disabled
 }
 
 /** JSON 输入只是待确认的单个字段；应用后只改原来源文本，不持有另一份配置。 */
-function JsonOption({ label, value, inherited, disabled, objectOnly = false, onEdit, actions }: {
-  label: string; value: unknown; inherited: unknown; disabled: boolean; objectOnly?: boolean;
+function JsonOption({ label, value, inherited, inheritedSource, disabled, objectOnly = false, onEdit, actions }: {
+  label: string; value: unknown; inherited: unknown; inheritedSource?: string; disabled: boolean; objectOnly?: boolean;
   onEdit: (value: unknown) => void; actions?: ReactNode;
 }) {
   const id = useId();
@@ -127,13 +128,90 @@ function JsonOption({ label, value, inherited, disabled, objectOnly = false, onE
         {actions}
       </div>
     </form>
-    {inherited !== undefined ? <small>{t('configuration.options.lowerDefinition', shown(inherited))}</small> : null}
+    {inherited !== undefined ? <small>{t('configuration.options.lowerDefinition', shown(inherited))}{inheritedSource ? ` · ${inheritedSource}` : ''}</small> : null}
   </div>;
 }
 
+/** 方案和模型共用字段、JSON 编辑器及继承／省略操作。 */
+export function ModelRequestParameterFields({ schema, protocol, local, inherited, inheritedSource, inheritedMember, disabled, onEdit }: {
+  schema?: OptionSchema; local: unknown; inherited: unknown; inheritedSource?: (key: string) => string | undefined;
+  protocol?: unknown;
+  inheritedMember?: { parameters: unknown; source: string };
+  disabled: boolean; onEdit: (key: string, value: unknown) => void;
+}) {
+  const entries = (value: unknown) => value && typeof value === 'object' && !Array.isArray(value)
+    ? Object.entries(value) as [string, unknown][] : [];
+  // 同一 Responses 上限只展示一行；已有 JSON 属性保留原写法。
+  const canonical = (key: string) => protocol === 'responses' && key === 'max_completion_tokens'
+    ? 'max_output_tokens' : schema?.['x-key-aliases']?.[key] ?? key;
+  const index = (value: unknown) => new Map(entries(value).map(([key, item]) => [canonical(key), { key, item }]));
+  const own = index(local), member = index(inheritedMember?.parameters);
+  const lower = new Map([...index(inherited), ...member]);
+  const sourceOf = (key: string) => member.has(canonical(key)) ? inheritedMember?.source : inheritedSource?.(key);
+  const keys = new Set([...Object.keys(schema?.properties ?? {}).map(canonical), ...lower.keys(), ...own.keys()]);
+  const reasoning = 'reasoning_effort';
+  keys.delete(reasoning);
+  const efforts = schema?.properties?.[reasoning]?.enum ?? [];
+  const effort = own.get(reasoning)?.item, lowerEffort = lower.get(reasoning)?.item;
+  const effortSource = sourceOf(reasoning);
+  const omitValue = ':omit';
+  const edit = (name: string, value: unknown) => onEdit(own.get(name)?.key ?? name, value);
+  const addParameter = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const name = form.elements.namedItem('parameter') as HTMLInputElement;
+    const input = form.elements.namedItem('value') as HTMLInputElement;
+    let value: unknown;
+    try { value = JSON.parse(input.value); }
+    catch (error) { input.setCustomValidity(error instanceof Error ? error.message : String(error)); input.reportValidity(); return; }
+    if (!name.value.trim()) { name.setCustomValidity(t('configuration.entities.required')); name.reportValidity(); return; }
+    edit(canonical(name.value.trim()), value);
+    form.reset();
+  };
+  return <>
+    {efforts.length ? <label className="configuration-entity-field">{t('configuration.options.reasoningEffort')}
+      <select aria-label={t('configuration.options.reasoningEffort')} value={effort === null ? omitValue : typeof effort === 'string' ? effort : ''}
+        disabled={disabled} onChange={event => edit(reasoning,
+          event.target.value === omitValue ? null : event.target.value || undefined)}>
+        <option value="">{t('configuration.entities.inherit')}</option>
+        {efforts.includes(null) ? <option value={omitValue}>{t('configuration.options.omit')}</option> : null}
+        {efforts.filter((value): value is string => typeof value === 'string').map(value =>
+          <option key={value} value={value}>{t(`configuration.reasoningEffort.${value}`)}</option>)}
+      </select>
+      <small>{effort === undefined && typeof lowerEffort === 'string'
+        ? t('configuration.options.reasoningEffortInherited', t(`configuration.reasoningEffort.${lowerEffort}`))
+        : effort === null || effort === undefined && lowerEffort === null
+          ? t('configuration.options.omitted') : t('configuration.options.reasoningEffortHint')}
+      {effort === undefined && effortSource ? ` · ${effortSource}` : ''}</small>
+    </label> : null}
+    <details className="configuration-option-section"><summary>{t('configuration.options.parameters')}</summary>
+      <p>{t('configuration.options.parametersHint')}</p>
+      {[...keys].map(name => {
+        const value = own.get(name)?.item, parent = lower.get(name);
+        return <section key={name} className="configuration-request-parameter" data-parameter={name}>
+          <strong>{name}</strong><small>{t(value === undefined ? 'configuration.entities.inherit' : value === null ? 'configuration.options.omitted' : 'configuration.options.explicit')}</small>
+          <JsonOption label={t('configuration.options.parameterValue', name)} value={value} inherited={parent?.item}
+            inheritedSource={parent && sourceOf(parent.key)} disabled={disabled}
+            onEdit={next => edit(name, next)}
+            actions={<button type="button" disabled={disabled} onClick={() => edit(name, null)}>{t('configuration.options.omit')}</button>} />
+        </section>;
+      })}
+      <form className="configuration-parameter-add" onSubmit={addParameter}>
+        <label className="configuration-entity-field">{t('configuration.options.parameterName')}
+          <input name="parameter" required disabled={disabled} onInput={event => event.currentTarget.setCustomValidity('')} />
+        </label>
+        <label className="configuration-entity-field">{t('configuration.options.newParameterValue')}
+          <input name="value" required disabled={disabled} onInput={event => event.currentTarget.setCustomValidity('')} />
+        </label>
+        <button type="submit" disabled={disabled}>{t('configuration.options.addParameter')}</button>
+      </form>
+    </details>
+  </>;
+}
+
 /** 只编辑当前来源的明确选项；有效选项和协议一致性仍由原 Backend resolver 决定。 */
-export function ModelOptionFields({ schema, read, inherited, disabled, onEdit, scope, advanced, capabilityDefault, capabilityFeedback }: {
-  schema: OptionSchema; read: (path: OptionPath) => unknown; inherited: (path: OptionPath) => unknown;
+export function ModelOptionFields({ schema, parameterSchema, read, inherited, disabled, onEdit, scope, advanced, capabilityDefault, capabilityFeedback }: {
+  schema: OptionSchema; parameterSchema?: OptionSchema; read: (path: OptionPath) => unknown; inherited: (path: OptionPath) => unknown;
   disabled: boolean; onEdit: (path: OptionPath, value: unknown) => void;
   scope: 'provider' | 'model'; advanced?: ReactNode;
   capabilityDefault?: (key: string) => CapabilityDefault | undefined;
@@ -141,13 +219,8 @@ export function ModelOptionFields({ schema, read, inherited, disabled, onEdit, s
 }) {
   const fieldsId = useId();
   const apiMode = schema.properties?.api_mode?.properties;
-  const parameterSchema = schema.properties?.request_options?.properties?.parameters;
   const protocol = read(['api_mode', 'protocol']);
   const stream = read(['api_mode', 'streaming']);
-  const reasoningEffort = read(['request_options', 'parameters', 'reasoning_effort']);
-  const inheritedReasoningEffort = inherited(['request_options', 'parameters', 'reasoning_effort']);
-  const reasoningEfforts = (parameterSchema?.properties?.reasoning_effort?.enum ?? [])
-    .filter((value): value is string => typeof value === 'string');
   const booleanField = (name: string, path: OptionPath, description?: string) => {
     const key = path.at(-1)!;
     const value = read(path), label = t(`configuration.capability.${key}`);
@@ -162,26 +235,6 @@ export function ModelOptionFields({ schema, read, inherited, disabled, onEdit, s
       </select>
 
     </label>;
-  };
-  const rawParameters = read(['request_options', 'parameters']);
-  const lowerParameters = inherited(['request_options', 'parameters']);
-  const parameterNames = new Set([
-    ...Object.keys(lowerParameters && typeof lowerParameters === 'object' ? lowerParameters : {}),
-    ...Object.keys(rawParameters && typeof rawParameters === 'object' ? rawParameters : {}),
-  ]);
-  // 思考强度有独立控件，原始参数列表不再重复暴露同一个键。
-  parameterNames.delete('reasoning_effort');
-  const addParameter = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const name = form.elements.namedItem('parameter') as HTMLInputElement;
-    const input = form.elements.namedItem('value') as HTMLInputElement;
-    let value: unknown;
-    try { value = JSON.parse(input.value); }
-    catch (error) { input.setCustomValidity(error instanceof Error ? error.message : String(error)); input.reportValidity(); return; }
-    if (!name.value.trim()) { name.setCustomValidity(t('configuration.entities.required')); name.reportValidity(); return; }
-    onEdit(['request_options', 'parameters', name.value.trim()], value);
-    form.reset();
   };
   return <>
     <div className="configuration-form-grid">
@@ -212,19 +265,7 @@ export function ModelOptionFields({ schema, read, inherited, disabled, onEdit, s
         <option value="false">{t('configuration.entities.streamDisabled')}</option>
       </select>
     </label>
-    {reasoningEfforts.length ? <label className="configuration-entity-field">{t('configuration.options.reasoningEffort')}
-      <select aria-label={t('configuration.options.reasoningEffort')} value={typeof reasoningEffort === 'string' ? reasoningEffort : ''}
-        disabled={disabled} onChange={event => onEdit(
-          ['request_options', 'parameters', 'reasoning_effort'],
-          event.target.value === '' ? undefined : event.target.value,
-        )}>
-        <option value="">{t('configuration.options.reasoningEffortDefault')}</option>
-        {reasoningEfforts.map(value => <option key={value} value={value}>{t(`configuration.reasoningEffort.${value}`)}</option>)}
-      </select>
-      <small>{typeof reasoningEffort !== 'string' && typeof inheritedReasoningEffort === 'string'
-        ? t('configuration.options.reasoningEffortInherited', t(`configuration.reasoningEffort.${inheritedReasoningEffort}`))
-        : t('configuration.options.reasoningEffortHint')}</small>
-    </label> : null}
+
     </div>
     <div className="configuration-model-options">
       {advanced}
@@ -264,27 +305,9 @@ export function ModelOptionFields({ schema, read, inherited, disabled, onEdit, s
         objectOnly disabled={disabled} onEdit={value => onEdit(['api_mode', 'supports_reasoning'], value)}
         actions={<button type="button" disabled={disabled} onClick={() => onEdit(['api_mode', 'supports_reasoning'], {})}>{t('configuration.options.emptyReasoning')}</button>} />
       </details>
-      <details className="configuration-option-section"><summary>{t('configuration.options.parameters')}</summary>
-      <p>{t('configuration.options.parametersHint')}</p>
-      {[...parameterNames].map(name => {
-        const path = ['request_options', 'parameters', name], value = read(path);
-        return <section key={name} className="configuration-request-parameter" data-parameter={name}>
-          <strong>{name}</strong><small>{t(value === undefined ? 'configuration.entities.inherit' : value === null ? 'configuration.options.omitted' : 'configuration.options.explicit')}</small>
-          <JsonOption label={t('configuration.options.parameterValue', name)} value={value} inherited={inherited(path)} disabled={disabled}
-            onEdit={next => onEdit(path, next)}
-            actions={<button type="button" disabled={disabled} onClick={() => onEdit(path, null)}>{t('configuration.options.omit')}</button>} />
-        </section>;
-      })}
-      <form className="configuration-parameter-add" onSubmit={addParameter}>
-        <label className="configuration-entity-field">{t('configuration.options.parameterName')}
-          <input name="parameter" required disabled={disabled} onInput={event => event.currentTarget.setCustomValidity('')} />
-        </label>
-        <label className="configuration-entity-field">{t('configuration.options.newParameterValue')}
-          <input name="value" required disabled={disabled} onInput={event => event.currentTarget.setCustomValidity('')} />
-        </label>
-        <button type="submit" disabled={disabled}>{t('configuration.options.addParameter')}</button>
-      </form>
-      </details>
+      <ModelRequestParameterFields schema={parameterSchema} protocol={protocol ?? inherited(['api_mode', 'protocol'])}
+        local={read(['request_options', 'parameters'])} inherited={inherited(['request_options', 'parameters'])}
+        disabled={disabled} onEdit={(key, value) => onEdit(['request_options', 'parameters', key], value)} />
       <details className="configuration-option-section"><summary>{t('configuration.options.network')}</summary>
       <JsonOption label={t('configuration.options.headers')} value={read(['request_options', 'default_headers'])}
         inherited={inherited(['request_options', 'default_headers'])} objectOnly disabled={disabled}

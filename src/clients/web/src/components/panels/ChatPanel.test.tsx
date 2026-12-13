@@ -135,7 +135,7 @@ test("只有当前线程的活动确认等待才读取，终态与历史不触�
 });
 
 describe("ChatPanel transcript 投影", () => {
-  test("排队消息不进入 transcript，正在执行的消息仍然保留", () => {
+  test("首发回显可进入 transcript，普通排队和拒绝输入留在 Composer", () => {
     const queued = {
       pending: true,
       activeJobOverlay: false,
@@ -149,9 +149,13 @@ describe("ChatPanel transcript 投影", () => {
       activeJobOverlay: false,
     } as ConversationView;
 
-    expect(transcriptConversationsForDisplay([queued, active, history])).toEqual([
+    const echo: ConversationView = { ...queued, pendingSubmissionId: "opening", localTranscriptEcho: true };
+    const rejected: ConversationView = { ...queued, pendingSubmissionId: "rejected", status: "error", pending: false };
+
+    expect(transcriptConversationsForDisplay([queued, active, history, echo, rejected])).toEqual([
       active,
       history,
+      echo,
     ]);
   });
 

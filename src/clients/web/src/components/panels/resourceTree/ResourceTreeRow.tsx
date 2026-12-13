@@ -1,16 +1,13 @@
 import { t } from "../../../../../shared/core/i18n/index.js";
 import { useState, type ReactNode } from "react";
-import type {
-  SessionResourceAction,
-  SessionResourceKind,
-} from "../../../types/backend";
 import { formatDateTime } from "../../../utils/format";
 import type { ResourceThreadRef } from "../../../api/workspaceResources";
 import { resourceThreadAssociations } from "../../../state/display/workspaceResourceDisplay";
 import { failureSummary } from "../../../../../shared/core/failurePresentation";
 import {
-  actionLabel,
+  actionLabelForKind,
   type ResourceDisplay,
+  type ResourceDisplayAction,
   kindLabel,
   resourceMetadataRows,
   resourceTreeDescription,
@@ -19,15 +16,15 @@ import {
   resourceTreeTitle,
 } from "../../../state/display/resourceDisplay";
 
-function resourceActionIcon(action: SessionResourceAction): string {
+function resourceActionIcon(action: ResourceDisplayAction): string {
   if (action === "delete") return "codicon-trash";
-  if (action === "cancel") return "codicon-debug-stop";
+  if (action === "cancel" || action === "stop") return "codicon-debug-stop";
   if (action === "pause") return "codicon-debug-pause";
   if (action === "resume") return "codicon-debug-continue";
   return "codicon-settings-gear";
 }
 
-export default function ResourceTreeRow({
+export default function ResourceTreeRow<Action extends ResourceDisplayAction>({
   resource,
   selected,
   busy,
@@ -43,14 +40,10 @@ export default function ResourceTreeRow({
   canAttachCurrent = false,
   lifecycleControl,
 }: {
-  resource: ResourceDisplay;
+  resource: ResourceDisplay<Action>;
   selected: boolean;
   busy: boolean;
-  onControl: (
-    kind: SessionResourceKind,
-    resourceId: string,
-    action: SessionResourceAction,
-  ) => void;
+  onControl: (action: Action) => void;
   onOwnerControl?: (resourceId: string, action: "promote" | "detach" | "attach", thread?: ResourceThreadRef) => void;
   onCopy: (resourceId: string) => void;
   onOpenTerminal: (resourceId: string) => void;
@@ -82,8 +75,9 @@ export default function ResourceTreeRow({
       onOpenBrowser(resource.resource_id);
       return;
     }
-    if (resource.kind === "browser" && resource.available_actions.includes("resume")) {
-      onControl(resource.kind, resource.resource_id, "resume");
+    const resume = resource.kind === "browser" && resource.available_actions.find(action => action === "resume");
+    if (resume) {
+      onControl(resume);
       return;
     }
     setExpanded((open) => !open);
@@ -169,21 +163,24 @@ export default function ResourceTreeRow({
                 <span className="codicon codicon-open-preview" aria-hidden="true" />
               </button>
             ) : null}
-            {resource.available_actions.map((action) => (
+          {resource.available_actions.map((action) => {
+            const label = busy ? t("resources.busy") : actionLabelForKind(resource.kind, action);
+            return (
               <button
                 key={action}
                 type="button"
                 className={`resource-action-${action}`}
                 disabled={busy}
-                onClick={() => onControl(resource.kind, resource.resource_id, action)}
-                title={busy ? t("resources.busy") : actionLabel(resource, action)}
-                aria-label={busy ? t("resources.busy") : actionLabel(resource, action)}
+                onClick={() => onControl(action)}
+                title={label}
+                aria-label={label}
               >
                 <span className={`codicon ${resourceActionIcon(action)}`} aria-hidden="true" />
               </button>
-            ))}
+            );
+          })}
             {resource.kind === "browser" && onReplaceBrowser &&
-            (resource.status === "lost" || resource.available_actions.includes("resume")) ? (
+            (resource.status === "lost" || resource.available_actions.some(action => action === "resume")) ? (
               <button
                 type="button"
                 className="resource-action-replace"

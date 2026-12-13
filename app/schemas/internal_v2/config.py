@@ -242,6 +242,13 @@ class ConfigModelInspectionDTO(ConfigOptionsInspectionDTO):
     model: str
 
 
+class ConfigPlanModelOptionsDTO(BaseModel):
+    model_ref: ModelReferenceDTO
+    protocol: Literal["chat_completions", "responses", "anthropic_messages"]
+    parameters: dict[str, object]
+    parameter_sources: dict[str, str]
+
+
 class ConfigProviderInspectionDTO(ConfigOptionsInspectionDTO):
     provider_id: str
 

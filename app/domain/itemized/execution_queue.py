@@ -169,6 +169,7 @@ class ExecutionQueueRecord:
     turn_started_at: str | None = None
     task_trigger: str | None = None
     reorderable: bool = False
+    composer_operation_id: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.idle_eligible, bool):

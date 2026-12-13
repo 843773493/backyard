@@ -1,7 +1,9 @@
 // Integration：生产页面与真实 Gateway/Backend；仅模型 Provider 使用协议桩。
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { dirname, join } from "node:path";
 import { mkdir, writeFile } from "node:fs/promises";
+import { promisify } from "node:util";
 import { chromium } from "playwright";
 import { expect } from "playwright/test";
 
@@ -16,7 +18,8 @@ const errors = [], exchanges = [], pending = [];
 const workspaceWrites = [];
 let browser, context, page;
 try {
-  browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH, headless: true });
+  browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH, headless: true,
+    args: [`--remote-debugging-port=${fixture.cdp_port}`] });
   context = await browser.newContext({ viewport: { width: 1920, height: 1100 } });
   await context.addCookies(fixture.cookies);
   page = await context.newPage();
@@ -154,7 +157,25 @@ try {
 
   await page.setViewportSize({ width: 1920, height: 1100 });
   await sessionHeader.hover();
-  await toolbar.getByRole("button", { name: "添加工作区", exact: true }).click();
+  const folderRow = tree.getByTestId(`workspace-folder-node-${fixture.folder_id}`);
+  const createWorkspace = folderRow.getByRole("button", { name: "添加工作区", exact: true });
+  await expect(createWorkspace).toHaveCSS("opacity", "0");
+  await folderRow.hover();
+  await expect(createWorkspace).toHaveCSS("opacity", "1");
+  await expect(createWorkspace).toBeEnabled();
+  const folderTooltip = page.getByRole("tooltip").filter({ hasText: /^添加工作区$/ });
+  for (const theme of ["initial", "alternate"]) {
+    await createWorkspace.hover();
+    await expect(folderTooltip).toBeVisible();
+    const { stdout, stderr } = await promisify(execFile)("bun", [
+      "run", "check:theme-contrast", "--", page.url(), "--cdp", `http://127.0.0.1:${fixture.cdp_port}`,
+      "--selector", ".part.sidebar .boxteam-react-surface >> .product-tooltip",
+    ], { timeout: 20_000 });
+    await writeFile(join(dirname(output), `workspace-folder-contrast-${theme}.log`), stdout + stderr);
+    await page.screenshot({ path: join(dirname(output), `workspace-folder-action-${theme}.png`) });
+    await toggleTheme();
+  }
+  await createWorkspace.click();
   await openFolderBrowser();
   await enter(rootUri, fixture.directory_name);
   const missingPath = join(await address.inputValue(), "新建项目", "子 工程%");
@@ -180,11 +201,15 @@ try {
   const creationRequest = creation.request().postDataJSON();
   assert.equal(creationRequest.root_path, missing.path);
   assert.equal(creationRequest.create_directory, true);
+  assert.equal(creationRequest.navigation_parent_node_id, fixture.folder_id);
+  assert.ok(createdBody.data.created_workspace_id);
   await dialog.waitFor({ state: "hidden", timeout: 120_000 });
+  await expect(folderRow.locator("..").getByText("子 工程%", { exact: true })).toBeVisible({ timeout: 20_000 });
   await Promise.all(pending);
   assert.deepEqual(errors, []);
   await writeFile(output, JSON.stringify({ root_uri: rootUri, target_uri: targetUri, request,
-    result: body, creation_request: creationRequest, workspace_write_count: workspaceWrites.length, exchanges, page_errors: errors }, null, 2) + "\n");
+    result: body, creation_request: creationRequest, created_workspace_id: createdBody.data.created_workspace_id,
+    workspace_write_count: workspaceWrites.length, exchanges, page_errors: errors }, null, 2) + "\n");
 } catch (error) {
   if (page) {
     await page.screenshot({ path: dirname(output) + "/failure.png", fullPage: true });

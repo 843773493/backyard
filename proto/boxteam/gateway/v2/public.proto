@@ -94,6 +94,7 @@ message CreateGatewayManagedWorkspaceRequest {
   optional string name = 2;
   optional bool create_directory = 3;
   optional string gateway_connection_id = 4;
+  optional string navigation_parent_node_id = 5;
 }
 
 message PortForwardEndpoint {
@@ -659,6 +660,7 @@ message GatewayManagedWorkspaceListDTO {
   string gateway_name = 3;
   string connection_kind = 4;
   repeated GatewayManagedWorkspaceDTO items = 5;
+  optional string created_workspace_id = 6;
 }
 
 message GatewayRemoteConnectionSummaryDTO {

@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 
 /**
- * 折叠图标上的会话状态徽标：待看是左上角蓝点，运行中是右下角持续转圈的加载图标。
+ * 行尾只显示一个状态，未读优先于运行中。
  * 徽标只承担视觉提示，状态文案由所属行按钮的 aria-description 提供给读屏。
  */
 export default function SessionStatusBadges({
@@ -13,13 +13,8 @@ export default function SessionStatusBadges({
 }): ReactNode {
   if (!unread && !running) return null;
   return (
-    <>
-      {unread ? <span className="session-resource-status-unread" aria-hidden="true" /> : null}
-      {running ? (
-        <span className="session-resource-status-running" aria-hidden="true">
-          <span className="codicon codicon-loading codicon-modifier-spin" />
-        </span>
-      ) : null}
-    </>
+    <span className={`session-activity-indicator ${unread ? "unread" : "running"}`} aria-hidden="true">
+      {unread ? null : <span className="codicon codicon-loading codicon-modifier-spin" />}
+    </span>
   );
 }

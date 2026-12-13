@@ -188,11 +188,14 @@ async function renderAndOpen(props: {
 
 async function confirmToolTest(renderer: ReactTestRenderer): Promise<void> {
   await act(async () => { findButton(renderer, "composer-tool-test-button").props.onClick(); });
-  const testInputs = renderer.root.findAll((node) => node.type === "input");
+  await act(async () => { renderer.root.findByProps({ "aria-label": "选择模型", "aria-haspopup": "dialog" }).props.onClick({}); });
+  const option = renderer.root.find(node => node.type === "button" && "data-model-picker-row" in node.props);
+  const repetitions = renderer.root.findByProps({ type: "number" });
+  const acknowledgement = renderer.root.findByProps({ type: "checkbox" });
   await act(async () => {
-    testInputs[0]?.props.onChange({ target: { checked: true } });
-    testInputs[1]?.props.onChange({ target: { value: "1" } });
-    testInputs[2]?.props.onChange({ target: { checked: true } });
+    option.props.onClick({});
+    repetitions.props.onChange({ target: { value: "1" } });
+    acknowledgement.props.onChange({ target: { checked: true } });
   });
   const confirm = renderer.root.find((node) => node.type === "button"
     && node.children.join("").includes("开始测试"));
@@ -295,19 +298,7 @@ describe("工具测试进度的 owner 归属", () => {
     });
     await flush();
 
-    await act(async () => {
-      findButton(renderer, "composer-tool-test-button").props.onClick();
-    });
-    const testInputs = renderer.root.findAll((node) => node.type === "input");
-    await act(async () => {
-      testInputs[0]?.props.onChange({ target: { checked: true } });
-      testInputs[1]?.props.onChange({ target: { value: "1" } });
-      testInputs[2]?.props.onChange({ target: { checked: true } });
-    });
-    const confirm = renderer.root.find((node) => node.type === "button"
-      && node.children.join("").includes("开始测试"));
-    await act(async () => { confirm.props.onClick(); });
-    await flush();
+    await confirmToolTest(renderer);
 
     expect(runObservationRequests).toBe(1);
     expect(intervalCallbacks.size).toBe(0);

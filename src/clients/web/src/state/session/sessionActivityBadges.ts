@@ -1,6 +1,6 @@
 import { sessionScopeKeyPrefix } from "./sessionScope";
 
-/** 导航树节点身份：四种节点的折叠图标都要承载状态徽标。 */
+/** 导航树中可显示会话活动状态的节点类型。 */
 export type SessionActivityNodeKind = "workspace" | "workspace_folder" | "folder" | "session";
 
 export interface SessionActivityNode {
@@ -41,7 +41,7 @@ interface SubtreeState {
 }
 
 /**
- * 计算每个节点折叠图标上要显示的待看／运行徽标。
+ * 计算导航树各行的待看与运行状态。
  *
  * 截断规则：节点折叠时汇总子孙状态，展开后把状态交给更深的可见节点；会话节点自身
  * 的状态始终显示。工作区节点的作用域键可能尚未进入任何已加载目录分支，这类状态无法

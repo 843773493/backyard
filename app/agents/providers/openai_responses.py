@@ -52,7 +52,6 @@ from app.agents.providers.openai_response_history import (
     _responses_usage_metadata,
     _without_server_state,
 )
-from app.agents.providers.request_parameters import merge_request_parameters
 from app.agents.providers.stream_normalization import message_chunk_has_semantic_delta
 from app.agents.providers.wire_finalize import (
     WIRE_EXCLUDED_KEYS,
@@ -85,7 +84,6 @@ from app.core.turn_execution_scope import (
 from app.runtime.litellm_runtime import (
     litellm,
     prepare_model_request,
-    validate_reasoning_effort_supported,
 )
 from app.runtime.network_proxy import ProxyRoutes
 from app.runtime.provider_errors import ProviderStreamFailure, classify_provider_failure
@@ -262,30 +260,30 @@ class BoxteamOpenAIResponsesModel(BoxteamLiteLLMChatModel):
             "include": list(self.responses_include),
             "store": self.responses_store,
         })
+        wire_params = wire_request_params(self, payload, preserve_extra_body=True)
+        sdk_params = {key: value for key, value in payload.items() if key in WIRE_EXCLUDED_KEYS}
         sealed = read_sealed_provider_request(
             invocation_purpose=self.invocation_purpose, profile=responses_wire_profile(self),
-            params=wire_request_params(self, payload),
+            params=wire_params,
         )
         if sealed is not None:
-            # 业务正文已经完成 SDK 参数映射、reasoning 清洗和 instructions 归并。
-            if deadline is not None and time.monotonic() >= deadline:
-                raise ResponsesPayloadBuildTimeoutError(
-                    "Responses 请求 payload 构造超过时间预算: "
-                    f"timeout_seconds={DEFAULT_RESPONSES_PAYLOAD_BUILD_TIMEOUT_SECONDS:g}"
-                )
-            return {**{key: value for key, value in payload.items() if key in WIRE_EXCLUDED_KEYS}, **sealed}
-        # 只有构建时明确指定 tool_test 才能走原非 Agent 历史输入构造。
-        finalized = finalize_responses_body(
-            payload,
-            messages=self._history_messages(messages, deadline=deadline),
-            merge_system_to_instructions=self.custom_llm_provider == "chatgpt",
-        )
+            # 封存正文记录 HTTP 顶层字段，LiteLLM 通过 extra_body 发送这些扩展字段。
+            if extra_body := wire_params.get("extra_body"):
+                sealed["extra_body"] = {key: sealed.pop(key) for key in extra_body}
+            finalized = sealed
+        else:
+            # 工具和连接测试直接沿用正式参数编码。
+            finalized = finalize_responses_body(
+                wire_params,
+                messages=self._history_messages(messages, deadline=deadline),
+                merge_system_to_instructions=self.custom_llm_provider == "chatgpt",
+            )
         if deadline is not None and time.monotonic() >= deadline:
             raise ResponsesPayloadBuildTimeoutError(
                 "Responses 请求 payload 构造超过时间预算: "
                 f"timeout_seconds={DEFAULT_RESPONSES_PAYLOAD_BUILD_TIMEOUT_SECONDS:g}"
             )
-        return finalized
+        return {**sdk_params, **finalized}
 
     def _convert_response_event(
         self,
@@ -905,8 +903,8 @@ class BoxteamOpenAIResponsesModel(BoxteamLiteLLMChatModel):
 def build_openai_responses_model(
     *,
     provider: dict[str, Any],
-    runtime_config: dict[str, Any],
-    request_options: dict[str, Any],
+    request_parameters: dict[str, Any],
+    extra_headers: dict[str, str],
     prompt_cache_key: str | None,
     invocation_purpose: ProviderInvocationPurpose = "agent",
     chatgpt_auth_directory: Path | None = None,
@@ -925,15 +923,6 @@ def build_openai_responses_model(
         litellm.register_model({prefix + provider["model"].removeprefix(prefix): {
             "litellm_provider": provider["custom_llm_provider"], "supports_native_streaming": True,
         }})
-    request_parameters = merge_request_parameters(
-        request_options.get("parameters", {}),
-        {key: runtime_config[key] for key in ("temperature", "top_p", "max_output_tokens", "reasoning_effort") if key in runtime_config},
-        protocol=api_mode.protocol,
-    )
-    validate_reasoning_effort_supported(
-        model=provider["model"], custom_llm_provider=provider["custom_llm_provider"],
-        parameters=request_parameters,
-    )
     if provider["custom_llm_provider"] == "chatgpt":
         if prompt_cache_key is not None:
             request_parameters["litellm_session_id"] = prompt_cache_key
@@ -953,7 +942,7 @@ def build_openai_responses_model(
         model=provider["model"],
         api_key=provider.get("api_key"),
         api_base=provider.get("endpoint"),
-        extra_headers=request_options.get("default_headers") or None,
+        extra_headers=extra_headers or None,
         custom_llm_provider=provider["custom_llm_provider"],
         max_retries=0 if invocation_purpose in {"model_test", "derived", "compaction"} else 3,
         streaming=api_mode.streaming,

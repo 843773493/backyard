@@ -16,7 +16,10 @@ from app.core.execution_identity import (
     reset_current_gateway_id,
     set_current_gateway_id,
 )
-from app.core.job_context import reset_current_model_plan, set_current_model_plan
+from app.core.job_context import (
+    reset_current_model_plan_binding,
+    set_current_model_plan_binding,
+)
 from app.core.path_utils import get_session_path_resolver
 from app.core.session_catalog_resolver import SessionCatalogPathResolver
 from app.core.session_catalog_store import (
@@ -54,11 +57,11 @@ def agent_plans() -> dict[str, str]:
 
 @pytest.fixture(autouse=True)
 def frozen_parent_plan():
-    token = set_current_model_plan({"model_plan_id": "parent-frozen-plan"})
+    token = set_current_model_plan_binding({"model_plan_id": "parent-frozen-plan"})
     try:
         yield
     finally:
-        reset_current_model_plan(token)
+        reset_current_model_plan_binding(token)
 
 
 def _resolve_plan(plans: dict[str, str], agent_id: str) -> str:

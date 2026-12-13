@@ -648,6 +648,7 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, readOnly, unav
       <footer className="composer">
         <MessageSubmissionRecovery port={state.apiPort ?? DEFAULT_BACKEND_PORT} backendBlocked={submitBlocked} requireWrite={threadWrite?.requireSubmit}
           conversations={status?.conversations}
+          echoOperationId={status?.echoOperationId}
           owner={currentWorkspaceId && currentSessionId && (threadId ?? state.currentSession?.thread_id)
             ? { workspaceKey: currentWorkspaceId, sessionId: currentSessionId, threadId: (threadId ?? state.currentSession!.thread_id)! } : null}
           onAccepted={refreshTurnHistory} render={submission => {

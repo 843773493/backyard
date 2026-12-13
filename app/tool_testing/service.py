@@ -16,6 +16,7 @@ from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 from app.core.failures import report_failure
 from app.core.identifier import create_prefixed_id
 from app.core.shielded_cleanup import run_sync_shielded
+from app.domain.model_plan import agent_request_overrides
 from app.runtime.provider_model import build_model_from_provider
 from app.schemas.internal_v2.model_reference import ModelReferenceDTO
 from app.schemas.internal_v2.tool_test import (
@@ -48,7 +49,7 @@ TERMINAL_STATUSES = {"completed", "failed"}
 
 class ModelBuilder(Protocol):
     def __call__(
-        self, *, provider: dict[str, Any], runtime_config: dict[str, Any],
+        self, *, provider: dict[str, Any], request_overrides: dict[str, Any],
     ) -> Any: ...
 
 
@@ -103,7 +104,7 @@ class ToolTestService:
         snapshot = self._config_service.get_snapshot()
         with self._config_service.use_snapshot(snapshot):
             agent_id = self._config_service.resolve_agent_id(request.agent_id)
-            runtime_config = self._config_service.get_agent_behavior(agent_id)
+            request_overrides = agent_request_overrides(self._config_service.get_agent_behavior(agent_id))
             references = request.model_refs or [
                 ModelReferenceDTO(provider_id=model["provider_id"], model_id=model["model_id"])
                 for model in self._config_service.list_llm_models()
@@ -147,7 +148,7 @@ class ToolTestService:
                     providers=[
                         model_map[reference] for reference in references
                     ],
-                    runtime_config=runtime_config,
+                    request_overrides=request_overrides,
                     repetitions=request.repetitions,
                 ),
                 name=f"tool-test:{run.run_id}",
@@ -220,7 +221,7 @@ class ToolTestService:
         run_id: str,
         cases: list[ToolTestCase],
         providers: list[dict[str, Any]],
-        runtime_config: dict[str, Any],
+        request_overrides: dict[str, Any],
         repetitions: int,
     ) -> None:
         try:
@@ -233,7 +234,7 @@ class ToolTestService:
                         self._run_provider(
                             run_id=run_id,
                             provider=provider,
-                            runtime_config=runtime_config,
+                            request_overrides=request_overrides,
                             cases=cases,
                             repetitions=repetitions,
                         )
@@ -268,7 +269,7 @@ class ToolTestService:
         *,
         run_id: str,
         provider: dict[str, Any],
-        runtime_config: dict[str, Any],
+        request_overrides: dict[str, Any],
         cases: list[ToolTestCase],
         repetitions: int,
     ) -> None:
@@ -293,7 +294,7 @@ class ToolTestService:
                         run_id=run_id,
                         provider=provider,
                         redacted_provider=redacted_provider,
-                        runtime_config=runtime_config,
+                        request_overrides=request_overrides,
                         case=case,
                         provider_model=provider_model,
                     )
@@ -316,7 +317,7 @@ class ToolTestService:
         run_id: str,
         provider: dict[str, Any],
         redacted_provider: object,
-        runtime_config: dict[str, Any],
+        request_overrides: dict[str, Any],
         case: ToolTestCase,
         provider_model: Any | None,
     ) -> tuple[ToolTestAttemptDTO, Any | None]:
@@ -374,7 +375,7 @@ class ToolTestService:
                 model = await run_sync_shielded(
                     self._model_builder,
                     provider=provider,
-                    runtime_config=runtime_config,
+                    request_overrides=request_overrides,
                 )
             stage = "model_call"
             probe = await probe_tool_call_with_transient_retries(

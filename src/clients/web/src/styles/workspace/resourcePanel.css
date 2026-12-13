@@ -446,6 +446,7 @@
 }
 
 .resource-action-delete,
+.resource-action-stop,
 .resource-action-cancel {
   color: var(--bt-status-danger);
   border-color: color-mix(in srgb, var(--bt-status-danger) 50%, var(--bt-border));

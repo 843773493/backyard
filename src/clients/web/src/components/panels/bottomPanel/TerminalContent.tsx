@@ -9,6 +9,7 @@ import { TerminalOutput } from "./TerminalOutput";
 import { buildGatewayAttachUrl } from "../../../utils/attachUrls";
 import { errorMessage } from "../../../utils/errorMessage";
 import { statusLabel, stripTerminalNamePrefix } from "../../../state/display/resourceDisplay";
+import { currentThreadAttachOption } from "../../../state/display/workspaceResourceDisplay";
 import { formatLocalTime } from "../../../utils/format";
 import { useTerminalFrameObservation } from "../../../hooks/workspace/useTerminalFrameObservation";
 import { useResourceAppearance } from "../../../hooks/workspace/useResourceAppearance";
@@ -24,13 +25,15 @@ const retentionLabel = (scope: WorkspaceResourceDTO["retention_scope"]) =>
 
 interface TerminalContentProps {
   apiPort: number;
-  controller: Pick<WorkspaceResourcesController, "items" | "loading" | "mutating" | "error" | "refresh" | "control" | "create">;
+  controller: Omit<WorkspaceResourcesController, "openPersistentBrowser" | "isPersistentBrowserPending" | "setBrowserPolicy">;
   currentThread: ResourceThreadRef | null;
   threadTargetUnavailable: boolean;
   workspaceId: WorkspaceRequestSelection | null;
   workspaceName: string;
-  selectedTerminalId: string | null;
-  onSelectTerminal: (terminalId: string | null) => void;
+  selectedId: string | null;
+  onSelect: (resourceId: string | null) => void;
+  onReplaceSelection: (expectedId: string, replacementId: string | null) => void;
+  onResourceOpened: (resource: WorkspaceResourceDTO) => void;
   showAll: boolean;
   onShowAll: (show: boolean) => void;
   renderToolbar: RenderPanelToolbar;
@@ -40,42 +43,40 @@ interface TerminalContentProps {
 /** 终端产品内容；标签、停靠和关闭由所在工作台提供。 */
 export function TerminalContent({
   apiPort, controller, currentThread, threadTargetUnavailable, workspaceId, workspaceName,
-  selectedTerminalId, onSelectTerminal, showAll, onShowAll, renderToolbar, showTerminalMenu,
+  selectedId, onSelect, onReplaceSelection, onResourceOpened, showAll, onShowAll, renderToolbar, showTerminalMenu,
 }: TerminalContentProps) {
-  const { loading } = controller;
-  const entries = useMemo(() => showAll ? controller.items : controller.items.filter(item => item.retention_scope === "workspace"),
-    [controller.items, showAll]);
+  const { items: entries, loading, isResourceBusy } = controller;
   const emptyLabel = t(showAll ? "bottom.terminal.empty" : "bottom.terminal.emptyRetained");
   const [outputReloadToken, setOutputReloadToken] = useState(0);
   const onRefresh = () => {
     setOutputReloadToken((token) => token + 1);
     void controller.refresh();
   };
-  const isMutating = controller.mutating;
   const [terminalListWidth, setTerminalListWidth] = useState<number | null>(null);
   const [frameStatus, setFrameStatus] = useState<TerminalFrameStatus>("loading");
   const [frameReloadToken, setFrameReloadToken] = useState(0);
   const resizingRef = useRef(false);
   const frameRef = useRef<HTMLIFrameElement>(null);
   const frameTimer = useRef<number>();
-  const selectedEntry = useMemo(
-    () => selectedTerminalId === null ? entries[0] ?? null : entries.find(
-      (entry) => entry.resource_id === selectedTerminalId,
-    ) ?? null,
-    [entries, selectedTerminalId],
-  );
-  const selectedIdRef = useRef(selectedTerminalId);
-  selectedIdRef.current = selectedTerminalId;
+  const selectedEntry = (selectedId === null ? entries[0] : entries.find(entry => entry.resource_id === selectedId)) ?? null;
+  const listRef = useRef({ entries, isResourceBusy });
+  listRef.current = { entries, isResourceBusy };
   const resourceWarning = selectedEntry?.reconciliation_status !== "verified" ? selectedEntry?.error : null;
   const terminalErrorMessage = [resourceWarning ? null : selectedEntry?.error, controller.error]
     .filter((message): message is string => typeof message === "string" && message.length > 0)
     .join(" · ");
   const selectedIsStopped = selectedEntry ? isStoppedTerminal(selectedEntry.status) : false;
-  const isCurrentThreadAssociated = selectedEntry?.thread_associations.some((ref) => ref.session_id === currentThread?.session_id && ref.thread_id === currentThread?.thread_id);
-  const canAttachToCurrentThread = currentThread && !isCurrentThreadAssociated && (selectedEntry?.retention_scope === "workspace"
-    || (selectedEntry?.source_thread?.session_id === currentThread.session_id && selectedEntry?.source_thread?.thread_id === currentThread.thread_id));
-  const canControlTerminal = (resource: WorkspaceResourceDTO | null, action: ResourceAction) =>
-    !isMutating && !threadTargetUnavailable && Boolean(resource?.available_actions.includes(action));
+  const attachOption = selectedEntry && currentThreadAttachOption(selectedEntry, currentThread);
+  const canRunTerminalAction = (resource: WorkspaceResourceDTO, action: ResourceAction) =>
+    !threadTargetUnavailable && !isResourceBusy(resource) && resource.available_actions.includes(action);
+  const deleteLabel = t("bottom.terminal.deleteTitle");
+  const deleteBlockedReason = (resource: WorkspaceResourceDTO) =>
+    resource.thread_associations.length ? t("bottom.terminal.detachBeforeDelete")
+      : isResourceBusy(resource) ? t("resources.errors.operationInProgress")
+      : threadTargetUnavailable ? t("bottom.terminal.attach.threadTargetUnavailable")
+      : !resource.available_actions.includes("delete") ? resource.error || t("workbench.resource.actionUnavailable", deleteLabel)
+      : undefined;
+  const selectedDeleteReason = selectedEntry ? deleteBlockedReason(selectedEntry) : undefined;
   // 终端服务未就绪时 iframe 只会长时间空白，不会触发 onError；因此必须自行计时，
   // 把「一直转圈」变成明确的「超时 + 重试」。URL 构造失败同样不得在 render 阶段抛出。
   const attach = useMemo((): { url: string } | { error: string } | null => {
@@ -121,10 +122,18 @@ export function TerminalContent({
     setFrameStatus("ready");
   }, frameReloadToken);
 
-  const controlTerminal = async (resource: WorkspaceResourceDTO | null, action: ResourceAction, thread?: ResourceThreadRef) => {
-    if (!resource || !canControlTerminal(resource, action)) return;
-    try { return await controller.control(resource, action, thread); }
-    catch { /* controller 已显示 owner 原始错误并重取完整资源。 */ }
+  const runTerminalAction = async (resource: WorkspaceResourceDTO, action: ResourceAction, thread?: ResourceThreadRef) => {
+    if (action === "delete" ? deleteBlockedReason(resource) : !canRunTerminalAction(resource, action)) return;
+    try {
+      const result = await controller.runResourceAction(resource, action, thread);
+      if (action !== "delete" || result.status !== "deleted") return;
+      const index = entries.findIndex(entry => entry.resource_id === resource.resource_id);
+      const current = listRef.current;
+      const adjacent = [...entries.slice(index + 1), ...entries.slice(0, index).reverse()];
+      const next = adjacent.find(entry => !current.isResourceBusy(entry)
+        && current.entries.some(item => item.resource_id === entry.resource_id));
+      onReplaceSelection(resource.resource_id, next?.resource_id ?? null);
+    } catch { /* 控制器已显示 owner 原始错误并重读资源。 */ }
   };
   const keepTerminal = (entry: WorkspaceResourceDTO): Extract<PanelToolbarControl, { kind: "action" }> => {
     const singleCommand = typeof entry.metadata?.last_command === "string";
@@ -132,23 +141,13 @@ export function TerminalContent({
       id: "keep", kind: "action", icon: "pinned",
       label: t(singleCommand ? "resources.keepTerminalExecution" : "resources.keep"),
       tooltip: t(singleCommand ? "resources.keepTerminalExecutionHint" : "resources.keepInteractiveTerminalHint"),
-      disabled: !canControlTerminal(entry, "promote"), run: () => controlTerminal(entry, "promote"),
+      disabled: !canRunTerminalAction(entry, "promote"), run: () => runTerminalAction(entry, "promote"),
     };
-  };
-  const removeTerminal = async (resource: WorkspaceResourceDTO, action: "stop" | "delete") => {
-    const result = await controlTerminal(resource, action);
-    // 只在明确删除当前项后选择相邻项；等待期间用户换到其它终端时保留其选择。
-    if (result?.status === "deleted" && selectedIdRef.current === resource.resource_id) {
-      const index = entries.findIndex(entry => entry.resource_id === resource.resource_id);
-      onSelectTerminal(entries[index + 1]?.resource_id ?? entries[index - 1]?.resource_id ?? null);
-    }
   };
   const createTerminal = async (scope: "thread" | "workspace") => {
     if (!workspaceId || threadTargetUnavailable || (scope === "thread" && !currentThread)) return;
     try {
-      const result = await controller.create(currentThread, scope);
-      if (result.retention_scope === "thread") onShowAll(true);
-      onSelectTerminal(result.resource_id);
+      onResourceOpened(await controller.createResource(currentThread, scope));
     }
     catch { /* controller 已显示创建错误并重新读取工作区清单。 */ }
   };
@@ -170,14 +169,15 @@ export function TerminalContent({
     } else actions.push({ id: "refresh", kind: "action", label: t("bottom.terminal.refresh"), run: onRefresh });
     if (entry.retention_scope === "thread") actions.push(keepTerminal(entry));
     actions.push({ id: "attach", kind: "action", label: t("resources.attachThread"),
-      disabled: !canControlTerminal(entry, "attach"), run: () => controlTerminal(entry, "attach") });
+      disabled: !canRunTerminalAction(entry, "attach"), run: () => runTerminalAction(entry, "attach") });
     actions.push({ id: "detach", kind: "action", label: t("bottom.terminal.detach"),
-      disabled: !canControlTerminal(entry, "detach") || entry.thread_associations.length === 0,
-      run: () => controlTerminal(entry, "detach") });
+      disabled: !canRunTerminalAction(entry, "detach") || entry.thread_associations.length === 0,
+      run: () => runTerminalAction(entry, "detach") });
+    const deleteReason = deleteBlockedReason(entry);
     actions.push({ id: "stop", kind: "action", label: t("bottom.terminal.stop"),
-      disabled: !canControlTerminal(entry, "stop"), run: () => removeTerminal(entry, "stop") },
+      disabled: !canRunTerminalAction(entry, "stop"), run: () => runTerminalAction(entry, "stop") },
     { id: "delete", kind: "action", label: t("bottom.terminal.delete"),
-      disabled: !canControlTerminal(entry, "delete") || entry.thread_associations.length > 0, run: () => removeTerminal(entry, "delete") });
+      tooltip: deleteReason, disabled: Boolean(deleteReason), run: () => runTerminalAction(entry, "delete") });
     showTerminalMenu(anchor, actions);
   };
 
@@ -208,28 +208,28 @@ export function TerminalContent({
       {renderToolbar([
         { id: 'terminal', kind: 'select', primary: true, label: t("bottom.terminal.list"), value: selectedEntry?.resource_id ?? '',
           options: entries.map(entry => ({ value: entry.resource_id, label: `${stripTerminalNamePrefix(String(entry.metadata?.title ?? entry.resource_id))} · ${terminalStatus(entry.status)}` })),
-          disabled: entries.length === 0, onChange: onSelectTerminal },
+          disabled: entries.length === 0, onChange: onSelect },
         { id: 'create', kind: 'action', primary: true, label: t("bottom.terminal.create"), icon: 'add',
           tooltip: threadTargetUnavailable ? t("bottom.terminal.attach.threadTargetUnavailable") : undefined,
-          disabled: isMutating || !workspaceId || threadTargetUnavailable,
+          disabled: controller.isCreatePending || !workspaceId || threadTargetUnavailable,
           run: () => createTerminal('workspace'),
           alternatives: currentThread && !threadTargetUnavailable
             ? [{ label: t("bottom.terminal.createThread"), run: () => createTerminal('thread') }] : undefined },
         { id: 'refresh', kind: 'action', label: t("bottom.terminal.refresh"), icon: 'refresh', disabled: loading, run: onRefresh },
         { id: 'terminalScope', kind: 'action', label: t(showAll ? "bottom.terminal.showRetained" : "bottom.terminal.showAll"),
-          disabled: isMutating, run: () => onShowAll(!showAll) },
+          run: () => onShowAll(!showAll) },
         ...(selectedEntry ? [
           ...(selectedEntry.retention_scope === 'thread' ? [keepTerminal(selectedEntry)] : []),
-          { id: 'attach', kind: 'action' as const, label: isCurrentThreadAssociated ? t("bottom.terminal.alreadyAssociated") : t("bottom.terminal.associate"), icon: 'link',
-            disabled: !canControlTerminal(selectedEntry, 'attach') || !canAttachToCurrentThread,
-            run: () => currentThread ? controlTerminal(selectedEntry, 'attach', currentThread) : undefined },
-          { id: 'stop', kind: 'action' as const, primary: true, label: t("bottom.terminal.stop"), icon: 'trash',
-            disabled: !canControlTerminal(selectedEntry, 'stop'), run: () => controlTerminal(selectedEntry, 'stop') },
-          { id: 'delete', kind: 'action' as const, label: t("bottom.terminal.delete"), icon: 'trash',
-            disabled: !canControlTerminal(selectedEntry, 'delete') || selectedEntry.thread_associations.length > 0, run: () => removeTerminal(selectedEntry, 'delete') },
+          { id: 'attach', kind: 'action' as const, label: attachOption === "associated" ? t("bottom.terminal.alreadyAssociated") : t("bottom.terminal.associate"), icon: 'link',
+            disabled: attachOption !== "available" || threadTargetUnavailable || isResourceBusy(selectedEntry),
+            run: () => currentThread ? runTerminalAction(selectedEntry, 'attach', currentThread) : undefined },
+          { id: 'stop', kind: 'action' as const, label: t("bottom.terminal.stop"), icon: 'debug-stop',
+            disabled: !canRunTerminalAction(selectedEntry, 'stop'), run: () => runTerminalAction(selectedEntry, 'stop') },
+          { id: 'delete', kind: 'action' as const, primary: true, label: deleteLabel, icon: 'trash',
+            tooltip: selectedDeleteReason, disabled: Boolean(selectedDeleteReason), run: () => runTerminalAction(selectedEntry, 'delete') },
           ...selectedEntry.thread_associations.map(ref => ({ id: `detach-${ref.session_id}-${ref.thread_id}`, kind: 'action' as const,
             label: `${t("bottom.terminal.detach")} · ${ref.session_id} / ${ref.thread_id}`, icon: 'unlink',
-            disabled: !canControlTerminal(selectedEntry, 'detach'), run: () => controlTerminal(selectedEntry, 'detach', ref) })),
+            disabled: !canRunTerminalAction(selectedEntry, 'detach'), run: () => runTerminalAction(selectedEntry, 'detach', ref) })),
         ] : []),
       ])}
 
@@ -295,7 +295,7 @@ export function TerminalContent({
             </div>
           ) : (
             <div className="terminal-panel-viewer-empty">
-              {selectedTerminalId && !loading ? <strong className="bt-error-notice" role="alert">{t("bottom.terminal.selectedMissing", selectedTerminalId)}</strong>
+              {selectedId && !loading ? <strong className="bt-error-notice" role="alert">{t("bottom.terminal.selectedMissing", selectedId)}</strong>
                 : <strong>{loading ? t("bottom.terminal.loading") : emptyLabel}</strong>}
             </div>
           )}
@@ -326,14 +326,7 @@ export function TerminalContent({
         >
           <div className="terminal-panel-list-scroll">
             {entries.map((entry) => {
-              const action = isStoppedTerminal(entry.status) ? "delete" : "stop";
-              const label = t(action === "delete" ? "bottom.terminal.deleteTitle" : "resources.action.terminate");
-              const associated = action === "delete" && entry.thread_associations.length > 0;
-              const disabled = associated || !canControlTerminal(entry, action);
-              const reason = associated ? t("bottom.terminal.detachBeforeDelete")
-                : isMutating ? t("resources.errors.operationInProgress")
-                : threadTargetUnavailable ? t("bottom.terminal.attach.threadTargetUnavailable")
-                : disabled ? entry.error ?? t("workbench.resource.actionUnavailable", label) : label;
+              const reason = deleteBlockedReason(entry);
               return <div key={entry.resource_id} data-resource-id={entry.resource_id}
                 className={`terminal-panel-list-row${entry.resource_id === selectedEntry?.resource_id ? " active" : ""}`}
                 onContextMenu={event => { event.preventDefault(); openTerminalMenu(entry, { x: event.clientX, y: event.clientY }); }}>
@@ -341,11 +334,11 @@ export function TerminalContent({
                 type="button"
                 className={`terminal-panel-list-item${entry.resource_id === selectedEntry?.resource_id ? " active" : ""}`}
                 aria-pressed={entry.resource_id === selectedEntry?.resource_id}
-                onClick={() => onSelectTerminal(entry.resource_id)}
+                onClick={() => onSelect(entry.resource_id)}
                 onKeyDown={event => {
-                  if (event.key !== "Delete" || disabled) return;
+                  if (event.key !== "Delete" || reason) return;
                   event.preventDefault();
-                  void removeTerminal(entry, action);
+                  void runTerminalAction(entry, "delete");
                 }}
                 title={[String(entry.metadata?.title ?? entry.resource_id), terminalStatus(entry.status),
                   retentionLabel(entry.retention_scope),
@@ -371,8 +364,8 @@ export function TerminalContent({
                 <span className="codicon codicon-ellipsis" aria-hidden="true" />
               </button>
               <button type="button" className="terminal-panel-list-action"
-                aria-label={`${label} · ${stripTerminalNamePrefix(String(entry.metadata?.title ?? entry.resource_id))}`}
-                title={reason} disabled={disabled} onClick={() => void removeTerminal(entry, action)}>
+                aria-label={`${deleteLabel} · ${stripTerminalNamePrefix(String(entry.metadata?.title ?? entry.resource_id))}`}
+                title={reason ?? deleteLabel} disabled={Boolean(reason)} onClick={() => void runTerminalAction(entry, "delete")}>
                 <span className="codicon codicon-trash" aria-hidden="true" />
               </button>
               </div>;

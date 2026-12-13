@@ -5,6 +5,7 @@ import { ModelOptionFields } from './ModelOptionFields.js';
 import { ModelOptionsInspection, type ConfigurationOptionsReceipt } from './ModelOptionsInspection.js';
 import type { GatewayWorkspaceRequestTarget } from '../../api/workspaceIdentity.js';
 import { ModelCatalogSelect, type CatalogChoice } from './ModelCatalogSelect.js';
+import TooltipButton from '../overlays/TooltipButton.js';
 import type { ModelProbeContent } from './ModelConnectionProbe.js';
 import { ConfigurationProxyFields } from './ConfigurationProxyFields.js';
 import { settingCompletion } from './settingCompletion.js';
@@ -66,7 +67,7 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
   readPreparedConnection?: (providerId: string) => DefinitionObject | undefined;
   onOpenSource: (sourceKey?: string, definitionPath?: string) => void;
   onConnectionCommit?: (id: string) => void;
-  renderModelProbe?: (id: string, models: { id: string; model: string }[], selectedModelId: string | undefined, content: ModelProbeContent) => ReactNode;
+  renderModelProbe?: (id: string, providerName: string, models: { id: string; name: string; model: string }[], selectedModelId: string | undefined, content: ModelProbeContent) => ReactNode;
   onSetSecret?: (id: string, modelId?: string) => void; pendingSubmission?: string; onQuerySubmission?: () => void;
   draftVersion?: number;
   onInspectModel?: (reference: ConfigurationSelector, signal: AbortSignal) => Promise<ConfigurationOptionsReceipt>;
@@ -120,7 +121,8 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
     providerFocus.current = undefined;
   });
   const entryName = (entry: typeof entries[number]) => text(entry.value.name)
-    || text(definitionValue(document.source_inherited, [...basePath, entry.id, 'name'])) || entry.id;
+    || text(definitionValue(document.source_inherited, [...basePath, entry.id, 'name'])) || t('configuration.modelPicker.unnamedProvider');
+  const providerNames = Map.groupBy(entries, entryName);
   const visibleEntries = entries.filter(entry => `${entryName(entry)} ${entry.id}`.toLowerCase().includes(providerSearch.toLowerCase()));
   const editable = Boolean(document.writable && selected && draft);
   const inherited = (path: (string | number)[]): unknown => {
@@ -202,6 +204,7 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
   };
   const optionFields = (targetModel?: string) => <ModelOptionFields
     scope={targetModel === undefined ? 'provider' : 'model'}
+    parameterSchema={definitionObject(definitionValue(document.json_schema, ['$defs', 'modelRequestParameters']))}
     schema={definitionObject(definitionValue(document.json_schema, ['$defs', 'modelOptions']))} disabled={!editable || !onEditOptions || !nodeView(targetModel).ready}
     read={path => definitionValue(nodeView(targetModel).local, ['model_options', ...path])}
     inherited={path => definitionValue(nodeView(targetModel).lower, ['model_options', ...path])}
@@ -310,7 +313,7 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
       {modelIds.length ? <nav aria-label={t('configuration.entities.models')} className="configuration-model-list">
         {visibleModels.map(id => {
           const name = text(selectedValue(['models', id, 'name']) ?? inherited(['models', id, 'name']));
-          const upstream = text(selectedValue(['models', id, 'model']) ?? inherited(['models', id, 'model'])) || id;
+          const upstream = text(selectedValue(['models', id, 'model']) ?? inherited(['models', id, 'model'])) || t('configuration.modelPicker.unnamedModel');
           return <button type="button" key={id} aria-pressed={id === modelId} title={name && name !== upstream ? `${name}\n${upstream}` : upstream} onClick={() => onSelectModel?.(id)}>
             <strong>{name || upstream}</strong>{name && name !== upstream ? <small>{upstream}</small> : null}
             <span className="codicon codicon-chevron-right" aria-hidden="true" />
@@ -368,9 +371,10 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
         <nav aria-label={t('configuration.entities.providerList')}>
           {entries.length ? visibleEntries.map(entry => {
             const name = entryName(entry);
-            const showId = name !== entry.id;
-            return <button type="button" key={entry.id} aria-pressed={entry.id === selected?.id}
-              title={showId ? `${name}\n${entry.id}` : name} onClick={() => {
+            const peers = providerNames.get(name)!;
+            const detail = peers.length > 1 ? t('configuration.modelPicker.entry', peers.indexOf(entry) + 1) : undefined;
+            return <TooltipButton type="button" key={entry.id} aria-pressed={entry.id === selected?.id}
+              tooltip={detail ? `${name} · ${detail}` : name} onClick={() => {
                 if (!providerHeading.current?.getClientRects().length) providerFocus.current = 'detail';
                 if (entry.id !== selected?.id && root.current) root.current.scrollTop = 0;
                 setProviderListFrom(undefined);
@@ -378,9 +382,9 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
                 setModelAddFor(undefined);
                 onSelect(entry.id);
               }}>
-              <strong>{name}</strong>{showId ? <small>{entry.id}</small> : null}
+              <strong>{name}</strong>{detail ? <small>{detail}</small> : null}
               <span className="codicon codicon-chevron-right" aria-hidden="true" />
-            </button>;
+            </TooltipButton>;
           }) : <p>{t('configuration.entities.empty')}</p>}
           {entries.length > 0 && !visibleEntries.length ? <p role="status">{t('configuration.catalog.noMatches')}</p> : null}
         </nav>
@@ -423,7 +427,8 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
             </details>
           </section>
           <section className="configuration-models-section">
-          {renderModelProbe ? renderModelProbe(selected.id, modelIds.map(id => ({ id,
+          {renderModelProbe ? renderModelProbe(selected.id, entryName(selected), modelIds.map(id => ({ id,
+            name: text(selectedValue(['models', id, 'name']) ?? inherited(['models', id, 'name'])),
             model: text(selectedValue(['models', id, 'model']) ?? inherited(['models', id, 'model'])),
           })), modelIds.includes(modelId ?? '') ? modelId : undefined, { addModel: addModelAction, renderModels, upstreamDiscovery: !codex }) : <>
             <div className="configuration-section-heading"><h3>{t('configuration.entities.models')}</h3>{addModelAction}</div>

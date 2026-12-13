@@ -350,6 +350,11 @@ export declare type CreateGatewayManagedWorkspaceRequest = Message<"boxteam.gate
    * @generated from field: optional string gateway_connection_id = 4;
    */
   gatewayConnectionId?: string | undefined;
+
+  /**
+   * @generated from field: optional string navigation_parent_node_id = 5;
+   */
+  navigationParentNodeId?: string | undefined;
 };
 
 /**
@@ -2815,6 +2820,11 @@ export declare type GatewayManagedWorkspaceListDTO = Message<"boxteam.gateway.v2
    * @generated from field: repeated boxteam.gateway.v2.GatewayManagedWorkspaceDTO items = 5;
    */
   items: GatewayManagedWorkspaceDTO[];
+
+  /**
+   * @generated from field: optional string created_workspace_id = 6;
+   */
+  createdWorkspaceId?: string | undefined;
 };
 
 /**

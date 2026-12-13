@@ -26,7 +26,10 @@ from app.agents.summarization.generation import CompactionGenerator, SummaryCall
 from app.agents.summarization.state import SummaryGenerationError
 from app.core.checkpoint_config import build_checkpoint_config
 from app.core.execution_admission_context import execution_admission_scope
-from app.core.job_context import reset_current_model_plan, set_current_model_plan
+from app.core.job_context import (
+    reset_current_model_plan_binding,
+    set_current_model_plan_binding,
+)
 from app.core.path_utils import get_session_catalog_components
 from app.core.session_control_store.contracts import ThreadSelection
 from app.core.session_thread_context import session_thread_owner_scope
@@ -125,12 +128,12 @@ async def compaction_runtime_case(generation_case):
                   "models": [recipe]}
     preparations = []
 
-    async def prepare_frozen_model_plan(frozen):
+    async def prepare_frozen_model_plan_binding(frozen):
         preparations.append(dict(frozen))
         assert frozen == model_plan
         return frozen, {}
 
-    def freeze_model_plan(agent_id, plan_id):
+    def freeze_model_plan_binding(agent_id, plan_id):
         assert agent_id == "default" and plan_id == "summary"
         return model_plan
 
@@ -140,11 +143,11 @@ async def compaction_runtime_case(generation_case):
     catalog = get_session_catalog_components(saver._storage.storage.sessions_dir)
     config = SimpleNamespace(
         model_cooldowns=ModelCooldowns(),
-        prepare_frozen_model_plan=prepare_frozen_model_plan,
+        prepare_frozen_model_plan_binding=prepare_frozen_model_plan_binding,
         expand_llm_model=expand_llm_model, use_llm_credentials=nullcontext,
         get_snapshot=lambda: recipe,
         use_snapshot=lambda snapshot: nullcontext(snapshot),
-        freeze_model_plan=freeze_model_plan,
+        freeze_model_plan_binding=freeze_model_plan_binding,
         get_compaction_policy=CompactionPolicy,
     )
     store = BackgroundWorkStore(sessions_dir=saver._storage.storage.sessions_dir)
@@ -611,11 +614,11 @@ async def test_explicit_manual_retry_schedules_real_work_without_resetting_ordin
                                    tool_call_id="manual-retry", store=None, tools=middleware.tools)
 
         async def invoke_manual():
-            token = set_current_model_plan(recipe)
+            token = set_current_model_plan_binding(recipe)
             try:
                 command = await middleware.tools[0].coroutine(tool_runtime)
             finally:
-                reset_current_model_plan(token)
+                reset_current_model_plan_binding(token)
             content = command.update["messages"][0].content
             return content.split("task_id=", 1)[1].split("。", 1)[0]
 

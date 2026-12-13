@@ -62,7 +62,7 @@ from app.core.checkpoint_config import build_checkpoint_config
 from app.core.execution_admission_context import require_current_execution_admission
 from app.core.failures import report_failure
 from app.core.identifier import create_uuid_hex
-from app.core.job_context import get_current_model_plan
+from app.core.job_context import get_current_model_plan_binding
 from app.core.model_delta_context import get_current_model_delta_sink
 from app.core.phase_observer import observe_phase, observe_phase_sync
 from app.core.shielded_cleanup import run_sync_shielded
@@ -1106,7 +1106,7 @@ class ModelCallExecution:
         target_constraint: Mapping[str, object] | None = None,
         deadline: datetime | None = None,
     ):
-        model_plan = get_current_model_plan()
+        model_plan = get_current_model_plan_binding()
         if self._compaction_runtime is None or self._agent_id is None or model_plan is None:
             raise RuntimeError("compaction-model-unavailable: 执行装配未冻结实际模型的摘要配置")
         return await self._compaction_runtime.request(
@@ -1249,7 +1249,7 @@ class ModelCallExecution:
             budget = frozen.request.budget(context.capacity)
             if self._compaction_runtime is not None:
                 base_policy, enabled, resolved_policy, foreground, summarizer = self._compaction_runtime.resolve_policy(
-                    request.model, get_current_model_plan(),
+                    request.model, get_current_model_plan_binding(),
                 )
                 generation = sha256_jcs({"provider": context.provider_version,
                     "capacity": budget.capacity.model_dump(mode="json"), "policy": base_policy.model_dump(mode="json")})
@@ -1342,7 +1342,7 @@ class ModelCallExecution:
         ):
             raise ValueError("source-mismatch: Saver assembly 与当前 prepared owner/plan 不一致")
         prepared["snapshot"] = snapshot
-        model_plan = get_current_model_plan()
+        model_plan = get_current_model_plan_binding()
         if (enabled and generation is not None and isinstance(frozen, PreparedProviderContext)
                 and self._agent_id is not None and model_plan is not None):
             # 预算、策略和水位均来自同次冻结，不能混入 seal 期间的新配置或跳过稳定内容。

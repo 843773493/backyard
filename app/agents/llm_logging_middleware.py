@@ -33,7 +33,7 @@ from app.core.failures import (
     failure_message,
     report_failure,
 )
-from app.core.job_context import get_current_model_plan
+from app.core.job_context import get_current_model_plan_binding
 from app.core.path_utils import get_session_path_resolver, get_sessions_dir
 from app.core.shielded_cleanup import run_sync_shielded
 from app.domain.itemized.execution_admission import (
@@ -178,7 +178,7 @@ class LLMLoggingMiddleware(AgentMiddleware[StateT, Any, Any]):
             else []
         )
         job_id = admission.job_id
-        plan = get_current_model_plan()
+        plan = get_current_model_plan_binding()
         request_log = {
             "timestamp": logged_at_ms,
             "session_id": session_id,

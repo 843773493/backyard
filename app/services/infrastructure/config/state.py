@@ -560,6 +560,21 @@ class ConfigPendingCandidateRecord:
     secret_bindings: dict[str, object] = field(default_factory=dict)
     source_edit: dict[str, object] | None = None
 
+    def matches_source_edit_import(self, baseline: dict[str, object], *, source_key: str) -> bool:
+        """源文件首次导入仅补齐层版本和代次，其他依赖事实必须吻合。"""
+        if self.source_baseline.keys() != baseline.keys():
+            return False
+        for key, original in self.source_baseline.items():
+            imported = baseline[key]
+            if key == source_key or imported == original:
+                continue
+            if (isinstance(original, dict) and original["layer_revision"] is None
+                    and isinstance(imported, dict)
+                    and imported == {**original, "layer_revision": 1, "source_generation": imported["source_generation"]}):
+                continue
+            return False
+        return True
+
 
 @dataclass(frozen=True, slots=True)
 class ConfigEventRecord:

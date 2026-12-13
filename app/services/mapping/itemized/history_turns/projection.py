@@ -293,6 +293,7 @@ def summary(detail: TurnDetailDTO) -> TurnSummaryDTO:
                 "job_id",
                 "execution_id",
                 "root_input_item_id",
+                "composer_operation_id",
                 "started_at",
                 "task_trigger",
                 "first_model_request",

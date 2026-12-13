@@ -27,9 +27,9 @@ from app.core.execution_identity import (
 from app.core.identifier import create_uuid_hex
 from app.core.job_context import (
     reset_current_agent_id,
-    reset_current_model_plan,
+    reset_current_model_plan_binding,
     set_current_agent_id,
-    set_current_model_plan,
+    set_current_model_plan_binding,
 )
 from app.core.path_utils import get_session_catalog_components
 from app.core.session_control_store.contracts import ThreadSelection
@@ -188,7 +188,7 @@ async def test_parameterized_handler_publishes_complete_result_and_reconcile_nev
             config_revision="config-first", provider_candidates=(("summary", "summary"),)))
     preparations = []
 
-    async def prepare_frozen_model_plan(frozen):
+    async def prepare_frozen_model_plan_binding(frozen):
         preparations.append(dict(frozen))
         assert frozen == model_plan
         return frozen, {}
@@ -199,7 +199,7 @@ async def test_parameterized_handler_publishes_complete_result_and_reconcile_nev
     activation = ResourceActivationCoordinator(registry=ResourceRegistry(), saver=saver,
         body_store=ResourceActivationBodyStore(saver._storage, saver._detail_store))
     catalog = get_session_catalog_components(saver._storage.storage.sessions_dir)
-    handler = DerivedExecutionHandler(saver=saver, config=SimpleNamespace(model_cooldowns=ModelCooldowns(), prepare_frozen_model_plan=prepare_frozen_model_plan,
+    handler = DerivedExecutionHandler(saver=saver, config=SimpleNamespace(model_cooldowns=ModelCooldowns(), prepare_frozen_model_plan_binding=prepare_frozen_model_plan_binding,
             expand_llm_model=expand_llm_model, use_llm_credentials=nullcontext),
         activation=activation, registry=lambda: registry,
         workspace_id=catalog.resolver.workspace_id, workspace_root=catalog.sessions_root.parent.parent, session_catalog=catalog,
@@ -361,7 +361,7 @@ async def test_public_submission_runs_original_file_tools_and_preserves_source(
                   "config_revision": config.get_snapshot().revision,
                   **config.get_agent_runtime_config("default")}
 
-    async def prepare_frozen_model_plan(frozen):
+    async def prepare_frozen_model_plan_binding(frozen):
         assert frozen == model_plan
         assert require_current_request_id("派生模型方案凭据解析") == request_id
         assert get_current_gateway_id() == gateway_id
@@ -370,13 +370,13 @@ async def test_public_submission_runs_original_file_tools_and_preserves_source(
     def expand_llm_model(model):
         return {**model, "api_key": "test-key", "proxy_routes": ProxyRoutes.from_configuration(DirectProxy())}
 
-    def freeze_model_plan(agent_id, model_plan_id):
+    def freeze_model_plan_binding(agent_id, model_plan_id):
         assert not sealed
         assert (agent_id, model_plan_id) == ("default", "summary")
         return model_plan
 
-    config.freeze_model_plan = freeze_model_plan
-    config.prepare_frozen_model_plan = prepare_frozen_model_plan
+    config.freeze_model_plan_binding = freeze_model_plan_binding
+    config.prepare_frozen_model_plan_binding = prepare_frozen_model_plan_binding
     config.expand_llm_model = expand_llm_model
     config.use_llm_credentials = nullcontext
     roles = ["system", "user"] if empty else ["system", "user", "user"]
@@ -410,14 +410,14 @@ async def test_public_submission_runs_original_file_tools_and_preserves_source(
         token = set_current_gateway_id(gateway_id)
         request_token = set_current_request_id(request_id)
         agent_token = set_current_agent_id("default" if sealed else None)
-        plan_token = set_current_model_plan(model_plan) if sealed else None
+        plan_token = set_current_model_plan_binding(model_plan) if sealed else None
         try:
             accepted = await service.submit(DerivedExecutionSubmitRequest(session_id=session, thread_id=thread,
                 idempotency_key="read-files", instruction="读取两份文件后回答", allowed_tool_ids=["read_file"],
                 timeout_seconds=30, max_model_calls=len(interactions)))
         finally:
             if plan_token is not None:
-                reset_current_model_plan(plan_token)
+                reset_current_model_plan_binding(plan_token)
             reset_current_agent_id(agent_token)
             reset_current_request_id(request_token)
             reset_current_gateway_id(token)

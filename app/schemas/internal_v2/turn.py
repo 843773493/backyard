@@ -308,6 +308,7 @@ class TurnBaseDTO(BaseModel):
     execution_id: str | None = None
     started_at: datetime | None = None
     task_trigger: str | None = None
+    composer_operation_id: str | None = None
     last_model_request: TurnModelRequestDTO | None = None
     first_model_request: TurnModelRequestDTO | None = None
     # revision 精确绑定 Session/thread rollout 的 database_meta.history_view_revision；不是单 view、Turn 或 projection_epoch。

@@ -118,7 +118,10 @@ async function mountExplorer(): Promise<ReactTestRenderer> {
         onOpenDiagnostic={() => undefined}
         onOpenWorkspaceMenu={() => undefined}
         onOpenSessionMenu={() => undefined}
-        activeJobIdsBySession={new Map([[sessionScopeKey(WORKSPACE_KEY, RUNNING_SESSION_ID), "job-1"]])}
+        activeJobIdsBySession={new Map([
+          [sessionScopeKey(WORKSPACE_KEY, RUNNING_SESSION_ID), "job-1"],
+          [sessionScopeKey(WORKSPACE_KEY, UNREAD_SESSION_ID), "job-2"],
+        ])}
         unreadSessionKeys={new Set([sessionScopeKey(WORKSPACE_KEY, UNREAD_SESSION_ID)])}
         onRequestAddWorkspace={() => undefined}
         onOpenConnectionManager={() => undefined}
@@ -136,21 +139,20 @@ function row(tree: ReactTestRenderer, testId: string): ReactTestInstance {
 }
 
 function badgeCount(instance: ReactTestInstance, kind: "unread" | "running"): number {
-  return instance.findAll((candidate) => typeof candidate.props.className === "string"
-    && candidate.props.className.split(" ").includes(`session-resource-status-${kind}`)).length;
+  return instance.findAllByProps({ className: `session-activity-indicator ${kind}` }).length;
 }
 
 function toggle(instance: ReactTestInstance, label: string): ReactTestInstance {
   return instance.findAllByType("button").find((button) => button.props["aria-label"] === label)!;
 }
 
-test("待看蓝点与运行转圈沿导航树逐层下移，不落在眼睛按钮上", async () => {
+test("会话状态在行尾共用一格，待看优先并沿导航树逐层下移", async () => {
   const tree = await mountExplorer();
   try {
     const folderRow = () => row(tree, `workspace-folder-node-${FOLDER_NODE_ID}`);
-    // 外层工作区文件夹折叠：两层状态都汇总在这一行。
+    // 外层折叠时朗读两种聚合状态，视觉上只显示待看。
     expect(badgeCount(folderRow(), "unread")).toBe(1);
-    expect(badgeCount(folderRow(), "running")).toBe(1);
+    expect(badgeCount(folderRow(), "running")).toBe(0);
     expect(toggle(folderRow(), "展开工作区文件夹 项目").props["aria-description"])
       .toBe("包含运行中的会话 · 包含待看会话");
 
@@ -158,7 +160,7 @@ test("待看蓝点与运行转圈沿导航树逐层下移，不落在眼睛按�
     const workspaceRow = () => row(tree, `workspace-node-${WORKSPACE_KEY}`);
     expect(badgeCount(folderRow(), "unread")).toBe(0);
     expect(badgeCount(workspaceRow(), "unread")).toBe(1);
-    expect(badgeCount(workspaceRow(), "running")).toBe(1);
+    expect(badgeCount(workspaceRow(), "running")).toBe(0);
 
     await act(async () => { toggle(workspaceRow(), "展开工作区 目标工作区").props.onClick(); await flushReactEffects(); });
     // 目录分支尚未加载：待看状态只能留在工作区上，运行中的会话已经带着转圈出现。
@@ -166,8 +168,6 @@ test("待看蓝点与运行转圈沿导航树逐层下移，不落在眼睛按�
     expect(badgeCount(workspaceRow(), "unread")).toBe(1);
     expect(badgeCount(workspaceRow(), "running")).toBe(0);
     expect(badgeCount(runningRow(), "running")).toBe(1);
-    expect(runningRow().findByProps({ "aria-label": "查看会话 运行会话" })
-      .findAll((candidate) => candidate.props.className === "session-resource-unread-dot")).toHaveLength(0);
 
     await act(async () => {
       toggle(row(tree, `catalog-node-${WORKSPACE_KEY}-${CATALOG_FOLDER_ID}`), "展开文件夹 目录").props.onClick();
@@ -178,8 +178,14 @@ test("待看蓝点与运行转圈沿导航树逐层下移，不落在眼睛按�
     expect(badgeCount(row(tree, `catalog-node-${WORKSPACE_KEY}-${CATALOG_FOLDER_ID}`), "unread")).toBe(0);
     const unreadRow = row(tree, `catalog-node-${WORKSPACE_KEY}-${UNREAD_SESSION_ID}`);
     expect(badgeCount(unreadRow, "unread")).toBe(1);
-    expect(unreadRow.findByProps({ "aria-label": "展开会话 待看会话" }).props["aria-description"])
-      .toBe("会话有未读结果");
+    expect(badgeCount(unreadRow, "running")).toBe(0);
+    const status = unreadRow.findByProps({ className: "session-activity-indicator unread" });
+    const view = unreadRow.findByProps({ "aria-label": "查看会话 待看会话" });
+    const siblings = unreadRow.children.flatMap((child) => typeof child === "string" ? []
+      : child.type === "span" || child.type === "button" ? [child] : child.children);
+    expect(siblings[siblings.indexOf(view) - 1]).toBe(status);
+    expect(unreadRow.findByProps({ "aria-label": "待看会话" }).props["aria-description"])
+      .toBe("会话正在运行 · 会话有未读结果");
 
     // 折叠目录：蓝点回到目录行，会话行不再渲染。
     await act(async () => {

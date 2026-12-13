@@ -20,6 +20,7 @@ class ThreadExecutionControlDTO(BaseModel):
     job_id: str | None
     execution_id: str | None
     turn_id: str | None = None
+    composer_operation_id: str | None = None
     state: Literal["idle", "running", "pausing", "paused"]
     advancement_paused: bool
     can_resume: bool

@@ -34,32 +34,57 @@ function resource(overrides: Partial<WorkspaceResourceDTO> = {}): WorkspaceResou
 }
 
 function mount(item: WorkspaceResourceDTO, thread: ResourceThreadRef | null = currentThread, selectedId: string | null = null,
-  createResource: WorkspaceResourcesController["create"] = async () => { throw new Error("本场景不得创建浏览器"); }) {
+  createResource: WorkspaceResourcesController["createResource"] = async () => { throw new Error("本场景不得创建浏览器"); },
+  controllerOverrides: Partial<WorkspaceResourcesController> = {}) {
   const calls: Array<{ resource: WorkspaceResourceDTO; action: ResourceAction; thread?: ResourceThreadRef }> = [];
   const policies: Array<{ resource: WorkspaceResourceDTO; policy: BrowserResourcePolicy }> = [];
   const controller: WorkspaceResourcesController = {
-    items: [item], loading: false, mutating: false, error: null,
+    items: [item], loading: false, isResourceBusy: () => false, isCreatePending: false, isPersistentBrowserPending: false, error: null,
     openPersistentBrowser: async () => { throw new Error("本场景不得打开持久 Chromium"); },
     setBrowserPolicy: async (target, policy) => {
       policies.push({ resource: target, policy });
       return target;
     },
-    refresh: async () => {}, create: createResource,
-    control: async (target, action, ref) => {
+    refresh: async () => {}, createResource,
+    runResourceAction: async (target, action, ref) => {
       calls.push({ resource: target, action, thread: ref });
       return target;
     },
+    ...controllerOverrides,
   };
   let renderer!: ReactTestRenderer;
   act(() => {
     renderer = create(<WarmConfirmProvider><BrowserContent controller={controller} workspaceId="gateway-workspace"
-      currentThread={thread} active selectedId={selectedId} onSelect={() => {}} renderToolbar={controls => <PanelToolbar controls={controls} />}
+      currentThread={thread} active selectedId={selectedId} onSelect={() => {}} onReplaceSelection={() => {}} onResourceOpened={() => {}}
+      renderToolbar={controls => <PanelToolbar controls={controls} />}
       onOpenEditor={() => {}} onBrowseCaptures={() => {}} onChooseHtml={async () => undefined} /></WarmConfirmProvider>);
   });
   renderers.push(renderer);
-  act(() => renderer.root.findByProps({ className: "resource-tree-chevron" }).props.onClick());
+  for (const toggle of renderer.root.findAllByProps({ className: "resource-tree-chevron" })) act(() => toggle.props.onClick());
   return { renderer, calls, policies, attach: () => renderer.root.findAllByProps({ children: "关联当前会话" }) };
 }
+
+test("删除中的 Browser 只禁用本行，其他行和创建入口仍可操作", () => {
+  const target = resource({ available_actions: ["delete"] });
+  const other = resource({ resource_id: "browser_other", available_actions: ["delete", "resource-policy"] });
+  const { renderer } = mount(target, null, null, undefined, {
+    items: [target, other], isResourceBusy: resource => resource.resource_id === target.resource_id,
+  });
+  const rows = renderer.root.findAllByProps({ className: "resource-tree-main" });
+  expect(rows.map(row => row.props.disabled)).toEqual([true, false]);
+  const deleteButtons = renderer.root.findAllByProps({ className: "resource-action-delete" });
+  expect(deleteButtons.map(button => button.props.disabled)).toEqual([true, false]);
+  expect(renderer.root.findByProps({ "aria-pressed": false }).props.disabled).toBe(false);
+  expect(renderer.root.findByProps({ "aria-label": "新建浏览器" }).props.disabled).toBe(false);
+  expect(renderer.root.findByProps({ "aria-label": "打开工作区 Chromium" }).props.disabled).toBe(false);
+});
+
+test("停止按钮把 owner 的 stop 动作原样派发", async () => {
+  const item = resource({ available_actions: ["stop"] });
+  const { renderer, calls } = mount(item);
+  await act(async () => renderer.root.findByProps({ className: "resource-action-stop" }).props.onClick());
+  expect(calls).toEqual([{ resource: item, action: "stop", thread: undefined }]);
+});
 
 test("未打开会话时可以新建工作区 Browser，选择临时范围后须先打开 Thread", async () => {
   const item = resource({ source_thread: undefined, metadata: { resource_policy: "automatic" }, available_actions: ["resource-policy"] });

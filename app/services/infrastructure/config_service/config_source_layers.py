@@ -151,10 +151,12 @@ class ConfigSourceLayersMixin:
         frozen_inline_uri: str | None = None,
         workspace_id: str | None = None,
         schema_path: Path | None = None,
+        entry: Path | None = None,
     ) -> ConfigGraph:
         schema = self._load_schema(schema_path)
-        entry = (get_workspace_config_path(self._workspace_root) if self._workspace_root is not None
-                 else self._get_workspace_local_config_path())
+        if entry is None:
+            entry = (get_workspace_config_path(self._workspace_root) if self._workspace_root is not None
+                     else self._get_workspace_local_config_path())
         known = self._source_locations()
         overrides = self._runtime_config_overrides if runtime_override is None else runtime_override
         inline_path = self._inline_config_path.resolve()
@@ -236,6 +238,8 @@ class ConfigSourceLayersMixin:
             workspace = cast(Mapping[str, ConfigValue], scope.settings["workspace"])
             # 所有已配置消费者在发布前解析，暖读与历史恢复不延迟读取新文件。
             self.resolve_configured_models(graph, workspace)
+            # 声明所依赖的文件也进入同一份来源基线，包括被工作区覆盖的共享成员。
+            self._resolve_source_declarations(graph, validate=not operation_only)
         except Exception as error:
             if import_sources:
                 self._record_failed_source_read(graph, error)

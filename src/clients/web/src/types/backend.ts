@@ -375,8 +375,9 @@ export type CreateGatewayPortForwardRequest = import("./gatewayProtocol").Create
 export type GatewayManagedWorkspace = Required<GatewayManagedWorkspaceDTO>;
 export type GatewayManagedWorkspaceList = Omit<
   Required<GatewayManagedWorkspaceListDTO>,
-  "gateway_connection_id" | "items"
+  "created_workspace_id" | "gateway_connection_id" | "items"
 > & {
+  created_workspace_id?: string | null;
   gateway_connection_id?: string | null;
   items: GatewayManagedWorkspace[];
 };

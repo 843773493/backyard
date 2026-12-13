@@ -40,6 +40,7 @@ from app.schemas.internal_v2.config import (
     ConfigEventsDTO,
     ConfigPendingDiscardRequest,
     ConfigPendingHealthProofRequest,
+    ConfigPlanModelOptionsDTO,
     ConfigReloadStatusDTO,
     ConfigRestartFailureRequest,
     ConfigSourceDocumentDTO,
@@ -352,6 +353,42 @@ async def preflight_config_source(
         result = await config_service.preflight_source_edit(source_key=source_key,
             gateway_id=require_current_gateway_id("配置来源预检"), request=payload, model_ref=model_ref,
             provider_id=provider_id)
+    except ConfigConflictError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    except (ValueError, TypeError) as error:
+        raise HTTPException(status_code=422, detail=source_validation_error_detail(error)) from error
+    return APIResponse(data=result, request_id=request_id)
+
+
+@router.get("/sources/{source_key}/model-options", response_model=APIResponse[list[ConfigPlanModelOptionsDTO]], summary="读取已保存方案的成员模型参数")
+async def get_source_plan_model_options(
+    source_key: str,
+    config_service: Annotated[ConfigService, Depends(get_config_service)],
+    plan_id: str = Query(min_length=1),
+    _: str = Depends(verify_local_token),
+    request_id: str = Depends(get_request_id),
+):
+    return _inspect_source_plan_models(config_service, source_key, plan_id, request_id, None)
+
+
+@router.post("/sources/{source_key}/model-options", response_model=APIResponse[list[ConfigPlanModelOptionsDTO]], summary="预览草稿方案的成员模型参数")
+async def preview_source_plan_model_options(
+    source_key: str,
+    payload: ConfigSourceEditRequest,
+    config_service: Annotated[ConfigService, Depends(get_config_service)],
+    plan_id: str = Query(min_length=1),
+    _: str = Depends(verify_local_token),
+    request_id: str = Depends(get_request_id),
+):
+    return _inspect_source_plan_models(config_service, source_key, plan_id, request_id, payload)
+
+
+def _inspect_source_plan_models(
+    config_service: ConfigService, source_key: str, plan_id: str, request_id: str, payload: ConfigSourceEditRequest | None,
+):
+    try:
+        result = config_service.inspect_source_plan_models(source_key=source_key, plan_id=plan_id,
+            gateway_id=require_current_gateway_id("方案成员参数检查"), request=payload)
     except ConfigConflictError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     except (ValueError, TypeError) as error:

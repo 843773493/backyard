@@ -23,6 +23,7 @@ import type {
 } from "../../types/toolTesting";
 import type { ConfiguredModel, ModelReference } from "../../types/backend";
 import { sameModel } from "../../utils/modelReference";
+import ModelReferencePicker from "./ModelReferencePicker";
 import AgentToolTree, { type ToolGroup } from "./AgentToolTree";
 import { gatewayWorkspaceKey, type GatewayWorkspaceRequestTarget } from "../../api/workspaceIdentity";
 import {
@@ -426,12 +427,12 @@ export default function AgentToolSettings({
               {error ? <div className="composer-tool-error failure-summary bt-error-notice" role="alert">{failureSummary(error)}</div>
                 : !availableModels ? <small role="status">{t("composer.tools.loading")}</small>
                 : availableModels.length === 0 ? <small role="status">{t("configuration.plan.noModels")}</small> : null}
-              {availableModels?.map((model) => <label key={JSON.stringify(model.model_ref)}>
-                <input type="checkbox" checked={selectedModels.some(ref => sameModel(ref, model.model_ref))}
-                  onChange={(event) => setSelectedModels((current) => event.target.checked
-                    ? [...current, model.model_ref] : current.filter(ref => !sameModel(ref, model.model_ref)))} />
-                {model.model_ref.provider_id} / {model.model_ref.model_id} · {model.model}
-              </label>)}
+              {availableModels?.length ? <ModelReferencePicker multiple label={t("configuration.modelPicker.choose")}
+                caption={selectedModels.length ? t("configuration.modelPicker.selected", selectedModels.length) : t("configuration.modelPicker.choose")}
+                choices={availableModels.map(model => ({
+                  reference: model.model_ref, name: model.name, model: model.model, providerName: model.provider_name,
+                }))} selected={selectedModels} onChoose={reference => setSelectedModels(current =>
+                  current.some(ref => sameModel(ref, reference)) ? current.filter(ref => !sameModel(ref, reference)) : [...current, reference])} /> : null}
               <label>{t("composer.tools.testRepetitions")}
                 <input type="number" min={1} max={20} value={repetitions || ""} onChange={(event) => setRepetitions(Math.min(20, Number(event.target.value) || 0))} />
               </label>

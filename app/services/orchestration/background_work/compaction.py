@@ -19,7 +19,10 @@ from app.agents.summarization.generation import (
     CompactionGenerator,
     SummaryCallBudget,
 )
-from app.core.job_context import reset_current_model_plan, set_current_model_plan
+from app.core.job_context import (
+    reset_current_model_plan_binding,
+    set_current_model_plan_binding,
+)
 from app.core.path_utils import SessionCatalogComponents, workspace_context
 from app.core.shielded_cleanup import run_sync_shielded
 from app.domain.background_work import (
@@ -140,13 +143,13 @@ class CompactionTaskHandler:
             budget = SummaryCallBudget(self.deadline(handle).timestamp(), calls_used=calls, failure_retries_used=min(max(failures - 1, 0), 1))
             previous = await run_sync_shielded(self._saver._storage.compactions.predecessor_result, value.frozen)
             async with AsyncExitStack() as resources:
-                runtime, credentials = await self._config.prepare_frozen_model_plan(value.model_plan)
+                runtime, credentials = await self._config.prepare_frozen_model_plan_binding(value.model_plan)
                 with self._config.use_llm_credentials(credentials):
                     candidates = await run_sync_shielded(
                         build_model_plan_candidates, self._config, runtime, invocation_purpose="compaction",
                         release=lambda model: resources.push_async_callback(run_cleanup_shielded, model.aclose),
                     )
-                resources.callback(reset_current_model_plan, set_current_model_plan(value.model_plan))
+                resources.callback(reset_current_model_plan_binding, set_current_model_plan_binding(value.model_plan))
                 policies = {}
                 frozen_policies = {} if value.target_constraint is None else value.target_constraint.get("output_policies", {})
                 for candidate in candidates:

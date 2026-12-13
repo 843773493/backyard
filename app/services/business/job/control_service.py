@@ -204,6 +204,7 @@ class JobControlService:
             session_id=session_id, thread_id=thread_id,
             job_id=job.job_id if job else None,
             turn_id=job.queue_record.cursor.admission.turn_id if job else None,
+            composer_operation_id=job.queue_record.composer_operation_id if job else None,
             execution_id=(job.queue_record.cursor.admission.execution_id if job else
                           pause.execution_id if pause is not None and pause.outcome == "execution_lost" else None),
             state=gate.state if gate else "running" if job else "idle",

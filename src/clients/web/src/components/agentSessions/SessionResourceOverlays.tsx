@@ -1,8 +1,5 @@
 import { t } from '../../../../shared/core/i18n/index.js';
-import type { Dispatch, ReactNode, RefObject, SetStateAction } from "react";
-import { gatewayWorkspaceKey } from "../../api/workspaceIdentity";
-import type { GatewayWorkspace } from "../../types/backend";
-import { remoteGatewayName, workspaceHoverTitle } from "./agentSessionsUtils";
+import type { Dispatch, ReactNode, SetStateAction } from "react";
 import {
   extractSessionIdFromClipboardText,
   isSessionId,
@@ -74,11 +71,6 @@ interface SessionResourceOverlaysProps {
   resourceDialog: SessionResourceDialog | null;
   setResourceDialog: Dispatch<SetStateAction<SessionResourceDialog | null>>;
   explorer: SessionResourceExplorerController;
-  workspaceFolderPicker?: {
-    anchor: RefObject<HTMLButtonElement | null>;
-    targets: GatewayWorkspace[];
-    onClose: () => void;
-  };
   canCreateInSessionFolder: boolean;
   onRequestAddWorkspace: () => void;
   onCreateCatalogSession: (workspaceId: string, locationName: string, parentNodeId?: string) => void;
@@ -100,7 +92,6 @@ export default function SessionResourceOverlays({
   resourceDialog,
   setResourceDialog,
   explorer,
-  workspaceFolderPicker,
   canCreateInSessionFolder,
   onRequestAddWorkspace,
   onCreateCatalogSession,
@@ -114,25 +105,6 @@ export default function SessionResourceOverlays({
     : null;
   return (
     <>
-    {workspaceFolderPicker ? (
-      <AnchoredOverlay open anchorRef={workspaceFolderPicker.anchor} placement="bottom-end" offset={2}
-        manageFocus onClose={workspaceFolderPicker.onClose}>
-        <div className="agent-sessions-session-menu" role="menu" aria-label={t('quickAccess.chooseWorkspace')}>
-          {workspaceFolderPicker.targets.map(workspace => {
-            const key = gatewayWorkspaceKey(workspace);
-            return <button key={key} type="button" role="menuitem" title={workspaceHoverTitle(workspace)} onClick={() => {
-              workspaceFolderPicker.onClose();
-              onCreateCatalogSession(key, workspace.name);
-            }}>
-              <span className="codicon codicon-root-folder agent-sessions-menu-item-icon" aria-hidden="true" />
-              <span className="agent-sessions-menu-item-label">
-                {workspace.connection_kind === "remote_gateway" ? `${workspace.name} · ${remoteGatewayName(workspace)}` : workspace.name}
-              </span>
-            </button>;
-          })}
-        </div>
-      </AnchoredOverlay>
-    ) : null}
     {workspaceFolderMenu ? (
       <AnchoredOverlay
         open

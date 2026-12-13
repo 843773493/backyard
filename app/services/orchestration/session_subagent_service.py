@@ -27,7 +27,7 @@ from app.agents.graph_binding import (
     DEEP_AGENT_GRAPH_BINDING,
 )
 from app.core.execution_identity import get_current_gateway_id
-from app.core.job_context import get_current_model_plan
+from app.core.job_context import get_current_model_plan_binding
 from app.core.key_lock_pool import KeyLockPool
 from app.core.session_control_store.contracts import ThreadSelection
 from app.core.thread_creation import ThreadCreationResult, ThreadCreationService
@@ -203,7 +203,7 @@ class SessionSubagentService:
                     }} != explicit_request:
                         raise RuntimeError("同一委派操作的请求意图冲突")
                 else:
-                    parent_plan = get_current_model_plan()
+                    parent_plan = get_current_model_plan_binding()
                     if parent_plan is None:
                         raise RuntimeError("委派需要父执行的冻结模型方案")
                     requested_model_plan_id = (

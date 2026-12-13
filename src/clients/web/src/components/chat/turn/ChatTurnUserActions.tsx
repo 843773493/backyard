@@ -149,10 +149,16 @@ export function ChatTurnUserSection({
         {...nodeAttributes(userNode)}
         role="group"
         aria-label={canInspectRawMessage ? rawMessageAriaLabel : t("chat.itemMenu.user")}
+        aria-busy={conversation.localTranscriptEcho}
+        data-submission-echo={conversation.localTranscriptEcho ? conversation.pendingSubmissionId : undefined}
         aria-description={timing.length ? timing.map(({ label, value }) => `${label}: ${value}`).join("\n") : undefined}
         data-chat-item-id={messageItemId}
         {...itemMenu}
       >
+        {conversation.localTranscriptEcho && <span className="chat-user-send-progress" role="status">
+          <span className="codicon codicon-clock" aria-hidden="true" />
+          <span className="visually-hidden">{t("composer.submission.waitingStatus")}</span>
+        </span>}
         {actions.editing ? (
           <ChatTurnEditForm key={userMessage.message_id} apiPort={apiPort}
             workspaceId={workspaceId} message={userMessage} actions={actions} />

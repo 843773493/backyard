@@ -60,6 +60,7 @@ from app.domain.itemized.runtime_wakeup import (
     RuntimeExecutionWakeup,
     RuntimeInputConsumption,
 )
+from app.domain.model_plan import ExecutionModelPlanBinding
 from app.prompting import internal_message_factory
 from app.prompting.validation import validate_internal_message
 from app.services.infrastructure.rollout_context.checkpoint.message_codec import (
@@ -237,11 +238,11 @@ class RuntimeExecutionOwnerMixin:
     ) -> ExecutionQueueRecord:
         return self._storage.executions.execution_queue_record(session_id, thread_id, job_id, snapshot=snapshot)
 
-    def execution_model_plan(
+    def execution_model_plan_binding(
         self, admission: ExecutionAdmission, *, checkpoint_ns: str = "",
-        binding: Mapping[str, object] | None = None,
-    ) -> dict[str, object] | None:
-        return self._storage.executions.execution_model_plan(admission, checkpoint_ns=checkpoint_ns, binding=binding)
+        binding: ExecutionModelPlanBinding | None = None,
+    ) -> ExecutionModelPlanBinding | None:
+        return self._storage.executions.execution_model_plan_binding(admission, checkpoint_ns=checkpoint_ns, binding=binding)
 
     def claim_execution_queue(self, session_id: str, thread_id: str, *, job_id: str,
                               claim_owner: str, previous_generation: int, completed_execution_id: str | None = None) -> ExecutionQueueRecord:

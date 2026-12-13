@@ -311,14 +311,14 @@
 .configuration-agent-field.configuration-entity-field { margin-block: 6px 8px; }
 .configuration-agents .configuration-agent-field > :is(input, textarea) { max-width: 100%; }
 .configuration-agents .configuration-agent-field-actions { width: 24px; min-height: 24px; padding: 0; }
-.configuration-entity-content .configuration-setting-dropdown {
+:is(.configuration-entity-content, .composer-tool-test-confirm) .configuration-setting-dropdown {
   display: inline-flex; align-items: center; justify-content: space-between; gap: 8px;
   min-width: 0; max-width: 100%; vertical-align: middle; text-align: start; font-weight: 400;
   color: var(--bt-settings-select-foreground, var(--bt-dropdown-foreground));
   background: var(--bt-settings-select-background, var(--bt-dropdown-background));
   border-color: var(--bt-settings-select-border, var(--bt-dropdown-border, transparent));
 }
-.configuration-entity-content .configuration-setting-dropdown:is(:hover,[aria-expanded=true]) {
+:is(.configuration-entity-content, .composer-tool-test-confirm) .configuration-setting-dropdown:is(:hover,[aria-expanded=true]) {
   background: color-mix(in srgb, var(--bt-settings-select-background, var(--bt-dropdown-background)) 92%, currentColor);
 }
 .configuration-setting-dropdown > .codicon { flex: none; }
@@ -356,3 +356,25 @@
   .configuration-plans-detail :is(nav, .configuration-agent-sidebar) { display: none; }
   .configuration-plans .configuration-plans-back { display: inline-flex; align-items: center; gap: 4px; }
 }
+
+.configuration-model-picker > input {
+  flex: none; min-width: 0; width: 100%; box-sizing: border-box; padding: 4px 6px;
+  color: var(--bt-input-foreground); background: var(--bt-input-background);
+  border: 1px solid var(--bt-input-border); font: inherit;
+}
+.configuration-model-picker :is(.configuration-model-picker-back, button[data-model-picker-row]) {
+  display: flex; align-items: center; gap: 8px;
+}
+.configuration-model-picker button[data-model-picker-row]:is(:hover, :focus-visible) {
+  color: var(--bt-active-selection-foreground); background: var(--bt-active-selection-background);
+}
+.configuration-model-picker :is(.configuration-model-picker-back > span:last-child, .configuration-model-picker-label > *) {
+  display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.configuration-model-picker-label { flex: 1; min-width: 0; }
+.configuration-model-picker button > .codicon { flex: none; }
+.configuration-model-picker .configuration-model-picker-back {
+  flex: none; min-width: 0; padding: 4px 6px; border: 0; font: inherit;
+  color: inherit; background: transparent; cursor: pointer;
+}
+.configuration-model-picker .configuration-catalog-results > p { margin: 6px; }

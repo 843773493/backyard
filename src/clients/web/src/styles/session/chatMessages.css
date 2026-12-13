@@ -216,6 +216,13 @@ button.chat-context-heading:is(:hover, :focus-visible) {
   max-width: min(90%, 760px);
 }
 
+.chat-user-send-progress {
+  position: absolute;
+  inset-inline-end: calc(100% + 6px);
+  inset-block-start: 8px;
+  color: var(--bt-text-muted);
+}
+
 .chat-user-skill-marker {
   display: flex;
   align-items: center;

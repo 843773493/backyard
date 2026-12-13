@@ -108,6 +108,7 @@ class GatewayManagedWorkspaceListDTO(BaseModel):
     gateway_name: str
     connection_kind: GatewayConnectionKind
     items: list[GatewayManagedWorkspaceDTO] = Field(default_factory=list)
+    created_workspace_id: str | None = None
 
 
 class CreateFederationManagedWorkspaceRequest(BaseModel):
@@ -125,6 +126,9 @@ class CreateGatewayManagedWorkspaceRequest(CreateFederationManagedWorkspaceReque
     gateway_connection_id: str | None = Field(
         default=None,
         description="为空时管理本机 Gateway；否则管理指定远程 Gateway",
+    )
+    navigation_parent_node_id: str | None = Field(
+        default=None, min_length=1, description="入口 Gateway 中接收新工作区的导航文件夹",
     )
 
 

@@ -479,7 +479,7 @@ function ResourcePanelForOwner({
                               resource={resource}
                               selected={isPreviewedResource(resource, activePreviewPath)}
                               busy={busyResourceId === resource.resource_id}
-                              onControl={handleControl}
+                              onControl={action => handleControl(resource.kind, resource.resource_id, action)}
                               onOwnerControl={onOwnerControl ? handleOwnerControl : undefined}
                               onCopy={handleCopy}
                               onOpenTerminal={handleOpenTerminal}

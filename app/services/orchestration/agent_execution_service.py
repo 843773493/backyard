@@ -280,6 +280,8 @@ class AgentExecutionService(JobStepExecutor):
             tuple(sorted((name, visible) for name, visible in model_visibility_overrides.items() if not name.startswith("mcp__"))),
             model_plan["model_plan_id"],
             model_plan["config_revision"],
+            # Agent 写入绑定的档位可被入队时的 Thread 档位替换。
+            model_plan.get("reasoning_effort"),
             include_team_tools,
             gateway_id,
         )

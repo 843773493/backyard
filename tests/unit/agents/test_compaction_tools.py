@@ -15,7 +15,10 @@ from app.agents.summarization.retry import (
     validate_summary_text,
 )
 from app.agents.summarization.tool_middleware import CompactionToolsMiddleware
-from app.core.job_context import reset_current_model_plan, set_current_model_plan
+from app.core.job_context import (
+    reset_current_model_plan_binding,
+    set_current_model_plan_binding,
+)
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 
 
@@ -28,11 +31,11 @@ async def compaction_tool_case():
     runtime = ToolRuntime(state={}, context=None, config={}, stream_writer=lambda _: None,
                           tool_call_id="compact-call", store=None, tools=middleware.tools)
     plan = {"model_plan_id": "frozen-plan", "models": [{"provider_id": "selected", "model_id": "model"}]}
-    token = set_current_model_plan(plan)
+    token = set_current_model_plan_binding(plan)
     try:
         yield owner, submit, middleware, runtime, plan
     finally:
-        reset_current_model_plan(token)
+        reset_current_model_plan_binding(token)
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])

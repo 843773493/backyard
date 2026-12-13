@@ -210,7 +210,7 @@ async function openBrowser(resourceId, sessionId) {
   await attachedBrowser(panel);
   return panel;
 }
-async function terminalInput(marker) {
+async function terminalInput(marker, decoration = "") {
   const frame = (await terminalPanel()).frameLocator(".terminal-panel-frame");
   const moduleFailures = () => result.failed_requests.filter((request) =>
     request.path.startsWith("/api/gateway/attach/terminal/")
@@ -232,7 +232,8 @@ async function terminalInput(marker) {
   const input = frame.locator(".xterm-helper-textarea");
   await input.focus();
   // 参数分开拼接，断言目标不会只因命令回显而命中。
-  await input.pressSequentially(`printf 'PERSIST_%s_%s\\n' 'READY' '${marker}'`, { delay: 1 });
+  const reset = decoration ? "\\033[0m" : "";
+  await input.pressSequentially(`printf '${decoration}PERSIST_%s_%s${reset}\\n' 'READY' '${marker}'`, { delay: 1 });
   await input.press("Enter");
   await waitUntil("真实 PTY 输出", async () => (await frame.locator(".xterm-rows").innerText()).includes(`PERSIST_READY_${marker}`));
 }
@@ -654,8 +655,10 @@ try {
     await editorFrame.getByLabel("浏览器操作", { exact: true }).click();
     await editorFrame.locator("#close-browser").click();
     await waitUntil("真实 Browser 停止", async () => (await api(`/api/v1/resources/${result.browser_id}`)).status === "closed");
-    await terminalPanel();
-    await command(panelToolbar, "停止", "stop", result.terminal_id);
+    const stoppedTerminals = await terminalPanel();
+    await command(stoppedTerminals, "停止", "stop", result.terminal_id, {
+      menuTrigger: terminalMenu(stoppedTerminals, result.terminal_id),
+    });
     step = "delete-retained-resources";
     for (const resourceId of [result.terminal_id, result.browser_id]) {
       const resource = await api(`/api/v1/resources/${resourceId}`);
@@ -709,11 +712,13 @@ try {
       step = "terminal-appearance-in-attach";
       result.terminalAppearance = await checkAttachAppearance(terminals.frameLocator(".terminal-panel-frame"),
         terminalUrl, "#attach-toggle.is-attached");
-      await terminalInput("AFTER_THEME_RELOAD");
+      await terminalInput("AFTER_THEME_RELOAD", "\\033[38;5;4;48;2;151;151;151m");
       step = "read-selected-terminal-output";
       const outputReply = page.waitForResponse(reply => reply.request().method() === "GET"
         && new URL(reply.url()).pathname === `/api/v1/resources/${terminal.resource_id}`);
-      const stopped = await command(panelToolbar, "停止", "stop", terminal.resource_id);
+      const stopped = await command(terminals, "停止", "stop", terminal.resource_id, {
+        menuTrigger: terminalMenu(terminals, terminal.resource_id),
+      });
       assert.equal(stopped.status, "terminated");
       const detail = await ownedResourceReply(await outputReply);
       assert.equal(detail.resource_id, terminal.resource_id);
@@ -722,7 +727,33 @@ try {
       await expect(stoppedOutput).toHaveAttribute("aria-busy", "false");
       const rows = stoppedOutput.locator(".xterm-rows");
       await expect(rows).toContainText("PERSIST_READY_AFTER_THEME_RELOAD");
+      assert.ok(detail.metadata.display_buffer.includes("\x1b[38;5;4;48;2;151;151;151mPERSIST_READY_AFTER_THEME_RELOAD"));
+      const outputMarker = rows.getByText("PERSIST_READY_AFTER_THEME_RELOAD", { exact: true });
+      await expect(outputMarker).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
       result.stoppedOutput = { visibleMarker: "PERSIST_READY_AFTER_THEME_RELOAD", earlierMarkerInDetail: true };
+
+      step = "delete-running-terminal-from-list";
+      const disposable = await api("/api/v1/resources/terminals", "POST", { retention_scope: "workspace" });
+      assert.equal(disposable.status, "running");
+      const disposableRow = terminalRow(terminals, disposable.resource_id);
+      await disposableRow.hover();
+      const writes = [];
+      const recordWrite = request => {
+        const path = new URL(request.url()).pathname;
+        if (request.method() === "POST" && path.startsWith(`/api/v1/resources/${disposable.resource_id}/`)) writes.push(path);
+      };
+      page.on("request", recordWrite);
+      const [deleteReply] = await Promise.all([
+        page.waitForResponse(reply => reply.request().method() === "POST"
+          && new URL(reply.url()).pathname === `/api/v1/resources/${disposable.resource_id}/delete`),
+        disposableRow.getByRole("button", { name: /^删除终端与进程 · / }).click(),
+      ]);
+      assert.equal((await ownedResourceReply(deleteReply)).status, "deleted");
+      await expect(disposableRow).toHaveCount(0);
+      await expect(stoppedOutput).toBeVisible();
+      page.off("request", recordWrite);
+      assert.deepEqual(writes, [`/api/v1/resources/${disposable.resource_id}/delete`]);
+      result.runningTerminalDeleted = true;
       result.terminal_management = { resource_id: terminal.resource_id, source_thread: other,
         list_ids: terminalList.items.map(item => item.resource_id), list_omits_output: true,
         real_pty_marker: "PERSIST_READY_MANAGEMENT", selected_output_visible: true, attach_url: terminalUrl.href };
@@ -760,6 +791,34 @@ try {
       assert.equal(await browserFrame.locator("#address-input").inputValue(), address);
       result.browser_management = { resource_id: createdBrowser.resource_id, source_thread: other,
         list_ids: browserList.items.map(item => item.resource_id), attached: true, attach_url: browserUrl.href };
+
+      step = "browser-create-preserves-selection";
+      const preview = workspaceBrowsers.locator("iframe.workspace-runtime-preview-frame.browser");
+      await workspaceBrowsers.locator(".workspace-runtime-preview-close").click();
+      await expect(preview).toHaveCount(0);
+      const createPath = "**/api/v1/resources/browsers";
+      const unblock = Promise.withResolvers();
+      await page.route(createPath, async route => {
+        await unblock.promise;
+        await route.continue();
+      }, { times: 1 });
+      const creating = page.waitForResponse(reply => reply.request().method() === "POST"
+        && new URL(reply.url()).pathname === "/api/v1/resources/browsers");
+      try {
+        await toolbarAction("新建浏览器").click();
+        await expect(toolbarAction("新建浏览器")).toBeDisabled();
+        const existing = await browserRow(workspaceBrowsers, createdBrowser.resource_id);
+        await existing.locator(".resource-tree-main").click();
+        await expect(preview).toHaveAttribute("src", new RegExp(`browserId=${createdBrowser.resource_id}`));
+      } finally { unblock.resolve(); }
+      const additional = await ownedResourceReply(await creating);
+      const additionalRow = await browserRow(workspaceBrowsers, additional.resource_id);
+      await expect(additionalRow).not.toHaveClass(/is-selected/);
+      await expect(preview).toHaveAttribute("src", new RegExp(`browserId=${createdBrowser.resource_id}`));
+      const detached = await api(`/api/v1/resources/${additional.resource_id}/detach`, "POST",
+        { expected_revision: additional.owner_revision, thread: other });
+      await api(`/api/v1/resources/${additional.resource_id}/delete`, "POST", { expected_revision: detached.owner_revision });
+      result.concurrentBrowserCreatePreservedSelection = true;
     }
     const detachedBrowser = await command(await browserRow(workspaceBrowsers, createdBrowser.resource_id), "解除关联", "detach", createdBrowser.resource_id,
       { expectedRevision: createdBrowser.owner_revision });
@@ -767,6 +826,8 @@ try {
     const removedBrowser = await command(await browserRow(workspaceBrowsers, createdBrowser.resource_id), "删除", "delete", createdBrowser.resource_id,
       { expectedRevision: detachedBrowser.owner_revision });
     assert.equal(removedBrowser.status, "deleted");
+    await expect(workspaceBrowsers.locator(".workspace-runtime-preview-frame")).toHaveCount(0);
+    await expect(workspaceBrowsers.getByRole("alert")).toHaveCount(0);
     result.workspace_browser_created_and_deleted = true;
     await page.reload({ waitUntil: "domcontentloaded" });
     await page.getByTestId("workspace-navigation-root-drop-target").waitFor({ state: "visible" });

@@ -169,6 +169,10 @@ export class SourceSettings extends Disposable {
   }
   get document(): SourceDocument { return configSourceFiles(this.files).currentDocument(this.resource); }
   get pendingSubmission(): string | undefined { return configSourceFiles(this.files).pendingSubmission(this.resource); }
+  inspectSourcePlanModels(planId: string, signal?: AbortSignal) {
+    const jsonc = this.model.isDirty() && this.document.writable ? this.model.textEditorModel!.getValue() : undefined;
+    return configSourceFiles(this.files).inspectPlanModels(this.resource, planId, jsonc, signal);
+  }
   preflightDraft(signal?: AbortSignal, modelRef?: { provider_id: string; model_id?: string }) {
     return configSourceFiles(this.files).preflight(this.resource, this.model.textEditorModel!.getValue(), signal, modelRef);
   }

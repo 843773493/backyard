@@ -19,7 +19,7 @@ function setup() {
     connectionCommit: 0, autoDiscover: true, onAutoDiscover: mock() };
   const onImport = mock(), onApplyMode = mock(), onOpenSource = mock();
   let selectedModelId = 'main';
-  const render = () => <ModelConnectionProbe providerId="team" models={['main', 'backup', 'third', 'fourth', 'fifth'].map(id => ({ id, model: `upstream-${id}` }))}
+  const render = () => <ModelConnectionProbe providerId="team" providerName="Team" models={['main', 'backup', 'third', 'fourth', 'fifth'].map(id => ({ id, name: '', model: `upstream-${id}` }))}
     content={{ addModel: null, renderModels: testAction => testAction }}
     selectedModelId={selectedModelId} document={document} editor={{ ...editor }} onImport={onImport} onApplyMode={onApplyMode} canApplyMode={() => true} onOpenSource={onOpenSource} />;
   act(() => { view = create(render()); });
@@ -136,8 +136,11 @@ test('批量最多三个在途，停止取消实际请求并且不再派发后�
     signal.addEventListener('abort', () => reject(signal.reason), { once: true });
   }));
   setup();
-  const choices = view!.root.findAllByType('input').filter(item => item.props.type === 'checkbox').slice(1);
-  act(() => { for (const choice of choices) choice.props.onChange({ target: { checked: true } }); });
+  await click('configuration.modelPicker.choose');
+  const choices = () => view!.root.findAllByType('button').filter(item => 'data-model-picker-row' in item.props);
+  if (choices().length === 1) act(() => choices()[0].props.onClick({}));
+  expect(choices()).toHaveLength(5);
+  act(() => { for (const choice of choices()) choice.props.onClick({}); });
   await click('configuration.probe.testSelected');
   expect(calls.map(call => call.model_id)).toEqual(['main', 'backup', 'third']);
   await click('configuration.probe.stopBatch');
@@ -348,8 +351,10 @@ test('批量正常返回的失败保留逐项结果和完整原因，默认摘�
     } }).slice(1, -1)) : text, { headers: response.headers });
   });
   const fixture = setup();
-  const choices = view!.root.findAllByType('input').filter(item => item.props.type === 'checkbox').slice(1, 3);
-  act(() => { for (const choice of choices) choice.props.onChange({ target: { checked: true } }); });
+  await click('configuration.modelPicker.choose');
+  const choices = view!.root.findAllByType('button').filter(item => 'data-model-picker-row' in item.props);
+  expect(choices).toHaveLength(5);
+  act(() => { for (const choice of choices.slice(0, 2)) choice.props.onClick({}); });
   await click('configuration.probe.testSelected');
   expect(calls).toEqual(['main', 'backup']);
   const rows = view!.root.findAllByProps({ className: 'configuration-probe-result' });

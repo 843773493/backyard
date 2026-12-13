@@ -65,6 +65,7 @@ export function useSessionRunActions({
   refreshAgentStateSnapshot,
   createSession,
   requireThreadAction,
+  canEchoFirstSubmission,
 }: {
   apiPort: number;
   currentSession: Session | null;
@@ -79,6 +80,7 @@ export function useSessionRunActions({
   setState: SetAppState;
   refreshAgentStateSnapshot: (sessionId: string) => Promise<void>;
   requireThreadAction?: RequireThreadAction;
+  canEchoFirstSubmission?: () => boolean;
   createSession: ReturnType<typeof useSessionLifecycleActions>["createSession"];
 }) {
   const pendingRequestActions = usePendingRequestActions({
@@ -200,6 +202,7 @@ export function useSessionRunActions({
           : sessionScopeKey(activeSessionGatewayWorkspaceId, activeSession.session_id);
       const pendingSubmissionId = `op_${crypto.randomUUID().replaceAll("-", "")}`;
       const submittedAt = new Date().toISOString();
+      const echo = currentSession && queueDispatchPolicy === "after_execution" && canEchoFirstSubmission?.();
       setState((prev) => {
         const next = {
           ...prev,
@@ -246,6 +249,10 @@ export function useSessionRunActions({
         );
         const pendingList =
           next.pendingConversations.get(activeSessionCacheKey) ?? [];
+        if (echo && !prev.transcriptSubmission && !prev.activeJobIdsBySession.get(activeSessionCacheKey)
+          && !pendingList.some(item => item.pending)) {
+          next.transcriptSubmission = { scopeKey: activeSessionCacheKey, conversation, queued: false };
+        }
         next.pendingConversations.set(activeSessionCacheKey, [
           ...pendingList,
           conversation,
@@ -284,6 +291,9 @@ export function useSessionRunActions({
             activeJobIdsBySession: new Map(prev.activeJobIdsBySession),
           };
           const pendingList = next.pendingConversations.get(activeSessionCacheKey) ?? [];
+          if (next.transcriptSubmission?.conversation.pendingSubmissionId === pendingSubmissionId) {
+            next.transcriptSubmission = undefined;
+          }
           next.pendingConversations.set(activeSessionCacheKey, error instanceof ThreadSelectionChangedError
             ? pendingList.filter(conversation => conversation.pendingSubmissionId !== pendingSubmissionId) : pendingList.map(conversation =>
             conversation.pendingSubmissionId === pendingSubmissionId
@@ -322,8 +332,13 @@ export function useSessionRunActions({
       setState(prev => {
         const pending = prev.pendingConversations.get(activeSessionCacheKey) ?? [];
         const current = isCurrentSessionOwner(prev, activeSession.session_id, activeSessionGatewayWorkspaceId);
+        const echo = prev.transcriptSubmission;
         return {
           ...prev,
+          transcriptSubmission: echo?.conversation.pendingSubmissionId === pendingSubmissionId
+            ? accepted.disposition === "opened" ? { ...echo, turnId: accepted.turn_id ?? undefined }
+              : accepted.disposition === "queued" ? { ...echo, queued: true } : undefined
+            : echo,
           pendingConversations: new Map(prev.pendingConversations).set(activeSessionCacheKey,
             pending.filter(item => item.pendingSubmissionId !== pendingSubmissionId)),
           ...(current ? {
@@ -344,6 +359,7 @@ export function useSessionRunActions({
       createSession,
       defaultGatewayWorkspaceId,
       requireThreadAction,
+      canEchoFirstSubmission,
       setState,
     ],
   );

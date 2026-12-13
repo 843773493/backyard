@@ -4,6 +4,7 @@ import type { WorkspaceRouteOwner } from '../../../web/src/api/workspaceIdentity
 import { EMPTY_MODEL_PREFERENCES, modelPlanSearch, updateModelPreference,
   type ModelPickerRequest, type ModelPreferences } from '../../../web/src/state/modelPicker.js';
 import type { ModelPlan } from '../../../web/src/types/backend.js';
+import { configuredModelLabel } from '../../../web/src/utils/modelReference.js';
 import { errorMessage } from '../../../web/src/utils/errorMessage.js';
 import { Codicon } from '../../upstream/src/vs/base/common/codicons.js';
 import { Action } from '../../upstream/src/vs/base/common/actions.js';
@@ -19,8 +20,6 @@ import { workspaceContext } from '../workspace/workspaceContext.js';
 
 interface PlanPick extends IQuickPickItem { choice: Choice }
 type Choice = { action: 'select'; id: string } | { action: 'manage' | 'retry'; id: string };
-const describe = (model: ModelPlan['primary']) =>
-  [model.name ?? model.model, model.provider_name || model.model_ref.provider_id].join(' · ');
 
 function planHover(document: Document, plan: ModelPlan): HTMLElement {
   const content = document.createElement('div');
@@ -39,7 +38,7 @@ function planHover(document: Document, plan: ModelPlan): HTMLElement {
     section.append(heading);
     for (const model of models) {
       const row = document.createElement('div');
-      row.textContent = describe(model);
+      row.textContent = configuredModelLabel(model);
       section.append(row);
     }
     content.append(section);
@@ -144,8 +143,9 @@ export class ComposerModelPicker extends Disposable {
         picker.validationMessage = problem;
         picker.buttons = [{ iconClass: ThemeIcon.asClassName(Codicon.eye), tooltip: toggle.label }];
         picker.items = [
-          ...plans.map(plan => ({ id: plan.model_plan_id, label: planLabel(plan), description: describe(plan.primary),
-            detail: modelPlanSearch(plan), choice: { action: 'select', id: plan.model_plan_id } as const,
+          ...plans.map(plan => ({ id: plan.model_plan_id, label: planLabel(plan), description: configuredModelLabel(plan.primary),
+            detail: [plan.name !== planLabel(plan) ? plan.name : undefined, plan.primary.model,
+              ...plan.fallbacks.map(configuredModelLabel)].filter(Boolean).join(' · '), choice: { action: 'select', id: plan.model_plan_id } as const,
             iconClass: ThemeIcon.asClassName(plan.model_plan_id === request.currentPlanId ? Codicon.check : Codicon.blank) })),
           ...(error ? [{ id: 'retry', label: t('composer.plan.retry'), choice: retry }] : []),
           ...(manageAction ? [{ id: manage.id, label: manageAction.label, choice: manage }] : []),

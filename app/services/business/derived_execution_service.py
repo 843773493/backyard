@@ -15,7 +15,7 @@ from pydantic import JsonValue
 from app.abstractions.background_task_registry import BackgroundTaskRegistryProtocol
 from app.agents.instruction_producers import freeze_initial_derived_sources
 from app.core.execution_identity import get_current_gateway_id
-from app.core.job_context import get_current_agent_id, get_current_model_plan
+from app.core.job_context import get_current_agent_id, get_current_model_plan_binding
 from app.core.shielded_cleanup import run_sync_shielded
 from app.domain.background_work import (
     ACTIVE_BACKGROUND_TASK_STATUSES,
@@ -138,7 +138,7 @@ class DerivedExecutionService:
                 current_plan_id = None
                 parent_plan = None
             else:
-                parent_plan = None if evaluation is not None or bounded_text is not None else get_current_model_plan()
+                parent_plan = None if evaluation is not None or bounded_text is not None else get_current_model_plan_binding()
                 if parent_plan is not None:
                     agent_id = get_current_agent_id()
                     if agent_id is None:
@@ -178,7 +178,7 @@ class DerivedExecutionService:
                     model_plan_id = request.model_plan_id or current_plan_id
                     if model_plan_id is None:
                         raise RuntimeError("派生执行缺少冻结模型方案")
-                    model_plan = self._config.freeze_model_plan(agent_id, model_plan_id)
+                    model_plan = self._config.freeze_model_plan_binding(agent_id, model_plan_id)
                     if parent_plan is not None:
                         model_plan = {**parent_plan, **{key: model_plan[key] for key in (
                             "models", "model_plan_id", "model_plan_name", "config_revision",

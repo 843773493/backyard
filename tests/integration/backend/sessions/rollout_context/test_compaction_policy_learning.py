@@ -16,7 +16,7 @@ import pytest
 from boxteam_plugin_sdk.lifecycle import LifetimeScope
 
 from app.agents.model_call_execution import ModelCallExecution
-from app.core.job_context import get_current_model_plan
+from app.core.job_context import get_current_model_plan_binding
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.runtime.compaction_observation import CompactionObservationWriter
 from app.runtime.context_compaction import AgentSummarizationCompactor
@@ -136,7 +136,7 @@ async def learning_case(
         / f"node-{sha256(request.node.nodeid.encode()).hexdigest()[:12]}"
     )
     policy_workspace.mkdir(parents=True, exist_ok=True)
-    model_plan = get_current_model_plan()
+    model_plan = get_current_model_plan_binding()
     if not isinstance(model_plan, dict):
         raise TypeError("学习验收缺少可冻结模型方案")
     models = model_plan.get("models")

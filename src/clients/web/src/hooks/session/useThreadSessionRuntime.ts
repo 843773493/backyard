@@ -154,6 +154,11 @@ export function useThreadSessionRuntime({ owner, seed, active, onSessionCreated,
     history.loadTurnDetails([turnId], null, true, ["user", "metadata"]), [history.loadTurnDetails]);
   const execution = useSessionExecutionSnapshot({ active, apiPort: 0, currentSessionId: owner.sessionId,
     currentThreadId: owner.threadId, currentSessionCacheKey: scopeKey, currentWorkspaceId: requestKey, setState, readState, refreshTurnInputs });
+  const canEchoFirstSubmission = useCallback(() => {
+    const current = readState().turnTimelinesBySession?.get(scopeKey);
+    return current?.phase === "ready" && current.projectionState === "ready" && !current.hasAfter
+      && execution.isConfirmedIdle();
+  }, [readState, scopeKey, execution.isConfirmedIdle]);
   const refreshStatus = useCallback(() => {
     history.refreshTurnHistory();
     void execution.confirmExecutionSnapshot();
@@ -204,6 +209,7 @@ export function useThreadSessionRuntime({ owner, seed, active, onSessionCreated,
     currentSessionCacheKey: scopeKey, defaultGatewayWorkspaceId: requestKey,
     contentView: state.contentView, setState, refreshAgentStateSnapshot: content.refreshAgentStateSnapshot,
     createSession: lifecycle.createSession, requireThreadAction: availability.requireAction,
+    canEchoFirstSubmission,
   });
   const applySettings = useCallback(async (uiSettings: WebUiSettings) => {
     setState(previous => ({ ...previous, uiSettings, uiSettingsLoaded: true }));
@@ -220,7 +226,28 @@ export function useThreadSessionRuntime({ owner, seed, active, onSessionCreated,
   const requireWrite = useCallback(() => { availability.requireAction("write"); }, [availability.requireAction]);
   const requireSubmit = useCallback(() => { availability.requireAction("submit"); }, [availability.requireAction]);
   const conversations = useMemo(() => getConversationsForSession(owner.sessionId, state, scopeKey), [owner.sessionId, state, scopeKey]);
+  const submission = state.transcriptSubmission?.scopeKey === scopeKey ? state.transcriptSubmission : undefined;
+  const operationId = submission?.conversation.pendingSubmissionId;
+  const committed = operationId ? conversations.find(item => item.turnId
+    && (item.queueOperationId === operationId || item.turnId === submission?.turnId)) : undefined;
+  const handedOff = Boolean(committed?.userMessage && committed.turnItemsView === "full")
+    || Boolean(submission?.queued && !committed && conversations.some(item =>
+      item.queueOperationId === operationId && item.status === "queued"));
+  useLayoutEffect(() => {
+    if (handedOff) setState(previous => previous.transcriptSubmission === submission
+      ? { ...previous, transcriptSubmission: undefined } : previous);
+  }, [handedOff, submission]);
+  const echo = submission && !handedOff ? submission.conversation : undefined;
+  // 摘要与活动占位先到时仍保留完整气泡，直到正式用户正文能渲染。
+  const transcriptConversations = !echo ? conversations : committed
+    ? conversations.map(item => item === committed ? {
+      ...item, queueOperationId: operationId, pendingSubmissionId: echo.pendingSubmissionId,
+      localTranscriptEcho: true as const, userMessage: echo.userMessage,
+    } : item)
+    : [...conversations.filter(item => item.pendingSubmissionId !== operationId),
+      { ...echo, localTranscriptEcho: true as const }];
   return { state, availability, setArchived, acceptSession, views, setStatus, timeline, conversations,
+    transcriptConversations, echoOperationId: echo?.pendingSubmissionId,
     composerValue: { ...composerValue, threadWrite: { reason: availability.write, require: requireWrite, submitReason: availability.submit, requireSubmit } },
     history, actions, lifecycle, selectionIntentRef, content, traces, traceHistory, receivedEvents, scopeKey, refreshStatus,
     persistentTasks: goal.persistentTasks };

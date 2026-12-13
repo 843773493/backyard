@@ -43,11 +43,12 @@ async def test_temporary_parameter_nodes_match_sealed_hash_and_actual_sdk_body(
         "api_mode": {"protocol": protocol, "streaming": True,
                      "model_info": {}, "supports_reasoning": {}},
         "request_options": {"parameters": {
-            "temperature": 1, "top_p": 0.9, "max_tokens": 128,
+            "temperature": 1, "top_p": 0.9,
+            ("max_completion_tokens" if protocol == "responses" else "max_tokens"): 128,
             "extra_body": {"parent_only": True},
         }},
         "proxy_routes": ProxyRoutes.from_configuration(DirectProxy()),
-    }, runtime_config={"temperature": 0, "top_p": None, "max_output_tokens": None})
+    }, request_overrides={"temperature": 0, "top_p": None, "max_output_tokens": None})
     execution = dispatch_bridge(
         session_id=session_id, instruction="验证参数继承与封存", checkpointer=saver,
     )
@@ -63,10 +64,19 @@ async def test_temporary_parameter_nodes_match_sealed_hash_and_actual_sdk_body(
         )),
     )
     try:
-        for parameters, error in (
+        invalid_parameters = [
             ({"extra_body": {"temperature": 0}}, "extra_body"),
             ({"max_tokens": 16, "max_output_tokens": 16}, "别名重复"),
-        ):
+        ]
+        if protocol == "responses":
+            invalid_parameters.extend([
+                ({"max_output_tokens": 16, "max_completion_tokens": 17}, "别名重复"),
+                ({"extra_body": {"max_completion_tokens": 17}}, "extra_body"),
+                ({"extra_body": {"reasoning_effort": "low"}}, "extra_body.*reasoning_effort"),
+                ({"extra_body": {"verbosity": "low"}}, "extra_body.*verbosity"),
+                ({"extra_body": {"response_format": {"type": "json_object"}}}, "extra_body.*response_format"),
+            ])
+        for parameters, error in invalid_parameters:
             with dispatch_execution_scope(saver, session_id, turn_id), pytest.raises(ValueError, match=error):
                 invalid = request.override(model_settings=parameters)
                 if mode == "sync":

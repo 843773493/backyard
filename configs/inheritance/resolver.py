@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from copy import copy
 from pathlib import Path
 from types import MappingProxyType
 from typing import Literal, cast
@@ -152,6 +153,20 @@ class ConfigGraph:
     def local_settings(self, node: ResolvedNode) -> Mapping[str, ConfigValue]:
         """返回节点自己的定义，包含无文件的运行时子节点。"""
         return self._local_settings[node.location]
+
+    def at_scope(self, scope: ResolvedNode) -> ConfigGraph:
+        """从同一份来源视图解析声明所在的作用域；上下文引用缓存仅在该作用域内有效。"""
+        if scope is self.resolve_scope():
+            return self
+        graph = copy(self)
+        graph.entry = scope.location
+        graph._scope = scope
+        graph._scope_settings_override = None
+        graph._nodes = {node.location: node for node in scope.chain}
+        graph._local_settings = {node.location: self.local_settings(node) for node in scope.chain}
+        graph._validated_options = set()
+        graph._resolving = []
+        return graph
 
     def node_reference(self, node: ResolvedNode) -> str:
         """给配置 writer 返回可冷启动解析的表达式；原生路径只由目标 owner 解释。"""

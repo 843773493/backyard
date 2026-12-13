@@ -149,6 +149,8 @@ def mapped_chat_parameters(
     params = {key: value for key, value in parameters.items() if key not in WIRE_EXCLUDED_KEYS}
     extra_body = params.pop("extra_body", None)
     model_name = params.pop("model", None)
+    # completion() 默认传 None；get_optional_params() 自身默认 False，会把缺省写进封存正文。
+    params.setdefault("stream", None)
     mapped = get_optional_params(
         model=model, custom_llm_provider=custom_llm_provider, messages=messages, **params,
     )

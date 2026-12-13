@@ -49,9 +49,12 @@ SELECT tr.turn_id, tr.status, tr.final_item_id, tr.session_id,
               AND json_extract(item.projection_manifest_json, '$.projection_identity.model_call_id')=+call.model_call_id
               AND json_type(item.projection_manifest_json, '$.projection_identity.projection_message_id')='text'
             ORDER BY item.item_sequence DESC LIMIT 1
-        )) AS model_requests
+        )) AS model_requests,
+       composer.composer_operation_id
 FROM turn_records tr
 JOIN turn_acceptances acceptance ON acceptance.session_id=tr.session_id
     AND acceptance.thread_id=tr.thread_id AND acceptance.turn_id=tr.turn_id
 LEFT JOIN executions e ON e.execution_id=tr.last_execution_id
+LEFT JOIN execution_queue composer ON composer.checkpoint_ns=''
+    AND composer.execution_id=tr.initial_execution_id
 WHERE tr.turn_id IN ({turn_ids})

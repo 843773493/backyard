@@ -12,6 +12,7 @@ import httpx
 
 from app.agents.provider_api_mode import ProviderApiMode, parse_provider_api_mode
 from app.agents.providers.request_parameters import (
+    merge_request_parameters,
     normalize_request_headers,
     normalize_request_parameters,
     output_token_reservation,
@@ -103,7 +104,7 @@ def validate_provider_configuration(
 
 def build_model_from_provider(
     provider: dict[str, Any],
-    runtime_config: dict[str, Any],
+    request_overrides: Mapping[str, Any],
     *,
     prompt_cache_key: str | None = None,
     invocation_purpose: ProviderInvocationPurpose = "agent",
@@ -113,7 +114,15 @@ def build_model_from_provider(
     if isinstance(provider.get("api_key"), str) and provider["api_key"].startswith(("secret:", "${")):
         raise ValueError("模型凭据引用尚未解析，不能把引用作为 API Key 发送")
     api_mode, request_options = validate_provider_configuration(provider)
-    validate_extra_body(request_options["parameters"], protocol=api_mode.protocol)
+    from app.runtime.litellm_runtime import validate_reasoning_effort_supported
+
+    parameters = merge_request_parameters(
+        request_options["parameters"],
+        request_overrides,
+        protocol=api_mode.protocol,
+    )
+    validate_extra_body(parameters, protocol=api_mode.protocol)
+    output_token_reservation(parameters, protocol=api_mode.protocol)
     authentication = provider.get("credential_source")
     chatgpt_auth_directory = None
     if provider["custom_llm_provider"] == "chatgpt":
@@ -128,13 +137,16 @@ def build_model_from_provider(
         authentication = f"oauth:chatgpt:{credential.account_id}" if credential.account_id else None
         ensure_litellm_chatgpt_model_capabilities(provider["model"])
 
+    validate_reasoning_effort_supported(
+        model=provider["model"], custom_llm_provider=provider["custom_llm_provider"], parameters=parameters,
+    )
     if api_mode.protocol == "responses":
         from app.agents.providers.openai_responses import build_openai_responses_model
 
         model = build_openai_responses_model(
             provider=provider,
-            runtime_config=runtime_config,
-            request_options=request_options,
+            request_parameters=parameters,
+            extra_headers=request_options["default_headers"],
             prompt_cache_key=prompt_cache_key,
             invocation_purpose=invocation_purpose,
             chatgpt_auth_directory=chatgpt_auth_directory,
@@ -144,8 +156,8 @@ def build_model_from_provider(
 
         model = build_litellm_chat_model(
             provider=provider,
-            runtime_config=runtime_config,
-            request_options=request_options,
+            request_parameters=parameters,
+            extra_headers=request_options["default_headers"],
             prompt_cache_key=prompt_cache_key,
             invocation_purpose=invocation_purpose,
         )

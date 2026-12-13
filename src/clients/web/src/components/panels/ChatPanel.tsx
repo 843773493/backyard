@@ -120,7 +120,7 @@ const renderChatPanelItem: ItemContent<
     <div
       className="chat-virtual-item"
       data-turn-id={item.conversation.turnId}
-      data-transcript-process={JSON.stringify({kind:"turn",id:item.conversation.turnId})}
+      data-transcript-process={item.conversation.turnId ? JSON.stringify({ kind: "turn", id: item.conversation.turnId }) : undefined}
     >
       <div>
         <ChatTurnErrorBoundary
@@ -149,7 +149,8 @@ export function transcriptConversationsForDisplay(
   conversations: readonly ConversationView[],
 ): ConversationView[] {
   return conversations.filter((conversation) =>
-    !conversation.pending || conversation.activeJobOverlay,
+    conversation.pendingSubmissionId && !conversation.jobId
+      ? conversation.localTranscriptEcho : !conversation.pending || conversation.activeJobOverlay,
   );
 }
 

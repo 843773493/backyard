@@ -6,7 +6,7 @@ import json
 import sqlite3
 from collections.abc import Collection, Mapping
 from dataclasses import asdict
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from app.core.identifier import create_prefixed_id
 from app.core.sqlite_state import utc_now_text
@@ -30,6 +30,7 @@ from app.domain.itemized.execution_queue import (
     TurnExecutionState,
 )
 from app.domain.itemized.hashing import sha256_jcs
+from app.domain.model_plan import ExecutionModelPlanBinding
 from app.services.infrastructure.rollout_context.execution.steering import (
     _has_queued_user_input,
 )
@@ -312,7 +313,7 @@ class RolloutExecutionQueueMixin:
             "JOIN turn_acceptances acceptance USING(session_id,thread_id,turn_id) "
             "WHERE execution.execution_id=execution_queue.execution_id),"
             "(SELECT accepted_ingress_id IS NOT NULL AND resumed_from_execution_id IS NULL "
-            "FROM executions WHERE execution_id=execution_queue.execution_id) "
+            "FROM executions WHERE execution_id=execution_queue.execution_id),composer_operation_id "
             "FROM execution_queue WHERE checkpoint_ns=? AND job_id=?",
             (checkpoint_ns, job_id),
         ).fetchone()
@@ -338,7 +339,7 @@ class RolloutExecutionQueueMixin:
         self._validate_execution_queue_input(connection, admission, queue_input)
         if admission.job_id != job_id:
             raise RuntimeError("执行队列与 admission Job identity 不一致")
-        return ExecutionQueueRecord(cursor, queue_input, row[4], row[5], row[6], row[7], row[8], row[9], bool(row[12]), row[10], row[11], row[13], row[14], row[11] == 0 and bool(row[15]))
+        return ExecutionQueueRecord(cursor, queue_input, row[4], row[5], row[6], row[7], row[8], row[9], bool(row[12]), row[10], row[11], row[13], row[14], row[11] == 0 and bool(row[15]), composer_operation_id=row[16])
 
     def execution_queue_revision(self, session_id: str, thread_id: str) -> int:
         """版本通知只读原事务递增的计数，不物化或校验未消费的队列输入。"""
@@ -535,10 +536,10 @@ class RolloutExecutionQueueMixin:
         with self._storage.read_connection(session_id, thread_id, checkpoint_ns, snapshot=snapshot) as connection:
             return self._execution_queue_record(connection, session_id, thread_id, checkpoint_ns, job_id)
 
-    def execution_model_plan(
+    def execution_model_plan_binding(
         self, admission: ExecutionAdmission, *, checkpoint_ns: str = "",
-        binding: Mapping[str, object] | None = None,
-    ) -> dict[str, object] | None:
+        binding: ExecutionModelPlanBinding | None = None,
+    ) -> ExecutionModelPlanBinding | None:
         """只在首次准入写入冻结配置，恢复只读同一事实。"""
         owner = (admission.session_id, admission.thread_id, admission.execution_id, admission.job_id)
         query = ("SELECT model_plan_binding_json FROM executions "
@@ -546,7 +547,7 @@ class RolloutExecutionQueueMixin:
         if binding is None:
             with self._storage.read_connection(admission.session_id, admission.thread_id, checkpoint_ns) as connection:
                 row = connection.execute(query, owner).fetchone()
-                return json.loads(row[0]) if row is not None and row[0] is not None else None
+                return cast(ExecutionModelPlanBinding, json.loads(row[0])) if row is not None and row[0] is not None else None
         with (
             self._storage._lock(admission.thread_id, checkpoint_ns, session_id=admission.session_id),
             self._storage._connect(admission.thread_id, checkpoint_ns, session_id=admission.session_id) as connection,
@@ -562,7 +563,7 @@ class RolloutExecutionQueueMixin:
             if row is None or row[0] is None:
                 raise RuntimeError("无法绑定已准入 Execution 的模型方案")
             self._storage._commit_connection(connection)
-            return json.loads(row[0])
+            return cast(ExecutionModelPlanBinding, json.loads(row[0]))
 
     def claim_execution_queue(
         self, session_id: str, thread_id: str, *, job_id: str, claim_owner: str,

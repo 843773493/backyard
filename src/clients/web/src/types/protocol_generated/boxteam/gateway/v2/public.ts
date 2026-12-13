@@ -92,6 +92,7 @@ export interface CreateGatewayManagedWorkspaceRequest {
   name?: string | undefined;
   create_directory?: boolean | undefined;
   gateway_connection_id?: string | undefined;
+  navigation_parent_node_id?: string | undefined;
 }
 
 export interface PortForwardEndpoint {
@@ -655,6 +656,7 @@ export interface GatewayManagedWorkspaceListDTO {
   gateway_name: string;
   connection_kind: string;
   items: GatewayManagedWorkspaceDTO[];
+  created_workspace_id?: string | undefined;
 }
 
 export interface GatewayRemoteConnectionSummaryDTO {
@@ -1549,7 +1551,13 @@ export const CreateFederationManagedWorkspaceRequest: MessageFns<CreateFederatio
 };
 
 function createBaseCreateGatewayManagedWorkspaceRequest(): CreateGatewayManagedWorkspaceRequest {
-  return { root_path: "", name: undefined, create_directory: undefined, gateway_connection_id: undefined };
+  return {
+    root_path: "",
+    name: undefined,
+    create_directory: undefined,
+    gateway_connection_id: undefined,
+    navigation_parent_node_id: undefined,
+  };
 }
 
 export const CreateGatewayManagedWorkspaceRequest: MessageFns<CreateGatewayManagedWorkspaceRequest> = {
@@ -1560,6 +1568,9 @@ export const CreateGatewayManagedWorkspaceRequest: MessageFns<CreateGatewayManag
       create_directory: isSet(object.create_directory) ? globalThis.Boolean(object.create_directory) : undefined,
       gateway_connection_id: isSet(object.gateway_connection_id)
         ? globalThis.String(object.gateway_connection_id)
+        : undefined,
+      navigation_parent_node_id: isSet(object.navigation_parent_node_id)
+        ? globalThis.String(object.navigation_parent_node_id)
         : undefined,
     };
   },
@@ -1578,6 +1589,9 @@ export const CreateGatewayManagedWorkspaceRequest: MessageFns<CreateGatewayManag
     if (message.gateway_connection_id !== undefined) {
       obj.gateway_connection_id = message.gateway_connection_id;
     }
+    if (message.navigation_parent_node_id !== undefined) {
+      obj.navigation_parent_node_id = message.navigation_parent_node_id;
+    }
     return obj;
   },
 
@@ -1594,6 +1608,7 @@ export const CreateGatewayManagedWorkspaceRequest: MessageFns<CreateGatewayManag
     message.name = object.name ?? undefined;
     message.create_directory = object.create_directory ?? undefined;
     message.gateway_connection_id = object.gateway_connection_id ?? undefined;
+    message.navigation_parent_node_id = object.navigation_parent_node_id ?? undefined;
     return message;
   },
 };
@@ -5335,7 +5350,14 @@ export const GatewayManagedWorkspaceDTO: MessageFns<GatewayManagedWorkspaceDTO> 
 };
 
 function createBaseGatewayManagedWorkspaceListDTO(): GatewayManagedWorkspaceListDTO {
-  return { gateway_connection_id: undefined, gateway_id: "", gateway_name: "", connection_kind: "", items: [] };
+  return {
+    gateway_connection_id: undefined,
+    gateway_id: "",
+    gateway_name: "",
+    connection_kind: "",
+    items: [],
+    created_workspace_id: undefined,
+  };
 }
 
 export const GatewayManagedWorkspaceListDTO: MessageFns<GatewayManagedWorkspaceListDTO> = {
@@ -5350,6 +5372,9 @@ export const GatewayManagedWorkspaceListDTO: MessageFns<GatewayManagedWorkspaceL
       items: globalThis.Array.isArray(object?.items)
         ? object.items.map((e: any) => GatewayManagedWorkspaceDTO.fromJSON(e))
         : [],
+      created_workspace_id: isSet(object.created_workspace_id)
+        ? globalThis.String(object.created_workspace_id)
+        : undefined,
     };
   },
 
@@ -5370,6 +5395,9 @@ export const GatewayManagedWorkspaceListDTO: MessageFns<GatewayManagedWorkspaceL
     if (message.items?.length) {
       obj.items = message.items.map((e) => GatewayManagedWorkspaceDTO.toJSON(e));
     }
+    if (message.created_workspace_id !== undefined) {
+      obj.created_workspace_id = message.created_workspace_id;
+    }
     return obj;
   },
 
@@ -5385,6 +5413,7 @@ export const GatewayManagedWorkspaceListDTO: MessageFns<GatewayManagedWorkspaceL
     message.gateway_name = object.gateway_name ?? "";
     message.connection_kind = object.connection_kind ?? "";
     message.items = object.items?.map((e) => GatewayManagedWorkspaceDTO.fromPartial(e)) || [];
+    message.created_workspace_id = object.created_workspace_id ?? undefined;
     return message;
   },
 };

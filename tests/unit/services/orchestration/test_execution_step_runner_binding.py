@@ -25,7 +25,7 @@ from app.services.orchestration.execution_step.failures import (
 )
 from app.services.orchestration.execution_step.runner import (
     StepRunner,
-    apply_reasoning_effort_override,
+    apply_queued_reasoning_effort,
 )
 from app.services.orchestration.message_stream.runtime import MessageStreamRuntime
 from tests.support.diagnostic_failures import DiagnosticFailure
@@ -33,8 +33,8 @@ from tests.support.diagnostic_failures import DiagnosticFailure
 
 def test_composer_reasoning_effort_overrides_only_when_selected():
     plan = {"model_plan_id": "plan", "reasoning_effort": "low"}
-    assert apply_reasoning_effort_override(plan, None) is plan
-    assert apply_reasoning_effort_override(plan, "xhigh") == {
+    assert apply_queued_reasoning_effort(plan, None) is plan
+    assert apply_queued_reasoning_effort(plan, "xhigh") == {
         "model_plan_id": "plan", "reasoning_effort": "xhigh",
     }
 

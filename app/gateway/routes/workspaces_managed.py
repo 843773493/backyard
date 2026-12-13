@@ -41,6 +41,7 @@ from app.gateway.routes._shared import (
     _gateway_root,
     _managed_workspace_list,
     get_registry,
+    get_workspace_navigation_store,
     get_workspace_runtime_controller,
     resolve_management_directory,
 )
@@ -200,10 +201,12 @@ async def create_gateway_managed_workspace(
     registry: GatewayWorkspaceRegistry = Depends(get_registry),
 ):
     connection_id = payload.gateway_connection_id
-    remote_data: dict[str, object] | None = None
+    parent_node_id = payload.navigation_parent_node_id
     try:
+        if parent_node_id is not None:
+            get_workspace_navigation_store(request).require_folder(parent_node_id)
         if connection_id is None:
-            await create_direct_managed_workspace(
+            target = await create_direct_managed_workspace(
                 registry=registry,
                 controller=controller,
                 project_root=get_project_root(),
@@ -213,6 +216,9 @@ async def create_gateway_managed_workspace(
                 request_id=request_id,
                 config=request.app.state.gateway_config_reload,
                 plugins=request.app.state.service_plugins,
+            )
+            result = (await _managed_workspace_list(registry, check_health=False)).model_copy(
+                update={"created_workspace_id": target.workspace_id},
             )
         else:
             remote_data = await request_remote_gateway_management(
@@ -231,6 +237,7 @@ async def create_gateway_managed_workspace(
                 registry=registry,
                 connection_id=connection_id,
             )
+            result = _remote_managed_workspace_list(registry, connection_id, remote_data)
     except LookupError as error:
         raise HTTPException(status_code=404, detail=failure_detail(error, stage="workspace_create", label="工作区创建失败")) from error
     except (FileNotFoundError, ValueError) as error:
@@ -244,19 +251,18 @@ async def create_gateway_managed_workspace(
         ) from error
     except (PermissionError, OSError, RuntimeError, httpx.HTTPError) as error:
         raise HTTPException(status_code=502, detail=failure_detail(error, stage="workspace_create", label="工作区创建失败")) from error
-    if connection_id is not None and remote_data is not None:
-        return APIResponse(
-            data=_remote_managed_workspace_list(
-                registry,
-                connection_id,
-                remote_data,
-            ),
-            request_id=request_id,
-        )
-    return APIResponse(
-        data=await _managed_workspace_list(registry, check_health=False),
-        request_id=request_id,
-    )
+    if parent_node_id is not None:
+        try:
+            if result.created_workspace_id is None:
+                raise ValueError("目标 Gateway 未返回新工作区身份")
+            get_workspace_navigation_store(request).place_created_workspace(
+                (result.gateway_id, result.created_workspace_id), parent_node_id, registry.targets(),
+            )
+        except (LookupError, ValueError, OSError, RuntimeError) as error:
+            raise HTTPException(status_code=409, detail=failure_detail(
+                error, stage="workspace_navigation_place", label="工作区已创建，放入所选文件夹失败",
+            )) from error
+    return APIResponse(data=result, request_id=request_id)
 
 
 @router.delete(

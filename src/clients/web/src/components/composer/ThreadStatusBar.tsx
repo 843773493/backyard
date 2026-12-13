@@ -22,6 +22,7 @@ import { activityKindLabel } from "../chat/turn/activityRenderers";
 import type { SubmissionRecoveryView } from "./MessageSubmissionRecovery";
 
 export interface ThreadStatusBarProps extends ThreadStatusInput {
+  echoOperationId?: string;
   backendBlocked?: boolean;
   queueActions?: Pick<React.ComponentProps<typeof QueueDetails>, "onRemove" | "onChangePolicy" | "onReorder"> & { onClear: () => Promise<void> };
   queueEditAction?: React.ComponentProps<typeof QueueDetails>["editAction"];
@@ -51,11 +52,12 @@ interface StatusItem {
 }
 
 /** 只组合既有 owner 的展示事实与操作，不注册轮询或保存业务状态。 */
-export default function ThreadStatusBar({ queueActions: queue, queueEditAction, submission, tasks, teams, threadOwner, mcpAuthorizationHref, historySync, systemNotices, onFocusComposer, onRetrySync, backendBlocked, ...input }: ThreadStatusBarProps) {
+export default function ThreadStatusBar({ queueActions: queue, queueEditAction, submission, tasks, teams, threadOwner, mcpAuthorizationHref, historySync, systemNotices, onFocusComposer, onRetrySync, backendBlocked, echoOperationId, ...input }: ThreadStatusBarProps) {
   const queueActions = backendBlocked ? undefined : queue;
   const backendBlockedRef = useRef(backendBlocked);
   backendBlockedRef.current = backendBlocked;
-  const queued = queuedThreadMessages(input.conversations);
+  const queued = queuedThreadMessages(input.conversations).filter(item =>
+    !echoOperationId || item.queueOperationId !== echoOperationId);
   const report = useContext(ComposerDiagnosticsContext);
   const showMenu = useContext(ChatItemMenuContext);
   const [confirmQuestions, setConfirmQuestions] = useState(false);

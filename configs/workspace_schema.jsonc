@@ -1355,6 +1355,54 @@
       "type": "string",
       "pattern": "^[a-zA-Z0-9._-]{1,64}$"
     },
+    "modelRequestParameters": {
+      "type": "object",
+      "description": "请求默认或覆盖；按实际继承链合并，最终 null 表示不发送，扩展放入 extra_body。reasoning_effort 是唯一的思考强度语义键，由 LiteLLM 按实际协议映射。",
+      "x-key-aliases": {
+        "max_tokens": "max_output_tokens"
+      },
+      "properties": {
+        "temperature": { "type": ["number", "null"] },
+        "top_p": { "type": ["number", "null"] },
+        "max_output_tokens": { "type": ["integer", "null"], "minimum": 1 },
+        "max_tokens": { "type": ["integer", "null"], "minimum": 1 },
+        "max_completion_tokens": { "type": ["integer", "null"], "minimum": 1 },
+        "reasoning_effort": {
+          "type": ["string", "null"],
+          "enum": [
+            null,
+            "none",
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "description": "统一思考强度；项目只保存这一个语义值，Chat Completions、Responses 与 Anthropic Messages 的实际字段由 LiteLLM 映射。未设置时不发送，由上游决定。"
+        }
+      },
+      "additionalProperties": {
+        "x-merge": "replace"
+      },
+      "default": {}
+    },
+    "modelPlanMember": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["provider_id", "model_id"],
+      "properties": {
+        "provider_id": { "$ref": "#/$defs/modelReference/properties/provider_id" },
+        "model_id": { "$ref": "#/$defs/modelReference/properties/model_id" },
+        "request_options": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "parameters": { "$ref": "#/$defs/modelRequestParameters" }
+          }
+        }
+      }
+    },
     "modelPlan": {
       "type": "object",
       "additionalProperties": false,
@@ -1365,14 +1413,14 @@
           "pattern": "\\S"
         },
         "primary": {
-          "$ref": "#/$defs/modelReference",
+          "$ref": "#/$defs/modelPlanMember",
           "x-merge": "replace"
         },
         "fallbacks": {
           "type": "array",
           "uniqueItems": true,
           "items": {
-            "$ref": "#/$defs/modelReference"
+            "$ref": "#/$defs/modelPlanMember"
           }
         }
       }
@@ -1877,32 +1925,7 @@
               },
               "default": {}
             },
-            "parameters": {
-              "type": "object",
-              "description": "请求默认或覆盖；Agent 及本次调用显式参数优先，最终 null 表示不发送，扩展放入 extra_body。reasoning_effort 是唯一的思考强度语义键，由 LiteLLM 按实际协议映射。",
-              "x-key-aliases": {
-                "max_tokens": "max_output_tokens"
-              },
-              "properties": {
-                "reasoning_effort": {
-                  "type": "string",
-                  "enum": [
-                    "none",
-                    "minimal",
-                    "low",
-                    "medium",
-                    "high",
-                    "xhigh",
-                    "max"
-                  ],
-                  "description": "统一思考强度；项目只保存这一个语义值，Chat Completions、Responses 与 Anthropic Messages 的实际字段由 LiteLLM 映射。未设置时不发送，由上游决定。"
-                }
-              },
-              "additionalProperties": {
-                "x-merge": "replace"
-              },
-              "default": {}
-            }
+            "parameters": { "$ref": "#/$defs/modelRequestParameters" }
           }
         }
       }

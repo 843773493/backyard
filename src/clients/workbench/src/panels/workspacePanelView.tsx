@@ -67,14 +67,25 @@ function WorkspaceConnections({ workspace, route, input, active, kind, commands,
   const dispatch = useCallback<DispatchWorkspaceResourceAction>((action, source, thread) => commands.executeCommand<WorkspaceResourceDTO | undefined>(
     resourceActionCommand(action), { owner: { gatewayId: workspace.gateway_id, workspaceId: workspace.workspace_id }, resource: source.resource, source, thread },
   ).catch((cause: unknown) => { notifications.error(cause instanceof Error ? cause : String(cause)); throw cause; }), [commands, notifications, workspace.gateway_id, workspace.workspace_id]);
-  const [terminalList, setTerminalList] = useState({ reveal, all: reveal?.temporary ?? false });
-  const showAll = terminalList.reveal === reveal ? terminalList.all : (reveal?.temporary ?? false);
+  const [previousView, setView] = useState({ reveal, id: reveal?.resourceId ?? null, showAll: reveal?.temporary ?? false });
+  // 显式定位立即生效。选择、显示范围和定位共用同一个快照。
+  const view = previousView.reveal === reveal ? previousView
+    : { reveal, id: reveal?.resourceId ?? previousView.id, showAll: reveal?.temporary ?? false };
+  if (view !== previousView) setView(view);
+  const { id: selected, showAll } = view;
   const controller = useWorkspaceResources(0, route, kind, active, dispatch,
     kind === 'terminal' && !showAll ? 'workspace' : undefined);
-  const [selection, setSelection] = useState<{ reveal?: ResourceReveal; id: string | null }>({ reveal, id: reveal?.resourceId ?? null });
-  // 新的显式定位在本次 render 即生效，不能先短暂连接上次选中或清单首项。
-  const selected = reveal && selection.reveal !== reveal ? reveal.resourceId : selection.id;
-  const setSelected = (id: string | null) => setSelection({ reveal, id });
+  const setSelected = (id: string | null) => setView(current => ({ ...current, id }));
+  const selectOpenedResource = (resource: WorkspaceResourceDTO) => {
+    setView(current => current === view ? {
+      ...current, id: resource.resource_id,
+      showAll: current.showAll || kind === 'terminal' && resource.retention_scope === 'thread',
+    } : current);
+  };
+  const replaceSelection = (expectedId: string, replacementId: string | null) => {
+    // 删除回执和编辑器打开结果只替换原选择，保留期间切换或重新定位的资源。
+    setView(current => current.id === expectedId ? { ...current, id: replacementId } : current);
+  };
   const container = useRef<HTMLDivElement>(null);
   const found = controller.items.some(item => item.resource_id === selected);
   useEffect(() => {
@@ -85,12 +96,12 @@ function WorkspaceConnections({ workspace, route, input, active, kind, commands,
   const currentThread = input ? { session_id: input.owner.sessionId, thread_id: input.owner.threadId } : null;
   return <div ref={container} className="native-workspace-panel-product panel-feedback-host">
     {kind === 'browser' ? <WarmConfirmProvider><BrowserContent controller={controller} workspaceId={route}
-      currentThread={currentThread} active={active} selectedId={selected} onSelect={setSelected} renderToolbar={toolbar}
+      currentThread={currentThread} active={active} selectedId={selected} onSelect={setSelected}
+      onReplaceSelection={replaceSelection} onResourceOpened={selectOpenedResource} renderToolbar={toolbar}
       onOpenEditor={(id, thread) => void commands.executeCommand(OPEN_BROWSER_EDITOR,
         { gatewayId: workspace.gateway_id, workspaceId: workspace.workspace_id }, id, thread, undefined, route)
         .then(opened => {
-          if (opened) setSelection(current => (reveal && current.reveal !== reveal ? reveal.resourceId : current.id) === id
-            ? { reveal, id: null } : current);
+          if (opened) replaceSelection(id, null);
         })
         .catch((error: unknown) => notifications.error(String(error)))}
       onChooseHtml={() => commands.executeCommand<string | undefined>(CHOOSE_BROWSER_HTML, { gatewayId: workspace.gateway_id, workspaceId: workspace.workspace_id }, route)}
@@ -99,11 +110,12 @@ function WorkspaceConnections({ workspace, route, input, active, kind, commands,
     : <section className="terminal-panel native-workspace-panel-product" data-testid="terminal-panel">
     <TerminalContent apiPort={0} controller={controller} currentThread={currentThread}
       threadTargetUnavailable={false} workspaceId={route} workspaceName={workspace.name}
-      selectedTerminalId={selected} onSelectTerminal={setSelected} renderToolbar={toolbar}
-      showAll={showAll} onShowAll={all => {
-        if (!all && !controller.items.some(item => item.resource_id === selected && item.retention_scope === 'workspace')) setSelected(null);
-        setTerminalList({ reveal, all });
-      }}
+      selectedId={selected} onSelect={setSelected} onReplaceSelection={replaceSelection}
+      onResourceOpened={selectOpenedResource} renderToolbar={toolbar}
+      showAll={showAll} onShowAll={all => setView(current => ({
+        ...current, showAll: all,
+        id: all || controller.items.some(item => item.resource_id === current.id && item.retention_scope === 'workspace') ? current.id : null,
+      }))}
       showTerminalMenu={(anchor, controls) => {
         const actions = controls.map(control => toAction({ id: `boxteam.terminal.${control.id}`, label: control.label, tooltip: control.tooltip,
           enabled: !control.disabled, run: async () => { await control.run(); } }));

@@ -8,7 +8,7 @@ import type { ConfigReloadStatusDTO, ConfigSourceDocumentDTO, ConfigSourceEditRe
 import { LlmProbeObservationDTO, LlmDiscoverResultDTO, LlmModelCatalogDTO } from "../types/protocol_generated/boxteam/workspace/v2/public";
 import type { LlmProvidersDTO } from "../types/protocol_generated/boxteam/workspace/v2/public";
 import type { GatewayWorkspaceRequestTarget } from "./workspaceIdentity";
-import type { ConfigActiveOptionsInspectionDTO } from "../types/protocol_generated/boxteam/workspace/v2/public";
+import type { ConfigActiveOptionsInspectionDTO, ConfigPlanModelOptionsDTO } from "../types/protocol_generated/boxteam/workspace/v2/public";
 import { gatewayWorkspaceRequestHeaders, requestGatewayResponse, requestJson, unwrapApiData } from "./http";
 import { consumeSseResponse, decodeJsonSseData, defineSseEvent, SseProtocolError } from "../sse/sseClient";
 import { validateLlmTestStartDTO, validateLlmTestDeltaDTO, validateLlmTestResultDTO } from "../../../../shared/sseRuntimeValidators.js";
@@ -170,6 +170,16 @@ export async function getConfigSourceDocument(port: number, target: GatewayWorks
     }));
   assertDocumentTarget(document, route, sourceKey, idempotencyKey);
   return document;
+}
+
+export async function inspectSourcePlanModels(target: GatewayWorkspaceRequestTarget, sourceKey: string,
+  planId: string, intent: ConfigSourceEditRequest | undefined, signal?: AbortSignal): Promise<ConfigPlanModelOptionsDTO[]> {
+  const query = new URLSearchParams({ plan_id: planId });
+  return unwrapApiData(await requestJson<APIResponse<ConfigPlanModelOptionsDTO[]>>(0,
+    `/api/v1/config/sources/${encodeURIComponent(sourceKey)}/model-options?${query}`, {
+      ...(intent ? { method: "POST", body: JSON.stringify(intent) } : {}),
+      headers: gatewayWorkspaceRequestHeaders(target), cache: "no-store", signal,
+    }));
 }
 
 /** 同一意图原样预检和保存；不在客户端合并来源或更新 active。 */

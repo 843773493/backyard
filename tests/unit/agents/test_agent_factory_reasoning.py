@@ -22,6 +22,7 @@ from pathlib import Path
 import pytest
 import pytest_asyncio
 
+from app.domain.model_plan import agent_request_overrides
 from app.runtime.provider_model import build_model_from_provider
 from app.services.infrastructure.config_service import ConfigService
 
@@ -56,7 +57,7 @@ async def live_reasoning_model(config_service):
         "provider_id": provider_config["provider_id"], "model_id": provider_config["model_id"],
     })
     return build_model_from_provider(
-        provider, runtime_config, invocation_purpose="tool_test",
+        provider, agent_request_overrides(runtime_config), invocation_purpose="tool_test",
     )
 
 

@@ -101,9 +101,11 @@ async def fallback_backend(
                 proxy.captured = captured
                 profile["settings"]["network"] = {"proxy": {"mode": "explicit", "url": f"http://127.0.0.1:{proxy.server_port}"}}
         config["settings"]["workspace"]["llm"]["model_plans"]["default"].update({
-            "primary": {"provider_id": "primary", "model_id": "default"},
+            "primary": {"provider_id": "primary", "model_id": "default",
+                        "request_options": {"parameters": {"max_output_tokens": 47}}},
             "fallbacks": [] if getattr(request, "param", None) == "no_backup" else [
-                {"provider_id": "backup_1", "model_id": "default"},
+                {"provider_id": "backup_1", "model_id": "default",
+                 "request_options": {"parameters": {"max_output_tokens": 89}}},
             ],
         })
         config_path.write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
@@ -192,6 +194,9 @@ async def test_product_fallback_keeps_failed_attempt_and_rejects_unclosed_tool_g
     if failure != "partial_tool":
         expected_paths.append("/v1/chat/completions")
     assert [request["path"] for request in state.requests] == expected_paths
+    assert state.requests[0]["body"]["max_output_tokens"] == 47
+    if failure != "partial_tool":
+        assert state.requests[1]["body"]["max_tokens"] == 89
     with RolloutCheckpointSaver(workspace / ".boxteam/sessions") as cold:
         assemblies = cold.list_context_assemblies(session, thread)
         assert len(assemblies) == (1 if failure == "partial_tool" else 2)

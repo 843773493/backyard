@@ -280,7 +280,7 @@ function ThreadConversation({ input, seed, active, editors, groupId, commands, m
         traceNavigation={traceLocation && { ...traceLocation, recordOnly: navigation?.kind === 'trace' && navigation.recordOnly }} onCloseTraceNavigation={onCloseNavigation}
         requestLogNavigation={requestNavigation && { ...requestNavigation, recordOnly: navigation?.kind === 'request' && navigation.recordOnly }} onCloseRequestLogNavigation={onCloseNavigation}
         onRetryRequestLogs={() => { void content.refreshLLMRequestLogs(owner.sessionId); }}
-        conversations={runtime.conversations} activeTurnTimeline={timeline}
+        conversations={runtime.transcriptConversations} activeTurnTimeline={timeline}
         sessionViewStates={state.sessionViewStates}
         onLoadAroundTurn={history.loadAroundTurn} onLoadNewerMessages={history.loadNewerTurns} onLoadLatestMessages={history.loadLatestTurns} onLoadOlderMessages={history.loadOlderTurns}
         messageNavigation={messageNavigation}
@@ -306,6 +306,7 @@ function ThreadConversation({ input, seed, active, editors, groupId, commands, m
       <Composer readOnly={readOnlyComposer} unavailable={composerUnavailable} threadId={owner.threadId} onDraftReady={onDraftReady}
         onReplayTurn={availability.submit === null ? replayWithFeedback : undefined}
         status={{ conversations: runtime.conversations, timeline,
+          echoOperationId: runtime.echoOperationId,
           historySync: timeline && (timeline.error || timeline.restoredFromCache)
             ? { error: timeline.error, onRetry: history.refreshTurnHistory, cached: timeline.restoredFromCache } : undefined,
           systemNotices: { selected: selectedSystemNotice,

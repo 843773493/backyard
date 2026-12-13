@@ -91,6 +91,13 @@ def test_final_chat_completion_limit_is_used_and_ambiguous_limits_fail():
         provider_model_capacity(provider, request_parameters={"max_tokens": 200, "max_completion_tokens": 250})
 
 
+def test_final_responses_completion_alias_reserves_the_encoded_output_limit():
+    provider = {"api_mode": {"protocol": "responses", "model_info": {"context_window": 1000}}}
+    capacity = provider_model_capacity(provider, request_parameters={"max_completion_tokens": 250})
+    assert capacity.output_reservation_tokens == 250
+    assert capacity.input_budget_tokens == 750
+
+
 @pytest.mark.parametrize("output_tokens", [0, -1, True, "200"])
 def test_invalid_configured_output_reservation_is_not_treated_as_unknown(output_tokens):
     provider = {"api_mode": {"protocol": "responses"},

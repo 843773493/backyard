@@ -185,7 +185,8 @@ export function chatTranscriptItems(
   for (const conversation of conversations) {
     const item: Extract<ChatTranscriptItem, { kind: "turn" }> = {
       kind: "turn",
-      key: conversationTurnKey(conversation),
+      key: conversation.localTranscriptEcho || conversation.queueOperationId
+        ? `composer:${conversation.queueOperationId ?? conversation.pendingSubmissionId}` : conversationTurnKey(conversation),
       conversation,
     };
     if (conversation.displayMode === "history" && !conversation.pending) {

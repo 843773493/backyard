@@ -7,7 +7,8 @@ import type { ConfigSourceDocumentDTO } from '../../../../web/src/types/protocol
 import { AgentDirectory } from '../../../../web/src/state/agentDirectory.js';
 import { ModelPlanDirectory } from '../../../../web/src/state/modelPicker.js';
 import { errorMessage } from '../../../../web/src/utils/errorMessage.js';
-import { sourcePlanChoices } from './modelPlans.js';
+import { configuredModelLabel } from '../../../../web/src/utils/modelReference.js';
+import { sourcePlanOptions } from './modelPlans.js';
 import AgentToolSettings from '../../../../web/src/components/settings/AgentToolSettings.js';
 import { SettingDropdown, type OpenSettingDropdown, type SettingChoice } from './settingDropdown.js';
 
@@ -56,7 +57,7 @@ export function AgentSettings(props: Props) {
   const target = useMemo(() => ({ gateway_id, workspace_id, gateway_connection_id }), [gateway_id, workspace_id, gateway_connection_id]);
   const entries = sourceAgentEntries(draft, document);
   const selected = props.selectedId ? entries.find(entry => entry.id === props.selectedId) : entries[0];
-  const sourcePlans = sourcePlanChoices(draft, document);
+  const sourcePlans = sourcePlanOptions(draft, document);
   const directory = useMemo(() => AgentDirectory.forWorkspace(0, target),
     [target.gateway_id, target.workspace_id, target.gateway_connection_id]);
   const { agents, error: directoryError } = useSyncExternalStore(directory.subscribe, directory.getSnapshot);
@@ -65,7 +66,8 @@ export function AgentSettings(props: Props) {
   const planDirectory = useMemo(() => ModelPlanDirectory.forWorkspace(0, target),
     [target.gateway_id, target.workspace_id, target.gateway_connection_id]);
   const models = useSyncExternalStore(planDirectory.subscribe, planDirectory.getSnapshot);
-  const nameOfPlan = (id?: string | null) => models.value?.plans.find(plan => plan.model_plan_id === id)?.name ?? id;
+  const nameOfPlan = (id?: string | null) => id ? models.value?.plans.find(plan => plan.model_plan_id === id)?.name
+    ?? t(models.loading ? 'composer.model.loading' : models.error ? 'composer.plan.retry' : 'configuration.modelPicker.missingPlan') : undefined;
   const [query, setQuery] = useState('');
   const matches = entries.filter(entry => [entry.name, entry.description, entry.id].join(' ').toLowerCase().includes(query.trim().toLowerCase()));
   const [detail, setDetail] = useState(Boolean(props.selectedId));
@@ -185,11 +187,13 @@ export function AgentSettings(props: Props) {
           </div>
           {field(t('configuration.entities.name'), ['name'])}
           <div className="configuration-agent-plans">
-            {pickerField(defaultPlanLabel, choose(defaultPlanLabel, sourcePlans.map(plan => ({ id: plan.id, label: plan.name, description: plan.id })),
-              string(selected.read(['model_plan_id'])), id => edit(['model_plan_id'], id), !writable), restore(['model_plan_id']))}
+            {pickerField(defaultPlanLabel, choose(defaultPlanLabel, sourcePlans,
+              string(selected.read(['model_plan_id'])), id => edit(['model_plan_id'], id), !writable,
+              sourcePlans.find(plan => plan.id === selected.read(['model_plan_id']))?.label
+                ?? (selected.read(['model_plan_id']) ? t('configuration.modelPicker.missingPlan') : undefined)), restore(['model_plan_id']))}
             {pickerField(workspacePlanLabel, workspaceScope ? choose(workspacePlanLabel, [
               { id: '', label: t('configuration.plan.useAgent') },
-              ...(models.value?.plans.map(plan => ({ id: plan.model_plan_id, label: plan.name, description: plan.model_plan_id })) ?? []),
+              ...(models.value?.plans.map(plan => ({ id: plan.model_plan_id, label: plan.name, description: configuredModelLabel(plan.primary) })) ?? []),
             ], active?.workspace_default_model_plan_id ?? '',
             id => mutate(() => setWorkspaceDefaultModelPlan(0, selected.id, id || null, target)), pending || !active, effectivePlan ?? undefined)
               : <strong title={effectivePlan ?? undefined}>{effectivePlan ?? '—'}</strong>,

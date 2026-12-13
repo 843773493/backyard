@@ -12,7 +12,7 @@ const resourceErrorMessages = {
   resource_creation_unknown: "resources.errors.creationUnknown",
 } as const;
 
-function resourceOperationError(cause: unknown) {
+export function resourceOperationError(cause: unknown) {
   if (cause instanceof HttpRequestError && cause.detail && typeof cause.detail === "object" && "code" in cause.detail) {
     const code = cause.detail.code;
     if (typeof code === "string" && Object.hasOwn(resourceErrorMessages, code)) {

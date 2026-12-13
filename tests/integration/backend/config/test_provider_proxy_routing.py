@@ -465,7 +465,7 @@ async def test_authenticated_model_requests_use_instance_proxy_without_model_tes
             "api_mode": {"protocol": protocol, "streaming": False, "model_info": {}, "supports_reasoning": {}},
             "proxy_routes": ProxyRoutes.from_configuration(EnvironmentProxy()),
         },
-        runtime_config={}, invocation_purpose="tool_test",
+        request_overrides={}, invocation_purpose="tool_test",
     )
     try:
         response = await model.ainvoke("hi") if asynchronous else model.invoke("hi")
@@ -501,7 +501,7 @@ async def test_opencode_go_uses_selected_proxy_and_sends_probe_session(
             "proxy_routes": ProxyRoutes.from_configuration(ExplicitProxy(url=endpoint)),
             "request_options": {"default_headers": {"x-opencode-session": "shared-static-id"}},
         },
-        runtime_config={}, invocation_purpose="model_test",
+        request_overrides={}, invocation_purpose="model_test",
     )
     try:
         for _ in range(2):
@@ -549,7 +549,7 @@ async def test_actual_adapters_record_the_selected_proxy_route(
             "api_key": "test-key", "custom_llm_provider": adapter,
             "api_mode": {"protocol": protocol, "streaming": True, "model_info": {}, "supports_reasoning": {}},
             "proxy_routes": ProxyRoutes.from_configuration(proxy),
-        }, runtime_config={}, invocation_purpose="tool_test")
+        }, request_overrides={}, invocation_purpose="tool_test")
         text = "".join([chunk.text async for chunk in model.astream("hi")]) if asynchronous else "".join(chunk.text for chunk in model.stream("hi"))
         assert expected in text
         await model.aclose()

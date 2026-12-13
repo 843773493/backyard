@@ -754,7 +754,7 @@ async def _lease(case: RuntimeCase, admission: ExecutionAdmission, **overrides):
         agent_id="default",
         execution_overrides=overrides,
         model_visibility_overrides={},
-        model_plan=case.runner.container.config_service.freeze_model_plan(
+        model_plan=case.runner.container.config_service.freeze_model_plan_binding(
             "default", case.runner.container.config_service.get_workspace_default_model_plan_id("default"),
         ),
         include_team_tools=False,
@@ -941,7 +941,7 @@ async def test_real_child_runtime_internal_and_user_same_plan_share_generation(
         lease = await service._acquire_step_agent(
             admission=_admit(case.runner, session_id, child_id, origin),
             agent_id="default", execution_overrides={}, model_visibility_overrides={},
-            model_plan=config.freeze_model_plan("default", plan_id), include_team_tools=False,
+            model_plan=config.freeze_model_plan_binding("default", plan_id), include_team_tools=False,
         )
         generations.append(lease.generation)
         lease.release()

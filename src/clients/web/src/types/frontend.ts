@@ -152,6 +152,7 @@ export interface ConversationView {
   pendingSubmissionId?: string;
   activeJobOverlay?: boolean;
   queueOperationId?: string;
+  localTranscriptEcho?: true;
   queueDispatchPolicy?: ComposerDelivery;
   enqueueSequence?: number;
   waitingReason?: string | null;
@@ -245,6 +246,8 @@ export interface AppState {
   currentGoalControlRevision: number;
   currentGoalSyncVersion: number;
   sessionExecutionSyncError: string | null;
+  /** 本窗口首发气泡的交接，随 Thread 视图释放。 */
+  transcriptSubmission?: { scopeKey: string; conversation: ConversationView; queued: boolean; turnId?: string };
   goalLoading: boolean;
   goalError: string | null;
 }

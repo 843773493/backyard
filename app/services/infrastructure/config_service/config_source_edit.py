@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, cast
 import portalocker
 
 from app.core.atomic_fs import atomic_write_bytes
+from app.core.config_migration_guard import require_settled_config_migration
 from app.core.config_sources import (
     StableConfigFile,
     config_revision,
@@ -18,6 +19,7 @@ from app.core.config_sources import (
 )
 from app.core.workspace_identity import read_workspace_id
 from app.schemas.internal_v2.config import (
+    ConfigPlanModelOptionsDTO,
     ConfigSourceDocumentDTO,
     ConfigSourceEditDTO,
     ConfigSourceEditRequest,
@@ -136,9 +138,7 @@ class ConfigSourceEditMixin:
                 continue
             if (selected.get("layer_revision"), selected.get("layer_digest")) != (target_revision, intent["file_digest"]):
                 continue
-            if candidate.payload == payload and all(
-                key == source_key or baseline.get(key) == value for key, value in candidate.source_baseline.items()
-            ):
+            if candidate.payload == payload and candidate.matches_source_edit_import(baseline, source_key=source_key):
                 verify_stable_config_file(file)
                 service._validate_agent_definition_references(snapshot)
                 return candidate
@@ -226,10 +226,14 @@ class ConfigSourceEditMixin:
             ):
                 for identity in definitions:
                     path = (*prefix, identity)
-                    origin = selected.parent.origins.locate(("workspace", *path))
-                    inherited_origins.append(ConfigSourceOriginDTO(
-                        path=json_pointer(path), source_key=graph.source_keys[origin.source_uri], shadowed_sources=[],
-                    ))
+                    fields = [path]
+                    if prefix == ("llm", "model_plans"):
+                        fields.extend((*path, field) for field in ("primary", "fallbacks") if field in definitions[identity])
+                    for field_path in fields:
+                        origin = selected.parent.origins.locate(("workspace", *field_path))
+                        inherited_origins.append(ConfigSourceOriginDTO(
+                            path=json_pointer(field_path), source_key=graph.source_keys[origin.source_uri], shadowed_sources=[],
+                        ))
         return ConfigSourceDocumentDTO(
             gateway_id=gateway_id, workspace_id=workspace_id, source_key=source_key,
             layer=layer, writable=self._source_writable(source_key),
@@ -265,8 +269,8 @@ class ConfigSourceEditMixin:
     ) -> StableConfigFile:
         service = cast("ConfigService", self)
         path, root, store = self._source_target(source_key)
-        if not self._source_writable(source_key) or path is None:
-            raise ValueError("此来源未提供文件 writer，只允许读取")
+        if path is None:
+            raise ValueError("配置来源没有文件正文")
         if (request.gateway_id != gateway_id or request.workspace_id != read_workspace_id(root)
                 or request.source_key != source_key):
             raise ConfigConflictError("编辑目标与请求的 Gateway／工作区／来源不一致")
@@ -300,6 +304,8 @@ class ConfigSourceEditMixin:
         accepted: ConfigPendingCandidateRecord | None = None,
     ) -> tuple[str, ConfigSnapshot]:
         service = cast("ConfigService", self)
+        if not self._source_writable(source_key):
+            raise ValueError("此来源未提供文件 writer，只允许读取")
         file = self._check_source_edit(source_key, gateway_id, request, accepted)
         original = file.raw_bytes.decode("utf-8") if file.raw_bytes is not None else "{}\n"
         # 已接受的同一请求在 replace 后恢复时，原文件就是已保存正文；不再用旧下标重放草稿。
@@ -311,9 +317,43 @@ class ConfigSourceEditMixin:
             import_sources=False)
         if not any(source.source_key == source_key for source in candidate.source_details):
             raise ConfigConflictError("编辑后来源已不在实际父链中，拒绝写入退役来源")
-        service._validate_agent_definition_references(candidate)
         verify_stable_config_file(file)
         return text, candidate
+
+    def inspect_source_plan_models(
+        self, *, source_key: str, plan_id: str, gateway_id: str, request: ConfigSourceEditRequest | None,
+    ) -> list[ConfigPlanModelOptionsDTO]:
+        """读取所选方案的成员模型参数；继承范围止于该来源。"""
+        service = cast("ConfigService", self)
+        overrides = {}
+        if request is None:
+            path, _, _ = self._source_target(source_key)
+            if path is None:
+                raise ValueError("配置来源没有文件正文")
+            require_settled_config_migration(path)
+            file = read_stable_config_file(path)
+            if file.raw_bytes is None:
+                raise ValueError("配置来源尚未保存")
+        else:
+            if not self._source_writable(source_key):
+                raise ValueError("此来源只允许读取已保存的方案")
+            file = self._check_source_edit(source_key, gateway_id, request)
+            original = file.raw_bytes.decode("utf-8") if file.raw_bytes is not None else "{}\n"
+            overrides[service._source_uri_for_path(file.path)] = parse_source_text(restore_source_text(request.jsonc, original))
+
+        def read_source(path: Path) -> StableConfigFile:
+            require_settled_config_migration(path)
+            return file if path == file.path else read_stable_config_file(path)
+
+        graph = service._build_source_graph(
+            entry=file.path, runtime_override={},
+            document_overrides=overrides,
+            read_source=read_source,
+        )
+        result = service._llm_resolution.inspect_plan_models(graph, plan_id)
+        for dependency in graph.dependencies.values():
+            verify_stable_config_file(dependency)
+        return result
 
     def _build_probe_draft_snapshot(self, *, source_key: str, jsonc: str, expected_source_baseline) -> ConfigSnapshot:
         service = cast("ConfigService", self)

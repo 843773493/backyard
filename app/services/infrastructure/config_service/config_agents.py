@@ -6,10 +6,15 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
-from app.schemas.internal_v2.model_reference import ModelReferenceDTO
+from app.domain.model_plan import (
+    AGENT_REQUEST_PARAMETER_KEYS,
+    AgentBehavior,
+    ExecutionModelPlanBinding,
+)
 from app.services.infrastructure.config.llm_resolution import LlmResolution
 from app.services.infrastructure.config.snapshot import ConfigSnapshot
 from app.services.infrastructure.config.state import new_config_id
+from configs.inheritance import ConfigGraph
 
 if TYPE_CHECKING:
     from app.services.infrastructure.config_service import ConfigService
@@ -45,26 +50,23 @@ class ConfigAgentsMixin:
             input_scope=naming.get("input_scope", defaults["input_scope"]["default"]),
         )
 
-    def _validate_agent_definition_references(self, snapshot: ConfigSnapshot) -> None:
+    def _resolve_source_declarations(self, graph: ConfigGraph, *, validate: bool) -> None:
         service = cast("ConfigService", self)
-        graph = snapshot.graph
-        config = snapshot.read_only
-        if config["default_agent"] not in config["agents"]:
-            raise ValueError("default_agent 引用了不存在的 Agent")
-
-        scope = graph.resolve_scope()
-        for node in scope.chain:
+        for node in graph.resolve_scope().chain:
             local = graph.local_settings(node).get("workspace", {})
             workspace = node.settings.get("workspace", {})
-            source = graph.source_keys.get(node.origins.locate(("workspace",)).source_uri) if local else None
-            if local.get("llm", {}).get("tasks") is not None or local.get("llm", {}).get("model_plans") is not None:
-                self._validate_session_naming(workspace, source=source)
-            for agent_id, agent in local.get("agents", {}).items():
-                plan_id = agent.get("model_plan_id")
-                if plan_id is not None and plan_id not in workspace.get("llm", {}).get("model_plans", {}):
-                    raise ValueError(f"Agent 引用了在声明来源不可用的模型方案: source={source}, field=/agents/{agent_id}/model_plan_id, model_plan_id={plan_id}")
+            llm = local.get("llm", {})
+            source = graph.source_keys[node.origins.locate(("workspace",)).source_uri] if local else None
+            if validate:
+                if "tasks" in llm or "model_plans" in llm:
+                    self._validate_session_naming(workspace, source=source)
+                for agent_id, agent in local.get("agents", {}).items():
+                    plan_id = agent.get("model_plan_id")
+                    if plan_id is not None and plan_id not in workspace.get("llm", {}).get("model_plans", {}):
+                        raise ValueError(f"Agent 引用了在声明来源不可用的模型方案: source={source}, field=/agents/{agent_id}/model_plan_id, model_plan_id={plan_id}")
             providers = workspace.get("llm", {}).get("providers", {})
-            for plan_id, plan in local.get("llm", {}).get("model_plans", {}).items():
+            source_graph = None
+            for plan_id, plan in llm.get("model_plans", {}).items():
                 declarations = []
                 if "primary" in plan:
                     declarations.append(("primary", plan["primary"]))
@@ -72,11 +74,28 @@ class ConfigAgentsMixin:
                 for member, value in declarations:
                     path = f"/llm/model_plans/{plan_id}/{member}"
                     try:
-                        ref = ModelReferenceDTO.model_validate(dict(value))
+                        ref = LlmResolution.member_reference(value)
                         if ref.model_id not in providers.get(ref.provider_id, {}).get("models", {}):
-                            raise ValueError(f"模型引用在声明来源不可用: {ref.provider_id}/{ref.model_id}")
-                    except ValueError as error:
-                        raise ValueError(f"模型方案成员无效: source={source}, field={path}") from error
+                            if validate:
+                                raise ValueError(f"模型引用在声明来源不可用: {ref.provider_id}/{ref.model_id}")
+                            continue
+                        if source_graph is None:
+                            source_graph = graph.at_scope(node)
+                        source_graph.resolve_provider(ref.provider_id)
+                        source_graph.resolve_model(ref.provider_id, ref.model_id)
+                        if validate:
+                            parameters = value.get("request_options", {}).get("parameters", {})
+                            service._llm_resolution.resolve_plan_member(source_graph, ref, parameters)
+                    except (ValueError, TypeError) as error:
+                        raise ValueError(f"模型方案成员无效: source={source}, field={path}, {error}") from error
+
+    def _validate_agent_definition_references(self, snapshot: ConfigSnapshot) -> None:
+        service = cast("ConfigService", self)
+        graph = snapshot.graph
+        config = snapshot.read_only
+        if config["default_agent"] not in config["agents"]:
+            raise ValueError("default_agent 引用了不存在的 Agent")
+        scope = graph.resolve_scope()
 
         for agent_id, agent in config["agents"].items():
             plan_id = agent["model_plan_id"]
@@ -84,13 +103,13 @@ class ConfigAgentsMixin:
                 origin = scope.origins.locate(("workspace", "agents", agent_id, "model_plan_id"))
                 raise ValueError(f"Agent 引用了不存在的模型方案: source={graph.source_keys[origin.source_uri]}, field=/agents/{agent_id}/model_plan_id, model_plan_id={plan_id}")
         for plan_id in config["llm"]["model_plans"]:
-            for index, reference in enumerate(LlmResolution.plan_references(config, plan_id)):
+            for index, (reference, parameters) in enumerate(LlmResolution.plan_members(config, plan_id)):
                 path = ("primary",) if index == 0 else ("fallbacks", str(index - 1))
                 try:
-                    service._llm_resolution.resolve_model_reference(graph, reference, expand_credentials=False)
-                except ValueError as error:
+                    service._llm_resolution.resolve_plan_member(graph, reference, parameters)
+                except (ValueError, TypeError) as error:
                     origin = scope.origins.locate(("workspace", "llm", "model_plans", plan_id, *path))
-                    raise ValueError(f"模型方案成员无效: source={graph.source_keys[origin.source_uri]}, field=/llm/model_plans/{plan_id}/{'/'.join(path)}") from error
+                    raise ValueError(f"模型方案成员无效: source={graph.source_keys[origin.source_uri]}, field=/llm/model_plans/{plan_id}/{'/'.join(path)}; {error}") from error
         self._validate_workspace_session_defaults(snapshot)
 
     def _validate_workspace_session_defaults(self, snapshot: ConfigSnapshot) -> None:
@@ -173,7 +192,7 @@ class ConfigAgentsMixin:
             raise ValueError("agents 配置必须是对象")
         return agents
 
-    def get_agent_behavior(self, agent_id: str | None = None) -> dict[str, Any]:
+    def get_agent_behavior(self, agent_id: str | None = None) -> AgentBehavior:
         resolved_agent_id = self.validate_agent_id(agent_id)
         target_agent = cast("ConfigService", self)._require_snapshot().read_only["agents"][resolved_agent_id]
         instructions = target_agent["instructions"]
@@ -191,16 +210,16 @@ class ConfigAgentsMixin:
                 "execution.require_delegated_report 必须是布尔值"
             )
 
-        runtime_config: dict[str, Any] = {
+        behavior: dict[str, Any] = {
             "system_prompt": instructions["system_prompt"],
             # 未配置说明时只有软件身份事实；不在 Python 另设提示词正文兜底。
             "runtime_identity_description": instructions.get("runtime_identity", {}).get("description", ""),
             "require_delegated_report": require_delegated_report,
         }
-        for option_name in ("temperature", "top_p", "max_output_tokens", "reasoning_effort"):
+        for option_name in AGENT_REQUEST_PARAMETER_KEYS:
             if option_name in model_cfg:
-                runtime_config[option_name] = model_cfg[option_name]
-        return runtime_config
+                behavior[option_name] = model_cfg[option_name]
+        return cast(AgentBehavior, behavior)
 
     def resolve_agent_model_plan_id(self, agent_id: str | None, model_plan_id: str | None = None) -> str:
         snapshot = cast("ConfigService", self)._require_snapshot()
@@ -219,20 +238,21 @@ class ConfigAgentsMixin:
 
     def get_agent_runtime_config(
         self, agent_id: str | None = None, model_plan_id: str | None = None,
-    ) -> dict[str, Any]:
+    ) -> ExecutionModelPlanBinding:
         service = cast("ConfigService", self)
         snapshot = service._require_snapshot()
         with service.use_snapshot(snapshot):
             agent_id = self.validate_agent_id(agent_id)
             plan_id = (self.get_workspace_default_model_plan_id(agent_id) if model_plan_id is None
                        else self.resolve_agent_model_plan_id(agent_id, model_plan_id))
-            references = LlmResolution.plan_references(snapshot.read_only, plan_id)
+            members = LlmResolution.plan_members(snapshot.read_only, plan_id)
             return {
                 **self.get_agent_behavior(agent_id),
                 "model_plan_id": plan_id,
                 "config_revision": snapshot.revision,
                 "model_plan_name": snapshot.read_only["llm"]["model_plans"][plan_id]["name"],
-                "models": [service._llm_resolution.resolve_model_reference(snapshot.graph, ref, expand_credentials=False) for ref in references],
+                "models": [service._llm_resolution.resolve_plan_member(snapshot.graph, ref, parameters)
+                           for ref, parameters in members],
             }
 
 

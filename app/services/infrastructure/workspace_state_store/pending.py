@@ -457,9 +457,8 @@ class WorkspaceStateStorePendingMixin:
                 raise ConfigConflictError("来源 intent 仅能在原 candidate_validated 行绑定导入结果")
             if candidate.candidate_digest != candidate_digest or candidate.payload != payload:
                 raise ConfigConflictError("来源 intent 的原预检内容已改变，禁止绑定另一份有效配置")
-            for key, baseline in candidate.source_baseline.items():
-                if key != intent["source_key"] and source_baseline.get(key) != baseline:
-                    raise ConfigConflictError("来源 intent 的其它来源层 CAS 基线已改变")
+            if not candidate.matches_source_edit_import(source_baseline, source_key=str(intent["source_key"])):
+                raise ConfigConflictError("来源 intent 的其它来源层 CAS 基线已改变")
             if connection.execute("SELECT 1 FROM config_apply_claim WHERE config_domain=?", (candidate.config_domain,)).fetchone() is not None:
                 raise ConfigConflictError("已有配置 apply claim，禁止重新绑定来源 intent")
             active = connection.execute(

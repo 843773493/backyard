@@ -29,7 +29,7 @@ import { ThreadPane } from '../../sessions/threadPane.js';
 import { ReactSurface } from '../../react/surface.js';
 import { createManagementTargetLifecycle } from '../../workspace/managementTarget.js';
 import type { ModelReference } from '../../../../web/src/types/backend.js';
-import { ModelPlanSettings, modelPlansPath, planRemovalLabel, sessionNamingPath, sourcePlanChoices } from './modelPlans.js';
+import { ModelPlanSettings, modelPlansPath, planRemovalLabel, sessionNamingPath, sourcePlanChoices, sourcePlanOptions } from './modelPlans.js';
 import { AgentSettings, agentDraftPath, sourceAgentEntries } from './agents.js';
 import type { OpenSettingDropdown } from './settingDropdown.js';
 import { parse } from '../../../upstream/src/vs/base/common/json.js';
@@ -193,11 +193,17 @@ export class ConfigurationEntityView extends Disposable {
     }
     if (this.kind === 'modelPlans') {
       this.surface.render(<ModelPlanSettings document={document} draft={draft} error={error}
+        draftVersion={this.source.model.textEditorModel!.getVersionId()}
         dirty={this.source.model.isDirty()} selectedId={this.selectedId}
         onSelect={id => { this.selectedId = id; this.render(); }}
-        onEdit={(id, field, value) => this.run(() => this.source.editPath([...modelPlansPath, id, field], value))}
+        onEdit={(id, path, value) => this.run(() => {
+          if (path[0] === 'primary' || path[0] === 'fallbacks') this.assertDraftParent();
+          this.source.editPath([...modelPlansPath, id, ...path], value);
+        })}
         onEditNaming={(field, value) => this.run(() => this.source.editPath([...sessionNamingPath, field], value))}
         onChoose={this.showSettingDropdown}
+        prepareModelChoice={apply => this.guardDropdownSelection(apply)}
+        inspectPlanModels={this.inspectPlanModels}
         onRemove={id => this.run(() => this.removePlan(id))}
         onMore={(id, anchor) => this.run(() => this.showPlanActions(id, anchor))}
       />);
@@ -254,7 +260,7 @@ export class ConfigurationEntityView extends Disposable {
       onAddModel={(id, model) => this.run(() => this.addModel(id, model))}
       onShowActions={(id, modelId, anchor) => this.run(() => this.showDefinitionActions(id, modelId, anchor))}
       onConnectionCommit={id => this.run(() => this.commitConnection(id))}
-      renderModelProbe={(id, models, selectedModelId, content) => <ModelConnectionProbe key={id} providerId={id} models={models} content={content}
+      renderModelProbe={(id, providerName, models, selectedModelId, content) => <ModelConnectionProbe key={id} providerId={id} providerName={providerName} models={models} content={content}
         selectedModelId={selectedModelId} document={document} editor={{
           target: { gateway_id: this.source.location.gateway_id, workspace_id: document.workspace_id,
             gateway_connection_id: this.source.location.gateway_connection_id },
@@ -306,6 +312,12 @@ export class ConfigurationEntityView extends Disposable {
     if (!('provider_options' in result) || !result.provider_options || selector.model_id !== undefined && !result.model_options) throw new Error(t('configuration.inspect.missing'));
     return { ...result, provider_options: result.provider_options };
   }
+  private readonly inspectPlanModels = async (planId: string, signal: AbortSignal) => {
+    this.check();
+    const result = await this.source.inspectSourcePlanModels(planId, AbortSignal.any([signal, this.lifetime.signal]));
+    this.check(); signal.throwIfAborted();
+    return result;
+  };
   private async prepareNodes(selector: ConfigurationSelector, signal: AbortSignal, showDefaults: boolean) {
     const provider = { provider_id: selector.provider_id };
     const ready = this.nodeReady(provider) && this.nodeReady(selector);
@@ -423,10 +435,22 @@ export class ConfigurationEntityView extends Disposable {
     });
   }
 
+  private guardDropdownSelection<T>(apply: (value: T) => void, label?: (value: T) => string): (value: T) => void {
+    const document = this.source.document, version = this.source.model.textEditorModel!.getVersionId();
+    return value => this.run(() => {
+      if (!this.visible) return;
+      if (this.kind === 'modelPlans') this.assertDraftParent();
+      // 只在真实草稿或继承数据变化时使选择过期。
+      if (version !== this.source.model.textEditorModel!.getVersionId()
+          || !equals(document.source_inherited, this.source.document.source_inherited)) {
+        throw new Error(t('configuration.entities.definitionChanged', label?.(value) ?? t('workbench.settings.modelPlans')));
+      }
+      apply(value);
+    });
+  }
   private readonly showSettingDropdown: OpenSettingDropdown = (anchor, { label, choices, selected, onSelect }) => this.run(() => {
     if (this.dropdownAnchor === anchor) { this.actionWidget.hide(true); return; }
-    if (this.kind === 'modelPlans') this.assertDraftParent();
-    const document = this.source.document, version = this.source.model.textEditorModel!.getVersionId();
+    const apply = this.guardDropdownSelection(onSelect, item => item.label);
     const maxWidth = Math.min(380, anchor.ownerDocument.documentElement.clientWidth - 16);
     const filter = choices.length > 8;
     this.dropdownAnchor = anchor;
@@ -441,15 +465,7 @@ export class ConfigurationEntityView extends Disposable {
     })), {
       onSelect: item => {
         this.actionWidget.hide();
-        this.run(() => {
-          if (!this.visible || !anchor.isConnected) return;
-          // 初次加载与状态同步可能替换等价 DTO，只有真实草稿或继承数据变化才使选择过期。
-          if (version !== this.source.model.textEditorModel!.getVersionId()
-              || !equals(document.source_inherited, this.source.document.source_inherited)) {
-            throw new Error(t('configuration.entities.definitionChanged', item.label));
-          }
-          onSelect(item);
-        });
+        if (anchor.isConnected) apply(item);
       },
       onHide: () => {
         if (this.dropdownAnchor === anchor) this.dropdownAnchor = undefined;
@@ -500,8 +516,7 @@ export class ConfigurationEntityView extends Disposable {
       if (!original) throw new Error(t('configuration.entities.definitionChanged', copyId));
       definition = { ...definitionObject(original), name };
     } else {
-      const plans = sourcePlanChoices(draft, document);
-      const modelPlan = await this.quick.pick(plans.map(plan => ({ id: plan.id, label: plan.name, description: plan.id })),
+      const modelPlan = await this.quick.pick(sourcePlanOptions(draft, document),
         { title: t('configuration.plan.agentDefault'), matchOnDescription: true }, this.lifetime.token);
       if (!modelPlan || this.kind !== 'agents' || !this.visible) return;
       const prompt = await this.input(t('configuration.entities.systemPrompt'));

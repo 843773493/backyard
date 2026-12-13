@@ -497,6 +497,18 @@ export interface ConfigModelInspectionDTO {
   shared: boolean;
 }
 
+export interface ConfigPlanModelOptionsDTO {
+  model_ref: ModelReferenceDTO | undefined;
+  protocol: string;
+  parameters: { [key: string]: any } | undefined;
+  parameter_sources: { [key: string]: string };
+}
+
+export interface ConfigPlanModelOptionsDTO_ParameterSourcesEntry {
+  key: string;
+  value: string;
+}
+
 export interface ConfigProviderInspectionDTO {
   provider_id: string;
   options: { [key: string]: any } | undefined;
@@ -906,6 +918,7 @@ export interface ThreadExecutionControlDTO {
   steer_revision?: number | undefined;
   pending_steers: ExecutionSteerReceiptDTO[];
   turn_id?: string | undefined;
+  composer_operation_id?: string | undefined;
 }
 
 export interface JobDTO {
@@ -3664,7 +3677,11 @@ export interface TurnDetailDTO {
   started_at?: string | undefined;
   task_trigger?: string | undefined;
   last_model_request: TurnModelRequestDTO | undefined;
-  first_model_request: TurnModelRequestDTO | undefined;
+  first_model_request:
+    | TurnModelRequestDTO
+    | undefined;
+  /** 开启这一轮的 Composer 操作，用于与发送端回显交接。 */
+  composer_operation_id?: string | undefined;
 }
 
 /** 原历史视图的工具结果元数据；发现不读 canonical 正文。 */
@@ -4013,6 +4030,7 @@ export interface TurnSummaryDTO {
   task_trigger?: string | undefined;
   last_model_request: TurnModelRequestDTO | undefined;
   first_model_request: TurnModelRequestDTO | undefined;
+  composer_operation_id?: string | undefined;
 }
 
 /** 从同一次请求的已提交消息组投影，缺少上游事实时保持未知。 */
@@ -8146,6 +8164,117 @@ export const ConfigModelInspectionDTO: MessageFns<ConfigModelInspectionDTO> = {
   },
 };
 
+function createBaseConfigPlanModelOptionsDTO(): ConfigPlanModelOptionsDTO {
+  return { model_ref: undefined, protocol: "", parameters: undefined, parameter_sources: {} };
+}
+
+export const ConfigPlanModelOptionsDTO: MessageFns<ConfigPlanModelOptionsDTO> = {
+  fromJSON(object: any): ConfigPlanModelOptionsDTO {
+    return {
+      model_ref: isSet(object.model_ref) ? ModelReferenceDTO.fromJSON(object.model_ref) : undefined,
+      protocol: isSet(object.protocol) ? globalThis.String(object.protocol) : "",
+      parameters: isObject(object.parameters) ? object.parameters : undefined,
+      parameter_sources: isObject(object.parameter_sources)
+        ? (globalThis.Object.entries(object.parameter_sources) as [string, any][]).reduce(
+          (acc: { [key: string]: string }, [key, value]: [string, any]) => {
+            globalThis.Object.defineProperty(acc, key, {
+              value: globalThis.String(value),
+              enumerable: true,
+              configurable: true,
+              writable: true,
+            });
+            return acc;
+          },
+          {},
+        )
+        : {},
+    };
+  },
+
+  toJSON(message: ConfigPlanModelOptionsDTO): unknown {
+    const obj: any = {};
+    if (message.model_ref !== undefined) {
+      obj.model_ref = ModelReferenceDTO.toJSON(message.model_ref);
+    }
+    if (message.protocol !== "") {
+      obj.protocol = message.protocol;
+    }
+    if (message.parameters !== undefined) {
+      obj.parameters = message.parameters;
+    }
+    if (message.parameter_sources) {
+      const entries = globalThis.Object.entries(message.parameter_sources) as [string, string][];
+      if (entries.length > 0) {
+        obj.parameter_sources = {};
+        entries.forEach(([k, v]) => {
+          obj.parameter_sources[k] = v;
+        });
+      }
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ConfigPlanModelOptionsDTO>, I>>(base?: I): ConfigPlanModelOptionsDTO {
+    return ConfigPlanModelOptionsDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ConfigPlanModelOptionsDTO>, I>>(object: I): ConfigPlanModelOptionsDTO {
+    const message = createBaseConfigPlanModelOptionsDTO();
+    message.model_ref = (object.model_ref !== undefined && object.model_ref !== null)
+      ? ModelReferenceDTO.fromPartial(object.model_ref)
+      : undefined;
+    message.protocol = object.protocol ?? "";
+    message.parameters = object.parameters ?? undefined;
+    message.parameter_sources = (globalThis.Object.entries(object.parameter_sources ?? {}) as [string, string][])
+      .reduce((acc: { [key: string]: string }, [key, value]: [string, string]) => {
+        if (value !== undefined) {
+          acc[key] = globalThis.String(value);
+        }
+        return acc;
+      }, {});
+    return message;
+  },
+};
+
+function createBaseConfigPlanModelOptionsDTO_ParameterSourcesEntry(): ConfigPlanModelOptionsDTO_ParameterSourcesEntry {
+  return { key: "", value: "" };
+}
+
+export const ConfigPlanModelOptionsDTO_ParameterSourcesEntry: MessageFns<
+  ConfigPlanModelOptionsDTO_ParameterSourcesEntry
+> = {
+  fromJSON(object: any): ConfigPlanModelOptionsDTO_ParameterSourcesEntry {
+    return {
+      key: isSet(object.key) ? globalThis.String(object.key) : "",
+      value: isSet(object.value) ? globalThis.String(object.value) : "",
+    };
+  },
+
+  toJSON(message: ConfigPlanModelOptionsDTO_ParameterSourcesEntry): unknown {
+    const obj: any = {};
+    if (message.key !== "") {
+      obj.key = message.key;
+    }
+    if (message.value !== "") {
+      obj.value = message.value;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ConfigPlanModelOptionsDTO_ParameterSourcesEntry>, I>>(
+    base?: I,
+  ): ConfigPlanModelOptionsDTO_ParameterSourcesEntry {
+    return ConfigPlanModelOptionsDTO_ParameterSourcesEntry.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ConfigPlanModelOptionsDTO_ParameterSourcesEntry>, I>>(
+    object: I,
+  ): ConfigPlanModelOptionsDTO_ParameterSourcesEntry {
+    const message = createBaseConfigPlanModelOptionsDTO_ParameterSourcesEntry();
+    message.key = object.key ?? "";
+    message.value = object.value ?? "";
+    return message;
+  },
+};
+
 function createBaseConfigProviderInspectionDTO(): ConfigProviderInspectionDTO {
   return {
     provider_id: "",
@@ -10762,6 +10891,7 @@ function createBaseThreadExecutionControlDTO(): ThreadExecutionControlDTO {
     steer_revision: undefined,
     pending_steers: [],
     turn_id: undefined,
+    composer_operation_id: undefined,
   };
 }
 
@@ -10784,6 +10914,9 @@ export const ThreadExecutionControlDTO: MessageFns<ThreadExecutionControlDTO> = 
         ? object.pending_steers.map((e: any) => ExecutionSteerReceiptDTO.fromJSON(e))
         : [],
       turn_id: isSet(object.turn_id) ? globalThis.String(object.turn_id) : undefined,
+      composer_operation_id: isSet(object.composer_operation_id)
+        ? globalThis.String(object.composer_operation_id)
+        : undefined,
     };
   },
 
@@ -10825,6 +10958,9 @@ export const ThreadExecutionControlDTO: MessageFns<ThreadExecutionControlDTO> = 
     if (message.turn_id !== undefined) {
       obj.turn_id = message.turn_id;
     }
+    if (message.composer_operation_id !== undefined) {
+      obj.composer_operation_id = message.composer_operation_id;
+    }
     return obj;
   },
 
@@ -10845,6 +10981,7 @@ export const ThreadExecutionControlDTO: MessageFns<ThreadExecutionControlDTO> = 
     message.steer_revision = object.steer_revision ?? undefined;
     message.pending_steers = object.pending_steers?.map((e) => ExecutionSteerReceiptDTO.fromPartial(e)) || [];
     message.turn_id = object.turn_id ?? undefined;
+    message.composer_operation_id = object.composer_operation_id ?? undefined;
     return message;
   },
 };
@@ -28005,6 +28142,7 @@ function createBaseTurnDetailDTO(): TurnDetailDTO {
     task_trigger: undefined,
     last_model_request: undefined,
     first_model_request: undefined,
+    composer_operation_id: undefined,
   };
 }
 
@@ -28069,6 +28207,9 @@ export const TurnDetailDTO: MessageFns<TurnDetailDTO> = {
         : undefined,
       first_model_request: isSet(object.first_model_request)
         ? TurnModelRequestDTO.fromJSON(object.first_model_request)
+        : undefined,
+      composer_operation_id: isSet(object.composer_operation_id)
+        ? globalThis.String(object.composer_operation_id)
         : undefined,
     };
   },
@@ -28180,6 +28321,9 @@ export const TurnDetailDTO: MessageFns<TurnDetailDTO> = {
     if (message.first_model_request !== undefined) {
       obj.first_model_request = TurnModelRequestDTO.toJSON(message.first_model_request);
     }
+    if (message.composer_operation_id !== undefined) {
+      obj.composer_operation_id = message.composer_operation_id;
+    }
     return obj;
   },
 
@@ -28231,6 +28375,7 @@ export const TurnDetailDTO: MessageFns<TurnDetailDTO> = {
     message.first_model_request = (object.first_model_request !== undefined && object.first_model_request !== null)
       ? TurnModelRequestDTO.fromPartial(object.first_model_request)
       : undefined;
+    message.composer_operation_id = object.composer_operation_id ?? undefined;
     return message;
   },
 };
@@ -29948,6 +30093,7 @@ function createBaseTurnSummaryDTO(): TurnSummaryDTO {
     task_trigger: undefined,
     last_model_request: undefined,
     first_model_request: undefined,
+    composer_operation_id: undefined,
   };
 }
 
@@ -30013,6 +30159,9 @@ export const TurnSummaryDTO: MessageFns<TurnSummaryDTO> = {
         : undefined,
       first_model_request: isSet(object.first_model_request)
         ? TurnModelRequestDTO.fromJSON(object.first_model_request)
+        : undefined,
+      composer_operation_id: isSet(object.composer_operation_id)
+        ? globalThis.String(object.composer_operation_id)
         : undefined,
     };
   },
@@ -30127,6 +30276,9 @@ export const TurnSummaryDTO: MessageFns<TurnSummaryDTO> = {
     if (message.first_model_request !== undefined) {
       obj.first_model_request = TurnModelRequestDTO.toJSON(message.first_model_request);
     }
+    if (message.composer_operation_id !== undefined) {
+      obj.composer_operation_id = message.composer_operation_id;
+    }
     return obj;
   },
 
@@ -30179,6 +30331,7 @@ export const TurnSummaryDTO: MessageFns<TurnSummaryDTO> = {
     message.first_model_request = (object.first_model_request !== undefined && object.first_model_request !== null)
       ? TurnModelRequestDTO.fromPartial(object.first_model_request)
       : undefined;
+    message.composer_operation_id = object.composer_operation_id ?? undefined;
     return message;
   },
 };

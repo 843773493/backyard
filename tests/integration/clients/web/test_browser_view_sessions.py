@@ -113,26 +113,30 @@ async def test_browser_views_restore_locally_and_isolate_browser_contexts(
         pytest.fail("浏览器持久视图集成需要 Chromium")
     scope = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     session_id = await _create_session(browser_backend_client, "浏览器本地视图会话")
-    unopened_session_id = await _create_session(browser_backend_client, "未打开会话通知")
+    notification_session_id = await _create_session(browser_backend_client, "后台回复会话")
     _seed_rollout(browser_backend[1], session_id, count=8, failed_turn=7 if scenario == "cached-composer" else None)
     session = await browser_backend_client.get(f"/api/v1/sessions/{session_id}")
     assert session.status_code == 200, session.text
     session_owner = session.json()["data"]
-    main_thread = await browser_backend_client.get(f"/api/v1/sessions/{unopened_session_id}/main-thread")
+    main_thread = await browser_backend_client.get(f"/api/v1/sessions/{notification_session_id}/main-thread")
     assert main_thread.status_code == 200, main_thread.text
-    unopened_thread_id = main_thread.json()["data"]["thread_id"]
-    history = await browser_backend_client.post(f"/api/v1/sessions/{unopened_session_id}/threads/{unopened_thread_id}/history", json={})
+    notification_thread_id = main_thread.json()["data"]["thread_id"]
+    history = await browser_backend_client.post(
+        f"/api/v1/sessions/{notification_session_id}/threads/{notification_thread_id}/history", json={},
+    )
     assert history.status_code == 200, history.text
     assert history.json()["data"]["items"] == [], "通知会话的执行状态必须由后续真实消息产生"
     port_block = integration_ports_for_file(Path(request.node.fspath))
     replay = browser_backend[2]
-    interaction = build_cassette(
-        asset_id="browser-view-background-notification", model="e2e-stub-model",
+    interactions = [build_cassette(
+        asset_id=f"browser-view-background-notification-{stage}", model="e2e-stub-model",
         url=f"http://127.0.0.1:{port_block.port(10)}/v1/chat/completions",
-        frames=chat_completion_frames(response_id="chatcmpl-browser-view-background", model="e2e-stub-model",
-            deltas=({"role": "assistant", "content": "后台完成通知已生成。"},), finish_reason="stop"),
-    ).raw["interactions"][0]
-    call_id, = replay.control.plan_model_calls(unopened_session_id, unopened_thread_id, [interaction])
+        frames=chat_completion_frames(response_id=f"chatcmpl-browser-view-{stage}", model="e2e-stub-model",
+            deltas=({"role": "assistant", "content": reply},), finish_reason="stop"),
+    ).raw["interactions"][0] for stage, reply in (
+        ("unopened", "未打开时生成的回复。"), ("background", "已打开会话的后台回复。"),
+    )]
+    call_ids = replay.control.plan_model_calls(notification_session_id, notification_thread_id, interactions)
     gateway = start_gateway_process(
         workspace_root=browser_backend[1], default_backend_url=browser_backend[0], port=port_block.port(20),
         extra_env={"BOXTEAM_WEB_ASSETS": str(web_workbench_assets)},
@@ -157,8 +161,8 @@ async def test_browser_views_restore_locally_and_isolate_browser_contexts(
             "BOXTEAM_BROWSER_WORKSPACE_ID": workspace_id,
             "BOXTEAM_BROWSER_GATEWAY_ID": gateway_id,
             "BOXTEAM_BROWSER_OWNER": json.dumps(session_owner),
-            "BOXTEAM_BROWSER_UNOPENED_SESSION_ID": unopened_session_id,
-            "BOXTEAM_BROWSER_UNOPENED_THREAD_ID": unopened_thread_id,
+            "BOXTEAM_BROWSER_NOTIFICATION_SESSION_ID": notification_session_id,
+            "BOXTEAM_BROWSER_NOTIFICATION_THREAD_ID": notification_thread_id,
             "BOXTEAM_BROWSER_RESULT_PATH": str(result_path),
             "BOXTEAM_BROWSER_SCREENSHOT_PATH": str(screenshot_path),
             "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium_path,
@@ -198,33 +202,26 @@ async def test_browser_views_restore_locally_and_isolate_browser_contexts(
         if scenario == "cached-composer":
             return
         for key in ("localCredentialAccess", "viewRestoredAfterReload", "viewRestoredInNewPage", "browserContextsIsolated",
-                    "historyCacheBeforeSync", "historyCacheContextsIsolated", "unopenedSessionUnread",
-                    "openedSessionRead", "unreadPagesIsolated",
+                    "historyCacheBeforeSync", "historyCacheContextsIsolated", "unopenedSessionSilent",
+                    "backgroundReplyUnread", "unreadPagesIsolated",
                     "noPrivateActivityContent", "noServerViewWrites"):
             assert result[key] is True, key
         read_proof = result["unreadReadProof"]
-        assert read_proof["retainedUntilEditorOpened"] is True
-        assert read_proof["sessionId"] == unopened_session_id
-        assert read_proof["threadId"] == unopened_thread_id
-        assert read_proof["requestId"]
-        assert read_proof["heldRequests"]
-        assert all(item["workspaceId"] == workspace_id and item["gatewayId"] == gateway_id
-                   for item in read_proof["heldRequests"])
-        search_proof = read_proof["search"]
-        assert search_proof["requestId"]
-        assert search_proof["workspaceId"] == session_owner["workspace_id"]
-        assert search_proof["gatewayId"] == gateway_id
-        assert search_proof["sessionId"] == unopened_session_id
-        assert search_proof["unreadBeforeEditorOpened"] is True
-        recordings = list(replay.artifacts.glob("*.json"))
-        assert [path.stem for path in recordings] == [call_id], "只能执行未打开会话的真实通知消息"
-        recorded = json.loads(recordings[0].read_text())
-        assert recorded["identity"] == {"session_id": unopened_session_id, "thread_id": unopened_thread_id, "model_call_id": call_id}
-        assert recorded["request"]["stream"] is True
-        assert "后台完成通知测试" in json.dumps(recorded["request"]["messages"], ensure_ascii=False)
-        compiled = [event for event in replay.control.events if event["phase"] == "agent.graph.compiled"]
-        assert len(compiled) == 1
-        assert compiled[0]["details"]["session_id"] == unopened_session_id
-        assert compiled[0]["details"]["thread_id"] == unopened_thread_id
+        assert read_proof["unopenedEventId"]
+        for proof in (read_proof["opened"], read_proof["search"]):
+            assert proof["requestId"]
+            assert proof["workspaceId"] == workspace_id
+            assert proof["gatewayId"] == gateway_id
+            assert proof["sessionId"] == notification_session_id
+        assert read_proof["opened"]["threadId"] == notification_thread_id
+        recordings = {path.stem: path for path in replay.artifacts.glob("*.json")}
+        assert set(recordings) == set(call_ids)
+        for call_id, content in zip(call_ids, ("未打开会话的保密正文", "已打开但在后台的测试消息"), strict=True):
+            recorded = json.loads(recordings[call_id].read_text())
+            assert recorded["identity"] == {
+                "session_id": notification_session_id, "thread_id": notification_thread_id, "model_call_id": call_id,
+            }
+            assert recorded["request"]["stream"] is True
+            assert content in json.dumps(recorded["request"]["messages"], ensure_ascii=False)
     finally:
         close_gateway_process(gateway)

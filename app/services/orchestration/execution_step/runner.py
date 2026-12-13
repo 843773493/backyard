@@ -36,12 +36,12 @@ from app.core.job_context import (
     reset_active_tool_name,
     reset_current_agent_id,
     reset_current_job_id,
-    reset_current_model_plan,
+    reset_current_model_plan_binding,
     reset_interruptible_phase,
     set_active_tool_name,
     set_current_agent_id,
     set_current_job_id,
-    set_current_model_plan,
+    set_current_model_plan_binding,
     set_interruptible_phase,
 )
 from app.core.job_event_bus import EventType
@@ -75,6 +75,7 @@ from app.domain.itemized.execution_admission import (
 from app.domain.itemized.execution_steering import SteerPendingError
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.domain.itemized.resource_activation import ResourceActivationSnapshotRef
+from app.domain.model_plan import ExecutionModelPlanBinding
 from app.runtime.agent_runtime import AGENT_GRAPH_RECURSION_LIMIT
 from app.schemas.event import ModelTokenUsagePayload
 from app.schemas.gateway.channels import ChannelThreadContextRequest
@@ -116,11 +117,11 @@ from app.services.orchestration.resource_activation.contracts import (
 from app.services.orchestration.thread_residency import ThreadRuntimeLease
 
 
-def apply_reasoning_effort_override(
-    plan: dict[str, object], reasoning_effort: str | None,
-) -> dict[str, object]:
-    """Composer 本次发送的档位覆盖 Agent 默认；未选择时沿用冻结方案。"""
-    return plan if reasoning_effort is None else {**plan, "reasoning_effort": reasoning_effort}
+def apply_queued_reasoning_effort(
+    binding: ExecutionModelPlanBinding, queued_reasoning_effort: str | None,
+) -> ExecutionModelPlanBinding:
+    """入队时读取的 Thread 档位覆盖绑定中的 Agent 档位。"""
+    return binding if queued_reasoning_effort is None else {**binding, "reasoning_effort": queued_reasoning_effort}
 
 
 class StepRunner:
@@ -519,23 +520,23 @@ class StepRunner:
             if (queue_record.claim_generation > 1 or resume_checkpoint_id is not None
                     or (admission.turn_id is not None and queue_record.cursor.commit_kind == "execution_admission")):
                 plan_binding = await asyncio.to_thread(
-                    checkpointer.execution_model_plan, admission, checkpoint_ns=rollout_checkpoint_ns,
+                    checkpointer.execution_model_plan_binding, admission, checkpoint_ns=rollout_checkpoint_ns,
                 )
             # 领取后、发出首个模型请求前也可能退出。恢复时先沿用已冻结配置。
             if plan_binding is None and resume_checkpoint_id is None:
                 with self.ports.config_service.use_snapshot(config_snapshot):
-                    binding = self.ports.config_service.freeze_model_plan(
+                    binding = self.ports.config_service.freeze_model_plan_binding(
                         resolved_agent_id, queue_record.input.model_plan_id,
                     )
-                # Composer 本次发送显式选择的档位覆盖 Agent 默认；随冻结方案持久化。
-                binding = apply_reasoning_effort_override(binding, queue_record.input.reasoning_effort)
+                # 冻结入队时选择的 Thread 档位，恢复执行直接读取已合并的绑定。
+                binding = apply_queued_reasoning_effort(binding, queue_record.input.reasoning_effort)
                 plan_binding = await run_sync_shielded(
-                    checkpointer.execution_model_plan, admission, checkpoint_ns=rollout_checkpoint_ns,
+                    checkpointer.execution_model_plan_binding, admission, checkpoint_ns=rollout_checkpoint_ns,
                     binding=binding,
                 )
             if plan_binding is None or plan_binding["model_plan_id"] != queue_record.input.model_plan_id:
                 raise CheckpointRecoveryRejectedError("原执行缺少一致的冻结模型方案，拒绝改投当前配置")
-            model_plan_token = set_current_model_plan(plan_binding)
+            model_plan_token = set_current_model_plan_binding(plan_binding)
             with self.ports.config_service.use_snapshot(config_snapshot):
                 tool_config = self.ports.config_service.get_agent_tool_config(resolved_agent_id)
                 policy_resolver = self.ports.config_service.get_tool_policy_resolver(resolved_agent_id)
@@ -847,7 +848,7 @@ class StepRunner:
             if activation_token is not None:
                 reset_current_execution_resource_activation(activation_token)
             if model_plan_token is not None:
-                reset_current_model_plan(model_plan_token)
+                reset_current_model_plan_binding(model_plan_token)
             if execution_admission_token is not None:
                 reset_current_execution_admission(execution_admission_token)
             if message_delta_token is not None:

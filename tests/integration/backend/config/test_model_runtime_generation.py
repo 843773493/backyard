@@ -13,6 +13,7 @@ from unittest.mock import MagicMock
 import pytest
 from boxteam_plugin_sdk.lifecycle import LifetimeScope
 
+from app.agents.providers.wire_finalize import chat_send_params
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.domain.itemized.execution_admission import ExecutionAdmission
 from app.runtime.agent_runtime import prepare_agent_model
@@ -22,6 +23,9 @@ from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.gateway_secrets.client import GatewaySecretsClient
 from app.services.infrastructure.workspace_state_store import WorkspaceStateStore
 from app.services.orchestration.agent_execution_service import AgentExecutionService
+from app.services.orchestration.execution_step.runner import (
+    apply_queued_reasoning_effort,
+)
 from app.services.orchestration.thread_residency import ThreadResidencyTracker
 from configs.installer import install_user_configuration
 from tests.harness.python.run_context import TestRunContext
@@ -125,14 +129,16 @@ def acquire_runtime(runtime_case: RuntimeCase):
     sequence = 0
     leases = []
 
-    async def acquire():
+    async def acquire(*, model_plan=None, reasoning_effort=None):
         nonlocal sequence
         sequence += 1
+        binding = model_plan if model_plan is not None else runtime_case.config.freeze_model_plan_binding("default", "default")
         lease = await runtime_case.executor._acquire_step_agent(
             admission=ExecutionAdmission(session_id="session-network", thread_id="thread-network",
                 execution_id=f"execution-{sequence}", job_id=f"job-{sequence}",
                 admission_idempotency_key=f"admission-{sequence}", execution_origin="turn", turn_id=f"turn-{sequence}"),
-            agent_id="default", execution_overrides={}, model_visibility_overrides={}, model_plan=runtime_case.config.freeze_model_plan("default", "default"),
+            agent_id="default", execution_overrides={}, model_visibility_overrides={},
+            model_plan=apply_queued_reasoning_effort(binding, reasoning_effort),
             include_team_tools=False,
         )
         leases.append(lease)
@@ -140,6 +146,46 @@ def acquire_runtime(runtime_case: RuntimeCase):
     yield acquire
     for lease in leases:
         lease.release()
+
+
+async def test_plan_request_parameters_are_frozen_and_warm_thread_adopts_each_send_override(runtime_case, acquire_runtime):
+    case = runtime_case
+    case.document["settings"]["model_options"] = {
+        "request_options": {"parameters": {"temperature": 0.5, "top_p": 0.5}},
+    }
+    plan = case.document["settings"]["workspace"]["llm"]["model_plans"]["default"]
+    plan["primary"] = {"provider_id": "primary", "model_id": "default", "request_options": {
+        "parameters": {"temperature": None, "reasoning_effort": "medium", "max_output_tokens": 23},
+    }}
+    plan["fallbacks"][0]["request_options"] = {"parameters": {"max_tokens": 89}}
+    case.source.write_text(json.dumps(case.document), encoding="utf-8")
+    assert await case.config.reload()
+    frozen = case.config.freeze_model_plan_binding("default", "default")
+    assert frozen["models"][1]["request_options"]["parameters"] == {
+        "temperature": 0.5, "top_p": 0.5, "max_tokens": 89,
+    }
+
+    for effort in ("low", "high", None):
+        lease = await acquire_runtime(model_plan=frozen, reasoning_effort=effort)
+        params = chat_send_params(lease.runtime.agent)
+        assert params["reasoning_effort"] == (effort or "medium")
+        assert params["max_tokens"] == 23 and params["top_p"] == 0.5
+        assert "temperature" not in params
+        lease.release()
+
+    case.document["settings"]["model_options"]["request_options"]["parameters"]["top_p"] = 0.7
+    case.source.write_text(json.dumps(case.document), encoding="utf-8")
+    assert await case.config.reload()
+    assert frozen["models"][0]["request_options"]["parameters"]["top_p"] == 0.5
+    latest = await acquire_runtime()
+    assert chat_send_params(latest.runtime.agent)["top_p"] == 0.7
+    latest.release()
+
+    plan["fallbacks"][0]["request_options"]["parameters"]["max_completion_tokens"] = 91
+    case.source.write_text(json.dumps(case.document), encoding="utf-8")
+    with pytest.raises(ValueError, match=r"/fallbacks/0.*多个非空长度参数"):
+        await case.config.reload()
+    assert case.config.freeze_model_plan_binding("default", "default")["models"][1]["request_options"]["parameters"]["max_tokens"] == 89
 
 
 async def test_secret_revision_rebuilds_after_old_lease_and_deletion_cannot_reuse_pool(
@@ -239,7 +285,7 @@ async def test_model_and_background_recipe_remain_on_one_snapshot_during_reload(
 
     case = runtime_case
     old = case.config.get_snapshot()
-    frozen_before = case.config.freeze_model_plan("default", "default")
+    frozen_before = case.config.freeze_model_plan_binding("default", "default")
     runtime = case.config.get_agent_runtime_config("default")
     credentials = await case.config.prepare_llm_credentials(runtime["models"])
     built, resume = threading.Event(), threading.Event()
@@ -272,7 +318,7 @@ async def test_model_and_background_recipe_remain_on_one_snapshot_during_reload(
         setup = await asyncio.wait_for(task, timeout=10)
         assert [(item.provider_id, item.model_id) for item in setup.routing_middleware._candidates] == [(model["provider_id"], model["model_id"]) for model in frozen_before["models"]]
         assert all(provider["endpoint"] == "http://model.invalid/v1" for provider in model_inputs)
-        assert case.config.freeze_model_plan("default", "default")["models"][0]["endpoint"] == "http://updated-model.invalid/v1"
+        assert case.config.freeze_model_plan_binding("default", "default")["models"][0]["endpoint"] == "http://updated-model.invalid/v1"
         for recipe in frozen_before["models"]:
             assert "initial-" not in str(recipe)
             assert recipe["endpoint"] == "http://model.invalid/v1"

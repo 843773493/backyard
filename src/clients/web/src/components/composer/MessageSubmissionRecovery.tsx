@@ -23,10 +23,11 @@ export interface SubmissionRecoveryView {
 }
 
 /** 失败输入独立编辑，不覆盖用户后来写下的 Composer 草稿。 */
-export default function MessageSubmissionRecovery({ owner, port, onAccepted, render, conversations, teamId, backendBlocked, requireWrite }: {
+export default function MessageSubmissionRecovery({ owner, port, onAccepted, render, conversations, echoOperationId, teamId, backendBlocked, requireWrite }: {
   owner: MessageSubmissionOwner | null; port: number; onAccepted: () => void;
   render?: (state: SubmissionRecoveryView) => ReactNode;
   conversations?: readonly ConversationView[];
+  echoOperationId?: string;
   backendBlocked?: boolean;
   requireWrite?: () => void;
   /** 团队面板观察本团队发出的补充输入，包括原执行结束后仍待处理的回执。 */
@@ -80,7 +81,8 @@ export default function MessageSubmissionRecovery({ owner, port, onAccepted, ren
     }
   }, [key, loaded, received, report]);
   const records = loaded?.key === key
-    ? loaded.records.filter(record => !acknowledged(record) && (teamId === undefined || record.teamId === teamId)) : [];
+    ? loaded.records.filter(record => record.request.operation_id !== echoOperationId
+      && !acknowledged(record) && (teamId === undefined || record.teamId === teamId)) : [];
   const pendingSteersKey = teamId === undefined ? "[]" : JSON.stringify(records.flatMap(record =>
     record.state === "steer_pending" && record.executionId !== undefined
       ? [[record.request.operation_id, record.executionId]] : []));

@@ -4,6 +4,7 @@ import { observeThreadExecution } from "../../api/jobs";
 import { queryExecutionSteer } from "../../api/session/sessionMessages";
 import type { ExecutionSteerReceiptDTO } from "../../types/protocol_generated/boxteam/workspace/v2/public";
 import type { AppState } from "../../types/frontend";
+import type { PendingRequestList, ThreadExecutionControlDTO } from "../../types/backend";
 import { listThreadPendingRequests } from "../../pendingRequestsApi";
 import { writePendingSnapshot } from "../../state/conversations";
 import { cloneMaps } from "../../state/appStateMaps";
@@ -23,6 +24,13 @@ export function useSessionExecutionSnapshot({ active, apiPort, currentSessionId,
   const owner = useMemo(() => ({}), [apiPort, currentSessionId, currentThreadId, currentWorkspaceId, currentSessionCacheKey]);
   const ownerRef = useRef(owner); ownerRef.current = owner;
   const activeRef = useRef(active); activeRef.current = active;
+  const observed = useRef<{ owner: typeof owner; control?: ThreadExecutionControlDTO; pending?: PendingRequestList }>();
+  const isConfirmedIdle = useCallback(() => {
+    const current = observed.current;
+    return activeRef.current && current?.owner === owner && current.control?.state === "idle"
+      && !current.control.advancement_paused && current.pending !== undefined
+      && !current.pending.active_job_id && !current.pending.requests?.length;
+  }, [owner]);
   const currentThreadIdRef = useRef(currentThreadId); currentThreadIdRef.current = currentThreadId;
   const currentSessionCacheKeyRef = useRef(currentSessionCacheKey); currentSessionCacheKeyRef.current = currentSessionCacheKey;
   const confirmExecutionSnapshot = useCallback(async () => {
@@ -60,6 +68,8 @@ export function useSessionExecutionSnapshot({ active, apiPort, currentSessionId,
   useEffect(() => {
     if (!active || !currentSessionId || !currentThreadId || !currentWorkspaceId || !currentSessionCacheKey) return;
     const controller = new AbortController();
+    const current: NonNullable<typeof observed.current> = { owner };
+    observed.current = current;
     const inputOwner = { workspaceKey: currentWorkspaceId, sessionId: currentSessionId, threadId: currentThreadId };
     let snapshotRevision = -1;
     let activeExecutionId: string | null = null;
@@ -115,9 +125,14 @@ export function useSessionExecutionSnapshot({ active, apiPort, currentSessionId,
       } catch (error) { reportError(error); }
     };
     void observeThreadExecution(apiPort, currentWorkspaceId, currentSessionId, currentThreadId, {
+      disconnected: () => {
+        current.control = undefined;
+        current.pending = undefined;
+      },
       control: snapshot => {
         if (snapshot.steer_revision === undefined || snapshot.steer_revision < snapshotRevision) return;
         if (controller.signal.aborted || ownerRef.current !== owner) return;
+        current.control = snapshot;
         const nextTurnId = snapshot.turn_id, nextExecutionId = snapshot.execution_id;
         const changed = snapshot.steer_revision > snapshotRevision;
         snapshotRevision = snapshot.steer_revision;
@@ -135,6 +150,7 @@ export function useSessionExecutionSnapshot({ active, apiPort, currentSessionId,
               conversationId: nextTurnId, sessionId: currentSessionId, threadId: currentThreadId,
               displayMode: "live", userMessage: null, assistantMessages: [], events: [], source: "pending",
               ...row, turnId: nextTurnId, jobId, executionId: nextExecutionId, status: "running",
+              queueOperationId: snapshot.composer_operation_id ?? row?.queueOperationId,
               activeJobOverlay: true, pending: true, pendingPosition: undefined,
             }]);
             return next;
@@ -166,6 +182,7 @@ export function useSessionExecutionSnapshot({ active, apiPort, currentSessionId,
         else void receiveSteer(receipt);
       },
       pending: snapshot => {
+        if ((snapshot.snapshot_version ?? -1) >= (current.pending?.snapshot_version ?? 0)) current.pending = snapshot;
         reads.current.dispose();
         setState(previous => {
           if (controller.signal.aborted || ownerRef.current !== owner || !activeRef.current) return previous;
@@ -176,10 +193,15 @@ export function useSessionExecutionSnapshot({ active, apiPort, currentSessionId,
         });
       },
     }, controller.signal).catch(error => {
+      if (observed.current === current) observed.current = undefined;
       if (!controller.signal.aborted && ownerRef.current === owner)
         setState(previous => ({ ...previous, sessionExecutionSyncError: errorMessage(error) }));
     });
-    return () => { controller.abort(); reads.current.dispose(); };
+    return () => {
+      if (observed.current === current) observed.current = undefined;
+      controller.abort();
+      reads.current.dispose();
+    };
   }, [active, apiPort, currentSessionId, currentThreadId, currentWorkspaceId, currentSessionCacheKey, owner, setState, readState, refreshTurnInputs]);
-  return { confirmExecutionSnapshot };
+  return { confirmExecutionSnapshot, isConfirmedIdle };
 }

@@ -123,15 +123,15 @@ async def derived_preparation_case(production_context, summary_model, request, m
                   "config_revision": config.get_snapshot().revision,
                   **config.get_agent_runtime_config("default")}
 
-    async def prepare_frozen_model_plan(frozen):
+    async def prepare_frozen_model_plan_binding(frozen):
         assert frozen == model_plan
         return frozen, {}
 
     def expand_llm_model(model):
         return {**model, "api_key": "test-key", "proxy_routes": ProxyRoutes.from_configuration(DirectProxy())}
 
-    config.freeze_model_plan = lambda *_: model_plan
-    config.prepare_frozen_model_plan = prepare_frozen_model_plan
+    config.freeze_model_plan_binding = lambda *_: model_plan
+    config.prepare_frozen_model_plan_binding = prepare_frozen_model_plan_binding
     config.expand_llm_model = expand_llm_model
     config.use_llm_credentials = nullcontext
     settings = AgentToolSettingsService(

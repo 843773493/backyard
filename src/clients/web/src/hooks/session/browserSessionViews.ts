@@ -4,13 +4,14 @@ import { browserGatewayId } from "../settings/browserUiSettings";
 import { browserViewKey, readBrowserView, updateBrowserView } from "../../state/browserViewStore";
 import type { SessionSelection, SessionViewState } from "../../state/sessionViewState";
 import { SESSION_VIEW_PROJECTION_VERSION } from "../../state/sessionViewState";
-import { gatewayWorkspaceKey, workspaceOwnerFromKey } from "../../api/workspaceIdentity";
+import { gatewayWorkspaceKey, workspaceOwnerFromKey, workspaceRequestTargetFromKey } from "../../api/workspaceIdentity";
 
 export async function readSessionView(port: number, workspaceId: string, sessionId: string, threadId?: string): Promise<SessionViewState | null> {
-  const actualThread = threadId ?? (await getSessionMainThread(port, sessionId, {gateway_id:workspaceOwnerFromKey(workspaceId).gatewayId,workspace_id:workspaceOwnerFromKey(workspaceId).workspaceId})).thread_id;
-  const key = browserViewKey(await browserGatewayId(port), "session", workspaceId, sessionId, actualThread);
+  const actualThread = threadId ?? (await getSessionMainThread(port, sessionId, workspaceRequestTargetFromKey(workspaceId))).thread_id;
+  const ownerKey = gatewayWorkspaceKey(workspaceOwnerFromKey(workspaceId));
+  const key = browserViewKey(await browserGatewayId(port), "session", ownerKey, sessionId, actualThread);
   const view = await readBrowserView<SessionViewState>(key);
-  if (view && gatewayWorkspaceKey(view) !== workspaceId) throw new Error("浏览器视图记录的 Gateway／UUID 归属不匹配");
+  if (view && gatewayWorkspaceKey(view) !== ownerKey) throw new Error("浏览器视图记录的 Gateway／UUID 归属不匹配");
   if (view && (view.projection_version !== SESSION_VIEW_PROJECTION_VERSION || view.thread_id !== actualThread || view.reading_anchor !== null && !readableAnchor(view.reading_anchor)
     || typeof view.follow_latest !== "boolean" || !view.disclosures || typeof view.disclosures !== "object" || Array.isArray(view.disclosures)
     || Object.values(view.disclosures).some(value => typeof value !== "boolean"))) {
@@ -38,6 +39,6 @@ export async function writeSessionView(port: number, workspaceId: string, sessio
   const gatewayId = await browserGatewayId(port);
   const owner = workspaceOwnerFromKey(workspaceId);
   const value: SessionViewState = { ...payload, gateway_id: owner.gatewayId, workspace_id: owner.workspaceId, session_id: sessionId, updated_at: new Date().toISOString() };
-  await updateBrowserView(browserViewKey(gatewayId, "session", workspaceId, sessionId, threadId), () => value);
+  await updateBrowserView(browserViewKey(gatewayId, "session", gatewayWorkspaceKey(owner), sessionId, threadId), () => value);
   return value;
 }

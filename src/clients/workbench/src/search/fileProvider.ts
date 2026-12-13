@@ -13,7 +13,8 @@ import { streamFederatedSearch, searchBranchKey } from '../../../web/src/api/str
 import type { FederatedSearchContinuationDTO, FederatedSearchEventDTO } from '../../../web/src/types/protocol_generated/boxteam/search/v1/public.js';
 import type { GatewaySearchScopeDTO } from '../../../web/src/types/protocol_generated/boxteam/gateway/v2/public.js';
 import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
-import { workspaceFileSource, workspaceFileUri } from '../workspace/workspaceFiles.js';
+import { workspaceRequestTargetFromKey, type GatewayWorkspaceRequestTarget } from '../../../web/src/api/workspaceIdentity.js';
+import { bindWorkspaceFileConnection, workspaceFileRequestKey, workspaceFileSource, workspaceFileUri } from '../workspace/workspaceFiles.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
 import { canonicalFileQuery, fileOptions, openResources, resourceInFolder, resourceInQuery, validateQuery, validateTextQuery } from './query.js';
 
@@ -29,6 +30,7 @@ interface SearchResume {
   branch: FederatedSearchContinuationDTO;
   pageLimit: number;
   exactResources: URI[];
+  route?: GatewayWorkspaceRequestTarget;
   budget: { remaining: number; seen: Set<string> };
 }
 
@@ -208,6 +210,10 @@ export class WorkspaceSearchProvider extends Disposable implements ISearchResult
       // 页大小保持不变；后续只读未完成根，不因分支减少改变原 cursor 的绑定。
       const pageLimit = resume?.pageLimit ?? Math.max(1, Math.min(500, Math.floor(1000 / planned.length), query.type === QueryType.File && query.exists ? 1 : Math.floor((budget.remaining + 1) / planned.length)));
       const owners = [...new Map(planned.map(item => [JSON.stringify(item.wire.owner), item.wire.owner])).values()];
+      const selectedRoutes = new Set(owners.length === 1 && !resume
+        ? planned.map(item => workspaceFileRequestKey(item.owner, item.target)) : []);
+      const route = resume ? resume.route : selectedRoutes.size === 1
+        ? workspaceRequestTargetFromKey([...selectedRoutes][0]) : undefined;
       const requestQuery = { category: 'file', operation, contract_version: 1,
         query: query.type === QueryType.Text ? query.contentPattern.pattern : query.onlyOpenEditors ? '**/*' : query.filePattern || '**/*',
         match_mode: query.type === QueryType.Text ? query.contentPattern.isRegExp ? 'regex' : 'literal'
@@ -222,7 +228,7 @@ export class WorkspaceSearchProvider extends Disposable implements ISearchResult
           scope: scope ? { mode: 'resume', scope, owners: [] } : { mode: 'selected', owners },
           queries: [requestQuery], continuations: continuation?.branches ?? [], max_results: pageLimit * planned.length,
           deadline_at: deadlineAt / 1000,
-        }, { signal: controller.signal, onEvent: event => {
+        }, { signal: controller.signal, route, onEvent: event => {
           if (source.token.isCancellationRequested) throw new CancellationError();
           if (event.type === 'scope') { frozenScope = scope = event.scope!.scope; return; }
           if (!event.branch?.branch) return;
@@ -268,6 +274,7 @@ export class WorkspaceSearchProvider extends Disposable implements ISearchResult
           for (const row of rows) {
             if (source.token.isCancellationRequested) throw new CancellationError();
             const resource = workspaceFileUri(owner, canonical.get(row.uri) ?? row.uri, owner.root);
+            if (route?.gateway_connection_id) bindWorkspaceFileConnection(resource, route.gateway_connection_id);
             if (exact && !identity.isEqual(resource, target)) throw new Error(t('quickAccess.files.exactFileMismatch'));
             if (!resourceInFolder(resource, query, folder, identity)) throw new Error(t('quickAccess.files.outsideScope'));
             if (models.has(resource)) continue;
@@ -286,6 +293,7 @@ export class WorkspaceSearchProvider extends Disposable implements ISearchResult
           for (const line of page.contexts) {
             if (source.token.isCancellationRequested) throw new CancellationError();
             const resource = workspaceFileUri(owner, canonical.get(line.uri) ?? line.uri, owner.root);
+            if (route?.gateway_connection_id) bindWorkspaceFileConnection(resource, route.gateway_connection_id);
             if (exact && !identity.isEqual(resource, target)) throw new Error(t('quickAccess.files.contextFileMismatch'));
             if (!resourceInFolder(resource, query, folder, identity)) throw new Error(t('quickAccess.files.contextOutsideScope'));
             if (models.has(resource)) continue;
@@ -332,7 +340,7 @@ export class WorkspaceSearchProvider extends Disposable implements ISearchResult
             // 每次显式重试只读原失败输入；已交付匹配共用同一剩余额度和去重集合。
             if (budget.remaining <= 0) return Promise.reject(new Error(t('quickAccess.queryLimited', t('quickAccess.moreResults'))));
             return this.search(query, progress, retryToken, models, { deadlineAt: Date.now() + 10000, watchRetryModels: prepared?.watchRetryModels },
-              { identityGeneration: run.generation, scope, branch, pageLimit, exactResources, budget });
+              { identityGeneration: run.generation, scope, branch, pageLimit, exactResources, route, budget });
           } : undefined;
           return new WorkspaceSearchBranchError(event, messages, limitHit || hadCoverageGap || budget.remaining <= 0, retry);
         });

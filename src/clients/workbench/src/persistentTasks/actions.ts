@@ -10,7 +10,7 @@ import { EditorResourceAccessor, SideBySideEditor } from '../../upstream/src/vs/
 import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
 import { listGatewayWorkspaces } from '../../../web/src/gatewayApi.js';
 import { listPersistentTasks, type PersistentTaskDTO, type PersistentTaskConfigurationDTO } from '../../../web/src/api/persistentTasks.js';
-import { gatewayWorkspaceOwner, requireGatewayWorkspaceRequestTarget, type WorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
+import { gatewayWorkspaceOwner, requireGatewayWorkspaceRequestTarget, type WorkspaceRouteOwner } from '../../../web/src/api/workspaceIdentity.js';
 import { availableTaskActions, taskActionLabels, taskActionMessageKeys, requestTaskMutation, settleTaskOperation, type PersistentTaskAction, type PersistentTaskActionSource } from '../../../web/src/hooks/persistentTasks/taskActions.js';
 import { taskName, taskType, taskLabel } from '../../../web/src/components/workspace/persistentTasks/taskPresentation.js';
 import { configurationProblem } from '../../../web/src/components/workspace/persistentTasks/TaskEditor.js';
@@ -24,7 +24,7 @@ export function persistentTaskActions(task: PersistentTaskDTO): PersistentTaskAc
   return availableTaskActions(task).filter(action => action !== 'edit' || Boolean(task.configuration && !configurationProblem(task.configuration)));
 }
 export interface AutomationCommandTarget {
-  owner: WorkspaceOwner;
+  owner: WorkspaceRouteOwner;
   task: PersistentTaskDTO;
   source?: PersistentTaskActionSource;
   configuration?: PersistentTaskConfigurationDTO;
@@ -63,10 +63,14 @@ async function runTaskAction(accessor: ServicesAccessor, action: PersistentTaskA
         owner = selected.owner;
       }
     }
-    const routes = await listGatewayWorkspaces(0, { checkHealth: false });
-    assertAccess();
-    const target = requireGatewayWorkspaceRequestTarget(routes.items, owner);
-    if (target.status !== 'ready') throw new Error(t('workbench.persistentTasks.workspaceUnavailable', target.status));
+    let target = explicit?.source?.target;
+    if (!target) {
+      const routes = await listGatewayWorkspaces(0, { checkHealth: false });
+      assertAccess();
+      const workspace = requireGatewayWorkspaceRequestTarget(routes.items, owner);
+      if (!workspace.gateway_connection_id && workspace.status !== 'ready') throw new Error(t('workbench.persistentTasks.workspaceUnavailable', workspace.status));
+      target = workspace;
+    }
     let task = explicit?.task;
     if (!task) {
       const tasks = await listPersistentTasks(0, target, controller.signal);
@@ -97,7 +101,7 @@ async function runTaskAction(accessor: ServicesAccessor, action: PersistentTaskA
       return await source.run(action, explicit.configuration);
     }
     if (action === 'details' || action === 'history' || action === 'edit') {
-      const options: PersistentTaskEditorOptions = { pinned: true, taskAction: action, task };
+      const options: PersistentTaskEditorOptions = { pinned: true, taskAction: action, task, route: target };
       await editors.openEditor(new PersistentTasksInput({ ...owner }, task), options);
       return true;
     }

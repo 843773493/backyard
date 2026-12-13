@@ -19,10 +19,8 @@ logger = logging.getLogger(__name__)
 
 
 def registered_spokes(registry: GatewayWorkspaceRegistry) -> tuple[FederationSpoke, ...]:
-    spokes = tuple(FederationSpoke(item.remote_gateway_id, item.connection_id) for item in registry.remote_gateway_connections() if item.enabled)
-    if len({item.gateway_id for item in spokes}) != len(spokes):
-        raise RuntimeError("同一稳定 Gateway 不能登记多个 spoke connection")
-    return spokes
+    return tuple(FederationSpoke(item.remote_gateway_id, item.connection_id)
+                 for item in registry.remote_gateway_connections() if item.enabled)
 
 
 class FederationChannelOwner:

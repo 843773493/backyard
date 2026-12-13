@@ -2,6 +2,7 @@ import { t } from '../../../../shared/core/i18n/index.js';
 import { useEffect, useRef, useState } from "react";
 import { getSessionForkSourcePoint } from "../../api/session/sessions";
 import { HttpRequestError } from "../../api/http";
+import { gatewayWorkspaceKey, workspaceRequestTargetFromKey } from "../../api/workspaceIdentity";
 import type {
   SessionForkMode,
   SessionForkRequest,
@@ -70,7 +71,7 @@ export function useSessionForkDialog({
   }, []);
 
   const publishFork = async (workspaceId: string, result: SessionForkResult, intent: number, notice?: string) => {
-    invalidateSessionCatalog(workspaceId);
+    invalidateSessionCatalog(gatewayWorkspaceKey(workspaceRequestTargetFromKey(workspaceId)));
     await onForkCreated?.(workspaceId, result, intent, notice);
   };
 

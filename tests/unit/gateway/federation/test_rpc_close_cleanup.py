@@ -265,7 +265,7 @@ async def test_close_channels_continues_after_one_sqlite_unregister_failure(
         )
         assert _active_ids(case) == ("channel_a",)
         assert tuple(case.service._local_channels) == ("channel_a",)
-        assert tuple(case.service._channels) == ("gateway_peer_a",)
+        assert tuple(case.service._channels) == (("gateway_peer_a", "connection_a"),)
     finally:
         await _finish_sessions(sessions)
 
@@ -299,8 +299,8 @@ async def test_close_channels_keeps_first_unregister_error_and_adds_later_error_
             "channel_b",
         )
         assert tuple(case.service._channels) == (
-            "gateway_peer_a",
-            "gateway_peer_b",
+            ("gateway_peer_a", "connection_a"),
+            ("gateway_peer_b", "connection_b"),
         )
         assert all(transport.closed.is_set() for _, transport in sessions)
         assert all(
@@ -312,17 +312,20 @@ async def test_close_channels_keeps_first_unregister_error_and_adds_later_error_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("second_peer", ["gateway_peer_a", "gateway_peer_b"])
 async def test_close_channels_unregisters_all_sessions_without_errors(
-    federation_case: _FederationCase,
+    federation_case: _FederationCase, second_peer: str,
 ) -> None:
     case = federation_case
     sessions = (
         _session("channel_a", "gateway_peer_a", "connection_a"),
-        _session("channel_b", "gateway_peer_b", "connection_b"),
+        _session("channel_b", second_peer, "connection_b"),
     )
     await _register_sessions(case.service, sessions)
 
     try:
+        assert _active_ids(case) == ("channel_a", "channel_b")
+        assert all(not session.closed for session, _ in sessions)
         await case.service.close_channels()
 
         assert all(transport.closed.is_set() for _, transport in sessions)
@@ -359,7 +362,7 @@ async def test_close_failure_preserves_registered_channel_and_joins_session(
         assert "socket close failed" in " ".join(close_error.value.__notes__)
         assert _active_ids(case) == ("channel_close_failure",)
         assert tuple(case.service._local_channels) == ("channel_close_failure",)
-        assert tuple(case.service._channels) == ("gateway_peer_close_failure",)
+        assert tuple(case.service._channels) == (("gateway_peer_close_failure", "connection_close_failure"),)
         assert all(task.done() for task in session._tasks)
         assert transport.close_calls == 1
     finally:
@@ -466,7 +469,7 @@ async def test_close_channels_preserves_outer_cancellation_during_blocked_join(
         assert any("socket close failed" in note for note in cancellation.value.__notes__)
         assert _active_ids(case) == ("channel_cancelled_close_failure",)
         assert tuple(case.service._local_channels) == ("channel_cancelled_close_failure",)
-        assert tuple(case.service._channels) == ("gateway_peer_cancelled_close_failure",)
+        assert tuple(case.service._channels) == (("gateway_peer_cancelled_close_failure", "connection_cancelled_close_failure"),)
         assert all(task.done() for task in failing_session._tasks)
         assert all(task.done() for task in healthy_session._tasks)
     finally:
@@ -518,7 +521,7 @@ async def test_close_channels_preserves_outer_cancellation_during_close_batch(
         assert any("socket close failed" in note for note in cancellation.value.__notes__)
         assert _active_ids(case) == ("channel_close_stage_failure",)
         assert tuple(case.service._local_channels) == ("channel_close_stage_failure",)
-        assert tuple(case.service._channels) == ("gateway_peer_close_stage_failure",)
+        assert tuple(case.service._channels) == (("gateway_peer_close_stage_failure", "connection_close_stage_failure"),)
         assert all(task.done() for session, _ in sessions for task in session._tasks)
     finally:
         blocking_transport.release_close.set()

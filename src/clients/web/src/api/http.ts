@@ -1,5 +1,5 @@
 import type { APIResponse, CursorPage } from "../types/backend";
-import { gatewayWorkspaceOwner, workspaceOwnerFromKey, type GatewayWorkspaceRequestTarget, type WorkspaceOwner } from "./workspaceIdentity";
+import { gatewayWorkspaceOwner, workspaceRequestTargetFromKey, type GatewayWorkspaceRequestTarget, type WorkspaceOwner, type WorkspaceRequestSelection } from "./workspaceIdentity";
 import { abortReason, awaitWithAbort } from "../utils/abortable";
 import { boundedFailureText, failureMessage } from "@boxteam/plugin-sdk/failures";
 
@@ -265,9 +265,11 @@ function createRequestAbortState(
   };
 }
 
-export function workspaceHeader(selection?: string | WorkspaceOwner | null): Record<string, string> {
+export function workspaceHeader(selection?: WorkspaceRequestSelection | WorkspaceOwner | null): Record<string, string> {
   if (!selection) return {};
-  const owner = typeof selection === "string" ? workspaceOwnerFromKey(selection) : selection;
+  if (typeof selection === "string") return gatewayWorkspaceRequestHeaders(workspaceRequestTargetFromKey(selection));
+  if ("gateway_id" in selection) return gatewayWorkspaceRequestHeaders(selection);
+  const owner = selection;
   return { "X-BoxTeam-Target-Gateway-Id": owner.gatewayId, "X-BoxTeam-Workspace-Id": owner.workspaceId };
 }
 

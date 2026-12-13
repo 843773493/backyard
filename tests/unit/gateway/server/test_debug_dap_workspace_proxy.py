@@ -18,18 +18,21 @@ GATEWAY_ID = "gateway_00000000000040008000000000000001"
 WORKSPACE_ID = "00000000-0000-4000-8000-000000000001"
 SESSION_ID = "ses_00000000000070008000000000000001"
 THREAD_ID = "thr_00000000000070008000000000000002"
+SECOND_ROUTE = "rgw_second_connection"
 
 
 @pytest.fixture
-def dap_workspace_proxy(monkeypatch: pytest.MonkeyPatch):
+def dap_workspace_proxy(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest):
+    connection_id = getattr(request, "param", None)
     target = SimpleNamespace(
         gateway_id=GATEWAY_ID,
         workspace_id=WORKSPACE_ID,
         key=(GATEWAY_ID, WORKSPACE_ID),
-        connection_kind="local",
+        connection_kind="remote_gateway" if connection_id else "local",
     )
     lease = SimpleNamespace(invalidated=asyncio.Event(), gateway_id=GATEWAY_ID,
-                            workspace_id=WORKSPACE_ID)
+                            workspace_id=WORKSPACE_ID, remote=SimpleNamespace(base_url="http://127.0.0.1:49153")
+                            if connection_id else None)
     released: list[tuple[object, bool]] = []
     forwarded: list[str] = []
     forwarded_event = threading.Event()
@@ -47,7 +50,7 @@ def dap_workspace_proxy(monkeypatch: pytest.MonkeyPatch):
         def acquire_route_reference(self, workspace_id, *, streaming, gateway_connection_id=None):
             assert workspace_id == target.key
             assert streaming is True
-            assert gateway_connection_id is None
+            assert gateway_connection_id == connection_id
             return lease
 
         def resolve_service_url(self, workspace_id, service):
@@ -55,7 +58,7 @@ def dap_workspace_proxy(monkeypatch: pytest.MonkeyPatch):
             return "http://127.0.0.1:49152"
 
         def target_request_headers(self, resolved, *, gateway_connection_id=None):
-            assert resolved is target and gateway_connection_id is None
+            assert resolved is target and gateway_connection_id == connection_id
             return {"X-Local-Token": "backend-local-token", "X-BoxTeam-Workspace-Id": WORKSPACE_ID}
 
         def release_route_reference(self, route, *, streaming):
@@ -158,3 +161,24 @@ def test_debug_dap_route_rejects_gateway_workspace_mismatch_before_connecting(
     assert denied.value.status_code == 409
     assert connect_options == []
     assert released == []
+
+
+@pytest.mark.parametrize("dap_workspace_proxy", [SECOND_ROUTE], indirect=True)
+def test_debug_dap_browser_query_selects_the_remote_route(dap_workspace_proxy) -> None:
+    app, connect_options, _forwarded, _event, released, _target = dap_workspace_proxy
+    path = _dap_path() + "&gateway_connection_id=" + SECOND_ROUTE
+    with TestClient(app) as client:
+        with pytest.raises(WebSocketDenialResponse) as denied, client.websocket_connect(
+            path, headers={"X-BoxTeam-Gateway-Connection-Id": "rgw_different"},
+        ):
+            pass
+        assert denied.value.status_code == 409
+        assert connect_options == []
+        with client.websocket_connect(path) as socket:
+            assert socket.receive_text() == "backend-dap-frame"
+
+    assert len(connect_options) == 1
+    upstream = urlsplit(connect_options[0]["url"])
+    assert upstream.netloc == "127.0.0.1:49153"
+    assert "gateway_connection_id" not in parse_qs(upstream.query)
+    assert released == [((GATEWAY_ID, WORKSPACE_ID), True)]

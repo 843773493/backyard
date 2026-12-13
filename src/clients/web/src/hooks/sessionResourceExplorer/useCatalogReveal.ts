@@ -34,7 +34,8 @@ export function useCatalogReveal(apiPort: number, request: CatalogRevealRequest 
         if (breadcrumb.items.at(-1)?.node_id !== request.nodeId || breadcrumb.items.at(-1)?.kind !== 'folder') {
           throw new Error(t('navigation.catalog.folderHitExpired', request.nodeId));
         }
-        await revealSearchResult(gatewayWorkspaceKey(request.target), breadcrumb.items.map(item => item.node_id), 'folder', request.minimumCatalogRevision, request.signal);
+        await revealSearchResult(gatewayWorkspaceKey(request.target), breadcrumb.items.map(item => item.node_id), 'folder',
+          request.minimumCatalogRevision, request.signal, request.target);
         if (active && !request.signal.aborted) setMountedRequest(request);
       })
       .catch(error => { if (active) request.fail(error); });

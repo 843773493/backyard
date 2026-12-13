@@ -1,3 +1,4 @@
+import { workspaceRequestKey } from "../../../web/src/api/workspaceIdentity.js";
 import type { CancellationToken } from '../../upstream/src/vs/base/common/cancellation.js';
 import { Codicon } from '../../upstream/src/vs/base/common/codicons.js';
 import { Disposable } from '../../upstream/src/vs/base/common/lifecycle.js';
@@ -7,7 +8,7 @@ import { IConfigurationService } from '../../upstream/src/vs/platform/configurat
 import type { ISCMHistoryItem, ISCMHistoryItemChange, ISCMHistoryItemRef, ISCMHistoryItemRefsChangeEvent,
   ISCMHistoryOptions, ISCMHistoryProvider } from '../../upstream/src/vs/workbench/contrib/scm/common/history.js';
 import { t } from '../../../shared/core/i18n/index.js';
-import { gatewayWorkspaceKey, type WorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
+import { type WorkspaceRouteOwner } from '../../../web/src/api/workspaceIdentity.js';
 import type { WorkspaceGitBlameDTO, WorkspaceGitHistoryAncestorDTO, WorkspaceGitHistoryChangesDTO, WorkspaceGitHistoryCommit,
   WorkspaceGitHistoryPageDTO, WorkspaceGitHistoryRef, WorkspaceGitHistoryRefsDTO, WorkspaceGitTimelineDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
 import { resourceFileRootUri } from '../../../web/src/utils/workspaceFileReferences.js';
@@ -30,7 +31,7 @@ export class WorkspaceGitHistory extends Disposable implements ISCMHistoryProvid
   private loadedRevision?: number;
   private observation?: { revision: number; controller: AbortController };
 
-  constructor(private readonly owner: WorkspaceOwner, private readonly id: string, private readonly root: string,
+  constructor(private readonly owner: WorkspaceRouteOwner, private readonly id: string, private readonly root: string,
     private readonly rootUri: URI, private readonly configuration: IConfigurationService) { super(); }
 
   observe(revision: number | undefined, report: (error: unknown) => void): void {
@@ -52,7 +53,7 @@ export class WorkspaceGitHistory extends Disposable implements ISCMHistoryProvid
   ): Promise<T> {
     query.set('repository_id', this.id);
     const result = await gateway.request<T>(`/api/v1/workspace/git/history/${endpoint}?${query}`, { signal },
-      gatewayWorkspaceKey(this.owner));
+      workspaceRequestKey(this.owner));
     signal?.throwIfAborted();
     if (result.workspace_id !== this.owner.workspaceId || result.repository_id !== this.id) throw new Error(t('workbench.git.ownerMismatch'));
     return result;

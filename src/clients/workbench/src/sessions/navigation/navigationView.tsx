@@ -2,8 +2,8 @@ import { setDefaultGatewayWorkspace } from '../../../../web/src/gatewayApi.js';
 import { listArchivedSessions } from '../../../../web/src/api/session/sessionCatalogOperations.js';
 import { useArchiveFilter, useArchivePage } from './useArchivePage.js';
 import { t } from '../../../../shared/core/i18n/index.js';
-import { gatewayWorkspaceKey, workspaceOwnerFromKey } from "../../../../web/src/api/workspaceIdentity.js";
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { gatewayWorkspaceKey, workspaceOwnerFromKey, workspaceRequestKey, workspaceRequestTargetFromKey } from "../../../../web/src/api/workspaceIdentity.js";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import AgentSessionsPanel, { type SessionNavigationActions } from '../../../../web/src/components/panels/sessionPanels/AgentSessionsPanel.js';
 import WarmConfirmProvider, { useWarmConfirm } from '../../../../web/src/components/shell/WarmConfirmProvider.js';
@@ -30,7 +30,7 @@ import type { INotificationService } from '../../../upstream/src/vs/platform/not
 import { IStorageService, WillSaveStateReason } from '../../../upstream/src/vs/platform/storage/common/storage.js';
 import type { ICommandService } from '../../../upstream/src/vs/platform/commands/common/commands.js';
 import { DeferredPromise } from '../../../upstream/src/vs/base/common/async.js';
-import { ThreadInput } from '../threadInput.js';
+import { threadOpenOptions, ThreadInput } from '../threadInput.js';
 import { threadAttention } from '../threadAttention.js';
 import { ThreadPane, type ThreadEditorOptions } from '../threadPane.js';
 import { workspaceContext } from '../../workspace/workspaceContext.js';
@@ -96,7 +96,7 @@ function NavigationView({ editors, groups, notifications, storage, commands, bin
     await Promise.all([...sessionIds].map(async sessionId => {
       let session: Session;
       try {
-        session = await getSession(0, sessionId, gatewayWorkspaceKey(target), { signal });
+        session = await getSession(0, sessionId, workspaceRequestKey(target), { signal });
       } catch (cause) {
         signal.throwIfAborted();
         if (!isSessionUnavailableError(cause)) throw cause;
@@ -119,7 +119,7 @@ function NavigationView({ editors, groups, notifications, storage, commands, bin
   }, [editors, storage, invalidateArchive]);
   const runtime = useNavigationRuntime(created, notifyError, refreshEditors);
   const selectionIntent = runtime.selectionIntentRef;
-  const { state, setStatus, reportError, setActiveSession, clearActiveSession } = runtime;
+  const { state, setStatus, reportError, setActiveSession, clearActiveSession, currentSessionConnectionId } = runtime;
   const migrationSource = state.gatewayWorkspaces.find(item => gatewayWorkspaceKey(item) === migrationSourceKey);
   const setDefaultWorkspace = async (workspaceKey: string) => {
     const target = requireGatewayWorkspaceRequestTarget(state.gatewayWorkspaces, workspaceKey);
@@ -134,11 +134,14 @@ function NavigationView({ editors, groups, notifications, storage, commands, bin
     await setDefaultGatewayWorkspace(0, workspaceKey, current.workspace_id);
     setStatus(t('navigation.workspace.defaultChanged', target.name));
   };
-  const archivedTarget = state.gatewayWorkspaces.find(item => gatewayWorkspaceKey(item) === archiveWorkspace)
+  const archiveWorkspaceTarget = state.gatewayWorkspaces.find(item => gatewayWorkspaceKey(item) === archiveWorkspace)
     ?? state.gatewayWorkspaces.find(item => gatewayWorkspaceKey(item) === state.activeGatewayWorkspaceId)
     ?? (state.gatewayWorkspaces.length === 1 ? state.gatewayWorkspaces[0] : undefined);
-  const archiveKey = archivedTarget ? gatewayWorkspaceKey(archivedTarget) : null;
-  const observedArchive = archiveMount && archivedTarget?.status === 'ready' ? archivedTarget : undefined;
+  const archiveKey = archiveWorkspaceTarget ? gatewayWorkspaceKey(archiveWorkspaceTarget) : null;
+  const archiveConnection = archiveKey === state.currentSessionWorkspaceId ? currentSessionConnectionId : undefined;
+  const archivedTarget = useMemo(() => archiveWorkspaceTarget && (archiveConnection
+    ? { ...archiveWorkspaceTarget, gateway_connection_id: archiveConnection } : archiveWorkspaceTarget), [archiveWorkspaceTarget, archiveConnection]);
+  const observedArchive = archiveMount && (archiveConnection || archivedTarget?.status === 'ready') ? archivedTarget : undefined;
   useEffect(() => {
     if (observedArchive) void runtime.catalog.openWorkspace(observedArchive).catch(cause => reportError(String(cause)));
   }, [observedArchive, runtime.catalog, reportError]);
@@ -173,17 +176,11 @@ function NavigationView({ editors, groups, notifications, storage, commands, bin
   const detailsWorkspace = useCallback((id: string) => commands.executeCommand<void>(workspaceActionCommands.details, workspaceOwnerFromKey(id)), [commands]);
   const openWorkspaceSettings = async (workspace: GatewayWorkspace, connectionId?: string) => {
     const current = requireGatewayWorkspaceRequestTarget(state.gatewayWorkspaces, gatewayWorkspaceOwner(workspace));
-    if (current.connection_kind === 'remote_gateway' && !current.remote_gateways.some(connection => connection.gateway_connection_id === connectionId)) {
-      throw new Error(t('workbench.workspaceAction.identityChanged'));
-    }
     await commands.executeCommand('boxteam.settings.openTarget', { gateway_id: current.gateway_id, name: current.name,
       connection_kind: current.connection_kind, gateway_connection_id: connectionId }, { workspace_id: current.workspace_id });
   };
   const openWorkspaceLogs = async (workspace: GatewayWorkspace, connectionId?: string) => {
     const current = requireGatewayWorkspaceRequestTarget(state.gatewayWorkspaces, gatewayWorkspaceOwner(workspace));
-    if (current.connection_kind === 'remote_gateway' && !current.remote_gateways.some(connection => connection.gateway_connection_id === connectionId)) {
-      throw new Error(t('workbench.workspaceAction.identityChanged'));
-    }
     await commands.executeCommand('boxteam.gateway.diagnostics', { gateway_id: current.gateway_id, gateway_connection_id: connectionId,
       name: current.name, connection_kind: current.connection_kind }, current.workspace_id);
   };
@@ -197,21 +194,23 @@ function NavigationView({ editors, groups, notifications, storage, commands, bin
     const preferredGroup = options.sideBySide ? SIDE_GROUP : ACTIVE_GROUP;
     const request = Symbol();
     openRequests.current.set(group, request);
-    const session = await setActiveSession(workspaceKey, sessionId);
+    const gatewayConnectionId = workspaceKey === state.currentSessionWorkspaceId ? currentSessionConnectionId : undefined;
+    const session = await setActiveSession(workspaceKey, sessionId, gatewayConnectionId);
     // Session DTO 已携带 catalog 冻结的 main Thread，不再串行查询同一身份。
     if (session.session_id !== sessionId || !session.thread_id) throw new Error(t('workbench.session.mainThreadOwnerMismatch'));
     if (openRequests.current.get(group) !== request) return;
     const editorOptions: ThreadEditorOptions = { pinned: options.pinned, sourceGroup: group, boxteamSession: session };
-    await editors.openEditor(new ThreadInput({ ...workspaceContext.ownerFor(workspaceKey, session.workspace_id),
-      sessionId, threadId: session.thread_id, title: session.title }), editorOptions, preferredGroup);
-  }, [editors, groups, setActiveSession, selectionIntent]);
+    await editors.openEditor(new ThreadInput({ ...workspaceContext.ownerFor(workspaceKey, session.workspace_id), gatewayConnectionId,
+      sessionId, threadId: session.thread_id, title: session.title }), threadOpenOptions(gatewayConnectionId, editorOptions), preferredGroup);
+  }, [editors, groups, setActiveSession, selectionIntent, state.currentSessionWorkspaceId, currentSessionConnectionId]);
   useEffect(() => {
-    let selection: { group: number; editor: typeof editors.activeEditor } | undefined;
+    let selection: { group: number; editor: typeof editors.activeEditor; connection?: string } | undefined;
     const update = () => {
       const input = editors.activeEditor;
       const group = groups.activeGroup.id;
       // 恢复编辑器也会再次发出活动事件；只有实际 Tab／分组改变才取消目录打开。
-      if (selection?.group === group && selection.editor === input) return;
+      const connection = input instanceof ThreadInput ? input.owner.gatewayConnectionId : undefined;
+      if (selection?.group === group && selection.editor === input && selection.connection === connection) return;
       selectionIntent.current++;
       selection = undefined;
       setSelectedSessionKey(input instanceof ThreadInput && input.owner.workspaceKey
@@ -221,15 +220,21 @@ function NavigationView({ editors, groups, notifications, storage, commands, bin
       const pane = editors.activeEditorPane;
       // 冷恢复先撤销旧打开意图，等所属 Pane 完成后才使用已解析的路由。
       if (input instanceof ThreadInput && (!(pane instanceof ThreadPane) || pane.threadTarget?.input !== input)) return;
-      selection = { group, editor: input };
+      selection = { group, editor: input, connection };
       // 原版在 ThreadPane.setInput 完成后发布活动事件，owner 已由所属 Pane 解析。
-      if (input instanceof ThreadInput) void setActiveSession(input.owner.workspaceKey, input.owner.sessionId).catch(cause => {
+      if (input instanceof ThreadInput) void setActiveSession(input.owner.workspaceKey, input.owner.sessionId, input.owner.gatewayConnectionId).catch(cause => {
         if (editors.activeEditor === input && groups.activeGroup.id === group) reportError(String(cause));
       });
     };
     update();
     const listener = editors.onDidActiveEditorChange(update);
-    return () => listener.dispose();
+    const routeChanged = ThreadInput.onDidChangeRoute(input => {
+      if (editors.activeEditor === input) {
+        void setActiveSession(input.owner.workspaceKey, input.owner.sessionId, input.owner.gatewayConnectionId)
+          .catch(cause => { if (editors.activeEditor === input) reportError(String(cause)); });
+      }
+    });
+    return () => { listener.dispose(); routeChanged.dispose(); };
   }, [editors, groups, setActiveSession, clearActiveSession, reportError, selectionIntent]);
   const actions = useSessionCatalogActions({ apiPort: 0, activeGatewayWorkspaceId: state.activeGatewayWorkspaceId,
     activeSessionId: state.currentSession?.session_id ?? null,
@@ -237,14 +242,17 @@ function NavigationView({ editors, groups, notifications, storage, commands, bin
     createSession: runtime.createSession, openWorkspaceSession: openSession, removeGatewayWorkspace: runtime.removeGatewayWorkspace,
     deleteSession: runtime.deleteSession, renameSession: runtime.renameSession, forkSessionContext: runtime.forkSessionContext,
     readSessionSelectionIntent: () => runtime.selectionIntentRef.current, setSessionParent: runtime.setSessionParent,
-    onForkCreated: async (_source, result, intent, notice) => {
+    onForkCreated: async (sourceKey, result, intent, notice) => {
       if (notice) notifications.info(notice);
       if (selectionIntent.current !== intent) return;
       const target = requireGatewayWorkspaceRequestTarget(state.gatewayWorkspaces, { gatewayId: result.target_gateway_id, workspaceId: result.session.workspace_id });
+      const source = workspaceRequestTargetFromKey(sourceKey);
+      const gatewayConnectionId = source.gateway_id === target.gateway_id
+        ? source.gateway_connection_id : undefined;
       const editorOptions: ThreadEditorOptions = { pinned: true };
       await editors.openEditor(new ThreadInput({ gatewayId: result.target_gateway_id, workspaceKey: gatewayWorkspaceKey(target), workspaceId: result.session.workspace_id,
-        sessionId: result.session.session_id, threadId: result.thread_id,
-        title: result.creation_kind === 'new_child_thread' ? result.title : result.session.title }), editorOptions);
+        sessionId: result.session.session_id, threadId: result.thread_id, gatewayConnectionId,
+        title: result.creation_kind === 'new_child_thread' ? result.title : result.session.title }), threadOpenOptions(gatewayConnectionId, editorOptions));
     },
   });
   const copySession = useSessionInformationClipboard(0);
@@ -255,23 +263,29 @@ function NavigationView({ editors, groups, notifications, storage, commands, bin
       fork: (id, _title, key, assertAccess, source) => actions.forkSession(key, id, source, { assertAccess }) });
     return () => bindSessionActions();
   }, [bindSessionActions, actions.openRenameDialog, actions.removeSession, actions.forkSession]);
+  const sessionActionOwner = (workspaceKey: string) => ({
+    ...workspaceOwnerFromKey(workspaceKey),
+    gatewayConnectionId: workspaceKey === state.currentSessionWorkspaceId ? currentSessionConnectionId : undefined,
+  });
   const runSessionAction = (action: SessionAction, sessionId: string, _title: string, workspaceKey: string) => {
-    void commands.executeCommand(sessionActionCommands[action], { owner: workspaceOwnerFromKey(workspaceKey), sessionId })
+    void commands.executeCommand(sessionActionCommands[action], { owner: sessionActionOwner(workspaceKey), sessionId })
       .catch(cause => reportError(String(cause)));
   };
   return <div className="native-session-navigation" onClickCapture={event => { gesture.current = { pinned: event.detail > 1, sideBySide: event.altKey }; }}>
     <AgentSessionsPanel onActionsChange={bindNavigationActions} catalogReveal={catalogReveal} apiPort={0} sessions={state.sessions} currentSessionId={state.currentSession?.session_id ?? ''}
       currentSessionWorkspaceId={state.currentSessionWorkspaceId}
+      currentSessionConnectionId={currentSessionConnectionId}
       selectedSessionKey={selectedSessionKey}
       onSelectSession={id => { if (state.activeGatewayWorkspaceId) void openSession(state.activeGatewayWorkspaceId, id).catch(cause => reportError(String(cause))); }}
       onRenameSession={(...args) => runSessionAction('rename', ...args)}
       onSuggestSessionName={(...args) => runSessionAction('suggestName', ...args)}
-      onDeleteSession={(...args) => runSessionAction('delete', ...args)} onSetSessionParent={actions.changeSessionParent}
-      onForkSessionContext={(workspaceKey, sessionId) => commands.executeCommand(sessionActionCommands.fork, { owner: workspaceOwnerFromKey(workspaceKey), sessionId })}
-      onArchiveSession={(key, sessionId) => runtime.setSessionArchived(key, sessionId, true)}
+      onDeleteSession={(...args) => runSessionAction('delete', ...args)}
+      onSetSessionParent={(key, id, parent) => actions.changeSessionParent(workspaceRequestKey(sessionActionOwner(key)), id, parent)}
+      onForkSessionContext={(workspaceKey, sessionId) => commands.executeCommand(sessionActionCommands.fork, { owner: sessionActionOwner(workspaceKey), sessionId })}
+      onArchiveSession={(key, sessionId) => runtime.setSessionArchived(workspaceRequestKey(sessionActionOwner(key)), sessionId, true)}
       onOpenArchivedSessions={openArchive}
       onBindChannel={async (workspaceKey, sessionId) => {
-        const route = requireGatewayWorkspaceRequestTarget(state.gatewayWorkspaces, workspaceKey);
+        const route = requireGatewayWorkspaceRequestTarget(state.gatewayWorkspaces, sessionActionOwner(workspaceKey));
         if (!state.browserViewScope) throw new Error(t('channels.identityChanged'));
         if (route.status !== 'ready') throw new Error(t('workbench.sessionAction.workspaceUnavailable', route.status));
         setChannelTarget({ gateway_id: route.gateway_id, workspace_id: route.workspace_id,
@@ -312,10 +326,10 @@ function NavigationView({ editors, groups, notifications, storage, commands, bin
           return <option key={key} value={key}>{workspace.name}</option>;
         })}
       </select> : null}
-      {archiveKey && archivedTarget?.status === 'ready' ? <ArchivedSessionList key={archiveKey} target={archivedTarget}
+      {archiveKey && observedArchive ? <ArchivedSessionList key={archiveKey} target={observedArchive}
         revision={archiveVersions.get(archiveKey)}
         onOpen={sessionId => void openSession(archiveKey, sessionId, { pinned: true, sideBySide: false }).catch(cause => reportError(String(cause)))}
-        onRestore={sessionId => void runtime.setSessionArchived(archiveKey, sessionId, false).catch(cause => reportError(String(cause)))}
+        onRestore={sessionId => void runtime.setSessionArchived(workspaceRequestKey(observedArchive), sessionId, false).catch(cause => reportError(String(cause)))}
         onDelete={(sessionId, title) => runSessionAction('delete', sessionId, title, archiveKey)}
       /> : <p>{archivedTarget ? t('workbench.sessionAction.workspaceUnavailable', archivedTarget.status)
         : t(state.isBootstrapping ? 'thread.archive.loadingSessions' : 'thread.archive.noWorkspace')}</p>}

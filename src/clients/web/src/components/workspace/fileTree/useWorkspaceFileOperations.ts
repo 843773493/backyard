@@ -125,7 +125,7 @@ export function useWorkspaceFileOperations(options: FileOperationOptions) {
                 callbacks.current.onStatusChange(t("fileTree.operation.accepted", value.state === "queued"
                   ? t("fileTree.operation.queued") : t("fileTree.operation.running")));
               }
-            }, controller.signal);
+            }, controller.signal, workspaceId);
             if (!current()) return;
             callbacks.current.acceptSnapshots(receipt.snapshots, record.directoryPath);
             if (receipt.state === "committed") {

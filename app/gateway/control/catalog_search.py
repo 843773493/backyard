@@ -300,7 +300,11 @@ class GatewaySessionCatalogSearchService:
             self._confirmed_at.pop(owner, None)
         for workspace_id in set(self._workspace_errors) - live_workspace_ids:
             self._workspace_errors.pop(workspace_id, None)
+        sync_requests = []
         for target in targets:
+            if target.connection_kind == "remote_gateway" and len(target.remote_gateway_connection_ids) > 1:
+                self._workspace_errors[target.key] = "工作区有多个 Gateway 连接，请选择连接"
+                continue
             if target.connection_kind != "remote_gateway" and not target.backend_url.strip():
                 message = f"工作区后端尚未连接: {target.workspace_id}"
                 self._workspace_errors[target.key] = message
@@ -308,12 +312,8 @@ class GatewaySessionCatalogSearchService:
                     "跳过尚未连接工作区的会话目录同步: workspace_id=%s",
                     target.workspace_id,
                 )
-        sync_requests = tuple(
-            (target, create_prefixed_id("req"))
-            for target in targets
-            if target.connection_kind == "remote_gateway"
-            or target.backend_url.strip()
-        )
+                continue
+            sync_requests.append((target, create_prefixed_id("req")))
         await asyncio.gather(
             *(sync(target, request_id) for target, request_id in sync_requests),
             return_exceptions=True,

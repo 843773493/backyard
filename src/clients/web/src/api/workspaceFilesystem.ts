@@ -24,7 +24,7 @@ import {
   workspaceHeader,
 } from "./http";
 import { sendWorkspaceUpload } from "./workspaceFileTransfers";
-import type { GatewayWorkspaceRequestTarget } from "./workspaceIdentity";
+import { gatewayWorkspaceKey, type GatewayWorkspaceRequestTarget, type WorkspaceRequestSelection } from "./workspaceIdentity";
 import { awaitWithAbort } from "../utils/abortable";
 
 
@@ -235,7 +235,7 @@ export function createWorkspaceFileDownloadRequest(
   port: number,
   path: string,
   suggestedName: string,
-  workspaceId?: string | null,
+  workspaceId?: WorkspaceRequestSelection | null,
   attachmentOwner?: { sessionId: string; threadId?: string },
 ): WorkspaceFileDownloadRequest {
   const query = attachmentOwner
@@ -247,7 +247,7 @@ export function createWorkspaceFileDownloadRequest(
     path: `/api/v1/workspace/files/download?${query.toString()}`,
     headers: workspaceHeader(workspaceId),
     suggestedName,
-    workspace: workspaceId ?? null,
+    workspace: typeof workspaceId === "object" && workspaceId ? gatewayWorkspaceKey(workspaceId) : workspaceId ?? null,
   };
 }
 

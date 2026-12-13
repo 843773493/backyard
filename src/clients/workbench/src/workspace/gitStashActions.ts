@@ -1,3 +1,4 @@
+import { workspaceRequestKey } from "../../../web/src/api/workspaceIdentity.js";
 import { fromNow } from '../../upstream/src/vs/base/common/date.js';
 import { basename } from '../../upstream/src/vs/base/common/resources.js';
 import { URI } from '../../upstream/src/vs/base/common/uri.js';
@@ -12,7 +13,7 @@ import { IEditorService } from '../../upstream/src/vs/workbench/services/editor/
 import { IWorkingCopyService } from '../../upstream/src/vs/workbench/services/workingCopy/common/workingCopyService.js';
 import { gitStashPick } from '../../upstream/extensions/git/src/commands.js';
 import { t } from '../../../shared/core/i18n/index.js';
-import { gatewayWorkspaceKey, type WorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
+import { gatewayWorkspaceKey, type WorkspaceRouteOwner } from '../../../web/src/api/workspaceIdentity.js';
 import type { WorkspaceGitLocalActionRequest, WorkspaceGitStashEntry, WorkspaceGitStashesDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
 import { gateway } from './agentApi.js';
 import type { WorkspaceGitProvider } from './sourceControl.js';
@@ -21,9 +22,9 @@ import { workspaceFileSource } from './workspaceFiles.js';
 
 const scheme = 'git-stash';
 
-export async function readStashes(owner: WorkspaceOwner, repositoryId: string) {
+export async function readStashes(owner: WorkspaceRouteOwner, repositoryId: string) {
   const state = await gateway.request<WorkspaceGitStashesDTO>(
-    '/api/v1/workspace/git/stashes?repository_id=' + repositoryId, {}, gatewayWorkspaceKey(owner));
+    '/api/v1/workspace/git/stashes?repository_id=' + repositoryId, {}, workspaceRequestKey(owner));
   if (state.workspace_id !== owner.workspaceId || state.repository_id !== repositoryId) throw new Error(t('workbench.git.ownerMismatch'));
   return state;
 }
@@ -31,7 +32,7 @@ export async function readStashes(owner: WorkspaceOwner, repositoryId: string) {
 export function registerGitStashCommands(
   resolveRepository: (accessor: ServicesAccessor, context: unknown) => { provider: WorkspaceGitProvider; input: ISCMInput } | undefined,
   gitText: (message: string) => string,
-  runAction: (owner: WorkspaceOwner, request: WorkspaceGitLocalActionRequest) => Promise<unknown>,
+  runAction: (owner: WorkspaceRouteOwner, request: WorkspaceGitLocalActionRequest) => Promise<unknown>,
 ): void {
   for (const [id, mode] of [['git.stash', 'push'], ['git.stashStaged', 'push_staged'],
     ['git.stashIncludeUntracked', 'push_untracked']] as const) {

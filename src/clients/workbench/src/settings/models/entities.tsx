@@ -39,7 +39,7 @@ import { SecretsClient, observeSecretMetadata } from '../../../../web/src/api/se
 import { chooseProviderCredential, manageSecrets } from '../secrets.js';
 import type { SettingsCategoryOptions } from '../categories.js';
 import { resourceFileRootUri } from '../../../../web/src/utils/workspaceFileReferences.js';
-import { workspaceFileUri } from '../../workspace/workspaceFiles.js';
+import { bindWorkspaceFileConnection, workspaceFileUri } from '../../workspace/workspaceFiles.js';
 
 type SettingsDefinitionKind = 'providers' | 'agents' | 'modelPlans';
 export interface DefinitionEditorOptions extends SettingsCategoryOptions {
@@ -224,7 +224,8 @@ export class ConfigurationEntityView extends Disposable {
           if (!root) throw new Error(t('workbench.fileMenu.rootMissing'));
           const group = this.groups.getGroup(this.groupId);
           if (!group) throw new Error(t('quickAccess.resource.invokingGroupClosed'));
-          const resource = workspaceFileUri({ gatewayId: target.gateway_id, workspaceId: target.workspace_id }, uri, root);
+          const resource = bindWorkspaceFileConnection(
+            workspaceFileUri({ gatewayId: target.gateway_id, workspaceId: target.workspace_id }, uri, root), target.gateway_connection_id);
           await this.editors.openEditor({ resource, options: { pinned: true, sourceGroup: group.id } }, group);
         })}
       />);

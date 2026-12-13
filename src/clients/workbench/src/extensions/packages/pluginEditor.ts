@@ -14,7 +14,6 @@ import type { IEditorOptions } from '../../../upstream/src/vs/platform/editor/co
 import { IInstantiationService } from '../../../upstream/src/vs/platform/instantiation/common/instantiation.js';
 import { ITextResourceConfigurationService } from '../../../upstream/src/vs/editor/common/services/textResourceConfiguration.js';
 import { IEditorService } from '../../../upstream/src/vs/workbench/services/editor/common/editorService.js';
-import { listManagementTargets, managementTargetDisplayName, createManagementTargetLifecycle } from '../../workspace/managementTarget.js';
 import { SyncDescriptor } from '../../../upstream/src/vs/platform/instantiation/common/descriptors.js';
 import { Registry } from '../../../upstream/src/vs/platform/registry/common/platform.js';
 import { IEditorGroupsService, type IEditorGroup } from '../../../upstream/src/vs/workbench/services/editor/common/editorGroupsService.js';
@@ -50,7 +49,8 @@ export class PluginEditorInput extends EditorInput {
   constructor(readonly target: PluginTarget, readonly workspace: GatewayWorkspaceRequestTarget | undefined,
     readonly scope: Scope, readonly packageId: string, readonly version: string, readonly pluginId: string, readonly name: string) {
     super();
-    this.target = { ...target }; this.workspace = workspace ? { ...workspace } : undefined;
+    this.target = { ...target };
+    this.workspace = workspace ? { ...workspace, gateway_connection_id: target.gateway_connection_id } : undefined;
     this.resource = URI.from({ scheme: 'boxteam-plugin-editor', path: '/' + encodeURIComponent(JSON.stringify([
       target.gateway_id, workspace?.workspace_id, scope, packageId, version, pluginId,
     ])) });
@@ -99,20 +99,11 @@ class PluginEditorPane extends AbstractEditorWithViewState<PluginEditorViewState
     const viewState = (options?.viewState as PluginEditorViewState | undefined) ?? this.loadEditorViewState(input, context);
     await workspaceContext.ensureReady();
     if (token.isCancellationRequested || this.input !== input) return;
-    const access = createManagementTargetLifecycle(t('plugins.operationTargetChanged'));
-    this.presentation.add({ dispose: () => access.dispose() });
+    const { target, workspace } = input;
+    const state = this.presentation.add(new PluginScope(input.scope, target, workspace, this.configuration));
     // 原 Workbench 在打开操作结算时也取消 token，监听仅覆盖初始化阶段。
     const cancellation = token.onCancellationRequested(() => this.presentation.clear());
     try {
-      const targets = (await listManagementTargets(access.signal)).filter(target => target.gateway_id === input.target.gateway_id);
-      access.check();
-      if (token.isCancellationRequested || this.input !== input) return;
-      const route = targets.find(target => target.gateway_connection_id === input.target.gateway_connection_id) ?? (targets.length === 1 ? targets[0] : undefined);
-      if (!route) throw new Error(t('plugins.managementTargetChanged'));
-      const target: PluginTarget = { gateway_id: route.gateway_id, gateway_connection_id: route.gateway_connection_id };
-      const workspace = input.workspace ? { ...input.workspace, gateway_connection_id: target.gateway_connection_id } : undefined;
-      const state = this.presentation.add(new PluginScope(input.scope, target, workspace, this.configuration));
-      access.dispose();
       const inventory = await gateway.request<PluginInventoryResultDTO>('/api/gateway/service-plugins/inventory', {
         method: 'POST', body: JSON.stringify(state.target), signal: state.lifecycle.signal,
       });
@@ -175,7 +166,11 @@ class PluginEditorPane extends AbstractEditorWithViewState<PluginEditorViewState
       tabs[onContributions ? 1 : 0].checked = true;
       navbar.push(tabs, { icon: false, label: true });
       const identity = append(overview, $('p.service-plugin-owner'));
-      identity.textContent = `${managementTargetDisplayName(route)} / ${owner.textContent}`;
+      const snapshot = workspaceContext.getSnapshot();
+      const connection = snapshot.workspaces.find(item => item.gateway_id === target.gateway_id)?.remote_gateways
+        .find(item => item.gateway_connection_id === target.gateway_connection_id);
+      const targetLabel = target.gateway_id === snapshot.gatewayId ? t('workbench.managementTarget.local') : connection?.name ?? target.gateway_id;
+      identity.textContent = `${targetLabel} / ${owner.textContent}`;
       const themes = plugin.contributes?.themes ?? [];
       const diagnostics = append(overview, $('details.service-plugin-diagnostics')) as HTMLDetailsElement;
       diagnostics.open = viewState?.diagnosticsOpen ?? false;
@@ -312,15 +307,17 @@ class PluginEditorSerializer implements IEditorSerializer {
   canSerialize(input: EditorInput): boolean { return input instanceof PluginEditorInput; }
   serialize(input: EditorInput): string {
     if (!(input instanceof PluginEditorInput)) throw new Error(t('plugins.managementViewUnavailable'));
-    return JSON.stringify({ gatewayId: input.target.gateway_id, workspaceId: input.workspace?.workspace_id,
+    return JSON.stringify({ gatewayId: input.target.gateway_id, connectionId: input.target.gateway_connection_id,
+      workspaceId: input.workspace?.workspace_id,
       scope: input.scope, packageId: input.packageId, version: input.version, pluginId: input.pluginId, name: input.name });
   }
   deserialize(_instantiation: IInstantiationService, serialized: string): PluginEditorInput {
     const value: Record<string, unknown> = JSON.parse(serialized);
     if (!value || !['gatewayId', 'packageId', 'version', 'pluginId', 'name'].every(key => typeof value[key] === 'string' && value[key])
       || !['gateway', 'workspace', 'defaults'].includes(String(value.scope))
-      || (value.scope === 'workspace' && (typeof value.workspaceId !== 'string' || !value.workspaceId))) throw new Error(t('plugins.managementTargetChanged'));
-    const target = { gateway_id: value.gatewayId as string };
+      || (value.scope === 'workspace' && (typeof value.workspaceId !== 'string' || !value.workspaceId))
+      || (value.connectionId !== undefined && (typeof value.connectionId !== 'string' || !value.connectionId))) throw new Error(t('plugins.managementTargetChanged'));
+    const target = { gateway_id: value.gatewayId as string, gateway_connection_id: value.connectionId as string | undefined };
     return new PluginEditorInput(target, value.scope === 'workspace' ? { ...target, workspace_id: value.workspaceId as string } : undefined,
       value.scope as Scope, value.packageId as string, value.version as string, value.pluginId as string, value.name as string);
   }

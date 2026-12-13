@@ -12,13 +12,13 @@ import { OS } from '../../upstream/src/vs/base/common/platform.js';
 import { IKeybindingService } from '../../upstream/src/vs/platform/keybinding/common/keybinding.js';
 import type { FileTreeMenuRequest } from '../../../web/src/components/workspace/fileTree/WorkspaceFileTreeContextMenu.js';
 import { resourceFileRootUri } from '../../../web/src/utils/workspaceFileReferences.js';
-import type { WorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
-import { workspaceFileUri } from '../workspace/workspaceFiles.js';
+import type { WorkspaceRouteOwner } from '../../../web/src/api/workspaceIdentity.js';
+import { bindWorkspaceFileConnection, workspaceFileUri } from '../workspace/workspaceFiles.js';
 import { ICommandService } from '../../upstream/src/vs/platform/commands/common/commands.js';
 import { ATTACH_RESOURCE_URI, COPY_RESOURCE_URI } from './resourceActions.js';
 
 /** 工作区文件操作和原生编辑器操作使用同一个 Workbench 菜单。 */
-export function showFileTreeMenu(request: FileTreeMenuRequest, owner: WorkspaceOwner,
+export function showFileTreeMenu(request: FileTreeMenuRequest, owner: WorkspaceRouteOwner,
   menus: IContextMenuService, editors: IEditorService, groups: IEditorGroupsService,
   instantiation: IInstantiationService, group: IEditorGroup): () => void {
   const { path, kind, anchor, source, onHide } = request;
@@ -49,14 +49,14 @@ export function showFileTreeMenu(request: FileTreeMenuRequest, owner: WorkspaceO
   };
 }
 
-function fileEditorActions(path: string, owner: WorkspaceOwner, editors: IEditorService, groups: IEditorGroupsService,
+function fileEditorActions(path: string, owner: WorkspaceRouteOwner, editors: IEditorService, groups: IEditorGroupsService,
   instantiation: IInstantiationService, group: IEditorGroup) {
   const root = resourceFileRootUri(path);
   if (!root) throw new Error(t('workbench.fileMenu.rootMissing'));
   const resource = workspaceFileUri(owner, path, root);
   const open = (options: IEditorOptions, targetGroup = ACTIVE_GROUP) => {
     if (!groups.getGroup(group.id)) throw new Error(t('quickAccess.resource.invokingGroupClosed'));
-    return editors.openEditor({ resource, options: { ...options, sourceGroup: group.id } }, targetGroup);
+    return editors.openEditor({ resource: bindWorkspaceFileConnection(resource, owner.gatewayConnectionId), options: { ...options, sourceGroup: group.id } }, targetGroup);
   };
   const command = (id: string, label: string) => toAction({ id, label,
     run: () => instantiation.invokeFunction(accessor => accessor.get(ICommandService).executeCommand(id, resource)),

@@ -1,10 +1,10 @@
 import { failureSummary } from "../../../../shared/core/failurePresentation";
 import { t } from '../../../../shared/core/i18n/index.js';
-import React, { useEffect, useId, useState } from "react";
+import React, { useEffect, useId, useMemo, useState } from "react";
 import ModalDialog from "./ModalDialog";
 import type { Agent, GatewayWorkspace, SessionForkCreationKind, SessionForkMode, SessionForkRequest, SessionForkResourceChoice } from "../../types/backend";
 import type { SessionForkDialogSelection, SessionForkDialogState } from "../../hooks/shell/useSessionForkDialog";
-import { gatewayWorkspaceKey, workspaceOwnerFromKey } from "../../api/workspaceIdentity";
+import { gatewayWorkspaceKey, workspaceRequestKey, workspaceRequestTargetFromKey } from "../../api/workspaceIdentity";
 import { listAgents } from "../../api/workspace";
 import { useForkPersistentTasks } from "../../hooks/shell/forkPersistentTasks";
 import { errorMessage } from "../../utils/errorMessage";
@@ -35,17 +35,22 @@ export default function SessionContextForkDialog({
   const [locationFeedback, setLocationFeedback] = useState<{ error: string } | { copied: true }>();
   const [targetAgent, setTargetAgent] = useState<{ workspace: string; id: string }>();
   const [targetCatalog, setTargetCatalog] = useState<{ workspace: string; agents?: Agent[]; error?: string }>();
-  const sourceOwner = state ? workspaceOwnerFromKey(state.sourceWorkspaceId) : undefined;
-  const sourceWorkspace = sourceOwner ? workspaces.find(workspace => workspace.gateway_id === sourceOwner.gatewayId
-    && workspace.workspace_id === sourceOwner.workspaceId) : undefined;
+  const sourceSelection = state?.sourceWorkspaceId;
+  const sourceRequest = useMemo(() => sourceSelection ? workspaceRequestTargetFromKey(sourceSelection) : undefined, [sourceSelection]);
+  const destinationWorkspaces = useMemo(() => sourceRequest?.gateway_connection_id
+    ? workspaces.map(workspace => workspace.gateway_id === sourceRequest.gateway_id
+      ? { ...workspace, gateway_connection_id: sourceRequest.gateway_connection_id } : workspace)
+    : workspaces, [sourceRequest, workspaces]);
+  const sourceWorkspace = sourceRequest ? destinationWorkspaces.find(workspace => workspace.gateway_id === sourceRequest.gateway_id
+    && workspace.workspace_id === sourceRequest.workspace_id) : undefined;
   const selectedWorkspace = destination?.workspace ?? sourceWorkspace;
   const targetWorkspace = creationKind === "new_session_main" ? selectedWorkspace : undefined;
-  const targetKey = targetWorkspace ? gatewayWorkspaceKey(targetWorkspace) : undefined;
+  const targetKey = targetWorkspace ? workspaceRequestKey(targetWorkspace) : undefined;
   const targetAgents = targetKey && targetCatalog?.workspace === targetKey ? targetCatalog.agents : undefined;
   const explicitAgent = targetKey && targetAgent?.workspace === targetKey ? targetAgent.id : "";
   const effectiveAgent = explicitAgent || state?.sourcePoint?.source_agent_id;
   const readyAgent = creationKind !== "new_session_main" || Boolean(targetAgents?.some(agent => agent.agent_id === effectiveAgent));
-  const tasksSameWorkspace = !destination || gatewayWorkspaceKey(destination.workspace) === state?.sourceWorkspaceId;
+  const tasksSameWorkspace = !destination || Boolean(sourceRequest && gatewayWorkspaceKey(destination.workspace) === gatewayWorkspaceKey(sourceRequest));
   const sourceTasks = useForkPersistentTasks(state?.sourcePoint && taskPreviewKey === state.idempotencyKey
     && tasksSameWorkspace && !state.frozenRequest ? {
     workspaceKey: state.sourceWorkspaceId, sessionId: state.sourceSessionId, uri: state.sourcePoint.source_uri,
@@ -239,7 +244,7 @@ export default function SessionContextForkDialog({
               {destination?.label ?? (creationKind === "new_child_thread" ? t('navigation.fork.currentSession') : sourceWorkspace.name)}
             </span></summary>
             <SessionForkDestination key={gatewayWorkspaceKey(destination?.workspace ?? sourceWorkspace)}
-              workspace={destination?.workspace ?? sourceWorkspace} workspaces={workspaces}
+              workspace={destination?.workspace ?? sourceWorkspace} workspaces={destinationWorkspaces}
               creationKind={creationKind} disabled={locked} onWorkspace={(workspace, uri) => {
                 setDestination({ workspace, label: uri ? workspace.name : t('navigation.fork.chooseSession') });
                 void onSelectionChange({ targetContainerUri: uri });

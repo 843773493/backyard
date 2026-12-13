@@ -1,3 +1,4 @@
+import { workspaceRequestKey, workspaceRequestTargetFromKey } from "../../../web/src/api/workspaceIdentity.js";
 import { BROWSE_BROWSER_CAPTURES, CHOOSE_BROWSER_HTML, OPEN_BROWSER_EDITOR } from "../resources/browserEditor.js";
 import { gatewayWorkspaceKey } from "../../../web/src/api/workspaceIdentity.js";
 import { t } from '../../../shared/core/i18n/index.js';
@@ -14,8 +15,8 @@ import { resourceThreadAssociations } from '../../../web/src/state/display/works
 import { createSessionConnection } from '../../../web/src/api/gateway/sessionConnections.js';
 import { buildGatewayAttachUrl } from '../../../web/src/utils/attachUrls.js';
 import { resourceFileRootUri } from '../../../web/src/utils/workspaceFileReferences.js';
-import { workspaceFileUri } from '../workspace/workspaceFiles.js';
-import { ThreadInput } from './threadInput.js';
+import { bindWorkspaceFileConnection, workspaceFileUri } from '../workspace/workspaceFiles.js';
+import { ThreadInput, threadOpenOptions } from './threadInput.js';
 import type { AttachmentRef } from '../../../web/src/types/backend.js';
 import type { ChildThreadForkPoint } from '../../../web/src/components/panels/sessionPanels/ChildThreadConversation.js';
 import { SIDE_GROUP, type IEditorService } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
@@ -61,6 +62,7 @@ export function ResourceView({ input, runtime, editors, groupId, commands, activ
   onBrowserViewChange: (view: "closed" | "shown" | "maximized") => void;
 }) {
   const owner = input.owner;
+  const requestKey = workspaceRequestKey(owner);
   const { state, content } = runtime;
   const tab = resourceTab[input.resourceTab];
   const [order, setOrder] = useState<WorkspaceAuxiliaryTab[]>(['files', 'goal', 'debug', 'resources', 'threads']);
@@ -92,8 +94,8 @@ export function ResourceView({ input, runtime, editors, groupId, commands, activ
   const showDirectory = archiveScope || sessionArchived;
   const { filter, setFilter, query } = useArchiveFilter();
   const readArchive = useCallback((cursor: string | undefined, signal: AbortSignal) =>
-    listThreadDirectory(0, owner.workspaceKey, owner.sessionId, { scope: archiveScope ? 'archived' : 'all', query, cursor, signal }),
-    [owner.workspaceKey, owner.sessionId, archiveScope, query]);
+    listThreadDirectory(0, requestKey, owner.sessionId, { scope: archiveScope ? 'archived' : 'all', query, cursor, signal }),
+    [requestKey, owner.sessionId, archiveScope, query]);
   const archive = useArchivePage(threadsVisible && showDirectory && runtime.availability.connection === null,
     `${selection?.session_node_revision}:${selection?.thread_catalog_revision}`, readArchive);
   const { setArchived } = runtime;
@@ -105,14 +107,14 @@ export function ResourceView({ input, runtime, editors, groupId, commands, activ
     </button>
   </div>;
   const loadMembershipChanges = useCallback((teamId: string, signal: AbortSignal) =>
-    listTeamMembershipChanges(0, owner.workspaceKey, owner.sessionId, teamId, signal), [owner.workspaceKey, owner.sessionId]);
-  const childConversation = useChildThreadConversation({ apiPort: 0, workspaceId: owner.workspaceKey, sessionId: owner.sessionId,
+    listTeamMembershipChanges(0, requestKey, owner.sessionId, teamId, signal), [requestKey, owner.sessionId]);
+  const childConversation = useChildThreadConversation({ apiPort: 0, workspaceId: requestKey, sessionId: owner.sessionId,
     threads: children.threads, enabled: threadsVisible });
-  useSessionResourceObservation({ apiPort: 0, active: visible && tab === 'resources', workspaceId: owner.workspaceKey,
+  useSessionResourceObservation({ apiPort: 0, active: visible && tab === 'resources', workspaceId: requestKey,
     sessionId: owner.sessionId, refresh: content.refreshSessionResources, onStatusChange: reportResourceStatus });
   const openRuntime = (kind: 'terminal' | 'browser', id: string, created = false) => {
     const path = `${kind}://${id}`;
-    const attachUrl = buildGatewayAttachUrl(kind, owner.workspaceKey, id, true, thread);
+    const attachUrl = buildGatewayAttachUrl(kind, requestKey, id, true, thread);
     const base = { path, name: id, attachUrl: kind === 'browser' && created ? `${attachUrl}#follow-window` : attachUrl };
     setBrowserMaximized(false);
     setPreview(kind === 'terminal' ? { ...base, previewType: kind, terminalId: id } : { ...base, previewType: kind, browserId: id });
@@ -126,21 +128,21 @@ export function ResourceView({ input, runtime, editors, groupId, commands, activ
     const revision = resourceItems.find(item => item.resource_id === id)?.metadata.owner_revision;
     try {
       if (typeof revision !== 'number') throw new Error(t('thread.resources.revisionMissing'));
-      await commands.executeCommand(resourceActionCommand(action), { owner: { gatewayId: owner.gatewayId, workspaceId: owner.workspaceId },
+      await commands.executeCommand(resourceActionCommand(action), { owner: { gatewayId: owner.gatewayId, workspaceId: owner.workspaceId, gatewayConnectionId: owner.gatewayConnectionId },
         resource: { resource_id: id, owner_revision: revision }, thread: target });
     } finally { await content.refreshSessionResources(owner.sessionId, { force: true }); }
   };
   const openThread = (threadId: string, title: string) => {
-    void editors.openEditor(new ThreadInput({ ...owner, threadId, title }), {
+    void editors.openEditor(new ThreadInput({ ...owner, threadId, title }), threadOpenOptions(owner.gatewayConnectionId, {
       pinned: true,
-    }, groupId).catch((cause: unknown) => onError(String(cause)));
+    }), groupId).catch((cause: unknown) => onError(String(cause)));
   };
   if (browser) return <div className="native-thread-resources native-thread-browser" style={{ flexGrow: ratio }}>
     {active ? <WorkspaceRuntimePreviewArea tab={browser} onClose={async () => setPreview(null)}
-      browserWorkspaceId={owner.workspaceKey}
-      onChooseBrowserHtml={() => commands.executeCommand<string | undefined>(CHOOSE_BROWSER_HTML, owner)}
-      onBrowseBrowserCaptures={() => void commands.executeCommand(BROWSE_BROWSER_CAPTURES, owner)}
-      onOpenBrowserEditor={() => void commands.executeCommand(OPEN_BROWSER_EDITOR, owner, browser.browserId, thread, groupId)
+      browserWorkspaceId={requestKey}
+      onChooseBrowserHtml={() => commands.executeCommand<string | undefined>(CHOOSE_BROWSER_HTML, owner, workspaceRequestTargetFromKey(requestKey))}
+      onBrowseBrowserCaptures={() => void commands.executeCommand(BROWSE_BROWSER_CAPTURES, owner, workspaceRequestTargetFromKey(requestKey))}
+      onOpenBrowserEditor={() => void commands.executeCommand(OPEN_BROWSER_EDITOR, owner, browser.browserId, thread, groupId, workspaceRequestTargetFromKey(requestKey))
         .then(opened => { if (opened) setPreview(current => current === browser ? null : current); })
         .catch((cause: unknown) => onError(String(cause)))}
       browserView={{ maximized: browserMaximized, resourceTabs,
@@ -160,7 +162,7 @@ export function ResourceView({ input, runtime, editors, groupId, commands, activ
     </button> : null}
     <div className={`workspace-editor-body${filePreviewVisible ? ' has-shared-preview' : ''}`}>
     {filePreviewVisible ? <WorkspaceFilePreviewArea visible flexRatio={1} apiPort={0}
-      workspaceId={owner.workspaceKey} workspaceName={state.gatewayWorkspaces.find(item => gatewayWorkspaceKey(item) === owner.workspaceKey)?.name ?? ''}
+      workspaceId={requestKey} workspaceName={state.gatewayWorkspaces.find(item => gatewayWorkspaceKey(item) === owner.workspaceKey)?.name ?? ''}
       sessionTitle={state.currentSession?.title ?? owner.title} tabs={filePreview.tabs} activePath={filePreview.activePath}
       loadingPath={filePreview.loadingPath} error={filePreview.error} editingPath={filePreview.editingPath}
       draftContent={filePreview.draftContent} savingPath={filePreview.savingPath} hasUnsavedEdit={filePreview.hasUnsavedEdit}
@@ -174,21 +176,21 @@ export function ResourceView({ input, runtime, editors, groupId, commands, activ
       onOpenInEditor={(path, selection) => {
         const root = resourceFileRootUri(path);
         if (!root) { onError(t('workbench.fileMenu.rootMissing')); return; }
-        void editors.openEditor({ resource: workspaceFileUri(owner, path, root), options: {
+        void editors.openEditor({ resource: bindWorkspaceFileConnection(workspaceFileUri(owner, path, root), owner.gatewayConnectionId), options: {
           pinned: true, sourceGroup: groupId, sideBySideDirection: 'right',
           selection: selection ? { startLineNumber: selection.startLine, startColumn: selection.startColumn ?? 1,
             endLineNumber: selection.endLine } : undefined,
         } }, SIDE_GROUP).catch((cause: unknown) => onError(String(cause)));
       }}
       onClose={() => { if (filePreview.activePath) void filePreview.closeWorkspaceFilePreview(filePreview.activePath); }} /> : null}
-    <WorkspaceAuxiliaryPanel visible={visible} flexRatio={1} tab={tab} apiPort={0} workspaceId={owner.workspaceKey}
+    <WorkspaceAuxiliaryPanel visible={visible} flexRatio={1} tab={tab} apiPort={0} workspaceId={requestKey}
       workspaceFileTreeReady={visible} registerFileDropTarget={registerFileDropTarget} workspaceName={state.gatewayWorkspaces.find(item => gatewayWorkspaceKey(item) === owner.workspaceKey)?.name ?? ''}
       sessionId={owner.sessionId} activeFilePath={filePreview.activePath}
       searchOpen={search} collapseVersion={collapse} settingsVersion={fileTreeSettingsVersion}
       expandedFileTreePaths={expanded} onExpandedFileTreePathsChange={persistExpanded}
       onToggleSearch={() => setSearch(value => !value)} onCollapseAll={() => setCollapse(value => value + 1)}
       onOpenFile={filePreview.openWorkspaceFilePreview} showFileTreeMenu={showFileTreeMenu} onStatusChange={reportResourceStatus}
-      attachmentPreview={attachment ? <WorkspaceAttachmentPreview attachment={attachment} apiPort={0} workspaceId={owner.workspaceKey} sessionId={owner.sessionId} threadId={owner.threadId}
+      attachmentPreview={attachment ? <WorkspaceAttachmentPreview attachment={attachment} apiPort={0} workspaceId={requestKey} sessionId={owner.sessionId} threadId={owner.threadId}
         onDirectoryShortcutUpdated={() => setFileTreeSettingsVersion(value => value + 1)} /> : null}
       taskPanel={<TaskView owner={owner} sessionId={owner.sessionId} editors={editors} active={visible && tab === 'goal'} intent={taskIntent} />}
       runtimePreview={preview?.previewType === 'terminal' ? <WorkspaceRuntimePreviewArea tab={preview} onClose={async () => setPreview(null)} /> : null}
@@ -226,25 +228,25 @@ export function ResourceView({ input, runtime, editors, groupId, commands, activ
         teamFilter={teamFilter} onTeamFilterChange={onTeamFilterChange}
         onCreateTeam={async name => {
           try {
-            const team = await createSessionTeam(0, owner.workspaceKey, owner.sessionId, { name });
+            const team = await createSessionTeam(0, requestKey, owner.sessionId, { name });
             onTeamFilterChange(team.team_id);
           } finally {
             await children.refresh({ silent: true });
           }
         }}
         loadMembershipChanges={threadsVisible ? loadMembershipChanges : undefined}
-        submissionScope={threadsVisible ? { port: 0, owner: { workspaceKey: owner.workspaceKey, sessionId: owner.sessionId },
+        submissionScope={threadsVisible ? { port: 0, owner: { workspaceKey: requestKey, sessionId: owner.sessionId },
           onAccepted: () => { void children.refresh({ silent: true }); } } : undefined}
         onTaskControl={async (teamId, taskId, action, executionId) => {
           try {
-            await controlTeamTask(0, owner.workspaceKey, owner.sessionId, teamId, taskId, action, executionId);
+            await controlTeamTask(0, requestKey, owner.sessionId, teamId, taskId, action, executionId);
           } finally {
             await children.refresh({ silent: true });
           }
         }}
         onTaskSteer={async (teamId, threadId, executionId, text) => {
           try {
-            await sendTeamExecutionSteer(0, { workspaceKey: owner.workspaceKey, sessionId: owner.sessionId, threadId }, executionId, text, [], teamId);
+            await sendTeamExecutionSteer(0, { workspaceKey: requestKey, sessionId: owner.sessionId, threadId }, executionId, text, [], teamId);
           } catch (error: unknown) {
             await children.refresh({ silent: true });
             throw error;
@@ -252,7 +254,7 @@ export function ResourceView({ input, runtime, editors, groupId, commands, activ
         }}
         onMembershipChange={async (threadId, teamId, action) => {
           try {
-            await changeChildThreadMembership(0, owner.workspaceKey, owner.sessionId, threadId, teamId, action);
+            await changeChildThreadMembership(0, requestKey, owner.sessionId, threadId, teamId, action);
           } finally {
             await children.refresh({ silent: true });
           }
@@ -263,7 +265,7 @@ export function ResourceView({ input, runtime, editors, groupId, commands, activ
         onOpenThread={child => openThread(child.thread_id, child.title ?? child.thread_id)}
         onForkFromThread={onForkThread} />}
       resourcePanel={<ResourcePanel inlinePreview resources={resourceItems} loading={state.sessionResourcesLoading} error={state.sessionResourcesError}
-        loadedAt={state.sessionResourcesLoadedAt} sessionId={owner.sessionId} workspaceId={owner.workspaceKey} mainThread={thread}
+        loadedAt={state.sessionResourcesLoadedAt} sessionId={owner.sessionId} workspaceId={requestKey} mainThread={thread}
         activePreviewPath={preview?.path ?? null} onRefresh={() => void content.refreshSessionResources(owner.sessionId)}
         onControl={(kind, id, action) => (kind === 'terminal' || kind === 'browser') && action === 'cancel'
           ? controlOwnerResource(id, 'stop') : content.controlSessionResource(kind, id, action)}
@@ -272,7 +274,7 @@ export function ResourceView({ input, runtime, editors, groupId, commands, activ
         onOwnerControl={controlOwnerResource}
         onCreateConnection={async (kind, target) => {
           if (target.session_id !== owner.sessionId || target.thread_id !== owner.threadId) throw new Error(t('thread.resources.connectionOwnerMismatch'));
-          const created = await createSessionConnection(0, owner.workspaceKey, target, kind, { width: 1120, height: 900 });
+          const created = await createSessionConnection(0, requestKey, target, kind, { width: 1120, height: 900 });
           const result = await content.refreshSessionResources(owner.sessionId, { force: true });
           if (result !== 'loaded') throw new Error(t('thread.resources.connectionRefreshIncomplete'));
           openRuntime(created.kind, created.resourceId, true);

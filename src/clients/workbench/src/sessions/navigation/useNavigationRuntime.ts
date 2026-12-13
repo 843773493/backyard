@@ -1,5 +1,5 @@
 import { t } from '../../../../shared/core/i18n/index.js';
-import { gatewayWorkspaceKey, localDefaultWorkspaceKey } from "../../../../web/src/api/workspaceIdentity.js";
+import { gatewayWorkspaceKey, localDefaultWorkspaceKey, workspaceRequestKey, workspaceOwnerFromKey } from "../../../../web/src/api/workspaceIdentity.js";
 import { browserGatewayId, getBrowserUiSettings } from "../../../../web/src/hooks/settings/browserUiSettings.js";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { onGatewayTokenInvalidated } from '../../../../web/src/api/http.js';
@@ -230,21 +230,30 @@ export function useNavigationRuntime(
   const creation = useSessionCreationActions(context);
   const sessionActions = useSessionCatalogActions(context);
   const activeSessionRequest = useRef(0);
+  const [sessionRoute, setSessionRoute] = useState<{ workspaceKey: string; sessionId: string; connectionId: string }>();
+  const currentSessionConnectionId = sessionRoute?.sessionId === state.currentSession?.session_id
+    && sessionRoute?.workspaceKey === state.currentSessionWorkspaceId ? sessionRoute?.connectionId : undefined;
   useEffect(() => () => { activeSessionRequest.current += 1; }, []);
   const clearActiveSession = useCallback(() => {
     activeSessionRequest.current += 1;
+    setSessionRoute(undefined);
     setState(previous => ({ ...previous, currentSession: null, currentSessionWorkspaceId: null }));
   }, []);
-  const setActiveSession = useCallback(async (workspaceKey: string, sessionId: string) => {
+  const setActiveSession = useCallback(async (workspaceKey: string, sessionId: string, gatewayConnectionId?: string) => {
     const request = ++activeSessionRequest.current;
-    const session = await getSession(0, sessionId, workspaceKey);
-    if (request === activeSessionRequest.current) setState(previous => ({ ...previous, currentSession: session, currentSessionWorkspaceId: workspaceKey }));
+    const target = gatewayConnectionId
+      ? workspaceRequestKey({ ...workspaceOwnerFromKey(workspaceKey), gatewayConnectionId }) : workspaceKey;
+    const session = await getSession(0, sessionId, target);
+    if (request === activeSessionRequest.current) {
+      setSessionRoute(gatewayConnectionId ? { workspaceKey, sessionId, connectionId: gatewayConnectionId } : undefined);
+      setState(previous => ({ ...previous, currentSession: session, currentSessionWorkspaceId: workspaceKey }));
+    }
     return session;
   }, []);
   const activityWorkspace = state.activeGatewayWorkspaceId
     ? requireGatewayWorkspaceRequestTarget(state.gatewayWorkspaces, state.activeGatewayWorkspaceId) : null;
   useWorkspaceSessionActivity({ apiPort: 0, workspaceTarget: activityWorkspace?.status === 'ready' ? activityWorkspace : null,
     setState });
-  return { state, setState, setStatus, reportError, setActiveSession, clearActiveSession, catalog, catalogSnapshot, selectionIntentRef,
+  return { state, setState, setStatus, reportError, setActiveSession, clearActiveSession, currentSessionConnectionId, catalog, catalogSnapshot, selectionIntentRef,
     updateUiSettings, setWorkspaceParent, ...activation, ...orchestration, ...lifecycle, ...mutations, ...creation, ...sessionActions };
 }

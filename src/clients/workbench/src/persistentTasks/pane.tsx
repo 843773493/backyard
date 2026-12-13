@@ -10,7 +10,7 @@ import { IThemeService } from '../../upstream/src/vs/platform/theme/common/theme
 import { IStorageService } from '../../upstream/src/vs/platform/storage/common/storage.js';
 import type { Dimension } from '../../upstream/src/vs/base/browser/dom.js';
 import type { CancellationToken } from '../../upstream/src/vs/base/common/cancellation.js';
-import { gatewayWorkspaceKey } from '../../../web/src/api/workspaceIdentity.js';
+import { gatewayWorkspaceKey, type GatewayWorkspaceRequestTarget } from '../../../web/src/api/workspaceIdentity.js';
 import type { PersistentTaskDTO } from '../../../web/src/api/persistentTasks.js';
 import { gateway } from '../workspace/agentApi.js';
 import { ReactSurface } from '../react/surface.js';
@@ -19,7 +19,7 @@ import { productStyles } from '../react/productStyles.js';
 import { PersistentTasksInput, type TaskPresentationAction } from './input.js';
 import { ILogService } from '../../upstream/src/vs/platform/log/common/log.js';
 
-export interface PersistentTaskEditorOptions extends IEditorOptions { taskAction?: TaskPresentationAction; task?: PersistentTaskDTO }
+export interface PersistentTaskEditorOptions extends IEditorOptions { taskAction?: TaskPresentationAction; task?: PersistentTaskDTO; route?: GatewayWorkspaceRequestTarget }
 
 /** 只托管原任务产品；底部面板继续属于导航中的当前工作区。 */
 export class PersistentTaskPane extends EditorPane {
@@ -28,6 +28,7 @@ export class PersistentTaskPane extends EditorPane {
   private surface?: ReactSurface;
   private current?: PersistentTasksInput;
   private sequence = 0;
+  private route?: GatewayWorkspaceRequestTarget;
   private action: TaskPresentationAction = 'details';
   private task?: PersistentTaskDTO;
   constructor(group: IEditorGroup,
@@ -53,6 +54,7 @@ export class PersistentTaskPane extends EditorPane {
   override setOptions(options: PersistentTaskEditorOptions | undefined): void {
     super.setOptions(options);
     this.action = options?.taskAction ?? 'details';
+    if (options?.taskAction) this.route = options.route;
     this.task = options?.task ?? this.current?.task;
     ++this.sequence; this.render();
   }
@@ -61,10 +63,10 @@ export class PersistentTaskPane extends EditorPane {
     if (!this.current) return;
     const { owner } = this.current;
     const task = this.task ?? this.current.task;
-    this.surface?.render(<TaskView owner={{ workspaceKey: gatewayWorkspaceKey(owner), workspaceId: owner.workspaceId }}
+    this.surface?.render(<TaskView owner={{ workspaceKey: gatewayWorkspaceKey(owner), workspaceId: owner.workspaceId }} route={this.route}
       editors={this.editors} active={this.isVisible()} intent={{ task, action: this.action, sequence: this.sequence }} />);
   }
-  override clearInput(): void { this.surface?.dispose(); this.surface = undefined; this.current = undefined; this.task = undefined; super.clearInput(); }
+  override clearInput(): void { this.surface?.dispose(); this.surface = undefined; this.current = undefined; this.task = undefined; this.route = undefined; super.clearInput(); }
   override layout(dimension: Dimension): void { this.container.style.width = `${dimension.width}px`; this.container.style.height = `${dimension.height}px`; }
   override focus(): void { this.surface?.focus('.persistent-task-detail :is(button,input)'); }
   override dispose(): void { this.clearInput(); super.dispose(); }

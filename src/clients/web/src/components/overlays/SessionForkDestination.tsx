@@ -1,14 +1,14 @@
 import { useEffect, useState } from "react";
 import { t } from "../../../../shared/core/i18n/index.js";
 import { listSessionCatalogChildren } from "../../api/session/sessionCatalog";
-import { gatewayWorkspaceKey } from "../../api/workspaceIdentity";
+import { gatewayWorkspaceKey, type GatewayWorkspaceRequestTarget } from "../../api/workspaceIdentity";
 import type { GatewayWorkspace, SessionCatalogNode, SessionForkCreationKind } from "../../types/backend";
 import { errorMessage } from "../../utils/errorMessage";
 
 type Folder = Pick<SessionCatalogNode, "kind" | "node_id" | "name" | "session_id">;
 
 export function SessionForkDestination({ workspaces, workspace, creationKind, disabled, onWorkspace, onChange }: {
-  workspaces: readonly GatewayWorkspace[];
+  workspaces: readonly (GatewayWorkspace & GatewayWorkspaceRequestTarget)[];
   workspace: GatewayWorkspace;
   creationKind: SessionForkCreationKind;
   disabled: boolean;
@@ -49,7 +49,7 @@ export function SessionForkDestination({ workspaces, workspace, creationKind, di
         if (target) onWorkspace(target, creationKind === "new_session_main" ? `${root(target)}/session` : "");
       }}>
         {workspaces.map(item => <option key={gatewayWorkspaceKey(item)} value={gatewayWorkspaceKey(item)}
-          disabled={item.status !== "ready"}>{item.name}</option>)}
+          disabled={!item.gateway_connection_id && item.status !== "ready"}>{item.name}</option>)}
       </select>
     </label>
     <div className="fork-destination-path">

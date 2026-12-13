@@ -31,7 +31,7 @@ import { ITextModelService } from '../../../upstream/src/vs/editor/common/servic
 import { ScrollType } from '../../../upstream/src/vs/editor/common/editorCommon.js';
 import { GotoSymbolQuickAccessProvider } from '../../../upstream/src/vs/workbench/contrib/codeEditor/browser/quickaccess/gotoSymbolQuickAccess.js';
 import { getCodeEditor } from '../../../upstream/src/vs/editor/browser/editorBrowser.js';
-import { gatewayWorkspaceKey, type WorkspaceOwner } from '../../../../web/src/api/workspaceIdentity.js';
+import { workspaceRequestKey, type WorkspaceOwner, type WorkspaceRouteOwner } from '../../../../web/src/api/workspaceIdentity.js';
 import { isSessionUnavailableError, listThreadDirectory } from '../../../../web/src/api/session/sessions.js';
 import { gateway } from '../../workspace/agentApi.js';
 import { ThreadInput } from '../../sessions/threadInput.js';
@@ -130,7 +130,7 @@ export class WorkspaceQuickAccess extends PickerQuickAccessProvider<ResourcePick
     lifetime.add(toDisposable(() => rootAbort.abort()));
     options.searchInvocation ??= new SearchInvocation();
     const run: AccessRun = { picker, invocation: options.searchInvocation, token: access.token, signal: rootAbort.signal, group: options.searchGroup ?? this.groups.activeGroup.id, owners: [], editorState, options, cache: {},
-      loadRoots: createSearchRootLoader(rootAbort.signal),
+      loadRoots: createSearchRootLoader(rootAbort.signal, options.searchRoute),
       restoreId: options.searchRestore?.query === picker.value ? options.searchRestore.activeId : undefined };
     // Controller 在 provide 之后才 show，不能等异步请求后再读取焦点。
     if (!options.fileSearchDelegate) {
@@ -337,7 +337,7 @@ export class WorkspaceQuickAccess extends PickerQuickAccessProvider<ResourcePick
         value => { branchesBusy = value; updateBusy(); },
         label => { if (queryAlive() && !run.symbolMode) run.picker.placeholder = run.options.placeholder
           ?? (this.contentMode ? t('quickAccess.contentPlaceholder', run.options.contentCategories!.map(searchCategoryLabel).join(t('quickAccess.listSeparator')), label)
-            : t('quickAccess.findPlaceholder', run.options.filesOnly ? searchCategoryLabel('文件') : this.category ? searchCategoryLabel(this.category) : t('quickAccess.defaultCategories'), label)); }, this.instantiation, run.loadRoots);
+            : t('quickAccess.findPlaceholder', run.options.filesOnly ? searchCategoryLabel('文件') : this.category ? searchCategoryLabel(this.category) : t('quickAccess.defaultCategories'), label)); }, this.instantiation, run.loadRoots, run.options.searchRoute);
       if (includeSymbols) {
         const provider = queryDisposables.add(this.instantiation.createInstance(WorkspaceSymbolsQuickAccess));
         void provider.getScopedSymbolPicks(filter, { searchOwners: run.owners }, queryCancellation.token, (picks, busy) => {
@@ -463,7 +463,7 @@ export class WorkspaceQuickAccess extends PickerQuickAccessProvider<ResourcePick
     const groups = new Map<string, { workspaceKey: string; sessionId: string; threads: Map<string, string> }>();
     for (const pick of picks) {
       const owner = pick.editor instanceof ThreadInput ? pick.editor.owner : ThreadInput.ownerFromResource(pick.resource!);
-      const workspaceKey = gatewayWorkspaceKey(owner);
+      const workspaceKey = workspaceRequestKey(this.requestOwner(run, owner));
       const key = JSON.stringify([workspaceKey, owner.sessionId]);
       const group = groups.get(key) ?? { workspaceKey, sessionId: owner.sessionId, threads: new Map() };
       group.threads.set(owner.threadId, pick.id);
@@ -518,9 +518,9 @@ export class WorkspaceQuickAccess extends PickerQuickAccessProvider<ResourcePick
           this.report(this.instantiation.invokeFunction(accessor => accessor.get(ICommandService).executeCommand(COPY_RESOURCE_URI, resource)));
         }
         if (forkThread && index === Number(side) + Number(!!editor) + Number(copyReference)) {
-          const owner = ThreadInput.fromResource(resource).owner;
+          const owner = editor instanceof ThreadInput ? editor.owner : ThreadInput.ownerFromResource(resource);
           this.report(this.instantiation.invokeFunction(accessor => accessor.get(ICommandService).executeCommand(sessionActionCommands.fork, {
-            owner: { gatewayId: owner.gatewayId, workspaceId: owner.workspaceId }, sessionId: owner.sessionId, source: { threadId: owner.threadId },
+            owner: this.requestOwner(run, reference?.owner ?? owner), sessionId: owner.sessionId, source: { threadId: owner.threadId },
           })));
           return TriggerAction.CLOSE_PICKER;
         }
@@ -531,7 +531,7 @@ export class WorkspaceQuickAccess extends PickerQuickAccessProvider<ResourcePick
   }
 
   private sessionPick(run: AccessRun, owner: WorkspaceOwner, sessionId: string, uri: string, title: string, description: string, detail: string, requestLog?: LLMRequestLogMatchDTO): ResourcePick {
-    const target = { owner: { ...owner }, sessionId };
+    const target = { owner: this.requestOwner(run, owner), sessionId };
     const selection = run.options.resourceSelection === 'session';
     const side = !selection && run.options.includeOpenToSideButton !== false;
     const manage = !selection && !requestLog && !run.options.handleAccept;
@@ -561,7 +561,7 @@ export class WorkspaceQuickAccess extends PickerQuickAccessProvider<ResourcePick
       iconClass: ThemeIcon.asClassName(Codicon.folder),
       accept: (_mods, event) => this.report((async () => {
         this.assertAccess(run);
-        const target = await gateway.resolveWorkspaceTarget(owner);
+        const target = await gateway.resolveWorkspaceTarget(this.requestOwner(run, owner));
         this.assertAccess(run);
         const view = await this.views.openView<SessionNavigation>('boxteam.sessions', !event.inBackground);
         if (!view) throw new Error(t('quickAccess.sessionNavigationUnavailable'));
@@ -607,11 +607,20 @@ export class WorkspaceQuickAccess extends PickerQuickAccessProvider<ResourcePick
     run.invocation.assert();
   }
 
+  private requestOwner(run: AccessRun, owner: WorkspaceRouteOwner): WorkspaceRouteOwner {
+    const route = run.options.searchRoute;
+    return {
+      gatewayId: owner.gatewayId, workspaceId: owner.workspaceId,
+      gatewayConnectionId: route?.gateway_id === owner.gatewayId && route.workspace_id === owner.workspaceId
+        ? route.gateway_connection_id : owner.gatewayConnectionId,
+    };
+  }
+
   private async openResource(run: AccessRun, uri: string, owner: WorkspaceOwner, title: string, mods: IKeyMods, background: boolean, side: boolean, location?: ResourceOpenOptions['editorOptions']): Promise<void> {
     return run.invocation.run(async () => {
     this.assertAccess(run);
     const openToSide = side || mods.alt || this.openPinned() && mods.ctrlCmd;
-    const options: ResourceOpenOptions = { fromUserGesture: true, boxteamResourceOwner: { ...owner }, boxteamResourceLabel: title,
+    const options: ResourceOpenOptions = { fromUserGesture: true, boxteamResourceOwner: this.requestOwner(run, owner), boxteamResourceLabel: title,
       openToSide,
       editorOptions: { ...location, sourceGroup: run.group, pinned: mods.ctrlCmd || background || this.openPinned(), preserveFocus: background } };
     if (openToSide) {

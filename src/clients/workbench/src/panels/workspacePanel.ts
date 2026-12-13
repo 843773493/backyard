@@ -12,7 +12,7 @@ import { IEditorService } from '../../upstream/src/vs/workbench/services/editor/
 import { INotificationService } from '../../upstream/src/vs/platform/notification/common/notification.js';
 import { ICommandService } from '../../upstream/src/vs/platform/commands/common/commands.js';
 import { WorkspacePanelSurface } from './workspacePanelView.js';
-import type { WorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
+import type { WorkspaceRouteOwner } from '../../../web/src/api/workspaceIdentity.js';
 import { ILogService } from '../../upstream/src/vs/platform/log/common/log.js';
 
 export class WorkspacePanel extends ViewPane {
@@ -42,7 +42,7 @@ export class WorkspacePanel extends ViewPane {
     this.surface = new WorkspacePanelSurface(container, this.editors, this.id, this.isBodyVisible(), this.notifications, this.commands, this.menus, this.hoverService, this.themes.getColorTheme(), message => this.log.error(message));
   }
   override focus(): void { super.focus(); this.surface?.focus(); }
-  revealResource(owner: WorkspaceOwner, resourceId: string, temporary: boolean): void {
+  revealResource(owner: WorkspaceRouteOwner, resourceId: string, temporary: boolean): void {
     if (!this.surface) throw new Error('工作区资源面板尚未挂载');
     this.surface.revealResource(owner, resourceId, temporary);
   }

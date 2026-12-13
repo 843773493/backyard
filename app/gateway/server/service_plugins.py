@@ -218,16 +218,23 @@ def plugin_owner(request: Request) -> GatewayPluginRuntime:
 
 
 async def relay(request: Request, target: PluginTarget, auth: GatewayAuthContext) -> httpx.Response | None:
-    with management_gateway_route(request, gateway_id=target.gateway_id,
-        gateway_connection_id=target.gateway_connection_id, auth=auth) as route:
-        if route is None:
-            return None
-        body = await request.json()
-        body.pop("gateway_connection_id", None)
-        response = await request.app.state.http_client.post(route.base_url + request.url.path,
-            json=body, headers=route.headers)
-        check_management_route(request, route)
-        return response
+    try:
+        with management_gateway_route(request, gateway_id=target.gateway_id,
+            gateway_connection_id=target.gateway_connection_id, auth=auth) as route:
+            if route is None:
+                return None
+            body = await request.json()
+            body.pop("gateway_connection_id", None)
+            response = await request.app.state.http_client.post(route.base_url + request.url.path,
+                json=body, headers=route.headers)
+            check_management_route(request, route)
+            return response
+    except LookupError as error:
+        raise HTTPException(409, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    except PermissionError as error:
+        raise HTTPException(403, str(error)) from error
 
 
 def relay_http_error(response: httpx.Response, *, gateway_id: str, request_id: str) -> HTTPException:

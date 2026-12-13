@@ -87,8 +87,31 @@ def test_federated_services_use_native_instance_and_revoke_idle_streams(
             "idempotency_key": "revoke-federated-plugin-read"}).raise_for_status()
         assert updated.json()["data"]["edit"]["state"] == "active"
 
+    alternate = local.post("/api/gateway/remote-gateways", json={
+        "name": "插件原生目标 B 的第二条连接", "host": "127.0.0.1", "port": 22, "username": "plugin-alternate",
+        "private_key_path": topology["private_key"], "remote_gateway_port": topology["ports"][3],
+    }).raise_for_status().json()["data"]
+    projected, = [item for item in alternate["items"] if item["gateway_id"] == gateway_b]
+    second_connection, = {item["gateway_connection_id"] for item in projected["remote_gateways"]} - {connection_id}
+    inventory = "/api/gateway/service-plugins/inventory"
+    for connection in (None, "rgw_missing"):
+        rejected = local.post(inventory, json={"gateway_id": gateway_b, "gateway_connection_id": connection},
+            headers={"X-Request-ID": "plugin-rejected-route"})
+        assert rejected.status_code == 409 and "明确 gateway_connection_id" in rejected.text, rejected.text
+        assert rejected.headers["X-Request-ID"] == "plugin-rejected-route"
+    denied = local.post(inventory, json={"gateway_id": gateway_b, "gateway_connection_id": second_connection})
+    assert denied.status_code == 403, denied.text
     socket_url = str(local.base_url).replace("http:", "ws:").rstrip("/") + base + "/socket/echo?package_version=1.0.0&marker=relay"
-    socket_headers = {**headers, "X-Local-Token": local.headers["X-Local-Token"], "X-Request-ID": "plugin-relay-stream"}
+    socket_headers = {TARGET_GATEWAY_ID_HEADER: gateway_b, "X-Local-Token": local.headers["X-Local-Token"],
+        "X-Request-ID": "plugin-relay-stream"}
+    with pytest.raises(InvalidStatus) as ambiguous:
+        connect(socket_url, additional_headers=socket_headers, open_timeout=5)
+    assert ambiguous.value.response.status_code == 409
+    socket_url += f"&gateway_connection_id={second_connection}"
+    with pytest.raises(InvalidStatus) as conflicting:
+        connect(socket_url, additional_headers={**socket_headers, "X-BoxTeam-Gateway-Connection-Id": connection_id}, open_timeout=5)
+    assert conflicting.value.response.status_code == 409
+    assert "头部与查询冲突" in json.loads(conflicting.value.response.body)["detail"]
     with (plugin_realtime_socket(local) as observation,
           connect(socket_url, additional_headers=socket_headers, open_timeout=10, close_timeout=3) as socket):
         subscribe_plugin_observation(observation, 1, "/state/events", headers)

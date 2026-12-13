@@ -1,3 +1,4 @@
+import { workspaceRequestKey, type WorkspaceRouteOwner } from "../../../web/src/api/workspaceIdentity.js";
 import { getLocale, t } from '../../../shared/core/i18n/index.js';
 import { RunOnceScheduler } from '../../upstream/src/vs/base/common/async.js';
 import { Disposable, MutableDisposable, toDisposable, type IDisposable } from '../../upstream/src/vs/base/common/lifecycle.js';
@@ -38,7 +39,7 @@ import { gitPostCommitCommands, gitPrimaryCommit, type GitBranchProtectionPrompt
 import { gitCountBadge, gitStatusIcon, gitStatusText, gitSyncTooltip } from '../../upstream/extensions/git/src/repository.js';
 import { gitActionNetworkButtons, gitHasChangesToCommit } from '../../upstream/extensions/git/src/actionButton.js';
 import { gitStatusCommands, type GitHead, type GitOperation } from '../../upstream/extensions/git/src/statusbar.js';
-import { gatewayWorkspaceKey, gatewayWorkspaceOwner, type WorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
+import { gatewayWorkspaceKey, gatewayWorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
 import { resourceFileRootUri } from '../../../web/src/utils/workspaceFileReferences.js';
 import type { WorkspaceGitBranchesDTO, WorkspaceGitChangeDTO, WorkspaceGitLocalActionRequest, WorkspaceGitRepositoryDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
 import { GitComparisonDocuments, gitComparisonUri, gitDiffResources, type GitComparison, type GitGroup } from '../resources/gitComparisonDocuments.js';
@@ -220,7 +221,7 @@ export class WorkspaceGitProvider extends Disposable implements ISCMProvider {
   private baselineVersion = nextBaselineVersion++;
 
   constructor(readonly id: string, readonly name: string, readonly rootUri: URI, readonly inputBoxTextModel: ITextModel,
-    readonly owner: WorkspaceOwner, private readonly root: string, readonly repositoryId: string, readonly linkedWorktree: boolean,
+    readonly owner: WorkspaceRouteOwner, private readonly root: string, readonly repositoryId: string, readonly linkedWorktree: boolean,
     decorate: IDecorationsService, inputDiagnostics: IDisposable, private readonly configuration: IConfigurationService,
     private readonly storage: IStorageService, private readonly progress: IProgressService,
     private readonly editors: IEditorService, private readonly reportError: (error: unknown) => void, readonly refresh: () => Promise<void>,
@@ -367,7 +368,7 @@ export class WorkspaceGitProvider extends Disposable implements ISCMProvider {
 
   async branches(): Promise<WorkspaceGitBranchesDTO> {
     const result = await gateway.request<WorkspaceGitBranchesDTO>(
-      `/api/v1/workspace/git/branches?repository_id=${this.repositoryId}`, {}, gatewayWorkspaceKey(this.owner));
+      `/api/v1/workspace/git/branches?repository_id=${this.repositoryId}`, {}, workspaceRequestKey(this.owner));
     if (result.workspace_id !== this.owner.workspaceId || result.repository_id !== this.repositoryId) {
       throw new Error(t('workbench.git.ownerMismatch'));
     }
@@ -553,9 +554,9 @@ class WorkspaceSourceControl extends Disposable {
     const source = gitWindowTarget(value);
     const key = gatewayWorkspaceKey(source);
     const { gatewayId, workspaces } = await workspaceContext.ensureReady();
-    const workspace = workspaces.find(item => gatewayWorkspaceKey(item) === key && item.status === 'ready');
+    const workspace = workspaces.find(item => gatewayWorkspaceKey(item) === key && (source.gatewayConnectionId || item.status === 'ready'));
     if (!gatewayId || !workspace) throw new Error(t('workbench.git.ownerMismatch'));
-    this.browser.select(gatewayId, workspace);
+    this.browser.select(gatewayId, workspace, source.gatewayConnectionId);
     await Promise.all([
       this.browser.openRepository(key, resourceFileRootUri(source.root)!, source.root),
       views.openView(VIEW_PANE_ID, true),
@@ -583,7 +584,7 @@ class WorkspaceSourceControl extends Disposable {
   }
 
   private update(): void {
-    const { selectedKey, target, status, selectionError, gitError } = this.browser.state;
+    const { selectedKey, target, status, selectionError, gitError, gatewayConnectionId } = this.browser.state;
     const enabled = this.configuration.getValue<boolean>('git.enabled');
     const repositories = enabled && target && selectedKey ? status?.repositories ?? [] : [];
     const parent = status?.parent;
@@ -626,7 +627,7 @@ class WorkspaceSourceControl extends Disposable {
       return;
     }
     this.error = undefined;
-    const owner = gatewayWorkspaceOwner(target);
+    const owner = { ...gatewayWorkspaceOwner(target), gatewayConnectionId };
     for (const snap of repositories) {
       const id = idFor(snap);
       let entry = this.repositories.get(id);

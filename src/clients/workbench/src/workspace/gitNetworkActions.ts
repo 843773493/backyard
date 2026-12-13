@@ -1,3 +1,4 @@
+import { workspaceRequestKey } from "../../../web/src/api/workspaceIdentity.js";
 import { CommandsRegistry } from '../../upstream/src/vs/platform/commands/common/commands.js';
 import { IConfigurationService } from '../../upstream/src/vs/platform/configuration/common/configuration.js';
 import { IDialogService, IFileDialogService } from '../../upstream/src/vs/platform/dialogs/common/dialogs.js';
@@ -13,7 +14,7 @@ import { gitCloneFolder } from '../../upstream/extensions/git/src/git.js';
 import { IViewsService } from '../../upstream/src/vs/workbench/services/views/common/viewsService.js';
 import { IHostService } from '../../upstream/src/vs/workbench/services/host/browser/host.js';
 import { t } from '../../../shared/core/i18n/index.js';
-import { gatewayWorkspaceKey, gatewayWorkspaceOwner, type WorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
+import { gatewayWorkspaceKey, gatewayWorkspaceOwner, type WorkspaceRouteOwner } from '../../../web/src/api/workspaceIdentity.js';
 import { getWorkspaceFileRoots, resolveWorkspaceFileReferences } from '../../../web/src/api/workspaceFilesystem.js';
 import { resourceFileRootUri } from '../../../web/src/utils/workspaceFileReferences.js';
 import type { WorkspaceGitCloneRequest, WorkspaceGitHistoryRef, WorkspaceGitNetworkDTO, WorkspaceGitNetworkOptionsDTO, WorkspaceGitNetworkRequest, WorkspaceGitNetworkStartedDTO, WorkspaceGitRemoteTagsDTO, WorkspaceGitSelectedRef } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
@@ -84,7 +85,7 @@ export function registerNetworkGitCommands(
     const expected_remote_revision = remote_revisions[remote];
     const query = new URLSearchParams({ repository_id, remote, remote_revision: expected_remote_revision });
     const choices = gateway.request<WorkspaceGitRemoteTagsDTO>('/api/v1/workspace/git/remote-tags?' + query,
-      {}, gatewayWorkspaceKey(provider.owner)).then(result => {
+      {}, workspaceRequestKey(provider.owner)).then(result => {
       if (result.workspace_id !== provider.owner.workspaceId || result.repository_id !== repository_id || result.remote !== remote) {
         throw new Error(t('workbench.git.ownerMismatch'));
       }
@@ -317,7 +318,7 @@ export function registerNetworkGitCommands(
 }
 
 async function executeNetworkAction(
-  owner: WorkspaceOwner, request: WorkspaceGitNetworkRequest | WorkspaceGitCloneRequest,
+  owner: WorkspaceRouteOwner, request: WorkspaceGitNetworkRequest | WorkspaceGitCloneRequest,
   progress: IProgressService, notifications: INotificationService, title: string,
   cancellable = true,
 ): Promise<WorkspaceGitNetworkDTO | undefined> {
@@ -325,7 +326,7 @@ async function executeNetworkAction(
   const action = cloning ? 'clone' : request.action;
   const repositoryId = cloning ? undefined : request.repository_id;
   return observeGitOperation(owner, repositoryId ?? undefined, action, async () => {
-    const key = gatewayWorkspaceKey(owner);
+    const key = workspaceRequestKey(owner);
     let started: WorkspaceGitNetworkStartedDTO;
     try {
       started = await gateway.request('/api/v1/workspace/git/' + (cloning ? 'clone' : 'network-action'),
@@ -372,17 +373,17 @@ export function registerCloneGitCommands(gitText: (message: string) => string): 
       const views = accessor.get(IViewsService), progress = accessor.get(IProgressService);
       const notifications = accessor.get(INotificationService);
       const host = accessor.get(IHostService), configuration = accessor.get(IConfigurationService);
-      const { target, selectedKey } = browser.state;
-      if (!target || !selectedKey || target.status !== 'ready') throw new Error(t('workbench.files.workspaceMissing'));
-      const owner = gatewayWorkspaceOwner(target);
+      const { target, selectedKey, requestKey, gatewayConnectionId } = browser.state;
+      if (!target || !selectedKey || !requestKey || !gatewayConnectionId && target.status !== 'ready') throw new Error(t('workbench.files.workspaceMissing'));
+      const owner = { ...gatewayWorkspaceOwner(target), gatewayConnectionId };
       const source = (typeof url === 'string' ? url : await input.input({
         placeHolder: gitText('Provide repository URL'), prompt: gitText('Clone from URL'), ignoreFocusLost: true,
       }))?.trim().replace(/^git\s+clone\s+/, '');
       if (!source) return;
-      const roots = await getWorkspaceFileRoots(0, selectedKey);
+      const roots = await getWorkspaceFileRoots(0, requestKey);
       const root = workspaceFileUri(owner, roots.workspace_uri, roots.workspace_uri);
       const configuredDirectory = configuration.getValue<string | null>('git.defaultCloneDirectory', { resource: root });
-      const [configuredUri] = configuredDirectory ? await resolveWorkspaceFileReferences(0, [configuredDirectory], selectedKey) : [];
+      const [configuredUri] = configuredDirectory ? await resolveWorkspaceFileReferences(0, [configuredDirectory], requestKey) : [];
       if (configuredUri && resourceFileRootUri(configuredUri) !== roots.workspace_uri) {
         throw new Error(t('workbench.git.cloneDirectoryOutsideWorkspace'));
       }

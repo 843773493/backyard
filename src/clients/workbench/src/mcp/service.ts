@@ -19,8 +19,7 @@ import { McpServerEditorInput } from '../../upstream/src/vs/workbench/contrib/mc
 import { IWorkbenchLocalMcpServer } from '../../upstream/src/vs/workbench/services/mcp/common/mcpWorkbenchManagementService.js';
 import { IEditorService } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
-import { gatewayWorkspaceKey, requireGatewayWorkspaceRequestTarget } from '../../../web/src/api/workspaceIdentity.js';
-import { listGatewayManagementTargets } from '../../../web/src/gatewayApi.js';
+import { gatewayWorkspaceKey, requireGatewayWorkspaceRequestTarget, workspaceRequestTargetFromKey } from '../../../web/src/api/workspaceIdentity.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
 import { managementGateway, managementWorkspace, onDidChangePanelManagementTarget } from '../workspace/managementTarget.js';
 import { WorkspaceMcpCatalog, mcpCatalogKey, pendingMcpOperation, type McpWorkspaceRequestTarget } from './catalog.js';
@@ -173,17 +172,7 @@ export class WorkspaceMcpService extends Disposable implements IMcpService {
     const workspace = requireGatewayWorkspaceRequestTarget(snapshot.workspaces, selection);
     const signal = this.authorizationController.signal;
     signal.throwIfAborted();
-    const explicit = new URLSearchParams(location.search).get('gateway_connection_id') ?? undefined;
-    let connection: string | undefined;
-    if (workspace.gateway_id !== snapshot.gatewayId) {
-      const directory = await listGatewayManagementTargets(0, signal);
-      signal.throwIfAborted();
-      if (directory.local_gateway_id !== snapshot.gatewayId || workspaceContext.getSnapshot().gatewayId !== snapshot.gatewayId) throw new Error(t('workbench.mcp.authorizationOwnerChanged'));
-      const matches = directory.items.filter(item => item.gateway_id === workspace.gateway_id
-        && item.connection_kind === 'remote_gateway' && (!explicit || item.gateway_connection_id === explicit));
-      if (matches.length !== 1 || !matches[0].gateway_connection_id) throw new Error(t('workbench.mcp.authorizationConnectionAmbiguous'));
-      connection = matches[0].gateway_connection_id;
-    } else if (explicit) throw new Error(t('workbench.mcp.localAuthorizationConnection'));
+    const connection = new URLSearchParams(location.search).get('gateway_connection_id') ?? workspace.gateway_connection_id;
     const target = { gateway_id: workspace.gateway_id, workspace_id: workspace.workspace_id,
       backend_id: workspace.backend_id, gateway_connection_id: connection };
     const scope = this.scopeFor(target, workspace.name);
@@ -279,7 +268,7 @@ export class WorkspaceMcpService extends Disposable implements IMcpService {
     if (snapshot.loading || snapshot.error || !snapshot.gatewayId) throw new Error(snapshot.error ?? t('workbench.mcp.gatewayOwnerNotReady'));
     const workspace = requireGatewayWorkspaceRequestTarget(snapshot.workspaces,
       { gatewayId: target.gateway_id, workspaceId: target.workspace_id });
-    if (workspace.status !== 'ready' || workspace.backend_id !== target.backend_id) throw new Error(t('workbench.mcp.backendChanged'));
+    if ((!target.gateway_connection_id && workspace.status !== 'ready') || workspace.backend_id !== target.backend_id) throw new Error(t('workbench.mcp.backendChanged'));
     const scope = this.scopeFor(target, workspace.name);
     await scope.catalog.refresh();
     if (this.scopes.get(scope.catalog.key) !== scope || workspaceContext.getSnapshot().gatewayId !== snapshot.gatewayId) throw new CancellationError();
@@ -288,16 +277,18 @@ export class WorkspaceMcpService extends Disposable implements IMcpService {
 
   /** 会话只展示精确工作区的待授权操作，和管理视图共用同一目录观察。 */
   observeAuthorization(workspaceKey: string, onChange: (href?: string) => void): IDisposable {
+    const request = workspaceRequestTargetFromKey(workspaceKey);
+    const ownerKey = gatewayWorkspaceKey(request);
     let current: WorkspaceMcpCatalog | undefined;
     const update = () => {
       const { gatewayId, workspaces, error } = workspaceContext.getSnapshot();
       const workspace = error || !gatewayId ? undefined
-        : workspaces.find(item => gatewayWorkspaceKey(item) === workspaceKey && item.status === 'ready');
+        : workspaces.find(item => gatewayWorkspaceKey(item) === ownerKey && (request.gateway_connection_id || item.status === 'ready'));
       let next: WorkspaceMcpCatalog | undefined;
       if (workspace) {
         const remote = workspace.gateway_id !== gatewayId;
-        const gateway_connection_id = remote && workspace.remote_gateways.length === 1
-          ? workspace.remote_gateways[0].gateway_connection_id : undefined;
+        const gateway_connection_id = request.gateway_connection_id ?? (remote && workspace.remote_gateways.length === 1
+          ? workspace.remote_gateways[0].gateway_connection_id : undefined);
         if (!remote || gateway_connection_id) {
           const target = { gateway_id: workspace.gateway_id, workspace_id: workspace.workspace_id,
             backend_id: workspace.backend_id, gateway_connection_id };
@@ -322,7 +313,7 @@ export class WorkspaceMcpService extends Disposable implements IMcpService {
       if (!current || this.scopes.get(current.key)?.catalog !== current || !current.needsAuthorization) {
         onChange(undefined); return;
       }
-      const query = new URLSearchParams({ mcp_workspace: workspaceKey });
+      const query = new URLSearchParams({ mcp_workspace: ownerKey });
       if (current.target.gateway_connection_id) query.set('gateway_connection_id', current.target.gateway_connection_id);
       onChange(`/?${query}`);
     };

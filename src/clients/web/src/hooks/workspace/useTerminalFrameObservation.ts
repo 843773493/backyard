@@ -1,6 +1,5 @@
 import { useEffect, type RefObject } from "react";
 import { observeWorkspaceResources } from "../../api/workspaceResources";
-import { gatewayWorkspaceKey } from "../../api/workspaceIdentity";
 import { errorMessage } from "../../utils/errorMessage";
 
 /** iframe 只登记可见订阅；网络观察由宿主统一实时入口按工作区共享逻辑订阅。 */
@@ -15,7 +14,8 @@ export function useTerminalFrameObservation(frame: RefObject<HTMLIFrameElement>,
     const workspaceId = url.searchParams.get("workspaceId");
     const gatewayId = url.searchParams.get("target_gateway_id");
     if (!terminalId || !workspaceId || !gatewayId) return;
-    const workspaceKey = gatewayWorkspaceKey({ gatewayId, workspaceId });
+    const route = { gateway_id: gatewayId, workspace_id: workspaceId,
+      gateway_connection_id: url.searchParams.get("gateway_connection_id") ?? undefined };
     let controller: AbortController | null = null;
     let subscriptionId: string | undefined;
     const stop = () => { controller?.abort(); controller = null; };
@@ -25,7 +25,7 @@ export function useTerminalFrameObservation(frame: RefObject<HTMLIFrameElement>,
       const post = (error?: string) => target.postMessage({
         type: "boxteam.terminal.resources", terminalId, subscriptionId: id, error,
       }, url.origin);
-      void observeWorkspaceResources(0, workspaceKey, ids => {
+      void observeWorkspaceResources(0, route, ids => {
         if (!observing.signal.aborted && (ids === null || ids.includes(terminalId))) post();
       }, observing.signal).then(() => {
         if (!observing.signal.aborted) throw new Error("终端资源观察流已结束");

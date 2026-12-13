@@ -23,7 +23,7 @@ import { EditorInput } from '../../upstream/src/vs/workbench/common/editor/edito
 import { IEditorGroup } from '../../upstream/src/vs/workbench/services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 import { t } from '../../../shared/core/i18n/index.js';
-import { gatewayWorkspaceKey, type WorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
+import { gatewayWorkspaceKey, type GatewayWorkspaceRequestTarget, type WorkspaceOwner, type WorkspaceRequestSelection } from '../../../web/src/api/workspaceIdentity.js';
 import { getWorkspaceResource, type ResourceThreadRef } from '../../../web/src/api/workspaceResources.js';
 import type { APIResponse } from '../../../web/src/types/backend.js';
 import { requestJson, unwrapApiData, workspaceHeader } from '../../../web/src/api/http.js';
@@ -40,9 +40,9 @@ export const CHOOSE_BROWSER_HTML = 'boxteam.browser.chooseHtml';
 export const OPEN_BROWSER_EDITOR = 'boxteam.browser.openEditor';
 export const BROWSE_BROWSER_CAPTURES = 'boxteam.browser.captures';
 
-async function chooseBrowserHtml(quick: IQuickInputService, owner: WorkspaceOwner): Promise<string | undefined> {
+async function chooseBrowserHtml(quick: IQuickInputService, owner: WorkspaceOwner, route?: GatewayWorkspaceRequestTarget): Promise<string | undefined> {
   const providerOptions: SearchInvocationOptions & IAnythingQuickAccessProviderRunOptions = {
-    searchOwner: owner, filesOnly: true, placeholder: '搜索当前工作区的 HTML 文件',
+    searchOwner: owner, searchRoute: route, filesOnly: true, placeholder: '搜索当前工作区的 HTML 文件',
     includeOpenToSideButton: false,
     filter: item => {
       const resource = (item as ResourcePick).resource;
@@ -59,23 +59,26 @@ async function chooseBrowserHtml(quick: IQuickInputService, owner: WorkspaceOwne
   return file.path;
 }
 
-CommandsRegistry.registerCommand(CHOOSE_BROWSER_HTML, (accessor, owner: WorkspaceOwner) =>
-  chooseBrowserHtml(accessor.get(IQuickInputService), owner));
+CommandsRegistry.registerCommand(CHOOSE_BROWSER_HTML, (accessor, owner: WorkspaceOwner, route?: GatewayWorkspaceRequestTarget) =>
+  chooseBrowserHtml(accessor.get(IQuickInputService), owner, route));
 
-CommandsRegistry.registerCommand(OPEN_BROWSER_EDITOR, (accessor, owner: WorkspaceOwner, browserId: string, thread?: ResourceThreadRef, groupId?: number) =>
-  accessor.get(IEditorService).openEditor(new BrowserEditorInput(owner, browserId, thread), { pinned: true }, groupId));
+CommandsRegistry.registerCommand(OPEN_BROWSER_EDITOR, (accessor, owner: WorkspaceOwner, browserId: string, thread?: ResourceThreadRef, groupId?: number, route?: GatewayWorkspaceRequestTarget) => {
+  const options: BrowserEditorOptions = { pinned: true, route };
+  return accessor.get(IEditorService).openEditor(new BrowserEditorInput(owner, browserId, thread), options, groupId);
+});
 
-CommandsRegistry.registerCommand(BROWSE_BROWSER_CAPTURES, async (accessor, owner: WorkspaceOwner) => {
+interface BrowserEditorOptions extends IEditorOptions { route?: GatewayWorkspaceRequestTarget }
+
+CommandsRegistry.registerCommand(BROWSE_BROWSER_CAPTURES, async (accessor, owner: WorkspaceOwner, route?: GatewayWorkspaceRequestTarget) => {
   const quick = accessor.get(IQuickInputService);
   const dialogs = accessor.get(IDialogService);
   const notifications = accessor.get(INotificationService);
   try {
-    await gateway.resolveWorkspace(owner);
-    await browseBrowserCaptures(quick, dialogs, gatewayWorkspaceKey(owner));
+    await browseBrowserCaptures(quick, dialogs, route ?? await gateway.resolveWorkspace(owner));
   } catch (error) { notifications.error(String(error)); }
 });
 
-async function browseBrowserCaptures(quick: IQuickInputService, dialogs: IDialogService, workspace: string): Promise<void> {
+async function browseBrowserCaptures(quick: IQuickInputService, dialogs: IDialogService, workspace: WorkspaceRequestSelection): Promise<void> {
   const pick = quick.createQuickPick<IQuickPickItem>();
   const abort = new AbortController();
   const endpoint = '/api/v1/workspace/files/browser-captures';
@@ -128,6 +131,7 @@ async function browseBrowserCaptures(quick: IQuickInputService, dialogs: IDialog
 export class BrowserEditorInput extends EditorInput {
   static readonly ID = 'boxteam.editor.browser';
   readonly resource: URI;
+  route?: GatewayWorkspaceRequestTarget;
 
   constructor(readonly owner: WorkspaceOwner, readonly browserId: string, readonly thread?: ResourceThreadRef) {
     super();
@@ -179,10 +183,20 @@ class BrowserEditorPane extends EditorPane {
     parent.append(this.container);
   }
 
-  override async setInput(input: EditorInput, options: IEditorOptions | undefined, context: IEditorOpenContext, token: CancellationToken): Promise<void> {
+  override async setInput(input: EditorInput, options: BrowserEditorOptions | undefined, context: IEditorOpenContext, token: CancellationToken): Promise<void> {
     this.clearInput();
+    if (input instanceof BrowserEditorInput && options?.route) input.route = options.route;
     await super.setInput(input, options, context, token);
     if (this.input === input && !token.isCancellationRequested) this.mount();
+  }
+
+  override setOptions(options: BrowserEditorOptions | undefined): void {
+    super.setOptions(options);
+    const input = this.input;
+    if (!(input instanceof BrowserEditorInput) || !options?.route || options.route.gateway_connection_id === input.route?.gateway_connection_id) return;
+    input.route = options.route;
+    this.release();
+    this.mount();
   }
 
   protected override setEditorVisible(visible: boolean): void {
@@ -199,13 +213,14 @@ class BrowserEditorPane extends EditorPane {
     const surface = new ReactSurface(this.container, productStyles, message => this.log.error(message));
     this.surface = surface;
     surface.render(<div role="status">{t('workspace.runtime.browser')}…</div>);
-    void this.resolve(input, controller.signal).then(tab => {
+    const route = input.route;
+    void this.resolve(input, controller.signal, route).then(tab => {
       if (controller.signal.aborted) return;
       surface.render(<div style={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
         <WorkspaceRuntimePreviewArea tab={tab} onClose={async () => { await this.group.closeEditor(input); }} browserChrome="editor"
-          browserWorkspaceId={gatewayWorkspaceKey(input.owner)}
-          onChooseBrowserHtml={() => this.commands.executeCommand<string | undefined>(CHOOSE_BROWSER_HTML, input.owner)}
-          onBrowseBrowserCaptures={() => void this.commands.executeCommand(BROWSE_BROWSER_CAPTURES, input.owner)} />
+          browserWorkspaceId={route ?? gatewayWorkspaceKey(input.owner)}
+          onChooseBrowserHtml={() => this.commands.executeCommand<string | undefined>(CHOOSE_BROWSER_HTML, input.owner, route)}
+          onBrowseBrowserCaptures={() => void this.commands.executeCommand(BROWSE_BROWSER_CAPTURES, input.owner, route)} />
       </div>);
     }).catch((error: unknown) => {
       if (controller.signal.aborted) return;
@@ -213,10 +228,9 @@ class BrowserEditorPane extends EditorPane {
     });
   }
 
-  private async resolve(input: BrowserEditorInput, signal: AbortSignal): Promise<WorkspaceRuntimePreviewTab> {
-    await gateway.resolveWorkspace(input.owner);
+  private async resolve(input: BrowserEditorInput, signal: AbortSignal, route?: GatewayWorkspaceRequestTarget): Promise<WorkspaceRuntimePreviewTab> {
+    const key = route ?? await gateway.resolveWorkspace(input.owner, signal);
     signal.throwIfAborted();
-    const key = gatewayWorkspaceKey(input.owner);
     const resource = await getWorkspaceResource(0, key, input.browserId, signal);
     if (resource.kind !== 'browser' || resource.resource_id !== input.browserId || resource.status === 'deleted') {
       throw new Error('来源浏览器已删除或不再可用');

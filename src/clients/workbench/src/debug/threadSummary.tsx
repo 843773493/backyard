@@ -1,3 +1,4 @@
+import { workspaceRequestKey } from "../../../web/src/api/workspaceIdentity.js";
 import { useEffect, useState } from 'react';
 import { t } from '../../../shared/core/i18n/index.js';
 import { observeNodeDebugSummary } from '../../../web/src/api/nodeDebug.js';
@@ -8,7 +9,8 @@ import type { ICommandService } from '../../upstream/src/vs/platform/commands/co
 import type { ThreadOwner } from '../workspace/agentApi.js';
 
 export function ThreadDebugSummary({ owner, commands }: { owner: ThreadOwner; commands: ICommandService }) {
-  const { workspaceKey, sessionId, threadId } = owner;
+  const { sessionId, threadId } = owner;
+  const workspaceKey = workspaceRequestKey(owner);
   const [state, setState] = useState<NodeDebugThreadSummaryDTO>();
   const [error, setError] = useState<string>();
   useEffect(() => {

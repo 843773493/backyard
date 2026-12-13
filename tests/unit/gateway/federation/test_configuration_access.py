@@ -318,10 +318,11 @@ async def test_production_configuration_events_revocation_emits_public_error_and
     events = [json.loads(line) for line in body.splitlines()]
     assert sum(event.get("event") == "config" for event in events) == 1
     assert b"private-1" in body and b"private-2" not in body
-    assert [event["event"] for event in events] == ["config", "error"]
+    assert [event["event"] for event in events] == ["config", "error" if gateway_owned else "realtime_error"]
     expected = "目标 Gateway 已撤销 configuration_read" if gateway_owned else "目标 Gateway 已撤销此订阅的读取权限"
     assert events[-1]["data"]["message"] == expected
     if not gateway_owned:
+        assert events[-1]["data"]["status"] == 403
         assert stream.closed and case.registry.route_reference_counts(WORKSPACE_ID) == (0, 0)
     denied = await case.client.get(path)
     assert denied.status_code == 403

@@ -1,3 +1,4 @@
+import { workspaceRequestKey } from "../../../web/src/api/workspaceIdentity.js";
 import { t } from '../../../shared/core/i18n/index.js';
 import type { ModelRequestTarget } from '../../../web/src/state/tokenUsage.js';
 import type { ChatItemMenuAction, ChatItemMenuRequest, ChatItemTarget } from '../../../web/src/components/chat/itemContextMenu.js';
@@ -5,6 +6,7 @@ import type { LLMRequestLogMatchDTO, ThreadItemInspectionDTO, ThreadItemInspecti
 import type { ThreadOwner } from '../workspace/agentApi.js';
 import { gateway } from '../workspace/agentApi.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
+import { bindWorkspaceFileConnection } from "../workspace/workspaceFiles.js";
 import { contextContentUri, itemContentUri } from '../resources/itemDocuments.js';
 import { resourceReference } from '../resources/resourceActions.js';
 import { ThreadInput } from './threadInput.js';
@@ -23,7 +25,7 @@ import { Disposable } from '../../upstream/src/vs/base/common/lifecycle.js';
 
 export function inspectItem(owner: ThreadOwner, request: ThreadItemInspectionRequest, signal?: AbortSignal): Promise<ThreadItemInspectionDTO> {
   return gateway.request(`/api/v1/sessions/${encodeURIComponent(owner.sessionId)}/threads/${encodeURIComponent(owner.threadId)}/items/inspect`,
-    { method: 'POST', signal, body: JSON.stringify(request) }, owner.workspaceKey);
+    { method: 'POST', signal, body: JSON.stringify(request) }, workspaceRequestKey(owner));
 }
 
 /** 只在菜单接受后查询；请求／Trace 交回发起 Tab 原有定位链路。 */
@@ -55,7 +57,7 @@ export class ChatItemActions extends Disposable {
     return this.run(groupId, async (signal, check) => {
       const owner = { ...origin, sessionId: target.sessionId, threadId: target.threadId };
       const path = `/api/v1/sessions/${encodeURIComponent(owner.sessionId)}/threads/${encodeURIComponent(owner.threadId)}/llm-request-logs/by-model-call/${encodeURIComponent(target.modelCallId)}`;
-      const match = await gateway.request<LLMRequestLogMatchDTO>(path, { signal }, owner.workspaceKey);
+      const match = await gateway.request<LLMRequestLogMatchDTO>(path, { signal }, workspaceRequestKey(owner));
       check();
       const uri = await resourceReference(ThreadInput.resourceForOwner(owner));
       check();
@@ -85,7 +87,7 @@ export class ChatItemActions extends Disposable {
       if (target.contextSources) {
         const source = await this.selectContextSource(target.contextSources);
         check();
-        if (source) await this.editors.openEditor({ resource: contextContentUri(owner, source.reference), label: source.name,
+        if (source) await this.editors.openEditor({ resource: bindWorkspaceFileConnection(contextContentUri(owner, source.reference), owner.gatewayConnectionId), label: source.name,
           options: { pinned: true, sourceGroup: groupId } });
         return;
       }
@@ -122,7 +124,7 @@ export class ChatItemActions extends Disposable {
         const options: ResourceOpenOptions = { openExternal: false, boxteamResourceOwner: owner, editorOptions: { sourceGroup: groupId } };
         await this.opener.open(content.uri, options); return;
       }
-      const resource = itemContentUri(owner, result.location!.item_id, pick.index, content);
+      const resource = bindWorkspaceFileConnection(itemContentUri(owner, result.location!.item_id, pick.index, content), owner.gatewayConnectionId);
       const label = decodeURIComponent(resource.path.slice(resource.path.lastIndexOf('/') + 1));
       await this.editors.openEditor({ resource, label, options: { pinned: true, sourceGroup: groupId,
         override: content.language === 'markdown' ? pick.preview ? 'vscode.markdown.preview.editor' : 'default' : undefined } });
@@ -165,7 +167,7 @@ export class ChatItemActions extends Disposable {
           );
           check();
           if (!id) throw new Error(t('chat.itemMenu.terminalUnavailable'));
-          const resource = await getWorkspaceResource(0, owner.workspaceKey, id, signal, false);
+          const resource = await getWorkspaceResource(0, workspaceRequestKey(owner), id, signal, false);
           check();
           if (resource.kind !== 'terminal' || resource.status === 'deleted') throw new Error(t('chat.itemMenu.terminalUnavailable'));
           const retained = resource.retention_scope === 'workspace' ? resource

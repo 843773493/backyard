@@ -5,7 +5,7 @@ import { IEditorService } from '../../upstream/src/vs/workbench/services/editor/
 import { IViewsService } from '../../upstream/src/vs/workbench/services/views/common/viewsService.js';
 import { getSession } from '../../../web/src/api.js';
 import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
-import { gatewayWorkspaceKey, type WorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
+import { workspaceRequestKey, type WorkspaceRouteOwner } from '../../../web/src/api/workspaceIdentity.js';
 import { gateway } from '../workspace/agentApi.js';
 import { ThreadInput } from '../sessions/threadInput.js';
 import type { SessionNavigation } from '../sessions/navigation/sessionNavigation.js';
@@ -19,7 +19,7 @@ import actionTitles from '../../../shared/core/i18n/actionTitles.en.json';
 
 export const sessionActionCommands = { rename: 'boxteam.session.rename', suggestName: 'boxteam.session.suggestName', fork: 'boxteam.session.fork', delete: 'boxteam.session.delete' } as const;
 export type SessionAction = keyof typeof sessionActionCommands;
-export interface SessionActionTarget { owner: WorkspaceOwner; sessionId: string; source?: SessionForkSourceSelection }
+export interface SessionActionTarget { owner: WorkspaceRouteOwner; sessionId: string; source?: SessionForkSourceSelection }
 export type SessionActionHandlers = Record<SessionAction,
   (sessionId: string, title: string, workspaceKey: string, assertAccess: () => void, source?: SessionForkSourceSelection) => Promise<void>>;
 
@@ -29,7 +29,7 @@ async function runSessionAction(accessor: ServicesAccessor, action: SessionActio
   const initial = workspaceContext.getSnapshot(), origin = editors.activeEditor;
   if (!initial.gatewayId) throw new Error(t('workbench.sessionAction.gatewayPending'));
   let target: SessionActionTarget | undefined = supplied ? { ...supplied, owner: { ...supplied.owner }, source: supplied.source ? { ...supplied.source } : undefined }
-    : origin instanceof ThreadInput ? { owner: { gatewayId: origin.owner.gatewayId, workspaceId: origin.owner.workspaceId }, sessionId: origin.owner.sessionId,
+    : origin instanceof ThreadInput ? { owner: { gatewayId: origin.owner.gatewayId, workspaceId: origin.owner.workspaceId, gatewayConnectionId: origin.owner.gatewayConnectionId }, sessionId: origin.owner.sessionId,
       source: { threadId: origin.owner.threadId } } : undefined;
   let invalidated = false;
   const releaseToken = onGatewayTokenInvalidated(0, () => { invalidated = true; });
@@ -56,8 +56,8 @@ async function runSessionAction(accessor: ServicesAccessor, action: SessionActio
     assertAccess();
     const registered = await gateway.resolveWorkspaceTarget(target.owner);
     assertAccess();
-    if (registered.status !== 'ready') throw new Error(t('workbench.sessionAction.workspaceUnavailable', registered.status));
-    const workspaceKey = gatewayWorkspaceKey(registered);
+    if (!target.owner.gatewayConnectionId && registered.status !== 'ready') throw new Error(t('workbench.sessionAction.workspaceUnavailable', registered.status));
+    const workspaceKey = workspaceRequestKey(registered);
     const session = await getSession(0, target.sessionId, workspaceKey);
     assertAccess();
     if (session.session_id !== target.sessionId || session.workspace_id !== target.owner.workspaceId) throw new Error(t('workbench.sessionAction.receiptMismatch'));

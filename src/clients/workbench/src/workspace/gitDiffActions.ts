@@ -1,3 +1,4 @@
+import { workspaceFileRequestKey } from "./workspaceFiles.js";
 import type { DiffEditorSelectionHunkToolbarContext } from '../../upstream/src/vs/editor/browser/widget/diffEditor/features/gutterFeature.js';
 import { getCodeEditor, isDiffEditor } from '../../upstream/src/vs/editor/browser/editorBrowser.js';
 import { Range } from '../../upstream/src/vs/editor/common/core/range.js';
@@ -176,7 +177,7 @@ for (const id of ['git.acceptMerge', 'git.runGitMerge', 'git.runGitMergeDiff3'])
       const version = result.getVersionId();
       const query = new URLSearchParams({ repository_id: source.repositoryId, repository_root: source.repositoryRoot,
         path: source.path, diff3: String(id === 'git.runGitMergeDiff3') });
-      const merged = await gateway.request<string>('/api/v1/workspace/git/merge-preview?' + query, {}, gatewayWorkspaceKey(source));
+      const merged = await gateway.request<string>('/api/v1/workspace/git/merge-preview?' + query, {}, workspaceFileRequestKey(source));
       if (editors.activeEditor !== editor || result.isDisposed() || result.getVersionId() !== version) {
         throw new Error(t('workbench.git.selectionChanged'));
       }

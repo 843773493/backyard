@@ -272,10 +272,12 @@ async function streamConfigChanges(target: GatewayRequestTarget, signal: AbortSi
   let cursor = 0;
   const observe = () => consumeRealtimeSubscription(0, () => {
     const query = new URLSearchParams({ after: String(cursor) });
+    if (target.workspace_id) {
+      return { path: `/api/v1/config/events/stream?${query}`,
+        headers: gatewayWorkspaceRequestHeaders({ ...target, workspace_id: target.workspace_id }) };
+    }
     if (target.gateway_connection_id) query.set('gateway_connection_id', target.gateway_connection_id);
-    return { path: `${target.workspace_id ? '/api/v1/config' : '/api/gateway/config'}/events/stream?${query}`,
-      headers: { 'X-BoxTeam-Target-Gateway-Id': target.gateway_id,
-        ...(target.workspace_id ? { 'X-BoxTeam-Workspace-Id': target.workspace_id } : {}) } };
+    return { path: `/api/gateway/config/events/stream?${query}`, headers: { 'X-BoxTeam-Target-Gateway-Id': target.gateway_id } };
   }, { signal, onConnected: () => changed(), events: { config: defineRealtimeEvent((data, frame) => {
     const value = data;
     const validate = target.workspace_id ? validateConfigEventDTO : validateGatewayConfigEventDTO;

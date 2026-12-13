@@ -15,6 +15,12 @@ import type { GatewayWorkspace, Session, WebUiLayoutSettings } from '../../../we
 import type { TurnAttachmentDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
 import { threadAttention } from './threadAttention.js';
 
+import type { ThreadEditorOptions } from './threadPane.js';
+
+export function threadOpenOptions(connectionId: string | undefined, options: ThreadEditorOptions): ThreadEditorOptions {
+  return connectionId ? { ...options, boxteamConnectionId: connectionId, forceReload: true } : options;
+}
+
 export type ThreadResourceTab = 'files' | 'tasks' | 'connections' | 'threads' | 'debug';
 interface ThreadViewState {
   resourcesVisible: boolean;
@@ -25,7 +31,7 @@ interface ThreadViewState {
   fileTreeExpandedPaths: string[];
 }
 
-type ThreadTarget = Omit<ThreadOwner, 'workspaceKey' | 'title'>;
+type ThreadTarget = Omit<ThreadOwner, 'workspaceKey' | 'title' | 'gatewayConnectionId'>;
 interface StoredThread {
   version: 2;
   target: ThreadTarget;
@@ -48,6 +54,14 @@ export class UnavailableThreadInput extends EditorInput {
 }
 
 export class ThreadInput extends EditorInput {
+  private static readonly routeChanges = new Emitter<ThreadInput>();
+  static readonly onDidChangeRoute = ThreadInput.routeChanges.event;
+
+  selectConnection(connectionId: string): void {
+    if (this.owner.gatewayConnectionId === connectionId) return;
+    this.owner.gatewayConnectionId = connectionId;
+    ThreadInput.routeChanges.fire(this);
+  }
   static readonly ID = 'boxteam.editor.thread';
   readonly resource: URI;
   restorable = true;
@@ -78,7 +92,7 @@ export class ThreadInput extends EditorInput {
     return URI.from({ scheme: 'boxteam-thread', authority: owner.gatewayId,
       path: `/${owner.workspaceId}/${owner.sessionId}/${owner.threadId}` });
   }
-  static ownerFromResource(resource: URI): Omit<ThreadOwner, 'workspaceKey' | 'title'> {
+  static ownerFromResource(resource: URI): Omit<ThreadOwner, 'workspaceKey' | 'title' | 'gatewayConnectionId'> {
     const [workspaceId, sessionId, threadId, extra] = resource.path.slice(1).split('/');
     if (resource.scheme !== 'boxteam-thread' || !resource.authority || !workspaceId || !sessionId || !threadId
       || extra !== undefined || resource.query || resource.fragment) throw new Error(t('thread.restore.invalidResource'));

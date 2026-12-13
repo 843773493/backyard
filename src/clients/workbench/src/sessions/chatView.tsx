@@ -1,3 +1,4 @@
+import { workspaceRequestKey } from "../../../web/src/api/workspaceIdentity.js";
 import { ForkOriginActions, OpenForkSourceContext } from "../../../web/src/components/chat/ForkOriginActions.js";
 import { TranscriptVisibilityContext } from "../../../web/src/components/chat/TranscriptViewContext.js";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
@@ -29,7 +30,7 @@ import { getSessionTurnBootstrap } from '../../../web/src/api/session/sessionTur
 import { browserGatewayId, getBrowserUiSettings } from '../../../web/src/hooks/settings/browserUiSettings.js';
 import type { GatewayWorkspace, Session, WebUiLayoutSettings } from '../../../web/src/types/backend.js';
 import { gateway } from '../workspace/agentApi.js';
-import { ThreadInput } from './threadInput.js';
+import { ThreadInput, threadOpenOptions } from './threadInput.js';
 import type { IEditorService } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 import type { INotificationService } from '../../upstream/src/vs/platform/notification/common/notification.js';
 import { ReactSurface } from '../react/surface.js';
@@ -45,7 +46,7 @@ import { productStyles } from '../react/productStyles.js';
 import viewStyle from './chatView.css?text';
 import { WorkspaceFileReferenceProvider } from '../../../web/src/components/workspace/WorkspaceFileReferenceContext.js';
 import { resourceFileRootUri } from '../../../web/src/utils/workspaceFileReferences.js';
-import { workspaceFileUri } from '../workspace/workspaceFiles.js';
+import { bindWorkspaceFileConnection, workspaceFileUri } from '../workspace/workspaceFiles.js';
 import { COPY_RESOURCE_URI } from '../resources/resourceActions.js';
 import { useWorkspacePreviewTabs } from '../../../web/src/hooks/workspace/useWorkspacePreviewTabs.js';
 import { resizeThreadResources } from '../../../web/src/layout/workbenchLayout.js';
@@ -85,6 +86,7 @@ function ThreadConversation({ input, seed, active, editors, groupId, commands, m
   toolbar: (archived?: boolean) => ReactNode;
 }) {
   const owner = input.owner;
+  const requestKey = workspaceRequestKey(owner);
   const messageNavigation = navigation?.kind === 'message' ? navigation.match : undefined;
   const requestLogNavigation = navigation?.kind === 'request' ? navigation.match : undefined;
   const traceNavigation = navigation?.kind === 'trace' ? navigation.match : undefined;
@@ -116,19 +118,19 @@ function ThreadConversation({ input, seed, active, editors, groupId, commands, m
   const stopResize = useRef<(() => void) | null>(null);
   useEffect(() => () => stopResize.current?.(), []);
   const onSessionCreated = useCallback(async (session: Session, workspaceKey: string | null) => {
-    if (workspaceKey !== owner.workspaceKey || session.workspace_id !== owner.workspaceId || !session.thread_id) throw new Error(t('thread.host.newSessionOwnerMismatch'));
-    await editors.openEditor(new ThreadInput({ ...owner, sessionId: session.session_id, threadId: session.thread_id, title: session.title }), { pinned: true, sourceGroup: groupId });
-  }, [owner, editors, groupId]);
+    if (workspaceKey !== requestKey || session.workspace_id !== owner.workspaceId || !session.thread_id) throw new Error(t('thread.host.newSessionOwnerMismatch'));
+    await editors.openEditor(new ThreadInput({ ...owner, sessionId: session.session_id, threadId: session.thread_id, title: session.title }), threadOpenOptions(owner.gatewayConnectionId, { pinned: true, sourceGroup: groupId }));
+  }, [owner, requestKey, editors, groupId]);
   const runtime = useThreadSessionRuntime({ owner, seed, active, onSessionCreated, onError });
   const persistFilePreview = useCallback((layout: WebUiLayoutSettings) => { input.filePreviewLayout = layout; }, [input]);
-  const filePreview = useWorkspacePreviewTabs({ apiPort: 0, workspaceId: owner.workspaceKey,
+  const filePreview = useWorkspacePreviewTabs({ apiPort: 0, workspaceId: requestKey,
     settingsLoaded: runtime.state.uiSettingsLoaded, restoredLayout: input.filePreviewLayout,
     onPersistLayout: persistFilePreview, onStatusChange: reportResourceStatus });
   const transcriptEditor = useMemo(() => ({
     openAttachment: async (attachment: { file_id: string; name?: string | null }) => {
       const root = resourceFileRootUri(attachment.file_id);
       if (!root) throw new Error(t('thread.host.referenceRootMissing'));
-      await editors.openEditor({ resource: workspaceFileUri(owner, attachment.file_id, root),
+      await editors.openEditor({ resource: bindWorkspaceFileConnection(workspaceFileUri(owner, attachment.file_id, root), owner.gatewayConnectionId),
         label: attachment.name ?? undefined, options: { sourceGroup: groupId, pinned: true } });
     },
     openCode: async (source: string, language?: string) => {
@@ -169,7 +171,7 @@ function ThreadConversation({ input, seed, active, editors, groupId, commands, m
       label: t(archive.restore === 'session' ? 'thread.archive.restoreSession' : 'thread.archive.restoreThread'),
       run: () => {
         const restore = archive.restore === 'session'
-          ? runtime.lifecycle.setSessionArchived(owner.workspaceKey, owner.sessionId, false)
+          ? runtime.lifecycle.setSessionArchived(requestKey, owner.sessionId, false)
           : runtime.setArchived(owner.threadId, false);
         void restore.catch(error => onError(String(error)));
       },
@@ -181,7 +183,7 @@ function ThreadConversation({ input, seed, active, editors, groupId, commands, m
   } : undefined;
   const threadsVisible = active && input.resourcesVisible && input.resourceTab === 'threads';
   const [archiveScope, setArchiveScope] = useState(false);
-  const children = useChildThreadLoader({ apiPort: 0, workspaceId: owner.workspaceKey, sessionId: owner.sessionId,
+  const children = useChildThreadLoader({ apiPort: 0, workspaceId: requestKey, sessionId: owner.sessionId,
     enabled: active && !timeline?.restoredFromCache, teamsOnly: !threadsVisible || archiveScope || availability.archived === "session" });
   const currentChildTitle = state.threadSelection?.display_title;
   useEffect(() => { if (currentChildTitle) input.refreshChildTitle(currentChildTitle); }, [input, currentChildTitle]);
@@ -194,11 +196,11 @@ function ThreadConversation({ input, seed, active, editors, groupId, commands, m
   useEffect(() => {
     setMcpAuthorizationHref(undefined);
     if (!observeMcpAuthorization) return;
-    const subscription = mcp.observeAuthorization(owner.workspaceKey, setMcpAuthorizationHref);
+    const subscription = mcp.observeAuthorization(requestKey, setMcpAuthorizationHref);
     return () => subscription.dispose();
-  }, [mcp, observeMcpAuthorization, owner.workspaceKey]);
-  const requestNavigation = useRequestLogNavigation(0, owner.workspaceKey, owner.sessionId, requestLogNavigation);
-  const traceLocation = useTraceNavigation(0, owner.workspaceKey, owner.sessionId, owner.threadId, traceNavigation);
+  }, [mcp, observeMcpAuthorization, requestKey]);
+  const requestNavigation = useRequestLogNavigation(0, requestKey, owner.sessionId, requestLogNavigation);
+  const traceLocation = useTraceNavigation(0, requestKey, owner.sessionId, owner.threadId, traceNavigation);
   const [outlinePreview, setOutlinePreview] = useState(false);
   const contentView = outlinePreview || navigation?.kind === 'message' ? 'default' : traceLocation ? 'events' : requestNavigation ? 'requests' : state.contentView;
   const savePosition = useCallback((position: TranscriptViewportPosition, reason: TranscriptViewportChangeReason) => {
@@ -219,7 +221,7 @@ function ThreadConversation({ input, seed, active, editors, groupId, commands, m
     } : undefined);
   }, [contentView, onViewportReady, outlinePreview, showConversation]);
   const fork = (source: SessionForkSourceSelection) => {
-    void commands.executeCommand(sessionActionCommands.fork, { owner: { gatewayId: owner.gatewayId, workspaceId: owner.workspaceId },
+    void commands.executeCommand(sessionActionCommands.fork, { owner: { gatewayId: owner.gatewayId, workspaceId: owner.workspaceId, gatewayConnectionId: owner.gatewayConnectionId },
       sessionId: owner.sessionId, source }).catch(cause => onError(String(cause)));
   };
   useEffect(() => { if (state.status) console.info('会话状态：', state.status); }, [state.status]);
@@ -234,16 +236,16 @@ function ThreadConversation({ input, seed, active, editors, groupId, commands, m
     onPickModel,
     onManageConfiguration: (kind: 'agents' | 'modelPlans', id: string, modelId?: string, revealAgentTools?: boolean) => {
       void commands.executeCommand(`boxteam.settings.${kind}`,
-        { gatewayId: owner.gatewayId, workspaceId: owner.workspaceId }, id, modelId, revealAgentTools)
+        { gatewayId: owner.gatewayId, workspaceId: owner.workspaceId, gatewayConnectionId: owner.gatewayConnectionId }, id, modelId, revealAgentTools)
         .catch(error => onError(error instanceof Error ? error.message : String(error)));
     },
-  }), [runtime.composerValue, onPickModel, commands, owner.gatewayId, owner.workspaceId, onError]);
+  }), [runtime.composerValue, onPickModel, commands, owner.gatewayId, owner.workspaceId, owner.gatewayConnectionId, onError]);
   return <ContextNoticeContinuationContext.Provider value={history.loadMoreContext}><ComposerContext.Provider value={composerValue}>
     <TranscriptEditorContext.Provider value={transcriptEditor}>
-    <WorkspaceFileReferenceProvider apiPort={0} workspaceId={owner.workspaceKey} onOpen={async reference => {
+    <WorkspaceFileReferenceProvider apiPort={0} workspaceId={requestKey} onOpen={async reference => {
       const root = resourceFileRootUri(reference.path);
       if (!root) throw new Error(t('thread.host.referenceRootMissing'));
-      await editors.openEditor({ resource: workspaceFileUri(owner, reference.path, root), options: {
+      await editors.openEditor({ resource: bindWorkspaceFileConnection(workspaceFileUri(owner, reference.path, root), owner.gatewayConnectionId), options: {
         sourceGroup: groupId,
         selection: reference.selection ? { startLineNumber: reference.selection.startLine, startColumn: reference.selection.startColumn ?? 1,
           endLineNumber: reference.selection.endLine, endColumn: 1 } : undefined,
@@ -266,7 +268,7 @@ function ThreadConversation({ input, seed, active, editors, groupId, commands, m
       <ThreadSystemNoticeContext.Provider value={openSystemNotice}>
       {timeline?.restoredFromCache ? <CachedThreadHistory owner={owner} timeline={timeline} />
         : <ContentViewSlots error={null} isBootstrapping={false} onRetryGatewayState={async () => { history.refreshTurnHistory(); }}
-        contentView={contentView} apiPort={0} workspaceId={owner.workspaceKey}
+        contentView={contentView} apiPort={0} workspaceId={requestKey}
         session={state.currentSession} sessionId={owner.sessionId} hasActiveSession activeSessionCacheKey={runtime.scopeKey}
         expandedDetails={state.expandDetails}
         agentStateJsonl={state.agentStateJsonl} agentStateMessageCount={state.agentStateMessageCount}
@@ -291,7 +293,7 @@ function ThreadConversation({ input, seed, active, editors, groupId, commands, m
         onLoadAgentStateMessageRawContent={content.loadAgentStateMessageRawContent}
         onReplayTurn={availability.submit === null ? replayWithFeedback : undefined}
         onForkConversation={availability.history ? undefined : point => {
-          if (point.workspaceId !== owner.workspaceKey || point.sessionId !== owner.sessionId || point.threadId !== owner.threadId) throw new Error(t('thread.host.forkOwnerMismatch'));
+          if (point.workspaceId !== requestKey || point.sessionId !== owner.sessionId || point.threadId !== owner.threadId) throw new Error(t('thread.host.forkOwnerMismatch'));
           fork(point);
         }}
         onOpenAttachment={(_sessionId, value) => {
@@ -323,12 +325,12 @@ function ThreadConversation({ input, seed, active, editors, groupId, commands, m
                 return;
               }
               await commands.executeCommand(taskActionCommand(action), {
-                owner: { gatewayId: owner.gatewayId, workspaceId: owner.workspaceId }, task,
+                owner: { gatewayId: owner.gatewayId, workspaceId: owner.workspaceId, gatewayConnectionId: owner.gatewayConnectionId }, task,
               });
             },
           },
           mcpAuthorizationHref: observeMcpAuthorization ? mcpAuthorizationHref : undefined,
-          threadOwner: { port: 0, workspaceKey: owner.workspaceKey, sessionId: owner.sessionId, threadId: owner.threadId },
+          threadOwner: { port: 0, workspaceKey: requestKey, sessionId: owner.sessionId, threadId: owner.threadId },
           active, queueActions: { onClear: actions.clearPendingRequests,
             onRemove: actions.removePendingRequest, onChangePolicy: actions.updatePendingRequestPolicy, onReorder: actions.reorderPendingRequests } }} />
     </div>{input.resourcesVisible && !maximizingBrowser ? <button type="button" className="layout-sash" aria-label={t('thread.host.resizeResources')}
@@ -368,6 +370,7 @@ function ThreadConversation({ input, seed, active, editors, groupId, commands, m
 
 function ChatView({ input, initialSession, initialWorkspaces, presentation, active, editors, groupId, commands, mcp, onPickModel, onUpdate, showFileTreeMenu, onError, onChooseThread, navigation, onViewportReady, onDraftReady, onPositionChange, onCloseNavigation, onLocateSystemNotice }: { input: ThreadInput; initialSession?: Session; initialWorkspaces: GatewayWorkspace[]; presentation: ReturnType<ThreadInput['getPresentation']>; active: boolean; editors: IEditorService; groupId: number; commands: ICommandService; mcp: WorkspaceMcpService; onPickModel(request: ModelPickerRequest): Promise<void>; onUpdate: () => void; showFileTreeMenu: ShowFileTreeMenu; onError: (message: string) => void; onChooseThread: (anchor: HTMLElement, browse: () => void) => void; navigation?: SearchNavigation; onViewportReady: (controller: ThreadViewportController | undefined) => void; onDraftReady: (controller: ComposerDraftController | undefined) => void; onPositionChange: (position: TranscriptViewportPosition, reason: TranscriptViewportChangeReason) => void; onCloseNavigation: () => void; onLocateSystemNotice: (key: TranscriptNodeKey) => void }) {
   const owner = input.owner;
+  const requestKey = workspaceRequestKey(owner);
   const { gatewayId, workspaceId, sessionId, threadId, workspaceKey } = owner;
   const subscribeLabel = useCallback((notify: () => void) => {
     const subscription = input.onDidChangeLabel(notify);
@@ -399,14 +402,14 @@ function ChatView({ input, initialSession, initialWorkspaces, presentation, acti
     });
     const initialize = async () => {
       // 历史首读与宿主初始化并行；沿原 seed 挂载 Composer，不等待历史响应才能输入。
-      const bootstrap = getSessionTurnBootstrap(0, owner.sessionId, owner.workspaceKey, controller.signal, owner.threadId).then(value => {
+      const bootstrap = getSessionTurnBootstrap(0, owner.sessionId, requestKey, controller.signal, owner.threadId).then(value => {
         if (value.session.session_id !== owner.sessionId || value.session.workspace_id !== owner.workspaceId
           || value.thread_id !== owner.threadId) throw new Error(t('thread.host.initializeOwnerMismatch'));
         return value;
       });
       const seed = Promise.all([
         // 目录点击的权威 Session 只用于首次初始化；URI、恢复和重试仍真实读取。
-        attempt === 0 && initialSession ? initialSession : getSession(0, owner.sessionId, owner.workspaceKey),
+        attempt === 0 && initialSession ? initialSession : getSession(0, owner.sessionId, requestKey),
         // 首次复用所属 Pane 刚校验的真实目录；显式重试仍重读登记。
         attempt === 0 ? initialWorkspaces : gateway.workspaces(false, controller.signal).then(result => result.items), getBrowserUiSettings(0), browserGatewayId(0),
       ]).then(async ([session, workspaces, settings, browserViewScope]) => {
@@ -432,7 +435,7 @@ function ChatView({ input, initialSession, initialWorkspaces, presentation, acti
       if (!disposed) setError(cause instanceof Error ? cause.message : String(cause));
     });
     return () => { disposed = true; controller.abort(); };
-  }, [input, owner, initialSession, initialWorkspaces, presentation, attempt, onError]);
+  }, [input, owner, initialSession, initialWorkspaces, presentation, attempt, requestKey, onError]);
   const retry = () => setAttempt(value => value + 1);
   const toolbar = (archived = Boolean(seed?.session.archived_at)) => <header className="native-thread-toolbar" role="toolbar" aria-label={t('thread.host.toolbar')}>
     <button type="button" className="native-thread-picker button-with-icon" data-compact-label=""
@@ -445,7 +448,7 @@ function ChatView({ input, initialSession, initialWorkspaces, presentation, acti
       {archived ? <span className="codicon codicon-archive" aria-hidden="true" /> : null}
       <span className="codicon codicon-chevron-down" aria-hidden="true" />
     </button>
-    {seed && <ForkOriginActions workspaceId={owner.workspaceKey} sessionId={owner.sessionId} threadId={owner.threadId} />}
+    {seed && <ForkOriginActions workspaceId={requestKey} sessionId={owner.sessionId} threadId={owner.threadId} />}
     <button type="button" className="button-with-icon" title={t('thread.host.toggleResources')} aria-label={t('thread.host.toggleResources')} aria-expanded={input.resourcesVisible}
       onClick={() => { input.resourcesVisible = !input.resourcesVisible; onUpdate(); }}>
       <span className="codicon codicon-layout-sidebar-right" aria-hidden="true" />

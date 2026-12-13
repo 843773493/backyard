@@ -17,14 +17,14 @@ import { VIEW_PANE_ID } from '../../upstream/src/vs/workbench/contrib/scm/common
 import { EditorResourceAccessor, SideBySideEditor } from '../../upstream/src/vs/workbench/common/editor.js';
 import { IEditorService } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 import { t } from '../../../shared/core/i18n/index.js';
-import { gatewayWorkspaceKey, gatewayWorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
+import { gatewayWorkspaceKey, gatewayWorkspaceOwner, workspaceRequestKey } from '../../../web/src/api/workspaceIdentity.js';
 import { streamWorkspaceFileEvents } from '../../../web/src/api/stream/workspaceFileEvents.js';
 import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
 import type { GatewayWorkspace } from '../../../web/src/types/backend.js';
 import type { WorkspaceGitRepositoryDTO, WorkspaceGitStatusDTO, WorkspaceGitUnsafeRepositoryDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
 import { resourceFileRootUri } from '../../../web/src/utils/workspaceFileReferences.js';
 import { workspaceContext } from './workspaceContext.js';
-import { workspaceFileSource, workspaceFileUri } from './workspaceFiles.js';
+import { setWorkspaceFileConnection, workspaceFileSource, workspaceFileUri } from './workspaceFiles.js';
 import { gitRepositoryForFile } from './gitDecorations.js';
 import { gateway } from './agentApi.js';
 
@@ -39,6 +39,8 @@ const discoverySettings = ['git.openRepositoryInParentFolders', 'git.autoReposit
 type BrowseSnapshot = {
   target?: GatewayWorkspace;
   selectedKey?: string;
+  requestKey?: string;
+  gatewayConnectionId?: string;
   status?: WorkspaceGitStatusDTO;
   selectionError?: string;
   gitError?: string;
@@ -53,6 +55,7 @@ class WorkspaceBrowser extends Disposable {
   private snapshot: BrowseSnapshot = {};
   private entry?: string;
   private selected?: string;
+  private gatewayConnectionId?: string;
   private observers = 0;
   // 原生侧栏切换先隐藏旧视图、再显示新视图；同一轮交接不重开订阅。
   private readonly releaseObservation = this._register(new RunOnceScheduler(() => this.restart(), 0));
@@ -87,12 +90,14 @@ class WorkspaceBrowser extends Disposable {
 
   get state(): BrowseSnapshot { return this.snapshot; }
 
-  select(entry: string, target: GatewayWorkspace): void {
+  select(entry: string, target: GatewayWorkspace, connectionId?: string): void {
     const current = workspaceContext.getSnapshot();
     if (current.gatewayId !== entry) throw new Error(t('workbench.managementTarget.accessChanged'));
     const key = gatewayWorkspaceKey(target);
     if (!current.workspaces.some(candidate => gatewayWorkspaceKey(candidate) === key)) throw new Error(t('workbench.files.workspaceMissing'));
     this.selected = key;
+    this.gatewayConnectionId = connectionId;
+    setWorkspaceFileConnection(gatewayWorkspaceOwner(target), connectionId);
     this.storage.store('boxteam.files.target:' + entry, key, StorageScope.PROFILE, StorageTarget.MACHINE);
     this.updateTarget();
   }
@@ -128,7 +133,7 @@ class WorkspaceBrowser extends Disposable {
   async trustRepository(selectedKey: string, candidate: WorkspaceGitUnsafeRepositoryDTO): Promise<void> {
     if (this.snapshot.selectedKey !== selectedKey) throw new Error(t('workbench.managementTarget.accessChanged'));
     const params = new URLSearchParams({ repository_id: candidate.repository_id, repository_root: candidate.root_uri });
-    await gateway.request<boolean>('/api/v1/workspace/git/trust-repository?' + params, { method: 'POST' }, selectedKey);
+    await gateway.request<boolean>('/api/v1/workspace/git/trust-repository?' + params, { method: 'POST' }, this.snapshot.requestKey);
     if (this.snapshot.selectedKey !== selectedKey) return;
     await this.readStatus?.();
     const parent = this.snapshot.status?.parent;
@@ -209,7 +214,7 @@ class WorkspaceBrowser extends Disposable {
   }
 
   private updateAutoFetch(): void {
-    const { status, target, selectedKey } = this.snapshot;
+    const { status, target, selectedKey, requestKey } = this.snapshot;
     const focused = this.host.hasFocus;
     const repositories = target && selectedKey && !this.metered.isConnectionMetered && this.configuration.getValue<boolean>('git.enabled')
       ? status?.repositories.flatMap(repo => {
@@ -221,7 +226,7 @@ class WorkspaceBrowser extends Disposable {
           period_seconds: Number.isFinite(period) ? Math.min(86400, Math.max(1, period)) : 180,
           prune: this.configuration.getValue<boolean>('git.pruneOnFetch', { resource }) === true }];
       }) ?? [] : [];
-    const key = JSON.stringify([selectedKey, target?.backend_generation, focused, repositories]);
+    const key = JSON.stringify([requestKey, target?.backend_generation, focused, repositories]);
     if (this.autofetch?.key === key) return;
     const previous = this.autofetch;
     this.autofetch = undefined;
@@ -234,7 +239,7 @@ class WorkspaceBrowser extends Disposable {
     // 先接通新意图再释放旧意图，避免焦点交接启动第二次 Fetch。
     const release = () => previous?.controller.abort();
     controller.signal.addEventListener('abort', release, { once: true });
-    void streamWorkspaceFileEvents(0, [], { workspaceId: selectedKey, signal: controller.signal,
+    void streamWorkspaceFileEvents(0, [], { workspaceId: requestKey, signal: controller.signal,
       gitAutoFetch: { workspaceId: target.workspace_id, focused, repositories }, onReady: release,
     }).catch(error => {
       release();
@@ -247,6 +252,7 @@ class WorkspaceBrowser extends Disposable {
     const entry = context.gatewayId ?? undefined;
     if (this.entry !== entry) {
       this.entry = entry;
+      this.gatewayConnectionId = undefined;
       this.selected = entry ? this.storage.get('boxteam.files.target:' + entry, StorageScope.PROFILE) : undefined;
     }
     if (!this.selected) {
@@ -256,15 +262,16 @@ class WorkspaceBrowser extends Disposable {
       if (preferred) this.selected = gatewayWorkspaceKey(preferred);
     }
     const target = context.workspaces.find(item => gatewayWorkspaceKey(item) === this.selected);
-    const error = context.error ?? (!context.loading && (target?.status !== 'ready')
+    const requestKey = target && workspaceRequestKey({ ...gatewayWorkspaceOwner(target), gatewayConnectionId: this.gatewayConnectionId });
+    const error = context.error ?? (!context.loading && (!target || !this.gatewayConnectionId && target.status !== 'ready')
       ? target ? t('workbench.git.workspaceUnavailable', target.status) : t('workbench.files.workspaceMissing') : undefined);
-    if (this.selected === this.snapshot.selectedKey && target?.gateway_id === this.snapshot.target?.gateway_id
+    if (this.selected === this.snapshot.selectedKey && requestKey === this.snapshot.requestKey && target?.gateway_id === this.snapshot.target?.gateway_id
       && target?.backend_generation === this.snapshot.target?.backend_generation
       && target?.status === this.snapshot.target?.status && error === this.snapshot.selectionError) {
       if (target?.name !== this.snapshot.target?.name) this.publish({ ...this.snapshot, target });
       return;
     }
-    this.snapshot = { selectedKey: this.selected, target, selectionError: error };
+    this.snapshot = { selectedKey: this.selected, requestKey, gatewayConnectionId: this.gatewayConnectionId, target, selectionError: error };
     this.editorDirectories.clear();
     this.restart();
   }
@@ -291,9 +298,9 @@ class WorkspaceBrowser extends Disposable {
     this.monitoring?.abort();
     this.monitoring = undefined;
     this.readStatus = undefined;
-    const { target, selectedKey } = this.snapshot;
-    this.publish({ target, selectedKey, selectionError: this.snapshot.selectionError });
-    if (!this.observers || target?.status !== 'ready' || !selectedKey || this.snapshot.selectionError) return;
+    const { target, selectedKey, requestKey } = this.snapshot;
+    this.publish({ ...this.snapshot, status: undefined, gitError: undefined });
+    if (!this.observers || !target || !selectedKey || !requestKey || this.snapshot.selectionError) return;
     const controller = this.monitoring = new AbortController();
     let generation = 0, inFlight: Promise<void> | undefined;
     let connected = false;
@@ -352,7 +359,7 @@ class WorkspaceBrowser extends Disposable {
             for (const path of [...paths].slice(0, 128)) params.append('scan_path', path);
             refresh = false;
             const status = await gateway.request<WorkspaceGitStatusDTO>(
-              '/api/v1/workspace/git/status' + (params.size ? '?' + params : ''), { signal: controller.signal }, selectedKey);
+              '/api/v1/workspace/git/status' + (params.size ? '?' + params : ''), { signal: controller.signal }, requestKey);
             if (status.workspace_id !== target.workspace_id) throw new Error(t('workbench.git.ownerMismatch'));
             if (!controller.signal.aborted && captured === generation) {
               this.publish({ ...this.snapshot, status, gitError: disconnected ? t('workbench.files.gitReconnecting') : undefined });
@@ -368,7 +375,7 @@ class WorkspaceBrowser extends Disposable {
     };
     void request();
     void streamWorkspaceFileEvents(0, [], {
-      workspaceId: selectedKey, gitStatusWorkspaceId: target.workspace_id, signal: controller.signal,
+      workspaceId: requestKey, gitStatusWorkspaceId: target.workspace_id, signal: controller.signal,
       onReady: () => {
         disconnected = false;
         if (connected) void request(true);
@@ -408,11 +415,16 @@ registerAction2(class SelectWorkspace extends Action2 {
     const browser = accessor.get(IWorkspaceBrowser), quick = accessor.get(IQuickInputService);
     const { gatewayId, workspaces } = await workspaceContext.ensureReady();
     if (!gatewayId) throw new Error(t('workbench.managementTarget.gatewayNotReady'));
-    const selected = await quick.pick(workspaces.map(target => ({
-      target, label: target.name, description: target.gateway_id,
-      detail: target.status !== 'ready' ? target.status : undefined,
-      picked: gatewayWorkspaceKey(target) === browser.state.selectedKey,
-    })), { title: t('workbench.files.selectWorkspace'), placeHolder: t('workbench.files.choose') });
-    if (selected) browser.select(gatewayId, selected.target);
+    const options = workspaces.flatMap<{ target: GatewayWorkspace; label: string; detail?: string; description: string; connectionId?: string; picked: boolean }>(target => {
+      const row = { target, label: target.name, detail: target.status !== 'ready' ? target.status : undefined };
+      return target.remote_gateways.length ? target.remote_gateways.map(connection => ({
+        ...row, connectionId: connection.gateway_connection_id, description: connection.name,
+        picked: gatewayWorkspaceKey(target) === browser.state.selectedKey
+          && connection.gateway_connection_id === browser.state.gatewayConnectionId,
+      })) : [{ ...row, connectionId: undefined, description: target.gateway_id,
+        picked: gatewayWorkspaceKey(target) === browser.state.selectedKey }];
+    });
+    const selected = await quick.pick(options, { title: t('workbench.files.selectWorkspace'), placeHolder: t('workbench.files.choose') });
+    if (selected) browser.select(gatewayId, selected.target, selected.connectionId);
   }
 });

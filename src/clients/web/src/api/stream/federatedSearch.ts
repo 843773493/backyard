@@ -8,8 +8,8 @@ import type {
 import type { GatewayDiagnosticLogQueryResultDTO } from "../../types/protocol_generated/boxteam/gateway/v2/public";
 import { consumeSseResponse, decodeJsonSseData, defineSseEvent } from "../../sse/sseClient";
 import { validateFederatedSearchEvent } from "../../sse/sseRuntimeSchemas";
-import { DEFAULT_API_REQUEST_TIMEOUT_MS, requestGatewayResponse } from "../http";
-import { gatewayWorkspaceKey } from "../workspaceIdentity";
+import { DEFAULT_API_REQUEST_TIMEOUT_MS, requestGatewayResponse, workspaceHeader } from "../http";
+import { gatewayWorkspaceKey, type GatewayWorkspaceRequestTarget } from "../workspaceIdentity";
 
 /** 未取得完整终态不等于搜索完成；请求身份来自原 HTTP 响应头。 */
 export class IncompleteSearchStreamError extends Error {
@@ -57,7 +57,7 @@ function diagnosticPageMatches(page: GatewayDiagnosticLogQueryResultDTO, branch:
 
 /** 只消费 Gateway 的调度结果；不预检目标、不重试读分支、不另建跨目标队列。 */
 export async function streamFederatedSearch(port: number, request: FederatedSearchRequest,
-  options: { signal: AbortSignal; onEvent: (event: FederatedSearchEventDTO) => void },
+  options: { signal: AbortSignal; route?: GatewayWorkspaceRequestTarget; onEvent: (event: FederatedSearchEventDTO) => void },
 ): Promise<FederatedSearchSummaryDTO> {
   const abort = new AbortController();
   const cancel = () => abort.abort(options.signal.reason);
@@ -69,7 +69,7 @@ export async function streamFederatedSearch(port: number, request: FederatedSear
   try {
     response = await requestGatewayResponse(port, "/api/gateway/search", {
       // 同一个总期限覆盖建连和正文；不再叠加仅到响应头的计时器。
-      method: "POST", headers: { "Content-Type": "application/json" },
+      method: "POST", headers: { ...workspaceHeader(options.route), "Content-Type": "application/json" },
       body: JSON.stringify({ ...request, deadline_at: deadline }), signal: abort.signal, timeoutMs: 0,
     });
     const requestId = response.headers.get("X-Request-ID");

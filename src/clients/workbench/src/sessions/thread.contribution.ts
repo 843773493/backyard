@@ -17,7 +17,7 @@ import { addDisposableListener, getActiveDocument, getWindows, onDidRegisterWind
 import { toDisposable } from '../../upstream/src/vs/base/common/lifecycle.js';
 import { EditorsOrder, GroupModelChangeKind } from '../../upstream/src/vs/workbench/common/editor.js';
 import { ILogService } from '../../upstream/src/vs/platform/log/common/log.js';
-import { gatewayWorkspaceKey } from '../../../web/src/api/workspaceIdentity.js';
+import { gatewayWorkspaceKey, workspaceRequestKey } from '../../../web/src/api/workspaceIdentity.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
 import { threadAttention } from './threadAttention.js';
 import './threadCacheActions.js';
@@ -50,32 +50,44 @@ registerWorkbenchContribution2('boxteam.threadOutline', ThreadOutlineCreator, Wo
 class ThreadAttentionContribution extends Disposable {
   constructor(@IEditorService editors: IEditorService, @ILogService log: ILogService) {
     super();
-    const observations = new Map<string, () => void>();
+    const observations = new Map<string, { route: string; stop: () => void }>();
     const sync = () => {
       const ready = new Set(workspaceContext.getSnapshot().workspaces
         .filter(workspace => workspace.status === 'ready').map(gatewayWorkspaceKey));
       const open = new Map<string, ThreadInput>();
       for (const { editor } of editors.getEditors(EditorsOrder.SEQUENTIAL)) {
-        if (editor instanceof ThreadInput) open.set(editor.resource.toString(), editor);
+        if (editor instanceof ThreadInput) {
+          const key = editor.resource.toString();
+          if (!open.has(key) || (editor.owner.gatewayConnectionId && editor === editors.activeEditor)) open.set(key, editor);
+        }
       }
-      for (const [key, stop] of observations) {
-        if (!open.has(key)) { stop(); observations.delete(key); }
+      for (const [key, observation] of observations) {
+        const editor = open.get(key);
+        if (editor && workspaceRequestKey(editor.owner) === observation.route) continue;
+        observation.stop();
+        observations.delete(key);
+        if (!editor) threadAttention.acknowledge(key);
       }
       for (const [key, editor] of open) {
-        if (observations.has(key) || !ready.has(gatewayWorkspaceKey(editor.owner))) continue;
-        observations.set(key, threadAttention.observe(key, editor.owner, () => {
+        if (observations.has(key) || (!editor.owner.gatewayConnectionId && !ready.has(gatewayWorkspaceKey(editor.owner)))) continue;
+        const stop = threadAttention.observe(key, editor.owner, () => {
           const active = editors.activeEditor;
           const document = getActiveDocument();
           return document.visibilityState === 'visible' && document.hasFocus()
             && active instanceof ThreadInput && active.resource.toString() === key;
-        }, message => log.warn('[Thread 正文提醒]', key, message)));
+        }, message => log.warn('[Thread 正文提醒]', key, message));
+        observations.set(key, { route: workspaceRequestKey(editor.owner), stop });
       }
     };
     this._register(toDisposable(workspaceContext.subscribe(sync)));
+    this._register(ThreadInput.onDidChangeRoute(sync));
+    this._register(editors.onDidActiveEditorChange(sync));
     this._register(editors.onDidEditorsChange(({ event }) => {
       if (event.kind === GroupModelChangeKind.EDITOR_OPEN || event.kind === GroupModelChangeKind.EDITOR_CLOSE) sync();
     }));
-    this._register(toDisposable(() => { for (const stop of observations.values()) stop(); }));
+    this._register(toDisposable(() => {
+      for (const [key, { stop }] of observations) { stop(); threadAttention.acknowledge(key); }
+    }));
     const listen = ({ window, disposables }: IRegisteredCodeWindow) => {
       disposables.add(this._register(addDisposableListener(window.document, 'click', event => threadAttention.acknowledgeTab(event), true)));
       disposables.add(this._register(addDisposableListener(window.document, 'keydown', event => threadAttention.acknowledgeTab(event), true)));

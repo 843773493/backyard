@@ -15,7 +15,7 @@ import { IQuickInputService, type IQuickPick } from '../../upstream/src/vs/platf
 import { Registry } from '../../upstream/src/vs/platform/registry/common/platform.js';
 import { HttpRequestError } from '../../../web/src/api/http.js';
 import { listPersistentTasks, type PersistentTaskDTO } from '../../../web/src/api/persistentTasks.js';
-import { gatewayWorkspaceKey, requireGatewayWorkspaceRequestTarget, type WorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
+import { gatewayWorkspaceKey, requireGatewayWorkspaceRequestTarget, type WorkspaceRouteOwner } from '../../../web/src/api/workspaceIdentity.js';
 import { taskActionLabels } from '../../../web/src/hooks/persistentTasks/taskActions.js';
 import { taskLabel, taskName, taskType } from '../../../web/src/components/workspace/persistentTasks/taskPresentation.js';
 import { gateway } from '../workspace/agentApi.js';
@@ -27,7 +27,7 @@ import { persistentTaskActions, taskActionCommand } from './actions.js';
 interface TaskPick extends IPickerQuickAccessItem { id: string }
 interface TaskRun {
   picker: IQuickPick<TaskPick, { useSeparators: true }>;
-  owners: readonly WorkspaceOwner[];
+  owners: readonly WorkspaceRouteOwner[];
   options: SearchInvocationOptions;
   invocation: SearchInvocation;
   invalidated: boolean;
@@ -82,8 +82,11 @@ export class PersistentTasksQuickAccess extends PickerQuickAccessProvider<TaskPi
       run.invocation.assert();
       const routes = await gateway.workspaces(false, controller.signal);
       const results = await Promise.allSettled(run.owners.map(async owner => {
-        const target = requireGatewayWorkspaceRequestTarget(routes.items, owner);
-        if (target.status !== 'ready') throw new Error(t('quickAccess.sources.workspaceUnavailable', target.name, target.status));
+        const route = run.options.searchRoute;
+        const requested = route?.gateway_id === owner.gatewayId && route.workspace_id === owner.workspaceId
+          ? { ...owner, gatewayConnectionId: route.gateway_connection_id } : owner;
+        const target = requireGatewayWorkspaceRequestTarget(routes.items, requested);
+        if (!target.gateway_connection_id && target.status !== 'ready') throw new Error(t('quickAccess.sources.workspaceUnavailable', target.name, target.status));
         const snapshot = await listPersistentTasks(0, target, controller.signal);
         return snapshot.items.flatMap(task => {
           if (task.workspace_id !== owner.workspaceId) throw new Error(t('quickAccess.persistentTasks.ownerMismatch'));
@@ -94,7 +97,7 @@ export class PersistentTasksQuickAccess extends PickerQuickAccessProvider<TaskPi
             description: `${taskType(task)} · ${taskLabel(task.lifecycle)} · ${target.name}`,
             detail: `${owner.gatewayId} · ${owner.workspaceId} · ${task.task_id} · revision ${task.revision}`,
             highlights: { label: highlights ?? undefined },
-            accept: () => this.report(this.chooseAction(run, { ...owner }, frozen, label)),
+            accept: () => this.report(this.chooseAction(run, requested, frozen, label)),
           }];
         });
       }));
@@ -113,7 +116,7 @@ export class PersistentTasksQuickAccess extends PickerQuickAccessProvider<TaskPi
     const providerOptions = { ...run.options, searchOwners: owners };
     this.quick.quickAccess.show(value, { preserveValue: true, providerOptions });
   }
-  private async chooseAction(run: TaskRun, owner: WorkspaceOwner, task: PersistentTaskDTO, name: string): Promise<void> {
+  private async chooseAction(run: TaskRun, owner: WorkspaceRouteOwner, task: PersistentTaskDTO, name: string): Promise<void> {
     const value = run.picker.value;
     await handoffSearchInput(run.invocation, this.quick,
       token => this.quick.pick(persistentTaskActions(task).map(action => ({ action, label: taskActionLabels[action],

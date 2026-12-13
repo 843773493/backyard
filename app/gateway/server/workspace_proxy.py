@@ -141,6 +141,7 @@ class NativeDownloadBinding:
     target: tuple[str, str]
     endpoint: str
     query: tuple[tuple[str, str], ...]
+    gateway_connection_id: str | None
 
 
 def native_download_bindings() -> TTLCache[str, NativeDownloadBinding]:
@@ -197,7 +198,7 @@ def _proxy_headers(
     gateway_id: str,
     include_credentials: bool = True,
     navigation_actor: str | None = None,
-    target_gateway_id: str | None = None,
+    gateway_connection_id: str | None = None,
 ) -> dict[str, str]:
     headers = filter_hop_by_hop_headers(
         (key, value)
@@ -221,7 +222,7 @@ def _proxy_headers(
         if target.connection_kind == "remote_gateway":
             headers[TARGET_GATEWAY_ID_HEADER] = target.gateway_id
         if include_credentials:
-            headers.update(_registry(request).target_request_headers(target, gateway_connection_id=request.headers.get("X-BoxTeam-Gateway-Connection-Id")))
+            headers.update(_registry(request).target_request_headers(target, gateway_connection_id=gateway_connection_id))
     elif include_credentials:
         headers["X-Local-Token"] = LOCAL_TOKEN
     return headers
@@ -404,6 +405,7 @@ async def _proxy_workspace_request(
     request_body: bytes | None = None,
     query_override: list[tuple[str, str]] | None = None,
     navigation_deadline_at: float | None = None,
+    download_binding: NativeDownloadBinding | None = None,
 ) -> Response:
     if "X-BoxTeam-Backend-Workspace-Id" in request.headers:
         raise HTTPException(status_code=400, detail="旧 Backend 工作区身份头已失效，请使用同一工作区 UUID")
@@ -444,9 +446,17 @@ async def _proxy_workspace_request(
             status_code=400,
             detail="bounded federation 禁止通过远程 Gateway 继续代理嵌套工作区",
         )
-    connection_id = request.headers.get("X-BoxTeam-Gateway-Connection-Id")
+    connection_id = (download_binding.gateway_connection_id if download_binding is not None
+                     else request.headers.get("X-BoxTeam-Gateway-Connection-Id"))
     if connection_id is not None and (not connection_id or target.connection_kind != "remote_gateway" or auth is None or auth.kind == "federation"):
         raise HTTPException(400, "明确 Gateway 连接只允许当前页面选择已关联的远端工作区")
+
+    def acquire_route_reference() -> WorkspaceRouteLease:
+        try:
+            return registry.acquire_route_reference(target.key, streaming=False, gateway_connection_id=connection_id)
+        except LookupError as error:
+            raise HTTPException(404, detail=str(error)) from error
+
     segments = _workspace_path_segments(path)
     private_input_request = request.method == "POST" and segments == ["mcp", "private-headers"]
     configuration_request = (bool(segments) and segments[0] == "config") or private_input_request
@@ -541,13 +551,14 @@ async def _proxy_workspace_request(
     )
     if request.method == "GET" and segments[:1] == ["session-catalog"] and auth is not None:
         require_federation_capability(request, auth, "read")
-    if catalog_read:
+    if catalog_read and connection_id is None:
         mirror = getattr(request.app.state, "session_catalog_search_service", None)
         if isinstance(mirror, GatewaySessionCatalogSearchService):
-            mirror_lease = registry.acquire_route_reference(target.key, streaming=False, gateway_connection_id=connection_id)
+            mirror_lease = acquire_route_reference()
             try:
                 # 先核当前凭据和明确连接，再披露缓存；离线镜像不等待本地运行时启动。
-                _proxy_headers(request, target, gateway_id=local_gateway_id, include_credentials=include_credentials)
+                _proxy_headers(request, target, gateway_id=local_gateway_id, include_credentials=include_credentials,
+                               gateway_connection_id=connection_id)
                 result = mirror.browse_mirror(target, path=segments, query=httpx.QueryParams(request.query_params.multi_items()),
                     request_id=get_request_id(request), known_revision=request.headers.get("X-BoxTeam-Catalog-Revision"))
                 if result is not None:
@@ -572,11 +583,7 @@ async def _proxy_workspace_request(
     reference_streaming = False
     route_reference_released = False
     route_reference_handed_off = False
-    route_workspace_id = target.key
-    route_lease = registry.acquire_route_reference(
-        route_workspace_id,
-        streaming=False, gateway_connection_id=connection_id,
-    )
+    route_lease = acquire_route_reference()
 
     def release_route_reference() -> None:
         nonlocal route_reference_released
@@ -638,7 +645,7 @@ async def _proxy_workspace_request(
             gateway_id=local_gateway_id,
             include_credentials=include_credentials,
             navigation_actor=navigation_actor,
-            target_gateway_id=target_gateway_id,
+            gateway_connection_id=connection_id,
         )
         if configuration_request and target.connection_kind == "local":
             assert auth is not None  # 配置准入已在取得路由前核验。
@@ -837,6 +844,14 @@ async def _proxy_context_request(
             gateway_id=resource.gateway_authority or service.gateway_id,
             resource_identity=str(resource.resource_identity), uri=resource.uri, scope=resource.scope,
         )
+        connection_id = request.headers.get("X-BoxTeam-Gateway-Connection-Id")
+        if connection_id is not None and resource.scope == "workspace":
+            registry = _registry(request)
+            try:
+                workspace = registry.resolve_request_target(resource.scope_id, target.gateway_id)
+                registry.remote_connection_for_target(workspace, connection_id=connection_id)
+            except LookupError as error:
+                raise HTTPException(404, detail=str(error)) from error
         envelope = ContextQueryRequest(
             source_gateway_id=service.gateway_id, resource_target=target,
             read=None if search else query, search=query if search else None,
@@ -844,6 +859,7 @@ async def _proxy_context_request(
         result = await service.relay_operation(
             target=target, operation="read", body=envelope.model_dump(mode="json"),
             deadline_at=time.time() + FEDERATION_DEADLINE_SECONDS,
+            connection_id=connection_id,
         )
         while isinstance(result.get("result"), dict) and "relayed_by" in result:
             result = result["result"]
@@ -942,7 +958,9 @@ async def bind_native_download(
         return preflight
     await preflight.body_iterator.aclose()
     binding_id = secrets.token_urlsafe(24)
-    request.app.state.native_download_bindings[binding_id] = NativeDownloadBinding(target.key, endpoint, tuple(query))
+    request.app.state.native_download_bindings[binding_id] = NativeDownloadBinding(
+        target.key, endpoint, tuple(query), request.headers.get("X-BoxTeam-Gateway-Connection-Id"),
+    )
     return JSONResponse(
         APIResponse(data={"url": f"/api/gateway/files/download/{binding_id}"},
                     request_id=get_request_id(request)).model_dump(mode="json"),
@@ -963,7 +981,7 @@ async def native_download(
         raise HTTPException(404, "下载交接已过期或不存在")
     return await _proxy_workspace_request(
         binding.endpoint, request, auth=auth, include_credentials=True,
-        target_workspace_id=binding.target, query_override=list(binding.query),
+        target_workspace_id=binding.target, query_override=list(binding.query), download_binding=binding,
     )
 
 
@@ -994,6 +1012,7 @@ async def proxy_node_debug_dap(
     session_id: CanonicalSessionId | None = None,
     thread_id: CanonicalThreadId | None = None,
     configuration_id: str | None = None,
+    gateway_connection_id: str | None = None,
 ) -> None:
     """把冻结的 Debug run DAP 连接送到其 Workspace route owner。"""
     registry = _registry(websocket)
@@ -1034,7 +1053,10 @@ async def proxy_node_debug_dap(
         if auth.kind == "federation" and target.connection_kind != "local":
             raise HTTPException(400, "联邦入站请求不能继续 Relay 到远端 Gateway")
 
-        connection_id = websocket.headers.get("X-BoxTeam-Gateway-Connection-Id")
+        header_connection = websocket.headers.get("X-BoxTeam-Gateway-Connection-Id")
+        if header_connection is not None and gateway_connection_id is not None and header_connection != gateway_connection_id:
+            raise ValueError("Debug DAP 的 Gateway 连接头部与查询冲突")
+        connection_id = header_connection if header_connection is not None else gateway_connection_id
         if connection_id is not None and (
             not connection_id or target.connection_kind != "remote_gateway"
             or auth.kind == "federation"
@@ -1065,8 +1087,7 @@ async def proxy_node_debug_dap(
             scheme="wss" if upstream_http_url.scheme == "https" else "ws",
         ))
         headers = _proxy_headers(
-            websocket, target, gateway_id=registry.gateway_id,
-            navigation_actor=None,
+            websocket, target, gateway_id=registry.gateway_id, gateway_connection_id=connection_id,
         )
         # 本跳握手由 websockets 创建，不能把浏览器的 key／version 等再次加入。
         headers = {key: value for key, value in headers.items()

@@ -298,10 +298,12 @@ class RegistryRoutesMixin:
         self,
         workspace_id: WorkspaceSelector,
         service: GatewayServiceName,
+        *,
+        gateway_connection_id: str | None = None,
     ) -> str:
         target = self.resolve(workspace_id)
         if target.connection_kind == "remote_gateway":
-            connection_id = self.remote_connection_for_target(target).connection_id
+            connection_id = self.remote_connection_for_target(target, connection_id=gateway_connection_id).connection_id
             gateway_url = self.remote_gateway_url(connection_id)
             if service not in target.remote_service_names:
                 raise LookupError(

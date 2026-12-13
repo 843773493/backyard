@@ -5,7 +5,7 @@ import ts from 'typescript';
 import { Disposable } from '../../upstream/src/vs/base/common/lifecycle.js';
 import { Emitter } from '../../upstream/src/vs/base/common/event.js';
 import { workspaceContext } from '../../src/workspace/workspaceContext.js';
-import { gatewayWorkspaceOwner, requireGatewayWorkspaceRequestTarget } from '../../../web/src/api/workspaceIdentity.js';
+import { requireGatewayWorkspaceRequestTarget, workspaceRequestTargetFromKey } from '../../../web/src/api/workspaceIdentity.js';
 import type { GatewayWorkspace } from '../../../web/src/types/backend.js';
 import { t } from '../../../shared/core/i18n/index.js';
 import { pinnedUpstreamCommit, sourceTransform } from '../sourceTransform.mjs';
@@ -41,9 +41,9 @@ async function setup(search = '') {
   workspaceContext.publish({ ...originalSnapshot, gatewayId: 'local', workspaces, activeId: 'remote/remote-workspace', loading: false, error: null });
   const management = await loadProduct(resolve('src/clients/workbench/src/workspace/managementTarget.ts'), {
     Emitter, workspaceContext, t, Action2: class {}, registerAction2: () => {},
-  }, '{ managementGateway, managementWorkspace, selectManagementTarget, onDidChangePanelManagementTarget }');
+  }, '{ managementGateway, managementWorkspace, panelManagementSelection, selectManagementTarget, onDidChangePanelManagementTarget }');
   const product = await loadProduct(resolve('src/clients/workbench/src/panels/workspacePanelState.ts'), {
-    ...management, Disposable, workspaceContext, t, gatewayWorkspaceOwner, requireGatewayWorkspaceRequestTarget,
+    ...management, Disposable, workspaceContext, t, requireGatewayWorkspaceRequestTarget, workspaceRequestTargetFromKey,
     StorageScope: { WORKSPACE: 1 }, StorageTarget: { MACHINE: 1 }, WorkbenchPhase: { BlockRestore: 2 },
     IStorageService: decorator, INotificationService: decorator, IViewsService: decorator, registerWorkbenchContribution2: () => {},
   }, '{ WorkspacePanelState, selectPanelWorkspace }');
@@ -104,6 +104,25 @@ test('授权深链打开精确工作区的 MCP，后续激活变化不再展开'
   expect(fixture.openView).toHaveBeenCalledWith('boxteam.mcp.view', true);
   workspaceContext.publish({ ...workspaceContext.getSnapshot(), activeId: null });
   expect(fixture.openView).toHaveBeenCalledTimes(1);
+});
+
+test('MCP 授权深链用显式连接替换面板原有连接与名称', async () => {
+  const query = new URLSearchParams({
+    mcp_workspace: JSON.stringify(['remote', 'remote-workspace']), gateway_connection_id: 'connection-2',
+  });
+  const fixture = await setup(`?${query}`);
+  workspaceContext.publish({ ...workspaceContext.getSnapshot(), workspaces: fixture.workspaces.map(item => item.gateway_id === 'remote'
+    ? { ...item, remote_gateways: [...item.remote_gateways, { ...item.remote_gateways[0]!, gateway_connection_id: 'connection-2', name: 'Alternate' }] }
+    : item), activeId: null });
+  fixture.saved.set('boxteam.panel.selection.local', { target: { gateway_id: 'remote', gateway_connection_id: 'connection-1', connection_kind: 'remote_gateway', name: 'Original' }, workspaceId: 'remote-workspace' });
+
+  fixture.createOwner();
+
+  expect(fixture.managementGateway('panel')).toMatchObject({ gateway_connection_id: 'connection-2', name: 'Alternate' });
+  expect(fixture.selected().workspace_id).toBe('remote-workspace');
+  expect(fixture.openView).toHaveBeenCalledWith('boxteam.mcp.view', true);
+  expect(fixture.errors).not.toHaveBeenCalled();
+  expect(workspaceContext.getSnapshot().activeId).toBeNull();
 });
 
 test('已选工作区消失时明确失败，不自动改投默认工作区', async () => {

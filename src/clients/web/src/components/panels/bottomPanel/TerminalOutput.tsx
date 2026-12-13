@@ -1,3 +1,4 @@
+import type { WorkspaceRequestSelection } from "../../../api/workspaceIdentity";
 import { failureSummary } from "../../../../../shared/core/failurePresentation";
 import { createContext, useContext, useEffect, useRef, useState } from "react";
 import type { ITheme, Terminal } from "@xterm/xterm";
@@ -10,7 +11,7 @@ export const TerminalThemeContext = createContext<ITheme>({});
 
 /** 只读回放原始终端快照，不连接 PTY，也不向后台发送输入或尺寸变更。 */
 export function TerminalOutput({ apiPort, workspaceId, resourceId }: {
-  apiPort: number; workspaceId: string; resourceId: string;
+  apiPort: number; workspaceId: WorkspaceRequestSelection; resourceId: string;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const terminalRef = useRef<Terminal>();

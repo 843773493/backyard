@@ -1,6 +1,6 @@
+import { workspaceRequestKey } from "../../../web/src/api/workspaceIdentity.js";
 import { t } from '../../../shared/core/i18n/index.js';
 import { getConfigSourceDocument, preflightConfigSource, saveConfigSource } from '../../../web/src/api/configSources.js';
-import { gatewayWorkspaceKey } from '../../../web/src/api/workspaceIdentity.js';
 import { resourceFileRootUri } from '../../../web/src/utils/workspaceFileReferences.js';
 import { parse } from '../../upstream/src/vs/base/common/json.js';
 import { applyEdits, setProperty } from '../../upstream/src/vs/base/common/jsonEdit.js';
@@ -18,7 +18,7 @@ export async function configureGitRealtime(accessor: ServicesAccessor, provider:
   const browser = accessor.get(IWorkspaceBrowser);
   const quick = accessor.get(IQuickInputService);
   const notifications = accessor.get(INotificationService);
-  const key = gatewayWorkspaceKey(provider.owner);
+  const key = workspaceRequestKey(provider.owner);
   const target = browser.state.target;
   const repository = () => {
     const state = browser.state;
@@ -44,7 +44,7 @@ export async function configureGitRealtime(accessor: ServicesAccessor, provider:
     throw new Error(t('workbench.git.realtimeChanged'));
   }
 
-  const route = { gateway_id: provider.owner.gatewayId, workspace_id: provider.owner.workspaceId };
+  const route = { gateway_id: provider.owner.gatewayId, workspace_id: provider.owner.workspaceId, gateway_connection_id: provider.owner.gatewayConnectionId };
   const document = await getConfigSourceDocument(0, route, sourceKey);
   const jsonc = document.jsonc || '{}';
   const ownSettings = parse(jsonc)?.settings?.workspace?.runtime?.workspace?.git?.realtime_worktrees;

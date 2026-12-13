@@ -5,16 +5,16 @@ import WarmConfirmProvider from '../../../web/src/components/shell/WarmConfirmPr
 import { gatewayWorkspaceOwner, requireGatewayWorkspaceRequestTarget, type GatewayWorkspaceRequestTarget } from '../../../web/src/api/workspaceIdentity.js';
 import type { TaskThreadTargetDTO } from '../../../web/src/api/persistentTasks.js';
 import { gateway, type ThreadOwner } from '../workspace/agentApi.js';
-import { ThreadInput } from './threadInput.js';
+import { ThreadInput, threadOpenOptions } from './threadInput.js';
 import type { IEditorService } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 import { commands } from '../../upstream/src/vs/workbench/browser/web.factory.js';
 import { taskActionCommand } from '../persistentTasks/actions.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
 
-export function TaskView({ owner, sessionId, goalSessionId = sessionId ?? null, editors, active, intent }: {
-  owner: Pick<ThreadOwner, 'workspaceKey' | 'workspaceId'>; sessionId?: string; goalSessionId?: string | null;
+export function TaskView({ owner, sessionId, goalSessionId = sessionId ?? null, editors, active, intent, route: panelRoute }: {
+  owner: Pick<ThreadOwner, 'workspaceKey' | 'workspaceId' | 'gatewayConnectionId'>; sessionId?: string; goalSessionId?: string | null;
   editors: IEditorService; active: boolean;
-  intent?: TaskViewIntent;
+  intent?: TaskViewIntent; route?: GatewayWorkspaceRequestTarget;
 }) {
   const snapshot = useSyncExternalStore(workspaceContext.subscribe, workspaceContext.getSnapshot);
   const [notice, setNotice] = useState('');
@@ -22,7 +22,7 @@ export function TaskView({ owner, sessionId, goalSessionId = sessionId ?? null, 
   let error = snapshot.error;
   if (snapshot.gatewayId) {
     try {
-      const route = requireGatewayWorkspaceRequestTarget(snapshot.workspaces, owner.workspaceKey);
+      const route = panelRoute ?? { ...requireGatewayWorkspaceRequestTarget(snapshot.workspaces, owner.workspaceKey), gateway_connection_id: owner.gatewayConnectionId };
       const identity = gatewayWorkspaceOwner(route);
       if (identity.workspaceId !== owner.workspaceId) throw new Error(t('workbench.persistentTasks.routeOwnerChanged'));
       target = { route, gatewayId: identity.gatewayId };
@@ -32,13 +32,13 @@ export function TaskView({ owner, sessionId, goalSessionId = sessionId ?? null, 
   const openThread = async ({ session_id, thread_id, uri }: TaskThreadTargetDTO) => {
     const path = `workspace/${encodeURIComponent(owner.workspaceId)}/resources/session/${encodeURIComponent(session_id)}/threads/${encodeURIComponent(thread_id)}`;
     if (!target || (uri !== `boxteam://${path}` && uri !== `boxteam://${encodeURIComponent(target.gatewayId)}/${path}`)) throw new Error(t('workbench.persistentTasks.threadUriMismatch'));
-    await gateway.assertWorkspace(owner);
-    await editors.openEditor(new ThreadInput({ ...owner, gatewayId: target.gatewayId, sessionId: session_id, threadId: thread_id, title: thread_id }), { pinned: true });
+    await gateway.assertWorkspace(owner, target.route);
+    await editors.openEditor(new ThreadInput({ ...owner, gatewayId: target.gatewayId, sessionId: session_id, threadId: thread_id, title: thread_id, gatewayConnectionId: target.route.gateway_connection_id }), threadOpenOptions(target.route.gateway_connection_id, { pinned: true }));
   };
   const openSession = async (sessionId: string) => {
     if (!target) throw new Error(t('workbench.persistentTasks.gatewayMissing'));
-    const main = await gateway.mainThread(owner.workspaceKey, sessionId);
-    await editors.openEditor(new ThreadInput({ ...owner, gatewayId: target.gatewayId, sessionId, threadId: main.thread_id, title: sessionId }), { pinned: true });
+    const main = await gateway.mainThread(target.route, sessionId);
+    await editors.openEditor(new ThreadInput({ ...owner, gatewayId: target.gatewayId, sessionId, threadId: main.thread_id, title: sessionId, gatewayConnectionId: target.route.gateway_connection_id }), threadOpenOptions(target.route.gateway_connection_id, { pinned: true }));
   };
 
   return <WarmConfirmProvider><div className="task-view panel-feedback-host" aria-busy={snapshot.loading}>

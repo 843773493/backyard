@@ -26,7 +26,7 @@ import type { ShowFileTreeMenu } from '../../../web/src/components/workspace/fil
 import { showFileTreeMenu } from '../resources/fileOpenMenu.js';
 import { IWorkspaceBrowser, selectBrowseWorkspace } from './browseWorkspace.js';
 import { gitFileTreeDecorations } from './gitDecorations.js';
-import { workspaceFileUri, workspaceFileEditorInput, workspaceFileSource } from './workspaceFiles.js';
+import { bindWorkspaceFileConnection, workspaceFileUri, workspaceFileEditorInput, workspaceFileSource } from './workspaceFiles.js';
 import workspaceStyles from '../../../web/src/styles/workspace/workspace.css?text';
 import layoutStyles from '../../../web/src/styles/foundation/workbenchLayout.css?text';
 import surfaceStyles from '../../../web/src/styles/foundation/panelShared.css?text';
@@ -49,7 +49,7 @@ function BrowseFiles({ browser, visible, decorateGit, activeFile, reveal, pick, 
   pick: () => void; open: (path: string, pinned: boolean) => void;
   menu: ShowFileTreeMenu;
 }) {
-  const { target, selectedKey, selectionError, status, gitError } = browser.state;
+  const { target, selectedKey, requestKey, selectionError, status, gitError } = browser.state;
   const decorations = useMemo(() => decorateGit && status ? gitFileTreeDecorations(status) : undefined, [decorateGit, status]);
   const control = <>
     <TooltipButton type="button" className="button-with-icon files-workspace-select" aria-haspopup="listbox"
@@ -63,13 +63,13 @@ function BrowseFiles({ browser, visible, decorateGit, activeFile, reveal, pick, 
       <button type="button" className="button-with-icon" onClick={() => browser.retry(selectedKey)}>{t('fileTree.retry')}</button>
     </div> : null}
   </>;
-  if (!target || !selectedKey || selectionError) return <div className="browse-workspace-files">{control}
+  if (!target || !selectedKey || !requestKey || selectionError) return <div className="browse-workspace-files">{control}
     <div className="files-workspace-status" role={selectionError ? 'alert' : 'status'}>
       {selectionError ?? t('workbench.files.loading')}
     </div>
   </div>;
-  return <div className="browse-workspace-files"><WorkspaceFileTree key={JSON.stringify([selectedKey, target.backend_generation])} active={visible} apiPort={0}
-    workspaceId={selectedKey} workspaceName={target.name} activeFilePath={reveal?.path ?? activeFile ?? null} reveal={reveal} searchOpen
+  return <div className="browse-workspace-files"><WorkspaceFileTree key={JSON.stringify([requestKey, target.backend_generation])} active={visible} apiPort={0}
+    workspaceId={requestKey} workspaceName={target.name} activeFilePath={reveal?.path ?? activeFile ?? null} reveal={reveal} searchOpen
     collapseVersion={0} expandedPaths={browser.expanded(selectedKey)}
     onExpandedPathsChange={paths => browser.storeExpanded(selectedKey, paths)}
     workspaceControls={control} searchWorkspace decorations={decorations} onCloseSearch={keepSearchOpen}
@@ -133,7 +133,7 @@ export class WorkspaceFilesView extends ViewPane {
   private renderTree(): void {
     const target = this.browser.state.target;
     if (this.reveal?.ownerKey !== this.browser.state.selectedKey) this.reveal = undefined;
-    const owner = target && gatewayWorkspaceOwner(target);
+    const owner = target && { ...gatewayWorkspaceOwner(target), gatewayConnectionId: this.browser.state.gatewayConnectionId };
     const editor = this.editors.activeEditor?.resource;
     const current = editor?.scheme === 'boxteam-file' && workspaceFileSource(editor);
     this.surface?.render(createElement(BrowseFiles, {
@@ -146,7 +146,7 @@ export class WorkspaceFilesView extends ViewPane {
         const root = resourceFileRootUri(path);
         if (!owner || !root) return this.notifications.error(t('workbench.fileMenu.rootMissing'));
         const group = this.groups.activeGroup.id;
-        void workspaceFileEditorInput({ resource: workspaceFileUri(owner, path, root), options: { pinned, sourceGroup: group } }, this.resolver)
+        void workspaceFileEditorInput({ resource: bindWorkspaceFileConnection(workspaceFileUri(owner, path, root), owner.gatewayConnectionId), options: { pinned, sourceGroup: group } }, this.resolver)
           .then(input => { if (this.groups.getGroup(group)) return this.editors.openEditor(input, group); })
           .catch(error => this.notifications.error(error));
       },

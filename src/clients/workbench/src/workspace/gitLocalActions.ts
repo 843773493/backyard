@@ -1,3 +1,4 @@
+import { workspaceRequestKey } from "../../../web/src/api/workspaceIdentity.js";
 import { URI } from '../../upstream/src/vs/base/common/uri.js';
 import { basename } from '../../upstream/src/vs/base/common/resources.js';
 import { IClipboardService } from '../../upstream/src/vs/platform/clipboard/common/clipboardService.js';
@@ -29,7 +30,7 @@ import { chooseConflictDeletion, chooseProtectedCommitBranch, commitVariants, co
 import { appendGitIgnore, generateRandomBranchName } from '../../upstream/extensions/git/src/repository.js';
 import picomatch from 'picomatch/posix';
 import { t } from '../../../shared/core/i18n/index.js';
-import { gatewayWorkspaceKey, gatewayWorkspaceOwner, type WorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
+import { gatewayWorkspaceKey, gatewayWorkspaceOwner, type WorkspaceRouteOwner } from '../../../web/src/api/workspaceIdentity.js';
 import { getWorkspaceFileRoots } from '../../../web/src/api/workspaceFilesystem.js';
 import type { WorkspaceGitHeadDTO, WorkspaceGitHistoryRef, WorkspaceGitHistoryRefsDTO, WorkspaceGitLocalActionDTO, WorkspaceGitLocalActionRequest, WorkspaceGitNetworkOptionsDTO, WorkspaceGitWorktree, WorkspaceGitWorktreesDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
 import { gitComparisonScheme, gitComparisonSource, gitRepositoryPath } from '../resources/gitComparisonDocuments.js';
@@ -59,10 +60,10 @@ export function gitProtectedBranch(value: unknown, branch: string | undefined): 
   return !!branch && patterns.length > 0 && picomatch(patterns)(branch);
 }
 
-export async function runLocalGitAction(owner: WorkspaceOwner, request: WorkspaceGitLocalActionRequest): Promise<WorkspaceGitLocalActionDTO> {
+export async function runLocalGitAction(owner: WorkspaceRouteOwner, request: WorkspaceGitLocalActionRequest): Promise<WorkspaceGitLocalActionDTO> {
   return observeGitOperation(owner, request.repository_id ?? undefined, request.action, async () => {
     const result = await gateway.request<WorkspaceGitLocalActionDTO>('/api/v1/workspace/git/local-action',
-      { method: 'POST', body: JSON.stringify(request) }, gatewayWorkspaceKey(owner));
+      { method: 'POST', body: JSON.stringify(request) }, workspaceRequestKey(owner));
     if (result.workspace_id !== owner.workspaceId || result.action !== request.action
       || (request.repository_id && result.repository_id !== request.repository_id)) throw new Error(t('workbench.git.ownerMismatch'));
     if (result.outcome !== 'succeeded' &&
@@ -77,7 +78,7 @@ export async function runLocalGitAction(owner: WorkspaceOwner, request: Workspac
 async function readHead(provider: WorkspaceGitProvider, includeTemplate = false, signal?: AbortSignal): Promise<WorkspaceGitHeadDTO> {
   const head = await gateway.request<WorkspaceGitHeadDTO>(
     `/api/v1/workspace/git/head?repository_id=${provider.repositoryId}${includeTemplate ? '&include_template=true' : ''}`,
-    { signal }, gatewayWorkspaceKey(provider.owner));
+    { signal }, workspaceRequestKey(provider.owner));
   if (head.workspace_id !== provider.owner.workspaceId || head.repository_id !== provider.repositoryId) {
     throw new Error(t('workbench.git.ownerMismatch'));
   }
@@ -92,7 +93,7 @@ export async function readCommitTemplate(provider: WorkspaceGitProvider, signal?
 export async function readWorktrees(provider: WorkspaceGitProvider): Promise<WorkspaceGitWorktree[]> {
   const owner = provider.owner;
   const listing = await gateway.request<WorkspaceGitWorktreesDTO>(
-    '/api/v1/workspace/git/worktrees?repository_id=' + provider.repositoryId, {}, gatewayWorkspaceKey(owner));
+    '/api/v1/workspace/git/worktrees?repository_id=' + provider.repositoryId, {}, workspaceRequestKey(owner));
   if (listing.workspace_id !== owner.workspaceId || listing.repository_id !== provider.repositoryId) {
     throw new Error(t('workbench.git.ownerMismatch'));
   }
@@ -103,7 +104,7 @@ export async function readRefs(provider: WorkspaceGitProvider, details: boolean,
   sort: typeof provider.referenceSort | 'creatordate' = provider.referenceSort): Promise<WorkspaceGitHistoryRefsDTO> {
   const result = await gateway.request<WorkspaceGitHistoryRefsDTO>(
     `/api/v1/workspace/git/history/refs?repository_id=${provider.repositoryId}&details=${details}&sort=${sort}`,
-    {}, gatewayWorkspaceKey(provider.owner));
+    {}, workspaceRequestKey(provider.owner));
   if (result.workspace_id !== provider.owner.workspaceId || result.repository_id !== provider.repositoryId) {
     throw new Error(t('workbench.git.ownerMismatch'));
   }
@@ -112,7 +113,7 @@ export async function readRefs(provider: WorkspaceGitProvider, details: boolean,
 
 export async function readNetworkOptions(provider: WorkspaceGitProvider): Promise<WorkspaceGitNetworkOptionsDTO> {
   const result = await gateway.request<WorkspaceGitNetworkOptionsDTO>(
-    `/api/v1/workspace/git/network-options?repository_id=${provider.repositoryId}`, {}, gatewayWorkspaceKey(provider.owner));
+    `/api/v1/workspace/git/network-options?repository_id=${provider.repositoryId}`, {}, workspaceRequestKey(provider.owner));
   if (result.workspace_id !== provider.owner.workspaceId || result.repository_id !== provider.repositoryId) {
     throw new Error(t('workbench.git.ownerMismatch'));
   }
@@ -168,14 +169,14 @@ export function registerLocalGitCommands(
     const browser = accessor.get(IWorkspaceBrowser);
     const quick = accessor.get(IQuickInputService);
     const config = gitConfiguration(accessor.get(IConfigurationService));
-    const { target, status } = browser.state;
+    const { target, status, gatewayConnectionId, requestKey } = browser.state;
     if (!target || !status || status.repositories.some(repo => repo.root_uri.endsWith('/resources/files/root')) || status.parent
       || status.unsafe_repositories.some(repo => repo.root_uri === resourceFileRootUri(repo.root_uri))) return;
     if (skipFolderPrompt !== true && !await quick.pick([{ label: target.name }], {
       placeHolder: gitText('Pick workspace folder to initialize git repo in'), ignoreFocusLost: true,
     })) return;
-    if (browser.state.target === target) {
-      await runLocalGitAction(gatewayWorkspaceOwner(target), { action: 'initialize', repository_paths: [],
+    if (browser.state.requestKey === requestKey) {
+      await runLocalGitAction({ ...gatewayWorkspaceOwner(target), gatewayConnectionId }, { action: 'initialize', repository_paths: [],
         branch: sanitizeBranchName(config.get('defaultBranchName'), config.get('branchWhitespaceChar')) });
     }
   });
@@ -280,10 +281,10 @@ export function registerLocalGitCommands(
   }
   CommandsRegistry.registerCommand('git.openRepository', async accessor => {
     const browser = accessor.get(IWorkspaceBrowser), files = accessor.get(IFileDialogService);
-    const { target, selectedKey } = browser.state;
-    if (!target || !selectedKey || target.status !== 'ready') throw new Error(t('workbench.files.workspaceMissing'));
-    const owner = gatewayWorkspaceOwner(target);
-    const { workspace_uri: root } = await getWorkspaceFileRoots(0, selectedKey);
+    const { target, selectedKey, requestKey, gatewayConnectionId } = browser.state;
+    if (!target || !selectedKey || !requestKey || !gatewayConnectionId && target.status !== 'ready') throw new Error(t('workbench.files.workspaceMissing'));
+    const owner = { ...gatewayWorkspaceOwner(target), gatewayConnectionId };
+    const { workspace_uri: root } = await getWorkspaceFileRoots(0, requestKey);
     const rootUri = workspaceFileUri(owner, root, root);
     const picked = (await files.showOpenDialog({ defaultUri: rootUri, availableFileSystems: [rootUri.scheme],
       canSelectFiles: false, canSelectFolders: true, canSelectMany: false, openLabel: gitText('Open Repository'),
@@ -390,7 +391,7 @@ export function registerLocalGitCommands(
       if (!branch) return;
     }
     const name = gitWorktreeName(branch, choice.label, config.get('branchPrefix'));
-    const root = (await getWorkspaceFileRoots(0, key)).workspace_uri;
+    const root = (await getWorkspaceFileRoots(0, workspaceRequestKey(provider.owner))).workspace_uri;
     const rootUri = workspaceFileUri(provider.owner, root, root);
     const source = workspaceFileSource(provider.rootUri).path;
     const parent = source.startsWith(root + '/') ? source.slice(root.length + 1).split('/').slice(0, -1).map(decodeURIComponent) : [];
@@ -926,7 +927,7 @@ export function registerLocalGitCommands(
       if (editorMessage && config.get<boolean>('verboseCommit')) {
         const query = new URLSearchParams({ repository_id: provider.repositoryId, mode, expected_head: head.commit ?? '',
           amend: String(variant.amend === true) });
-        patch = await gateway.request<string>('/api/v1/workspace/git/commit-patch?' + query, {}, gatewayWorkspaceKey(provider.owner));
+        patch = await gateway.request<string>('/api/v1/workspace/git/commit-patch?' + query, {}, workspaceRequestKey(provider.owner));
       }
       const message = draft.trim() ? draft : editorMessage
         ? await getWorkbenchContribution<GitCommitEditor>(GitCommitEditor.ID).readMessage(provider.id,

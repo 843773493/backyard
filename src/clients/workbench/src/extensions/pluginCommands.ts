@@ -12,8 +12,8 @@ import { onGatewayTokenInvalidated, DEFAULT_API_REQUEST_TIMEOUT_MS } from '../..
 import type { PluginContributionTarget } from '../../../web/src/types/protocol_generated/boxteam/gateway/v2/plugin_commands.js';
 import { gatewayWorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
-import { captureSearchOwner } from '../search/target.js';
-import { PluginCommandContributions, pluginGatewayContextKey, pluginWorkspaceContextKey, pluginTargetKey,
+import { captureSearchOwner, pluginCommandRoute } from '../search/target.js';
+import { PluginCommandContributions, pluginGatewayContextKey, pluginWorkspaceContextKey, pluginRouteContextKey, pluginTargetKey,
   type FrozenPluginCommand, type PluginCommandOwner } from './pluginCommandRegistry.js';
 import { callPluginCommand, watchPluginCommands } from '../../../web/src/api/pluginCommands.js';
 
@@ -33,7 +33,7 @@ export function capturePluginCommandOwner(editors: IEditorService,
   input: IEditorService['activeEditor'] | null = editors.activeEditor): PluginCommandOwner {
   const snapshot = workspaceContext.getSnapshot();
   if (!input && !snapshot.activeId && snapshot.gatewayId && !snapshot.loading && !snapshot.error) return { gatewayId: snapshot.gatewayId };
-  return captureSearchOwner(editors, input);
+  return pluginCommandRoute(captureSearchOwner(editors, input));
 }
 
 export class PluginCommands extends Disposable {
@@ -47,7 +47,8 @@ export class PluginCommands extends Disposable {
     this.contributions = this._register(new PluginCommandContributions(accessor => capturePluginCommandOwner(accessor.get(IEditorService)),
       (accessor, source, args) => this.execute(accessor, source, args)));
     const gatewayKey = context.createKey<string>(pluginGatewayContextKey, ''), workspaceKey = context.createKey<string>(pluginWorkspaceContextKey, '');
-    const scoped = new Map<IContextKeyService, { gateway: ReturnType<typeof context.createKey<string>>; workspace: ReturnType<typeof context.createKey<string>> }>();
+    const routeKey = context.createKey<string>(pluginRouteContextKey, '');
+    const scoped = new Map<IContextKeyService, { gateway: ReturnType<typeof context.createKey<string>>; workspace: ReturnType<typeof context.createKey<string>>; route: ReturnType<typeof context.createKey<string>> }>();
     const removeStream = (key: string, stream: CommandStream) => {
       stream.abort.abort();
       this.contributions.remove(stream.target);
@@ -57,34 +58,25 @@ export class PluginCommands extends Disposable {
     const update = () => {
       let owner: PluginCommandOwner | undefined;
       try { owner = capturePluginCommandOwner(editors); } catch { /* 未明确归属时不显示其它目标的贡献。 */ }
-      gatewayKey.set(owner?.gatewayId ?? ''); workspaceKey.set(owner?.workspaceId ?? '');
+      gatewayKey.set(owner?.gatewayId ?? ''); workspaceKey.set(owner?.workspaceId ?? ''); routeKey.set(owner?.gatewayConnectionId ?? '');
       for (const group of groups.groups) {
         const service = group.scopedContextKeyService;
         let keys = scoped.get(service);
-        if (!keys) { keys = { gateway: service.createKey<string>(pluginGatewayContextKey, ''), workspace: service.createKey<string>(pluginWorkspaceContextKey, '') }; scoped.set(service, keys); }
+        if (!keys) { keys = { gateway: service.createKey<string>(pluginGatewayContextKey, ''), workspace: service.createKey<string>(pluginWorkspaceContextKey, ''), route: service.createKey<string>(pluginRouteContextKey, '') }; scoped.set(service, keys); }
         let groupOwner: PluginCommandOwner | undefined;
         try { groupOwner = capturePluginCommandOwner(editors, group.activeEditor); } catch { /* 没有合法归属时清除该组投影。 */ }
-        keys.gateway.set(groupOwner?.gatewayId ?? ''); keys.workspace.set(groupOwner?.workspaceId ?? '');
+        keys.gateway.set(groupOwner?.gatewayId ?? ''); keys.workspace.set(groupOwner?.workspaceId ?? ''); keys.route.set(groupOwner?.gatewayConnectionId ?? '');
       }
       for (const [service, keys] of scoped) if (!groups.groups.some(group => group.scopedContextKeyService === service)) {
-        keys.gateway.reset(); keys.workspace.reset(); scoped.delete(service);
+        keys.gateway.reset(); keys.workspace.reset(); keys.route.reset(); scoped.delete(service);
       }
       const snapshot = workspaceContext.getSnapshot(), targets = new Map<string, PluginContributionTarget>();
       if (!snapshot.loading && !snapshot.error && snapshot.gatewayId) {
-        // 同一 Gateway 的远端连接不唯一时，不按编辑器顺序挑选一个管理路由。
-        const ambiguousRoutes = new Set<string>();
-        const addTarget = (target: PluginContributionTarget) => {
-          const key = pluginTargetKey(target), current = targets.get(key);
-          if (ambiguousRoutes.has(key)) return;
-          if (current && current.gateway_connection_id !== target.gateway_connection_id) {
-            targets.delete(key); ambiguousRoutes.add(key); return;
-          }
-          targets.set(key, target);
-        };
+        const addTarget = (target: PluginContributionTarget) => targets.set(pluginTargetKey(target), target);
         addTarget({ gateway_id: snapshot.gatewayId });
         const owners = new Map<string, PluginCommandOwner>();
         const addOwner = (owner: PluginCommandOwner) =>
-          owners.set(JSON.stringify([owner.gatewayId, owner.workspaceId ?? null]), owner);
+          owners.set(JSON.stringify([owner.gatewayId, owner.workspaceId ?? null, owner.gatewayConnectionId ?? null]), owner);
         try { addOwner(capturePluginCommandOwner(editors)); } catch { /* 没有当前明确 owner 时仅订阅入口 Gateway。 */ }
         const visibleEditors = new Set<NonNullable<IEditorService['activeEditor']>>();
         if (editors.activeEditor) visibleEditors.add(editors.activeEditor);
@@ -102,11 +94,8 @@ export class PluginCommands extends Disposable {
           let route: PluginContributionTarget;
           if (workspace.connection_kind === 'local' && routeOwner.gatewayId === snapshot.gatewayId) {
             route = { gateway_id: routeOwner.gatewayId };
-          } else if (workspace.connection_kind === 'remote_gateway' && !workspace.connection_error) {
-            if (routeOwner.gatewayId === snapshot.gatewayId) continue;
-            const connections = workspace.remote_gateways.filter(item => item.gateway_id === routeOwner.gatewayId);
-            if (connections.length !== 1) continue;
-            route = { gateway_id: routeOwner.gatewayId, gateway_connection_id: connections[0].gateway_connection_id };
+          } else if (workspace.connection_kind === 'remote_gateway' && owner.gatewayConnectionId) {
+            route = { gateway_id: routeOwner.gatewayId, gateway_connection_id: owner.gatewayConnectionId };
           } else continue;
           const target = { ...route, workspace_id: routeOwner.workspaceId };
           addTarget(route); addTarget(target);
@@ -167,8 +156,8 @@ export class PluginCommands extends Disposable {
     this._register(toDisposable(() => {
       for (const [key, stream] of this.streams) removeStream(key, stream);
       for (const call of this.calls) call.abort(new Error(t('plugins.commandWindowClosed')));
-      gatewayKey.reset(); workspaceKey.reset();
-      for (const keys of scoped.values()) { keys.gateway.reset(); keys.workspace.reset(); } scoped.clear();
+      gatewayKey.reset(); workspaceKey.reset(); routeKey.reset();
+      for (const keys of scoped.values()) { keys.gateway.reset(); keys.workspace.reset(); keys.route.reset(); } scoped.clear();
     }));
     update();
   }

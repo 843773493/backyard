@@ -1,4 +1,4 @@
-import { gatewayWorkspaceKey } from '../../../web/src/api/workspaceIdentity.js';
+import { gatewayWorkspaceKey, workspaceRequestKey } from '../../../web/src/api/workspaceIdentity.js';
 import { observeTranscript } from '../../../web/src/hooks/session/useSessionMessageStream.js';
 import { readWorkspaceObservationState, subscribeWorkspaceObservation } from '../../../web/src/hooks/workspace/workspaceObservationLifecycle.js';
 import { sessionScopeKey } from '../../../web/src/state/session/sessionScope.js';
@@ -50,7 +50,7 @@ export const threadAttention = {
         stop?.(); stop = undefined;
       } else {
         stop ??= observeTranscript(0, {
-          workspaceId, sessionId: owner.sessionId, threadId: owner.threadId,
+          workspaceId: workspaceRequestKey(owner), sessionId: owner.sessionId, threadId: owner.threadId,
         }, {
           newOutput: () => {
             if (!isFocused() && !unread.has(key)) pending.add(key);
@@ -66,6 +66,6 @@ export const threadAttention = {
     };
     const unsubscribe = subscribeWorkspaceObservation(workspaceId, sync);
     sync();
-    return () => { unsubscribe(); stop?.(); this.acknowledge(key); };
+    return () => { unsubscribe(); stop?.(); };
   },
 };

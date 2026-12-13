@@ -11,6 +11,7 @@ import type { GatewaySearchScopeDTO } from '../../../../web/src/types/protocol_g
 import type { WorkspaceSearchResultDTO } from '../../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
 import { workspaceContext } from '../../workspace/workspaceContext.js';
 import { ThreadInput } from '../../sessions/threadInput.js';
+import type { GatewayWorkspaceRequestTarget } from '../../../../web/src/api/workspaceIdentity.js';
 import { searchOwnerKey } from './quickAccessScope.js';
 import { type ResourcePick, rankResourcePicks } from './quickAccessPicks.js';
 import type { FuzzyScorerCache } from '../../../upstream/src/vs/base/common/fuzzyScorer.js';
@@ -28,7 +29,6 @@ import { beginSearchPage, completeSearchPage, failSearchPage, mergeSearchPage, s
 interface SearchBranch<Category extends SearchCategory = SearchCategory> extends SearchPageState<ResourcePick> {
   contextOwner: WorkspaceOwner;
   diagnostics?: FederatedDiagnosticLogTargetDTO;
-  routeError?: string;
   diagnosticSummary?: string;
   category: Category;
   key: string;
@@ -90,7 +90,7 @@ function searchItems(page: WorkspaceSearchResultDTO, owner: WorkspaceOwner, labe
 export function queryFederatedSearchBranches(owners: readonly WorkspaceOwner[], selected: readonly SearchCategory[], filter: string,
   disposables: DisposableStore, token: CancellationToken, cache: FuzzyScorerCache, map: (item: ResourceSearchItem, owner: WorkspaceOwner) => ResourcePick,
   progress: (branches: SearchBranch[]) => void, busy: (value: boolean) => void, scopeLabel: (label: string) => void, instantiation: IInstantiationService,
-  loadRoots: typeof loadSearchRoots = loadSearchRoots): SearchBranch[] {
+  loadRoots: typeof loadSearchRoots = loadSearchRoots, route?: GatewayWorkspaceRequestTarget): SearchBranch[] {
   const abort = new AbortController();
   disposables.add(toDisposable(() => abort.abort()));
   disposables.add(token.onCancellationRequested(() => abort.abort()));
@@ -105,25 +105,15 @@ export function queryFederatedSearchBranches(owners: readonly WorkspaceOwner[], 
     const selectedOwners = diagnostic ? [...new Map(owners.map(owner => [owner.gatewayId, owner])).values()] : owners;
     return selectedOwners.map(owner => {
       const gatewayOwners = owners.filter(item => item.gatewayId === owner.gatewayId);
-      const diagnosticRoutes = gatewayOwners.map(item => new Set(snapshot.workspaces
-        .find(workspace => workspace.gateway_id === item.gatewayId && workspace.workspace_id === item.workspaceId)
-        ?.remote_gateways.filter(connection => connection.gateway_id === item.gatewayId)
-        .map(connection => connection.gateway_connection_id) ?? []));
-      const sharedRoutes = new Set(diagnosticRoutes[0] ?? []);
-      for (const routes of diagnosticRoutes.slice(1)) for (const id of sharedRoutes) if (!routes.has(id)) sharedRoutes.delete(id);
-      const logRoutes = new Set(diagnosticRoutes.flatMap(routes => [...routes]));
-      const routes = category === '运行日志' ? sharedRoutes : logRoutes;
-      const routeError = diagnostic && owner.gatewayId !== snapshot.gatewayId && routes.size !== 1
-        ? `运行日志目标 Gateway 的管理连接不能唯一确定: ${owner.gatewayId}` : undefined;
-      const gatewayConnectionId = owner.gatewayId === snapshot.gatewayId ? undefined : routes.values().next().value;
-      const diagnostics = diagnostic && !routeError ? { gateway_id: owner.gatewayId, ...(gatewayConnectionId ? { gateway_connection_id: gatewayConnectionId } : {}),
+      const gatewayConnectionId = route?.gateway_id === owner.gatewayId ? route.gateway_connection_id : undefined;
+      const diagnostics = diagnostic ? { gateway_id: owner.gatewayId, ...(gatewayConnectionId ? { gateway_connection_id: gatewayConnectionId } : {}),
         scope: { source: category === '运行日志' ? 'workspace' : 'gateway',
           workspace_ids: category === '运行日志' ? gatewayOwners.map(item => item.workspaceId) : [] } } : undefined;
       const categoryLabel = searchCategoryLabel(category);
       const label = diagnostic ? `${gatewayLabel(owner.gatewayId)} · ${categoryLabel}` : owners.length === 1 ? categoryLabel : `${ownerLabel(owner)} · ${categoryLabel}`;
-      return { contextOwner: owner, diagnostics, routeError, category, key: `${diagnostic ? owner.gatewayId : searchOwnerKey(owner)}/${category}`, label,
+      return { contextOwner: owner, diagnostics, category, key: `${diagnostic ? owner.gatewayId : searchOwnerKey(owner)}/${category}`, label,
         picks: [], pending: false, status: { id: `status-${searchOwnerKey(owner)}/${category}`,
-          label: `${label} · ${routeError ? t('quickAccess.queryFailed', routeError) : t('quickAccess.querying')}` } };
+          label: `${label} · ${t('quickAccess.querying')}` } };
     });
   });
   const key = (branch: SearchBranch<SearchCategory>): FederatedSearchBranchKeyDTO => ({
@@ -133,7 +123,7 @@ export function queryFederatedSearchBranches(owners: readonly WorkspaceOwner[], 
   });
   const fileQueries = new Map<SearchBranch, FederatedSearchQueryDTO>();
   const fileLimit = Math.max(1, Math.min(50, Math.floor(1000 / owners.length)));
-  const byKey = new Map(branches.filter(branch => !branch.routeError).map(branch => [searchBranchKey(key(branch)), branch]));
+  const byKey = new Map(branches.map(branch => [searchBranchKey(key(branch)), branch]));
   let scope: GatewaySearchScopeDTO | undefined;
   const inFlight = new Map<SearchBranch<SearchCategory>, symbol>();
   const refresh = () => { if (alive()) { busy(branches.some(branch => branch.pending)); progress(branches); } };
@@ -236,7 +226,7 @@ export function queryFederatedSearchBranches(owners: readonly WorkspaceOwner[], 
         continuations: scope ? ready.map(branch => ({ branch: key(branch), cursor })) : [],
         deadline_at: deadline,
         max_results: ready.every(branch => branch.category === '文件') ? fileLimit * ready.length : 200,
-      }, { signal: requestAbort.signal, onEvent: event => {
+      }, { signal: requestAbort.signal, route, onEvent: event => {
         if (!alive()) return;
         requestId = event.request_id;
         if (event.type === 'scope') { scope = event.scope?.scope; return; }
@@ -296,7 +286,7 @@ export function queryFederatedSearchBranches(owners: readonly WorkspaceOwner[], 
     }
   };
   // 名称可立即返回；文件只在原根元数据就绪后一次提交，不逐 owner 排查询队列。
-  const names = branches.filter(branch => branch.category !== '文件' && !branch.routeError);
+  const names = branches.filter(branch => branch.category !== '文件');
   const files = branches.filter(branch => branch.category === '文件');
   if (names.length) void run(names);
   if (files.length) void run(files);

@@ -1,6 +1,7 @@
 import { listWorkspaceResources, type ResourceAction, type ResourceThreadRef, type WorkspaceConnectionKind, type WorkspaceResourceDTO } from "../../api/workspaceResources";
 import { t } from "../../../../shared/core/i18n/index.js";
 import { errorMessage } from "../../utils/errorMessage";
+import type { GatewayWorkspaceRequestTarget, WorkspaceRequestSelection } from "../../api/workspaceIdentity";
 import { HttpRequestError } from "../../api/http";
 
 const resourceErrorMessages = {
@@ -36,6 +37,7 @@ export function workspaceResourceName(resource: WorkspaceResourceDTO): string {
 /** 句柄只属于发起 Hook 的资源快照，命令不得把旧按钮转投到新范围。 */
 export interface WorkspaceResourceActionSource {
   workspaceKey: string;
+  route?: GatewayWorkspaceRequestTarget;
   resource: WorkspaceResourceDTO;
   run(action: ResourceAction, thread?: ResourceThreadRef): Promise<WorkspaceResourceDTO>;
 }
@@ -43,14 +45,14 @@ export type DispatchWorkspaceResourceAction = (action: ResourceAction, source: W
   thread?: ResourceThreadRef) => Promise<WorkspaceResourceDTO | undefined>;
 
 /** 成功只用完整回执；失败向原 owner 回读，不重放结果未知的写入。 */
-export async function settleWorkspaceResourceOperation(apiPort: number, workspaceKey: string, kind: WorkspaceConnectionKind,
+export async function settleWorkspaceResourceOperation(apiPort: number, workspace: WorkspaceRequestSelection, kind: WorkspaceConnectionKind,
   operation: () => Promise<WorkspaceResourceDTO>, canRead: () => boolean, retentionScope?: WorkspaceResourceDTO["retention_scope"]) {
   try { return { succeeded: true as const, resource: await operation() }; }
   catch (cause) {
     let error = resourceOperationError(cause);
     if (!canRead()) return { succeeded: false as const, cause, error, snapshot: null };
     try {
-      const snapshot = await listWorkspaceResources(apiPort, workspaceKey, kind, undefined, retentionScope);
+      const snapshot = await listWorkspaceResources(apiPort, workspace, kind, undefined, retentionScope);
       return { succeeded: false as const, cause, error, snapshot };
     } catch (refreshCause) {
       error = t("resources.errors.operationAndRefreshFailed", error, errorMessage(refreshCause));

@@ -10,16 +10,17 @@ import { registerWorkbenchContribution2, WorkbenchPhase } from '../../upstream/s
 import { createEditorOpenError, EditorInputCapabilities, type IResourceDiffEditorInput, type IResourceMergeEditorInput } from '../../upstream/src/vs/workbench/common/editor.js';
 import { TextResourceEditorInput } from '../../upstream/src/vs/workbench/common/editor/textResourceEditorInput.js';
 import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
-import { gatewayWorkspaceKey, type WorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
+import type { WorkspaceRouteOwner } from '../../../web/src/api/workspaceIdentity.js';
 import type { WorkspaceGitComparisonDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
 import { resourceFileRootUri } from '../../../web/src/utils/workspaceFileReferences.js';
+import { workspaceFileRequestKey } from '../workspace/workspaceFiles.js';
 import { gateway } from '../workspace/agentApi.js';
 import { workspaceFileUri } from '../workspace/workspaceFiles.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
 
 export const gitComparisonScheme = 'boxteam-git-comparison';
 export type GitGroup = 'staged' | 'unstaged' | 'untracked' | 'conflict';
-export interface GitComparison extends WorkspaceOwner {
+export interface GitComparison extends WorkspaceRouteOwner {
   repositoryId: string;
   path: string;
   repositoryRoot: string;
@@ -128,9 +129,7 @@ export class GitComparisonDocuments extends Disposable implements ITextModelCont
       entry = current;
     });
     try {
-      const target = await gateway.resolveWorkspaceTarget(spec, signal);
       signal.throwIfAborted();
-      if (target.status !== 'ready') throw new Error(t('workbench.git.workspaceUnavailable', target.status));
       const query = new URLSearchParams({ repository_id: spec.repositoryId, path: spec.path, repository_root: spec.repositoryRoot });
       const endpoint = spec.group === 'history' ? 'history/file' : 'comparison';
       if (spec.group === 'history') {
@@ -146,7 +145,7 @@ export class GitComparisonDocuments extends Disposable implements ITextModelCont
       if (spec.originalRepositoryPath !== undefined) query.set('original_repository_path', spec.originalRepositoryPath);
       if (spec.worktreeFile || spec.baseline?.indexOnly) query.set('original_only', 'true');
       const data = await gateway.request<WorkspaceGitComparisonDTO>(
-        `/api/v1/workspace/git/${endpoint}?${query}`, { signal }, gatewayWorkspaceKey(target));
+        `/api/v1/workspace/git/${endpoint}?${query}`, { signal }, workspaceFileRequestKey(spec));
       signal.throwIfAborted();
       if (data.workspace_id !== spec.workspaceId || data.repository_id !== spec.repositoryId || data.path !== spec.path
         || data.comparison !== spec.group || (data.original_repository_path ?? undefined) !== spec.originalRepositoryPath

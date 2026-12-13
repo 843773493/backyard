@@ -1,3 +1,4 @@
+import type { WorkspaceRequestSelection } from "../../../api/workspaceIdentity";
 import { failureSummary } from "../../../../../shared/core/failurePresentation";
 import type { PanelToolbarControl, RenderPanelToolbar } from "./PanelToolbar";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -26,7 +27,7 @@ interface TerminalContentProps {
   controller: Pick<WorkspaceResourcesController, "items" | "loading" | "mutating" | "error" | "refresh" | "control" | "create">;
   currentThread: ResourceThreadRef | null;
   threadTargetUnavailable: boolean;
-  workspaceId: string | null;
+  workspaceId: WorkspaceRequestSelection | null;
   workspaceName: string;
   selectedTerminalId: string | null;
   onSelectTerminal: (terminalId: string | null) => void;

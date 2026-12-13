@@ -1,7 +1,7 @@
 import { watchConfigChanges } from "../api/configSources";
 import { getApiBaseUrl } from "../api/http";
 import { listModelPlans } from "../api/workspace";
-import { gatewayWorkspaceKey, workspaceOwnerFromKey, type GatewayWorkspaceRequestTarget } from "../api/workspaceIdentity";
+import { workspaceRequestKey, workspaceRequestTargetFromKey, type GatewayWorkspaceRequestTarget } from "../api/workspaceIdentity";
 import type { ModelPlan, ModelPlans } from "../types/backend";
 
 export interface ModelPreferences {
@@ -41,16 +41,13 @@ const directories = new Map<string, ModelPlanDirectory>();
 export class ModelPlanDirectory {
   /** 只读取现有订阅已确认的结果，首页浏览不会创建目录或触发请求。 */
   static peekLoaded(port: number, target: GatewayWorkspaceRequestTarget): ModelPlans | undefined {
-    const snapshot = directories.get(JSON.stringify([getApiBaseUrl(port), gatewayWorkspaceKey(target)]))?.getSnapshot();
+    const snapshot = directories.get(JSON.stringify([getApiBaseUrl(port), workspaceRequestKey(target)]))?.getSnapshot();
     return snapshot && !snapshot.loading && !snapshot.error ? snapshot.value : undefined;
   }
 
   static forWorkspace(port: number, selection: string | GatewayWorkspaceRequestTarget): ModelPlanDirectory {
-    const key = typeof selection === "string" ? selection : gatewayWorkspaceKey(selection);
-    const id = JSON.stringify([getApiBaseUrl(port), key]);
-    const owner = workspaceOwnerFromKey(key);
-    const target = typeof selection === "string"
-      ? { gateway_id: owner.gatewayId, workspace_id: owner.workspaceId } : selection;
+    const target = typeof selection === "string" ? workspaceRequestTargetFromKey(selection) : selection;
+    const id = JSON.stringify([getApiBaseUrl(port), workspaceRequestKey(target)]);
     const directory = directories.get(id) ?? new ModelPlanDirectory(port, target, id);
     directories.set(id, directory);
     return directory;

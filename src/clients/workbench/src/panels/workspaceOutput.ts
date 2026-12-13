@@ -28,7 +28,7 @@ import { errorSummary } from '../../../web/src/utils/errorMessage.js';
 import type { GatewayDiagnosticLog } from '../../../web/src/types/backend.js';
 import type { GatewayDiagnosticLogLocateRequest, GatewayDiagnosticLogQueryScopeDTO, GatewayDiagnosticLogRangeDTO } from '../../../web/src/types/protocol_generated/boxteam/gateway/v2/public.js';
 import { t } from '../../../shared/core/i18n/index.js';
-import { managementGateway, managementWorkspace, selectManagementTarget, listManagementTargets, createManagementTargetLifecycle, onDidChangePanelManagementTarget } from '../workspace/managementTarget.js';
+import { managementGateway, managementWorkspace, selectManagementTarget, createManagementTargetLifecycle, onDidChangePanelManagementTarget } from '../workspace/managementTarget.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
 import { WorkspaceLogHistory, type LogReadDirection } from './workspaceLogHistory.js';
 
@@ -589,14 +589,15 @@ class WorkspaceOutput extends Disposable {
     const check = () => { lifetime.check(); navigation.abort.signal.throwIfAborted(); };
     try {
       check();
-      const targets = (await listManagementTargets(lifetime.signal)).filter(item => item.gateway_id === request.gateway_id
-        && (!request.gateway_connection_id || item.gateway_connection_id === request.gateway_connection_id));
-      check();
-      if (targets.length !== 1) throw new Error(t('gateway.connections.ownerUnavailable'));
-      const target = targets[0];
       if (request.location?.reference && (request.location.reference.gateway_id !== request.gateway_id
         || request.log_id && request.log_id !== request.location.reference.log_id)) throw new Error(t('plugins.logOwnerMismatch'));
-      selectManagementTarget('panel', target, request.workspace_id);
+      const { gateway_id, gateway_connection_id } = request;
+      const snapshot = workspaceContext.getSnapshot();
+      const isLocal = gateway_id === snapshot.gatewayId;
+      const connection = snapshot.workspaces.find(workspace => workspace.gateway_id === gateway_id)?.remote_gateways
+        .find(item => item.gateway_connection_id === gateway_connection_id);
+      selectManagementTarget('panel', { gateway_id, gateway_connection_id, connection_kind: isLocal ? 'local' : 'remote_gateway',
+        name: isLocal ? t('workbench.managementTarget.local') : connection?.name ?? gateway_id }, request.workspace_id);
       await this.views.openView(OUTPUT_VIEW_ID, true); check(); navigation.opening = false;
       this.updateScope();
       await this.loading; check();

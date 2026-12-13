@@ -208,7 +208,8 @@ def _start_ssh_forward_process(
         command = ["ssh", "-F", str(configuration_path), *forward_arguments, "--", ssh_config_host or f"{username}@{host}"]
         log_file = log_store.open(log_role, log_instance)
         log_start = os.fstat(log_file.fileno()).st_size if verbose else 0
-        process = _spawn_logged_process(command, log_file=log_file)
+        # Windows 会保持工作目录句柄。SSH 的配置和日志均属于运行时数据，不能占用安装目录。
+        process = _spawn_logged_process(command, log_file=log_file, cwd=log_dir.resolve() if os.name == "nt" else None)
     except BaseException:
         configuration_path.unlink()
         raise

@@ -9,7 +9,7 @@ import { replaceSessionMetadata } from "../../../state/session/sessions";
 import { appendFrontendEvent } from "../../../state/traceEvents";
 import { sessionScopeKey } from "../../../state/session/sessionScope";
 import { errorMessage, ReportedAggregateError } from "../../../utils/errorMessage";
-import { requireGatewayWorkspaceRequestTarget } from "../../../api/workspaceIdentity";
+import { gatewayWorkspaceKey, requireGatewayWorkspaceRequestTarget, workspaceOwnerFromKey } from "../../../api/workspaceIdentity";
 import {
   catalogOutboxOperationIsTerminal,
   type CatalogOutboxIntent,
@@ -35,6 +35,11 @@ export function useSessionCatalogActions(context: SessionLifecycleContext) {
     (workspaceId: string) => requireGatewayWorkspaceRequestTarget(workspaceRequestTargets, workspaceId),
     [workspaceRequestTargets],
   );
+  const stateWorkspaceKey = useCallback((workspaceId: string) => {
+    // 导航使用稳定工作区键；独立 Thread 已固定自己的请求范围。
+    if (workspaceId === currentSessionGatewayWorkspaceId || workspaceId === activeGatewayWorkspaceId) return workspaceId;
+    return gatewayWorkspaceKey(workspaceOwnerFromKey(workspaceId));
+  }, [activeGatewayWorkspaceId, currentSessionGatewayWorkspaceId]);
 
   const submitCatalogMutation = useCallback(async (
     workspaceId: string,
@@ -80,8 +85,12 @@ export function useSessionCatalogActions(context: SessionLifecycleContext) {
   }, [sessionCatalogOutboxRuntime, submitCatalogMutation]);
 
   const setSessionArchived = useCallback(async (workspaceId: string, sessionId: string, archived: boolean) => {
+    const ownerKey = gatewayWorkspaceKey(workspaceOwnerFromKey(workspaceId));
     if (requireThreadAction && (requireThreadAction("archive").session_id !== sessionId
-      || workspaceId !== currentSessionGatewayWorkspaceId)) throw new Error("归档目标与当前会话归属不一致");
+      || !currentSessionGatewayWorkspaceId
+      || ownerKey !== gatewayWorkspaceKey(workspaceOwnerFromKey(currentSessionGatewayWorkspaceId)))) {
+      throw new Error("归档目标与当前会话归属不一致");
+    }
     const breadcrumb = await getSessionCatalogBreadcrumb(apiPort, workspaceRequestTarget(workspaceId), sessionId);
     const node = breadcrumb.items.find(item => item.node_id === sessionId);
     if (!node || node.kind !== "session") throw new Error(t('navigation.catalog.sessionNodeNotFound', sessionId));
@@ -89,7 +98,7 @@ export function useSessionCatalogActions(context: SessionLifecycleContext) {
     await commitCatalogMutation(workspaceId, {
       kind: archived ? "archive_session" : "restore_session", targetNodeId: sessionId,
     }, breadcrumb.catalog_revision, node.node_revision);
-    invalidateWorkspaceSessionListSnapshot(apiPort, workspaceId);
+    invalidateWorkspaceSessionListSnapshot(apiPort, ownerKey);
   }, [apiPort, workspaceRequestTarget, commitCatalogMutation, requireThreadAction, currentSessionGatewayWorkspaceId]);
 
   const renameSession = useCallback(
@@ -125,17 +134,18 @@ export function useSessionCatalogActions(context: SessionLifecycleContext) {
           sessionId,
           workspaceIdForRequest,
         );
+        const ownerKey = stateWorkspaceKey(workspaceIdForRequest);
         setState((prev) => {
           const next = replaceSessionMetadata(
             prev,
             updatedSession,
-            workspaceIdForRequest,
+            ownerKey,
           );
           if (currentSessionMatchesOwner(prev, statusOwner)) {
             next.status = t('navigation.sessions.named', updatedSession.title);
           }
           const cacheKey = sessionScopeKey(
-            workspaceIdForRequest,
+            ownerKey,
             updatedSession.session_id,
           );
           appendFrontendEvent(
@@ -167,6 +177,7 @@ export function useSessionCatalogActions(context: SessionLifecycleContext) {
       currentSession,
       currentSessionGatewayWorkspaceId,
       setState,
+      stateWorkspaceKey,
       workspaceRequestTarget,
     ],
   );
@@ -204,7 +215,7 @@ export function useSessionCatalogActions(context: SessionLifecycleContext) {
         );
         const updatedSession = await apiGetSession(apiPort, sessionId, workspaceId);
         setState((prev) => {
-          const next = replaceSessionMetadata(prev, updatedSession, workspaceId);
+          const next = replaceSessionMetadata(prev, updatedSession, stateWorkspaceKey(workspaceId));
           next.status = parentSessionId
             ? t('navigation.sessions.boundTitle', updatedSession.title)
             : t('navigation.sessions.unboundTitle', updatedSession.title);
@@ -216,7 +227,7 @@ export function useSessionCatalogActions(context: SessionLifecycleContext) {
         throw error;
       }
     },
-    [apiPort, commitCatalogMutation, setState, workspaceRequestTarget],
+    [apiPort, commitCatalogMutation, setState, stateWorkspaceKey, workspaceRequestTarget],
   );
 
   const deleteSession = useCallback(
@@ -331,8 +342,8 @@ export function useSessionCatalogActions(context: SessionLifecycleContext) {
           t('navigation.sessions.deletedRefreshError', workspaceIdForRequest, sessionId, errorMessage(catalogRefreshFailure)),
         );
       }
-      const resolvedWorkspaceId = workspaceIdForRequest;
-      invalidateWorkspaceSessionListSnapshot(apiPort, resolvedWorkspaceId);
+      const resolvedWorkspaceId = stateWorkspaceKey(workspaceIdForRequest);
+      invalidateWorkspaceSessionListSnapshot(apiPort, gatewayWorkspaceKey(workspaceOwnerFromKey(workspaceIdForRequest)));
       setState((prev) => {
         const previousSessions = prev.sessionsByWorkspace.get(resolvedWorkspaceId)
           ?? prev.sessions;
@@ -360,6 +371,7 @@ export function useSessionCatalogActions(context: SessionLifecycleContext) {
       sessionCatalogOutboxRuntime,
       submitCatalogMutation,
       setState,
+      stateWorkspaceKey,
       workspaceRequestTarget,
     ],
   );

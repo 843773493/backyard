@@ -52,6 +52,7 @@ export interface CatalogOutboxIntent {
 
 export interface CatalogOutboxOptions {
   baseCatalogRevision: number;
+  gatewayConnectionId?: string;
   /** rename/move 的执行期 CAS 前置，来自 confirmed 快照的 node revision。 */
   expectedRevision?: number | null;
   dependsOn?: readonly string[];
@@ -59,6 +60,8 @@ export interface CatalogOutboxOptions {
 
 export interface CatalogOutboxOperation {
   client_operation_id: string;
+  /** 仅用于派发和对账；重试同一操作时保留发起连接。 */
+  gateway_connection_id?: string;
   /** IDB 事务分配前只有内存 pending，此时序号尚未确定。 */
   client_sequence: number | null;
   kind: NavigationMutationKind;
@@ -242,6 +245,7 @@ export function addCatalogOutboxIntent(
   }
   const operation: CatalogOutboxOperation = {
     client_operation_id: clientOperationId,
+    ...(options.gatewayConnectionId ? { gateway_connection_id: options.gatewayConnectionId } : {}),
     client_sequence: null,
     kind: intent.kind,
     target_node_id: intent.targetNodeId ?? null,
@@ -446,6 +450,7 @@ export function planCatalogOutboxBatch(
     }
     if (!includable) continue;
     if (batch.length >= options.maxBatchSize) break;
+    if (batch.length && batch[0].gateway_connection_id !== operation.gateway_connection_id) break;
     const ready = operation.depends_on.every(
       (dependencyId) => accepted.has(dependencyId) || batchDependable.has(dependencyId),
     );

@@ -1,3 +1,4 @@
+import { workspaceRequestKey } from "../../../web/src/api/workspaceIdentity.js";
 import { sha256 } from '@noble/hashes/sha2.js';
 import { DeferredPromise } from '../../upstream/src/vs/base/common/async.js';
 import { Emitter } from '../../upstream/src/vs/base/common/event.js';
@@ -124,14 +125,14 @@ export async function selectBreakpointConfiguration(
   selected = selection;
   selectionChanged.fire();
   const { signal } = selection.lifetime;
-  const roots = preloadedRoots ?? await gateway.request<WorkspaceFileRootsDTO>('/api/v1/workspace/files/roots', { signal }, target.workspaceKey);
+  const roots = preloadedRoots ?? await gateway.request<WorkspaceFileRootsDTO>('/api/v1/workspace/files/roots', { signal }, workspaceRequestKey(target));
   if (selected !== selection) return false;
   selection.root = roots.workspace_uri;
   const query = new URLSearchParams({ configuration_id: configurationId });
   const ready = new DeferredPromise<void>();
   signal.addEventListener('abort', () => void ready.complete(), { once: true });
   const stream = consumeRealtimeSubscription(0, () => ({
-    path: `/api/v1/debug/node/configuration-events?${query}`, headers: workspaceHeader(target.workspaceKey),
+    path: `/api/v1/debug/node/configuration-events?${query}`, headers: workspaceHeader(workspaceRequestKey(target)),
   }), {
     signal,
     onDisconnected: () => { selection.connected = false; publish(selection, undefined); },
@@ -195,7 +196,7 @@ async function patch(state: SelectedConfiguration, changes: Changes, digest?: st
     const response = await gateway.request<NodeDebugConfigurationDTO>(
       `${configResource(state)}/breakpoints`,
       { method: 'PATCH', body: JSON.stringify({ expected_revision: revision, source_digest: digest, ...changes }) },
-      state.target.workspaceKey);
+      workspaceRequestKey(state.target));
     if (state.connected) publish(state, response);
     return selected === state ? response : undefined;
   } catch (error) {
@@ -203,7 +204,7 @@ async function patch(state: SelectedConfiguration, changes: Changes, digest?: st
       // 失败也以 owner 的当前快照重新启用界面。
       publish(state, undefined);
       try {
-        const current = await gateway.request<NodeDebugConfigurationDTO>(configResource(state), {}, state.target.workspaceKey);
+        const current = await gateway.request<NodeDebugConfigurationDTO>(configResource(state), {}, workspaceRequestKey(state.target));
         if (state.connected) publish(state, current);
       }
       catch (reloadError) { state.notification.error(reloadError instanceof Error ? reloadError : String(reloadError)); }

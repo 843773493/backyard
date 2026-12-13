@@ -40,6 +40,9 @@ function at(value: unknown, path: readonly (string | number)[]): unknown {
 export function settingsEditorIdentity(location: TargetSettingsLocation): string {
   return JSON.stringify([location.gateway_id, location.workspace_id, location.source_key]);
 }
+export interface SettingsSourceSelection {
+  settingsSource?: { location: TargetSettingsLocation; document: SourceDocument };
+}
 export function settingsHistoryLocation(location: TargetSettingsLocation): Omit<TargetSettingsLocation, 'gateway_connection_id'> {
   const { gateway_connection_id: _route, ...stable } = location;
   return stable;
@@ -83,7 +86,7 @@ Promise<{ location: TargetSettingsLocation; document: SourceDocument } | undefin
     if (!scope) return;
     if (scope.workspaceId) {
       const workspace = requireGatewayWorkspaceRequestTarget(workspaces, { gatewayId: frozen.gateway_id, workspaceId: scope.workspaceId });
-      if (workspace.status !== 'ready') throw new Error(t('settings.editor.workspaceUnavailable', workspace.name, workspace.status));
+      if (!frozen.gateway_connection_id && workspace.status !== 'ready') throw new Error(t('settings.editor.workspaceUnavailable', workspace.name, workspace.status));
     }
     const owner = new ConfigurationSourceOwner({ gateway_id: frozen.gateway_id, gateway_connection_id: frozen.gateway_connection_id, workspace_id: scope.workspaceId });
     let sourceKey = explicit?.source_key;

@@ -33,6 +33,7 @@ export function useSessionEventStream({
   sessionId,
   threadId,
   workspaceId,
+  observationWorkspaceId = workspaceId,
   workspaceRequestTarget,
   sessionCacheKey,
   timelineReady,
@@ -46,6 +47,7 @@ export function useSessionEventStream({
   sessionId: string | null;
   threadId?: string;
   workspaceId: string | null;
+  observationWorkspaceId?: string | null;
   workspaceRequestTarget: GatewayWorkspaceRequestTarget | null;
   sessionCacheKey: string | null;
   timelineReady: boolean;
@@ -55,7 +57,7 @@ export function useSessionEventStream({
   refreshExecution?: (executionId: string) => Promise<void>;
   setState: SetAppState;
 }) {
-  const observationState = useWorkspaceObservationState(workspaceId);
+  const observationState = useWorkspaceObservationState(observationWorkspaceId);
   const streamAbortRef = useRef<AbortController | null>(null);
   const lastEventCursorRef = useRef<string | null>(null);
   const routeRevisionRef = useRef<string | null>(null);
@@ -83,7 +85,7 @@ export function useSessionEventStream({
 
     abortCurrentStream();
     const controller = new AbortController();
-    const unregisterObservation = registerWorkspaceObservation(workspaceId, controller);
+    const unregisterObservation = registerWorkspaceObservation(observationWorkspaceId, controller);
     streamAbortRef.current = controller;
     const targetWorkspaceId = workspaceId;
     const targetSessionCacheKey = sessionCacheKey ?? sessionId;
@@ -281,6 +283,7 @@ export function useSessionEventStream({
     setState,
     timelineReady,
     observationState,
+    observationWorkspaceId,
     workspaceId,
     workspaceRequestTarget,
   ]);

@@ -101,18 +101,25 @@ async def stream_log(
     gateway_id = parse_target_gateway_id(target_gateway_id) or registry.gateway_id
     require_federation_capability(request, auth, "read")
 
-    remote = await remote_management_stream(
-        request, gateway_id=gateway_id, gateway_connection_id=gateway_connection_id, auth=auth,
-    )
-    if remote is not None:
-        return remote
-
-    async def events():
+    try:
+        remote = await remote_management_stream(
+            request, gateway_id=gateway_id, gateway_connection_id=gateway_connection_id, auth=auth,
+        )
+        if remote is not None:
+            return remote
         candidates, descriptors = await collect_gateway_log_catalog(registry, workspace_id=workspace_id, log_id=log_id)
         candidate = next(item for item in candidates if item.log_id == log_id)
         descriptor = next(item for item in descriptors if item.log_id == log_id)
         if candidate.log_path is None:
             raise LookupError(descriptor.error or "所选日志不属于当前 Gateway")
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except PermissionError as error:
+        raise HTTPException(403, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
+
+    async def events():
         async with aclosing(stream_events_with_heartbeat(
             request.app.state.runtime_log_streams.stream(candidate.log_path),
             heartbeat_interval_seconds=EVENT_HEARTBEAT_INTERVAL_SECONDS, close_source_on_exit=True,

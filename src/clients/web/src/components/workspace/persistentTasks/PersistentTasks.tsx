@@ -1,5 +1,4 @@
 import { t, formatNumber } from "../../../../../shared/core/i18n/index.js";
-import { gatewayWorkspaceKey } from "../../../api/workspaceIdentity";
 import { formatLocalTimestamp } from "../../../utils/format";
 import { useEffect, useRef, useState } from "react";
 import type { PersistentTaskDTO, PersistentTaskConfigurationDTO, TaskThreadTargetDTO } from "../../../api/persistentTasks";
@@ -48,13 +47,12 @@ export default function PersistentTasks({ apiPort, target, sessionId, goalSessio
   const detailOpen = Boolean(editor || task);
   const sessionGoalTask = sessionId ? state.items.find(item => item.goal?.session_id === sessionId) : undefined;
   const listItems = sessionId ? state.items.filter(item => item !== sessionGoalTask) : state.items;
-  const workspaceKey = gatewayWorkspaceKey(target);
   const beginTemplate = async (template: TaskTemplate) => {
     setNavigationError(null); setPreparing(true);
     try {
       let targetUri: string | undefined;
       if (sessionId) {
-        const [workspace, main] = await Promise.all([getWorkspace(apiPort, gatewayWorkspaceKey(target)), getSessionMainThread(apiPort, sessionId, target)]);
+        const [workspace, main] = await Promise.all([getWorkspace(apiPort, target), getSessionMainThread(apiPort, sessionId, target)]);
         targetUri = `boxteam://workspace/${encodeURIComponent(workspace.workspace_id)}/resources/session/${encodeURIComponent(main.session_id)}/threads/${encodeURIComponent(main.thread_id)}`;
       }
       setEditor({ task: null, key: crypto.randomUUID(), template, targetUri });
@@ -124,7 +122,7 @@ export default function PersistentTasks({ apiPort, target, sessionId, goalSessio
     <TaskRuntimeStatus runtime={state.runtime} />
     <div className="persistent-task-layout">
       <div className="persistent-task-list" aria-label={t("tasks.list.aria")} aria-busy={!state.loaded && !state.error}>
-        {sessionId && !detailOpen && state.sessionGoal ? <TaskGoalDetail apiPort={apiPort} workspaceId={workspaceKey}
+        {sessionId && !detailOpen && state.sessionGoal ? <TaskGoalDetail apiPort={apiPort} workspaceId={target}
           sessionId={sessionId} snapshot={state.sessionGoal}
           onHistory={sessionGoalTask ? () => void dispatch("history", sessionGoalTask) : undefined} /> : null}
         {sessionId && listItems.length > 0 ? <h3 className="persistent-task-list-label">{t("tasks.list.associated")}</h3> : null}
@@ -158,7 +156,7 @@ export default function PersistentTasks({ apiPort, target, sessionId, goalSessio
             </button>)}
           </div>
         </section> : editor?.template === "goal" && editor.goalSessionId ? <TaskGoalDetail key={editor.goalSessionId} apiPort={apiPort}
-          workspaceId={workspaceKey} sessionId={editor.goalSessionId} goal={state.items.find((item) => item.goal?.session_id === editor.goalSessionId)?.goal ?? undefined} />
+          workspaceId={target} sessionId={editor.goalSessionId} goal={state.items.find((item) => item.goal?.session_id === editor.goalSessionId)?.goal ?? undefined} />
         : editor && editor.template && editor.template !== "goal" ? <TaskEditor apiPort={apiPort} target={target} key={editor.key} template={editor.template} initialTargetUri={editor.targetUri} configuration={editor.task?.configuration ?? undefined} busy={state.busy}
           onCancel={() => setEditor(null)} onSave={async (configuration) => {
             // 首次提交冻结编辑开始时的版本；失败重读后，用户重试才采用最新版本，草稿不重建。
@@ -186,7 +184,7 @@ export default function PersistentTasks({ apiPort, target, sessionId, goalSessio
             <dl><dt>{t("tasks.editor.trigger")}</dt><dd>{taskSchedule(task)}</dd><dt>{t("tasks.detail.workTarget")}</dt><dd><code>{editable.action?.target_uri}</code></dd><dt>{t("tasks.detail.nextRun")}</dt><dd>{time(task.next_run_at)}</dd><dt>{t("tasks.detail.content")}</dt><dd><pre>{editable.context?.content}</pre></dd></dl>
             <details><summary>{t("tasks.detail.advanced")}</summary><p>{t("tasks.detail.dryRunHint")}</p><code>{t("tasks.detail.taskId", task.task_id)}</code><pre>{JSON.stringify(editable, null, 2)}</pre></details>
           </> : task.goal ? <>
-            <TaskGoalDetail key={task.goal.session_id} apiPort={apiPort} workspaceId={workspaceKey} sessionId={task.goal.session_id}
+            <TaskGoalDetail key={task.goal.session_id} apiPort={apiPort} workspaceId={target} sessionId={task.goal.session_id}
               snapshot={state.sessionGoal} goal={task.goal} />
             {!sessionId ? <button type="button" onClick={() => {
               setNavigationError(null);

@@ -186,7 +186,7 @@ def failure_detail(
     error: BaseException, *, stage: str, label: str, secrets: tuple[str, ...] = (),
     include_reason: bool = True,
 ) -> str:
-    """原因可能含原生路径或外部正文时，公开事实保留阶段和类别，原因只写诊断。"""
+    """始终记录脱敏诊断；调用方按错误字段职责决定是否公开原因。"""
     detail = f"{label}: stage={stage}, error={type(error).__name__}"
     if isinstance(error, OSError):
         detail += f", errno={error.errno}"

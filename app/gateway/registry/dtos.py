@@ -63,17 +63,22 @@ class RegistryDtosMixin:
                 if target.connection_kind == "local" and not target.managed and target.backend_url:
                     # 外部编排没有 Gateway runtime，列表与原代理复用已登记路由。
                     runtime_service_urls["workspace_api"] = self.resolve_service_url(target.key, "workspace_api")
+                needs_route = target.connection_kind == "remote_gateway" and len(target.remote_gateway_connection_ids) > 1
+                has_selected_route = False
                 if target.connection_kind == "remote_gateway":
-                    for service in (
-                        "workspace_api",
-                    ):
+                    routes = target.remote_gateway_connection_ids if needs_route else (None,)
+                    for connection_id in routes:
                         try:
-                            runtime_service_urls[service] = self.resolve_service_url(
-                                target.key,
-                                service,
+                            url = self.resolve_service_url(
+                                target.key, "workspace_api", gateway_connection_id=connection_id,
                             )
                         except LookupError:
                             continue
+                        if needs_route:
+                            has_selected_route = True
+                        else:
+                            runtime_service_urls["workspace_api"] = url
+                        break
                 status = "ready" if "workspace_api" in runtime_service_urls else "offline"
                 workspace_service_status: GatewayServiceStatus = (
                     "ready" if status == "ready" else "offline"
@@ -84,6 +89,11 @@ class RegistryDtosMixin:
                     else target.connection_error
                     or f"工作区运行时尚未连接: {target.workspace_id}"
                 )
+                if has_selected_route:
+                    # 目录描述工作区，具体探测与请求仍需明确选择连接。
+                    status = "ready"
+                    workspace_service_status = "unavailable"
+                    workspace_service_error = "工作区有多个 Gateway 连接，请选择连接"
                 backend_url: str | None = None
                 if backend_owner is not None and backend_owner.sealed_member == target.workspace_id:
                     status = "offline"
@@ -100,7 +110,7 @@ class RegistryDtosMixin:
                             error, stage="backend_runtime_health",
                             label=f"Backend 运行检查失败: owner={backend_contract.owner_id}",
                         )
-                if client is not None and (
+                if client is not None and not needs_route and (
                     backend_owner is None or (
                         backend_owner.editing_member is None and backend_owner.sealed_member != target.workspace_id
                     )

@@ -24,6 +24,7 @@ const browserId = params.get("browserId");
 const announceAppearance = receiveResourceAppearance("browser", browserId);
 const workspaceId = params.get("workspaceId");
 const targetGatewayId = params.get("target_gateway_id");
+const gatewayConnectionId = params.get("gateway_connection_id");
 const gatewayMode = Boolean(workspaceId);
 const ownerApiBase = window.location.origin;
 let ownerResource = null;
@@ -320,6 +321,7 @@ async function initializeGatewayAuth() {
   gatewayToken = token;
   backendRequestHeaders["X-Local-Token"] = token;
   backendRequestHeaders["X-BoxTeam-Target-Gateway-Id"] = targetGatewayId;
+  if (gatewayConnectionId) backendRequestHeaders["X-BoxTeam-Gateway-Connection-Id"] = gatewayConnectionId;
 }
 
 function backendWsUrl(service) {
@@ -331,6 +333,7 @@ function backendWsUrl(service) {
   const url = new URL(`/api/gateway/service-plugins/boxteam.developer-tools/browser/instances/${encodeURIComponent(service.instance_id)}/services/socket/browser`, window.location.origin);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   url.searchParams.set("token", gatewayToken);
+  if (gatewayConnectionId) url.searchParams.set("gateway_connection_id", gatewayConnectionId);
   url.searchParams.set("workspace_id", workspaceId);
   url.searchParams.set("target_gateway_id", service.gateway_id);
   url.searchParams.set("package_version", service.package_version);

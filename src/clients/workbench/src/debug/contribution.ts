@@ -1,3 +1,4 @@
+import { workspaceRequestKey } from "../../../web/src/api/workspaceIdentity.js";
 import actionTitles from '../../../shared/core/i18n/actionTitles.en.json';
 import { t } from '../../../shared/core/i18n/index.js';
 import { triggerDownload } from '../../upstream/src/vs/base/browser/dom.js';
@@ -129,7 +130,7 @@ registerAction2(class AttachPluginDebug extends Action2 {
     const [{ configurations, runs }, temporary] = await Promise.all([
       listWorkspaceConfigurations(owner),
       thread && gateway.request<NodeDebugRunReferenceDTO | null>(
-        `/api/v1/debug/node/runs/current?${fromScope({ ...thread, source: 'thread' })}`, {}, thread.workspaceKey),
+        `/api/v1/debug/node/runs/current?${fromScope({ ...thread, source: 'thread' })}`, {}, workspaceRequestKey(thread)),
     ]);
     type AttachOption = { label: string; description?: string; run: NodeDebugRunReferenceDTO; selection: DebugSelection };
     const options: AttachOption[] = configurations.flatMap(configuration => {
@@ -182,10 +183,10 @@ async function openPluginDebug(accessor: ServicesAccessor, request: 'launch' | '
         const selection: DebugSelection = configurationId
           ? { ...owner, source: 'workspace', configurationId } : { ...owner, source: 'thread' };
         const run = await gateway.request<NodeDebugRunReferenceDTO | null>(
-          `/api/v1/debug/node/runs/current?${fromScope(selection)}`, {}, owner.workspaceKey);
+          `/api/v1/debug/node/runs/current?${fromScope(selection)}`, {}, workspaceRequestKey(owner));
         if (!run || (expectedRunId && run.run_id !== expectedRunId) || !['paused', 'running'].includes(run.status)) throw new Error(t('workbench.debug.noAttachableRun'));
         const name = configurationId ? (await gateway.request<NodeDebugConfigurationDTO>(
-          `${workspaceConfigurations}/${encodeURIComponent(configurationId)}`, {}, owner.workspaceKey)).name : run.script_path;
+          `${workspaceConfigurations}/${encodeURIComponent(configurationId)}`, {}, workspaceRequestKey(owner))).name : run.script_path;
         if (!expectedRunId && !await quick.pick([{ label: name, description: run.status }], { title: t('workbench.debug.attachRun') })) return;
         assertOwner();
         await selectAndAttach(debug, notification, selection, run, name, { assertOwner });
@@ -205,7 +206,7 @@ async function openPluginDebug(accessor: ServicesAccessor, request: 'launch' | '
 
 async function startThreadRun(owner: Readonly<ThreadOwner>, start: NodeDebugStartRequest): Promise<NodeDebugRunReferenceDTO> {
   const state = await gateway.request<NodeDebugStateDTO>('/api/v1/debug/node/start',
-    { method: 'POST', body: JSON.stringify(start) }, owner.workspaceKey);
+    { method: 'POST', body: JSON.stringify(start) }, workspaceRequestKey(owner));
   return threadRunReference(state, start.debugger_registration_id);
 }
 
@@ -220,7 +221,7 @@ function threadRunReference(state: NodeDebugStateDTO, registrationId?: string): 
 
 async function readyDebugger(owner: DebugTarget) {
   const published = await gateway.request<NodeDebugDebuggerContributionsDTO>(
-    `/api/v1/debug/node/debugger-contributions?workspace_id=${encodeURIComponent(owner.workspaceId)}`, {}, owner.workspaceKey);
+    `/api/v1/debug/node/debugger-contributions?workspace_id=${encodeURIComponent(owner.workspaceId)}`, {}, workspaceRequestKey(owner));
   if (published.gateway_id !== owner.gatewayId || published.workspace_id !== owner.workspaceId) throw new Error(t('workbench.debug.declarationOwnerMismatch'));
   const candidates = published.debuggers.filter(item => item.type === 'node');
   if (candidates.length !== 1) throw new Error(t('workbench.debug.noDebugger'));
@@ -237,7 +238,7 @@ async function selectAndAttach(debug: IDebugService, notification: INotification
     throw new Error(t('workbench.debug.launchReceiptMismatch'));
   }
   if (!['paused', 'running'].includes(run.status)) throw new Error(run.error_message ?? t('workbench.debug.noAttachableRun'));
-  const roots = await gateway.request<WorkspaceFileRootsDTO>('/api/v1/workspace/files/roots', {}, owner.workspaceKey);
+  const roots = await gateway.request<WorkspaceFileRootsDTO>('/api/v1/workspace/files/roots', {}, workspaceRequestKey(owner));
   options.assertOwner?.();
   if (owner.source === 'workspace' && !options.keepBreakpointSelection
     && !await selectBreakpointConfiguration(debug, notification, owner, owner.configurationId, name, roots)) return;
@@ -267,7 +268,7 @@ async function startSavedConfiguration(owner: DebugTarget, configuration: NodeDe
   if (replaceRunId) query.set('replace_run_id', replaceRunId);
   return gateway.request<NodeDebugRunReferenceDTO>(
     `${workspaceConfigurations}/${encodeURIComponent(configuration.configuration_id)}/start?${query}`,
-    { method: 'POST' }, owner.workspaceKey);
+    { method: 'POST' }, workspaceRequestKey(owner));
 }
 
 CommandsRegistry.registerCommand('boxteam.debug.restartFocusedRun', async (accessor, config: PluginDebugConfiguration) => {
@@ -277,13 +278,13 @@ CommandsRegistry.registerCommand('boxteam.debug.restartFocusedRun', async (acces
     if (owner.source === 'thread') {
       const query = new URLSearchParams({ run_id: runId, ...Object.fromEntries(fromScope(owner)) });
       const state = await gateway.request<NodeDebugStateDTO>(`/api/v1/debug/node/runs/restart?${query}`,
-        { method: 'POST' }, owner.workspaceKey);
+        { method: 'POST' }, workspaceRequestKey(owner));
       const next = threadRunReference(state, binding.registration_id);
       await selectAndAttach(debug, notification, owner, next, next.script_path);
       return;
     }
     const configuration = await gateway.request<NodeDebugConfigurationDTO>(
-      `${workspaceConfigurations}/${encodeURIComponent(owner.configurationId)}`, {}, owner.workspaceKey);
+      `${workspaceConfigurations}/${encodeURIComponent(owner.configurationId)}`, {}, workspaceRequestKey(owner));
     const next = await startSavedConfiguration(owner, configuration, runId);
     await selectAndAttach(debug, notification, owner, next, configuration.name, { keepBreakpointSelection: true });
   });
@@ -311,7 +312,7 @@ async function runConfiguration(
     if (action === 'attach' && !run) {
       const query = fromScope(owner);
       run = (await gateway.request<NodeDebugRunReferenceDTO | null>(
-        `/api/v1/debug/node/runs/current?${query}`, {}, owner.workspaceKey)) ?? undefined;
+        `/api/v1/debug/node/runs/current?${query}`, {}, workspaceRequestKey(owner))) ?? undefined;
     }
     if (action !== 'attach') run = await startSavedConfiguration(owner, configuration, action === 'restart' ? run?.run_id : undefined);
     if (!run || run.configuration_id !== configuration.configuration_id) throw new Error(t('workbench.debug.noAttachableRun'));
@@ -330,7 +331,7 @@ CommandsRegistry.registerCommand(CONFIGURATION_ACTION, async (accessor, action: 
     const draft = await editDebugConfiguration(quick, dialog, owner, configuration);
     if (!draft) return false;
     await gateway.request(action === 'edit' ? `${resource}?${revision}` : workspaceConfigurations,
-      { method: action === 'edit' ? 'PUT' : 'POST', body: JSON.stringify(draft) }, owner.workspaceKey);
+      { method: action === 'edit' ? 'PUT' : 'POST', body: JSON.stringify(draft) }, workspaceRequestKey(owner));
     return true;
   }
   if (action === 'import') {
@@ -340,26 +341,26 @@ CommandsRegistry.registerCommand(CONFIGURATION_ACTION, async (accessor, action: 
     });
     if (!picked?.length) return false;
     const body = JSON.parse((await services.transfer.files.readFile(picked[0])).value.toString());
-    await gateway.request(`${workspaceConfigurations}/import`, { method: 'POST', body: JSON.stringify(body) }, owner.workspaceKey);
+    await gateway.request(`${workspaceConfigurations}/import`, { method: 'POST', body: JSON.stringify(body) }, workspaceRequestKey(owner));
     return true;
   }
   if (!configuration) return false;
   if (action === 'export') {
-    const data = await gateway.request<NodeDebugConfigurationDTO>(resource!, {}, owner.workspaceKey);
+    const data = await gateway.request<NodeDebugConfigurationDTO>(resource!, {}, workspaceRequestKey(owner));
     triggerDownload(new TextEncoder().encode(JSON.stringify(data, null, 2) + '\n'), `${data.configuration_id}.json`);
     return false;
   }
   if (action === 'copy') {
     const name = await quick.input({ title: t('workbench.debug.copyConfiguration'), value: configuration.name });
     if (!name?.trim()) return false;
-    await gateway.request(`${resource}/copy?name=${encodeURIComponent(name.trim())}`, { method: 'POST' }, owner.workspaceKey);
+    await gateway.request(`${resource}/copy?name=${encodeURIComponent(name.trim())}`, { method: 'POST' }, workspaceRequestKey(owner));
   } else if (action === 'delete') {
     const { confirmed } = await dialog.confirm({
       type: 'warning', message: t('workbench.debug.deleteConfigurationConfirm', configuration.name, owner.title),
       primaryButton: t('workbench.debug.deleteConfiguration'),
     });
     if (!confirmed) return false;
-    await gateway.request(`${resource}?${revision}`, { method: 'DELETE' }, owner.workspaceKey);
+    await gateway.request(`${resource}?${revision}`, { method: 'DELETE' }, workspaceRequestKey(owner));
   } else {
     const selection: DebugSelection = { ...owner, source: 'workspace', configurationId: configuration.configuration_id };
     if (action === 'breakpoints') {
@@ -373,7 +374,7 @@ CommandsRegistry.registerCommand(CONFIGURATION_ACTION, async (accessor, action: 
 });
 
 async function editDebugConfiguration(quick: IQuickInputService, dialog: IDialogService, owner: DebugTarget, current?: NodeDebugConfigurationDTO): Promise<Omit<NodeDebugConfigurationDraftRequest, 'breakpoints'> | undefined> {
-  const { launch_profiles } = await gateway.request<NodeDebugCapabilitiesDTO>('/api/v1/debug/node/capabilities', {}, owner.workspaceKey);
+  const { launch_profiles } = await gateway.request<NodeDebugCapabilitiesDTO>('/api/v1/debug/node/capabilities', {}, workspaceRequestKey(owner));
   const supported = launch_profiles.filter(profile => profile.supported);
   let profile = supported.find(item => item.name === current?.launch_profile_name) ?? supported[0];
   if (supported.length > 1 || (current?.launch_profile_name && current.launch_profile_name !== profile?.name)) {

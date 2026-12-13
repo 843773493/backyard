@@ -394,15 +394,24 @@ export function createSessionCatalogOutboxRuntime(
     const gatewayWorkspaceId = gatewayWorkspaceKey(owner);
     const principal = "local";
     const scopeKey = catalogOutboxWorkspaceScopeKey(gatewayWorkspaceId, principal);
-    const openingKey = scopeKey;
+    const useRequestedObservation = (driver: RuntimeDriver) => {
+      assertCurrentDriver(driver);
+      if (workspaceTarget.gateway_connection_id
+        && workspaceTarget.gateway_connection_id !== driver.workspaceTarget.gateway_connection_id) {
+        driver.workspaceTarget = workspaceTarget;
+        driver.observation?.abort();
+        driver.observation = null;
+        syncObservation(driver);
+      }
+      return driver;
+    };
     const existing = driversByScope.get(scopeKey);
     if (existing && isCurrentDriver(existing)) {
       await existing.opening;
-      assertCurrentDriver(existing);
-      return existing;
+      return useRequestedObservation(existing);
     }
-    const opening = openingsByScope.get(openingKey);
-    if (opening) return await opening;
+    const opening = openingsByScope.get(scopeKey);
+    if (opening) return useRequestedObservation(await opening);
 
     const pending = (async (): Promise<RuntimeDriver> => {
       const partition: CatalogOutboxPartition = { ...owner, principal };
@@ -425,7 +434,7 @@ export function createSessionCatalogOutboxRuntime(
             throw new Error("会话目录失败对账缺少 confirmed 分支刷新 owner，保留 pending 等待恢复");
           }
           await Promise.all(owners.map((owner) => owner.refresh(
-            workspaceTarget, outbox, catalogRevision, signal,
+            runtimeDriver.workspaceTarget, outbox, catalogRevision, signal,
           )));
           assertCurrentDriver(runtimeDriver);
           // 新 confirmed 必须先经过现有纯投影，才允许撤销失败闭包。
@@ -439,6 +448,7 @@ export function createSessionCatalogOutboxRuntime(
           await Promise.all(owners.map((owner) => owner.waitForProjection(signal)));
           assertCurrentDriver(runtimeDriver);
         },
+        onStatusReadError(error) { reportReconciliationError(runtimeDriver, error); },
         onChange(outbox) {
           for (const operation of outbox.operations) {
             if (catalogOutboxOperationIsTerminal(operation)) {
@@ -505,12 +515,12 @@ export function createSessionCatalogOutboxRuntime(
       });
       return runtimeDriver;
     })();
-    openingsByScope.set(openingKey, pending);
+    openingsByScope.set(scopeKey, pending);
     try {
       return await pending;
     } finally {
-      if (openingsByScope.get(openingKey) === pending) {
-        openingsByScope.delete(openingKey);
+      if (openingsByScope.get(scopeKey) === pending) {
+        openingsByScope.delete(scopeKey);
       }
     }
   };
@@ -549,8 +559,10 @@ export function createSessionCatalogOutboxRuntime(
           throw new Error(`已提交的会话目录操作缺少 committed_catalog_revision: ${operationId}`);
         }
         const minimum = terminal.committed_catalog_revision;
-        const catalog = await runtimeDriver.reads.read(`snapshot:${minimum}`, (signal) =>
-          fetchSessionCatalogSnapshot(options.apiPort, handle.workspaceTarget, { signal, minimumCatalogRevision: minimum }));
+        const connection = terminal.gateway_connection_id;
+        const catalog = await runtimeDriver.reads.read(`snapshot:${minimum}:${connection ?? ""}`, (signal) =>
+          fetchSessionCatalogSnapshot(options.apiPort, { ...handle.workspaceTarget, gateway_connection_id: connection },
+            { signal, minimumCatalogRevision: minimum }));
         assertCurrentDriver(runtimeDriver);
         assertMinimumVersion(catalog.catalog_revision, minimum);
         return terminal;
@@ -598,6 +610,7 @@ export function createSessionCatalogOutboxRuntime(
     const optionsWithDependencies = {
       ...intentOptions,
       dependsOn: [...dependsOn],
+      gatewayConnectionId: workspaceTarget.gateway_connection_id,
     };
     try {
       const { dispatch } = await handle.driver.applyIntent(

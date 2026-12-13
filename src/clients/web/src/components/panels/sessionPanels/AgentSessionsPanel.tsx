@@ -56,6 +56,7 @@ interface AgentSessionsPanelProps {
   sessions: Session[];
   currentSessionId: string;
   currentSessionWorkspaceId: string | null;
+  currentSessionConnectionId?: string;
   selectedSessionKey: string | null;
   onSelectSession: (sessionId: string) => void;
   onRenameSession: (sessionId: string, currentTitle: string, workspaceId: string) => void;
@@ -142,6 +143,7 @@ export default function AgentSessionsPanel({
   sessions,
   currentSessionId,
   currentSessionWorkspaceId,
+  currentSessionConnectionId,
   selectedSessionKey,
   onSelectSession,
   onRenameSession,
@@ -393,6 +395,7 @@ export default function AgentSessionsPanel({
               activeWorkspaceId={activeGatewayWorkspaceId}
               currentSessionId={currentSessionId}
               currentSessionWorkspaceId={currentSessionWorkspaceId}
+              currentSessionConnectionId={currentSessionConnectionId}
               selectedSessionKey={selectedSessionKey}
               searchOpen={searchOpen}
               searchQuery={searchQuery}

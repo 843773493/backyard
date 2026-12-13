@@ -1,3 +1,4 @@
+import { workspaceRequestKey } from "../../../web/src/api/workspaceIdentity.js";
 import { RunOnceScheduler } from '../../upstream/src/vs/base/common/async.js';
 import { append, $ } from '../../upstream/src/vs/base/browser/dom.js';
 import type { IContextMenuDelegate } from '../../upstream/src/vs/base/browser/contextmenu.js';
@@ -52,8 +53,8 @@ interface Row {
 
 export async function listWorkspaceConfigurations(owner: DebugTarget, signal?: AbortSignal) {
   const [configurations, runs] = await Promise.all([
-    gateway.request<NodeDebugConfigurationDTO[]>(workspaceConfigurations, { signal }, owner.workspaceKey),
-    gateway.request<NodeDebugRunReferenceDTO[]>('/api/v1/debug/node/runs', { signal }, owner.workspaceKey),
+    gateway.request<NodeDebugConfigurationDTO[]>(workspaceConfigurations, { signal }, workspaceRequestKey(owner)),
+    gateway.request<NodeDebugRunReferenceDTO[]>('/api/v1/debug/node/runs', { signal }, workspaceRequestKey(owner)),
   ]);
   return { configurations, runs: workspaceRunsByConfiguration(runs) };
 }
@@ -64,13 +65,17 @@ function workspaceRunsByConfiguration(runs: NodeDebugRunReferenceDTO[]) {
 
 export async function pickDebugWorkspace(quick: IQuickInputService, activeKey?: string) {
   const { workspaces, gatewayId, activeId } = await workspaceContext.ensureReady();
-  const options = workspaces.map(workspace => {
+  const options = workspaces.flatMap(workspace => {
     const workspaceKey = gatewayWorkspaceKey(workspace);
-    return { owner: { ...gatewayWorkspaceOwner(workspace), workspaceKey, title: workspace.name },
-      label: workspace.name, description: workspace.gateway_id === gatewayId ? t('workbench.debug.localGateway')
-        : workspace.remote_gateways.find(remote => remote.gateway_id === workspace.gateway_id)?.name ?? workspace.connection_kind };
+    const owner: DebugTarget = { ...gatewayWorkspaceOwner(workspace), workspaceKey, title: workspace.name };
+    const routes = workspace.remote_gateways;
+    return routes.length ? routes.map(connection => ({
+      owner: { ...owner, gatewayConnectionId: connection.gateway_connection_id },
+      label: workspace.name, description: connection.name,
+    })) : [{ owner, label: workspace.name, description: workspace.gateway_id === gatewayId
+      ? t('workbench.debug.localGateway') : workspace.connection_kind }];
   });
-  const activeItem = options.find(option => option.owner.workspaceKey === (activeKey ?? activeId));
+  const activeItem = options.find(option => workspaceRequestKey(option.owner) === (activeKey ?? activeId));
   return (await quick.pick(options, { title: t('workbench.debug.chooseWorkspace'), matchOnDescription: true, activeItem }))?.owner;
 }
 
@@ -194,13 +199,14 @@ export class DebugConfigurationPane extends ViewPane {
       const target = workspaces.find(item => gatewayWorkspaceKey(item) === key)
         ?? (!this.owner && !stored ? workspaces[0] : undefined);
       if (!target) { this.owner = undefined; this.rows = []; this.pending = false; this.renderRows(); return; }
-      const owner = this.owner = { ...gatewayWorkspaceOwner(target), workspaceKey: gatewayWorkspaceKey(target), title: target.name };
+      const owner = this.owner = { ...gatewayWorkspaceOwner(target), workspaceKey: gatewayWorkspaceKey(target), title: target.name,
+        gatewayConnectionId: this.owner?.gatewayConnectionId };
       await this.readPins(owner);
       if (request.signal.aborted) return;
       const query = new URLSearchParams({ query: this.filter?.value.trim() ?? '' });
       void consumeRealtimeSubscription(0, () => ({
         path: `/api/v1/debug/node/configuration-events?${query}`,
-        headers: workspaceHeader(owner.workspaceKey),
+        headers: workspaceHeader(workspaceRequestKey(owner)),
       }), {
         signal: request.signal,
         onDisconnected: () => {
@@ -238,7 +244,7 @@ export class DebugConfigurationPane extends ViewPane {
   async showWorkspace(owner: DebugTarget, configurationId?: string): Promise<void> {
     const gatewayId = workspaceContext.getSnapshot().gatewayId;
     if (gatewayId) await updateBrowserView<string>(browserViewKey(gatewayId, 'debug.workspace'), () => owner.workspaceKey);
-    const changed = this.owner?.workspaceKey !== owner.workspaceKey;
+    const changed = !this.owner || workspaceRequestKey(this.owner) !== workspaceRequestKey(owner);
     this.revealConfiguration = configurationId;
     this.owner = owner;
     if (changed) {
@@ -253,8 +259,8 @@ export class DebugConfigurationPane extends ViewPane {
 
   private async changeWorkspace(): Promise<void> {
     try {
-      const owner = await pickDebugWorkspace(this.quick, this.owner?.workspaceKey);
-      if (owner && owner.workspaceKey !== this.owner?.workspaceKey) await this.showWorkspace(owner);
+      const owner = await pickDebugWorkspace(this.quick, this.owner && workspaceRequestKey(this.owner));
+      if (owner && (!this.owner || workspaceRequestKey(owner) !== workspaceRequestKey(this.owner))) await this.showWorkspace(owner);
     } catch (error) {
       this.failure = errorMessage(error);
       this.renderStatus();
@@ -267,14 +273,14 @@ export class DebugConfigurationPane extends ViewPane {
 
   private async readPins(owner: DebugTarget): Promise<void> {
     const pins = await readBrowserView<string[]>(this.pinKey(owner));
-    if (this.owner?.workspaceKey !== owner.workspaceKey) return;
+    if (!this.owner || workspaceRequestKey(this.owner) !== workspaceRequestKey(owner)) return;
     this.pins = new Set(pins);
     this.renderRows();
   }
 
   private async togglePin(row: Row): Promise<void> {
     const { owner, configuration } = row;
-    if (this.owner?.workspaceKey !== owner.workspaceKey) return;
+    if (!this.owner || workspaceRequestKey(this.owner) !== workspaceRequestKey(owner)) return;
     const id = configuration.configuration_id;
     try {
       const pinned = !this.pins.has(id);
@@ -292,14 +298,14 @@ export class DebugConfigurationPane extends ViewPane {
 
   private async perform(action: ConfigurationAction, row?: Row): Promise<void> {
     const owner = row?.owner ?? this.owner;
-    if (!owner || this.busy || this.pending || owner.workspaceKey !== this.owner?.workspaceKey) return;
+    if (!owner || !this.owner || this.busy || this.pending || workspaceRequestKey(owner) !== workspaceRequestKey(this.owner)) return;
     this.busy = true;
     this.failure = '';
     this.renderStatus();
     try {
       await this.commands.executeCommand<boolean>(CONFIGURATION_ACTION, action, owner, row?.configuration, row?.run);
     } catch (error) {
-      if (owner.workspaceKey === this.owner?.workspaceKey) {
+      if (this.owner && workspaceRequestKey(owner) === workspaceRequestKey(this.owner)) {
         void this.refresh();
         this.failure = errorMessage(error);
       }

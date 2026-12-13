@@ -67,7 +67,7 @@ import { t } from ${i18n};
   private settingsLocation: TargetSettingsLocation | undefined;
   get location(): TargetSettingsLocation | undefined { return this.settingsLocation; }
   private settingsModel: Settings2EditorModel | undefined;
-  private readonly sources = new Map<IInstantiationService, Map<string, { source: SourceSettings; model: Settings2EditorModel }>>();
+  private readonly sources = new Map<IInstantiationService, Map<string, { source: SourceSettings; model: Settings2EditorModel; lifetime: DisposableStore }>>();
   private readonly paneLifetimes = new WeakMap<IInstantiationService, DisposableStore>();
   private readonly recoveryPane = this._register(new MutableDisposable<DisposableStore>());
   private readonly writers = new Map<number, { currentSource(): SourceSettings | undefined; pending(): boolean; save(): Promise<void>; revert(): Promise<void> }>();
@@ -103,14 +103,15 @@ import { t } from ${i18n};
     const bindings = this.sources.get(services), lifetime = this.paneLifetimes.get(services);
     if (!bindings || !lifetime || lifetime.isDisposed) throw new CancellationError();
     let binding = location ? bindings.get(settingsEditorIdentity(location)) : undefined;
-    if (location && !binding) {
+    if (location && (!binding || binding.source.location.gateway_connection_id !== location.gateway_connection_id)) {
       const preparation = new DisposableStore();
       try {
         const child = await prepareSettingsPane(services, location, document, preparation, token);
         if (token.isCancellationRequested || lifetime.isDisposed || this.isDisposed()) throw new CancellationError();
         const source = child.invokeFunction(accessor => accessor.get(ITargetSettingsContext)).target!;
         const model = preparation.add(source.createModel(child));
-        binding = { source, model };
+        if (binding) lifetime.delete(binding.lifetime);
+        binding = { source, model, lifetime: preparation };
         bindings.set(settingsEditorIdentity(location), binding);
         preparation.add(source.onDidChange(() => this.notifySettingsDirty()));
         lifetime.add(preparation);
@@ -220,7 +221,7 @@ import { t } from ${i18n};
     contents = `import { t } from ${JSON.stringify(resolve(root, '../shared/core/i18n/index.js'))};
 import { ITargetSettingsContext, type TargetSettingsLocation } from ${scope};
 import type { SourceDocument } from ${JSON.stringify(resolve(root, 'src/settings/sources/sourceOwner.js'))};
-import { settingsHistoryLocation } from ${editor};
+import { settingsHistoryLocation, type SettingsSourceSelection } from ${editor};
 import { SettingsContextHeader } from ${JSON.stringify(resolve(root, 'src/settings/header.js'))};
 import { ConfigurationEntityView, type DefinitionEditorOptions } from ${JSON.stringify(resolve(root, 'src/settings/models/entities.js'))};
 import { SettingsCategoryNavigation } from ${JSON.stringify(resolve(root, 'src/settings/navigation.js'))};
@@ -623,11 +624,13 @@ export class SettingsEditor2 extends EditorPane {`);
     @INotificationService private readonly notificationService: INotificationService,
     @IEditorService private readonly editorService: IEditorService,`);
     contents = replaceOnce(contents, 'const model = await this.input.resolve();', `
-    const definition = options as (ISettingsEditorOptions & DefinitionEditorOptions) | undefined;
-    const explicit = definition?.settingsCategory || definition?.definitionKind || options?.revealSetting || options?.query !== undefined;
+    const definition = options as (ISettingsEditorOptions & DefinitionEditorOptions & SettingsSourceSelection) | undefined;
+    const selectedSource = definition?.settingsSource;
+    const explicit = selectedSource || definition?.settingsCategory || definition?.definitionKind || options?.revealSetting || options?.query !== undefined;
     const restored = explicit ? undefined : (options?.viewState ?? this.editorMemento.loadEditorState(...this.settingsViewSlot(input.resource))) as ISettingsEditor2State | undefined;
-    if (restored?.settingsLocation) {
-      await input.selectSource(this.instantiationService, restored.settingsLocation, undefined, token);
+    const location = selectedSource?.location ?? restored?.settingsLocation;
+    if (location) {
+      await input.selectSource(this.instantiationService, location, selectedSource?.document, token);
       this.settingsNavigation.rememberSource();
     }
     this.updateSettingsSourceHeader(restored?.sourceExpanded);

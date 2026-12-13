@@ -1,3 +1,4 @@
+import type { WorkspaceRequestSelection } from "../../api/workspaceIdentity";
 import { useEffect, useRef, useState } from "react";
 import { t } from "../../../../shared/core/i18n/index.js";
 import type { WorkspacePreviewTab } from "./WorkspaceFilePreviewArea";
@@ -16,7 +17,7 @@ interface WorkspaceRuntimePreviewAreaProps {
   onClose: () => Promise<void>;
   extensionWindow?: boolean;
   browserChrome?: "editor";
-  browserWorkspaceId?: string;
+  browserWorkspaceId?: WorkspaceRequestSelection;
   browserView?: {
     maximized: boolean;
     resourceTabs: ReadonlyArray<{ tab: WorkspaceAuxiliaryTab; label: string; icon: string }>;

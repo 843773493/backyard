@@ -150,6 +150,52 @@ function renameIntent(): Parameters<CatalogOutboxDriver["applyIntent"]>[1] {
 }
 
 describe("会话目录 outbox 驱动：持久化先于入队", () => {
+  test.each([false, true])("同一持久分区按原连接入队和查回执，第一条连接失败=%s", async (failedFirstRoute) => {
+    const persistence = recordingPort();
+    const first = opId("1"), second = opId("2");
+    let saved = createCatalogOutbox(PARTITION);
+    for (const [id, route, target] of [[first, "route-one", "first"], [second, "route-two", "second"]]) {
+      saved = addCatalogOutboxIntent(saved, id, { ...renameIntent(), targetNodeId: target }, {
+        baseCatalogRevision: 7, expectedRevision: 3, gatewayConnectionId: route,
+      });
+      await persistence.insert(PARTITION_KEY, saved.operations.at(-1)!);
+    }
+
+    const enqueued: Array<[string | undefined, string[]]> = [];
+    const queried: typeof enqueued = [];
+    const errors: unknown[] = [];
+    const routeError = new Error("原连接已移除");
+    const driver = createSessionCatalogOutboxDriver({
+      port: PORT, partition: PARTITION, persistence,
+      workspaceTarget: { ...WORKSPACE_TARGET, gateway_connection_id: "current-observer-route" },
+      onStatusReadError: error => errors.push(error),
+      adapter: {
+        async enqueue(_port, target, intents) {
+          const ids = intents.map(intent => intent.client_operation_id);
+          enqueued.push([target.gateway_connection_id, ids]);
+          const receipts = intents.map(intent => receipt(intent.client_operation_id, { client_sequence: intent.client_sequence }));
+          return { workspace_id: BACKEND_WORKSPACE_ID, accepted_count: ids.length, receipts, created_node_ids: {} };
+        },
+        async queryStatus(_port, target, ids) {
+          queried.push([target.gateway_connection_id, [...ids]]);
+          const dispatched = enqueued.length === 2;
+          if (dispatched && failedFirstRoute && target.gateway_connection_id === "route-one") throw routeError;
+          const items = dispatched && target.gateway_connection_id === "route-two" ? [receipt(second, {
+            client_sequence: 2, state: "committed", committed_catalog_revision: 8, receipt_revision: 2,
+          })] : [];
+          return { workspace_id: BACKEND_WORKSPACE_ID, catalog_revision: 8, items, unknown_operation_ids: [] };
+        },
+      },
+    });
+    await driver.restore();
+    await driver.reconcile();
+    await driver.reconcile();
+    expect(enqueued).toEqual([["route-one", [first]], ["route-two", [second]]]);
+    expect(queried).toEqual([...enqueued, ...enqueued]);
+    expect(errors).toEqual(failedFirstRoute ? [routeError] : []);
+    expect((await persistence.load(PARTITION_KEY)).map(({ operation }) => operation.state)).toEqual(["accepted", "committed"]);
+  });
+
   test("空回执发布不会覆盖持久化快照后加入的 pending", async () => {
     const persistence = recordingPort();
     const enqueued: string[][] = [];

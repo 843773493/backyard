@@ -1,3 +1,4 @@
+import { workspaceRequestKey } from "../../../web/src/api/workspaceIdentity.js";
 import { AbstractEditorWithViewState } from '../../upstream/src/vs/workbench/browser/parts/editor/editorWithViewState.js';
 import { ITextResourceConfigurationService } from '../../upstream/src/vs/editor/common/services/textResourceConfiguration.js';
 import { URI } from '../../upstream/src/vs/base/common/uri.js';
@@ -27,7 +28,7 @@ import { IEditorOptions } from '../../upstream/src/vs/platform/editor/common/edi
 import { createEditorOpenError, IEditorOpenContext, IEditorPaneSelection, IEditorPaneSelectionChangeEvent, IEditorPaneWithSelection, EditorPaneSelectionChangeReason, EditorPaneSelectionCompareResult, EditorsOrder } from '../../upstream/src/vs/workbench/common/editor.js';
 import { Emitter } from '../../upstream/src/vs/base/common/event.js';
 import { equals } from '../../upstream/src/vs/base/common/objects.js';
-import { ThreadInput, UnavailableThreadInput } from './threadInput.js';
+import { threadOpenOptions, ThreadInput, UnavailableThreadInput } from './threadInput.js';
 import { threadAttention } from './threadAttention.js';
 import { addDisposableListener } from '../../upstream/src/vs/base/browser/dom.js';
 import { ChatSurface } from './chatView.js';
@@ -41,6 +42,7 @@ import type { TranscriptViewportPosition } from '../../../web/src/components/cha
 
 export interface ThreadEditorOptions extends IEditorOptions {
   boxteamSession?: Session;
+  boxteamConnectionId?: string;
   boxteamMessage?: TurnNavigationTarget;
   boxteamRequestLog?: LLMRequestLogMatchDTO;
   boxteamTrace?: TraceMatchDTO;
@@ -138,6 +140,7 @@ export class ThreadPane extends AbstractEditorWithViewState<ThreadPaneViewState>
       id: 'boxteam.thread.removeUnavailableRecord', label: t('thread.restore.removeRecord'), run: () => this.group.closeEditor(input),
     })], { forceMessage: true });
     if (!(input instanceof ThreadInput)) throw new Error(t('thread.restore.invalidInput'));
+    if (options?.boxteamConnectionId) input.selectConnection(options.boxteamConnectionId);
     const presentation = options?.forceReload || context.newInGroup ? undefined : input.getPresentation();
     let workspaces: GatewayWorkspace[];
     try { workspaces = presentation?.workspaces ?? (await input.resolveOwner()).workspaces; }
@@ -184,7 +187,7 @@ export class ThreadPane extends AbstractEditorWithViewState<ThreadPaneViewState>
       if (!next) { items = []; cursor = undefined; }
       const release = token.onCancellationRequested(() => request.abort());
       try {
-        const page = await listThreadDirectory(0, owner.workspaceKey, owner.sessionId, {
+        const page = await listThreadDirectory(0, workspaceRequestKey(owner), owner.sessionId, {
           query: value, cursor: next, recent: value || next ? [] : recent, signal: request.signal,
         });
         if (request.signal.aborted) return [];
@@ -228,7 +231,7 @@ export class ThreadPane extends AbstractEditorWithViewState<ThreadPaneViewState>
       if (this.current !== input) return;
       if (selected.action === 'browse') browse?.();
       else void this.editorService.openEditor(new ThreadInput({ ...owner, threadId: selected.id, title: selected.title! }),
-        { pinned: true }, this.group).catch(error => this.notifications.error(error));
+        threadOpenOptions(owner.gatewayConnectionId, { pinned: true }), this.group).catch(error => this.notifications.error(error));
     };
     const refresh = (value: string, next?: string) => {
       const pending = load(value, lifetime.token, next);

@@ -1,6 +1,7 @@
 import type { APIResponse } from "../types/backend";
 import type { BrowserResourceCreateRequest, ResourceThreadRef, TerminalResourceCreateRequest, WorkspaceResourceDTO, WorkspaceResourceListDTO } from "../types/protocol_generated/boxteam/workspace/v2/public";
 import { requestJson, unwrapApiData, workspaceHeader } from "./http";
+import type { WorkspaceRequestSelection } from "./workspaceIdentity";
 import { consumeRealtimeSubscription } from "./stream/realtime";
 import {  defineRealtimeEvent } from "../../../../shared/realtime.js";
 import { validateResourceChanges } from "../../../../shared/sseRuntime.js";
@@ -15,9 +16,10 @@ interface ResourceObservation { controller: AbortController; observers: Set<Reso
 const resourceObservations = new Map<string, ResourceObservation>();
 
 /** 相同工作区与资源类型共享一次失效订阅；它只是逻辑订阅，物理连接仍归实时入口。 */
-export function observeWorkspaceResources(port: number, workspaceId: string, onChanged: (resourceIds: string[] | null) => void, signal: AbortSignal, kind: WorkspaceConnectionKind = "terminal"): Promise<void> {
+export function observeWorkspaceResources(port: number, workspaceId: WorkspaceRequestSelection, onChanged: (resourceIds: string[] | null) => void, signal: AbortSignal, kind: WorkspaceConnectionKind = "terminal"): Promise<void> {
   if (signal.aborted) return Promise.resolve();
-  const key = JSON.stringify([port, workspaceId, kind]);
+  const headers = workspaceHeader(workspaceId);
+  const key = JSON.stringify([port, headers, kind]);
   let source = resourceObservations.get(key);
   const start = !source;
   if (!source) {
@@ -41,7 +43,7 @@ export function observeWorkspaceResources(port: number, workspaceId: string, onC
     if (current.connected) {
       try { onChanged(null); } catch (error) { observer.finish(error); }
     }
-    if (start) void consumeRealtimeSubscription(port, () => ({ path: `/api/v1/resources/events?kind=${kind}`, headers: workspaceHeader(workspaceId) }), {
+    if (start) void consumeRealtimeSubscription(port, () => ({ path: `/api/v1/resources/events?kind=${kind}`, headers }), {
       signal: current.controller.signal, onConnected: () => { current.connected = true; },
       events: { resources_changed: defineRealtimeEvent((data, frame) => validateResourceChanges(data), ids => {
         for (const listener of [...current.observers]) {
@@ -53,7 +55,7 @@ export function observeWorkspaceResources(port: number, workspaceId: string, onC
   });
 }
 
-export async function listWorkspaceResources(port: number, workspaceId: string, kind: WorkspaceConnectionKind, signal?: AbortSignal,
+export async function listWorkspaceResources(port: number, workspaceId: WorkspaceRequestSelection, kind: WorkspaceConnectionKind, signal?: AbortSignal,
   retentionScope?: WorkspaceResourceDTO["retention_scope"],
 ): Promise<WorkspaceResourceListDTO> {
   const query = new URLSearchParams({ kind });
@@ -63,7 +65,7 @@ export async function listWorkspaceResources(port: number, workspaceId: string, 
   ));
 }
 
-export async function getWorkspaceResource(port: number, workspaceId: string, resourceId: string, signal?: AbortSignal,
+export async function getWorkspaceResource(port: number, workspaceId: WorkspaceRequestSelection, resourceId: string, signal?: AbortSignal,
   includeOutput = true,
 ): Promise<WorkspaceResourceDTO> {
   return unwrapApiData(await requestJson<APIResponse<WorkspaceResourceDTO>>(
@@ -73,7 +75,7 @@ export async function getWorkspaceResource(port: number, workspaceId: string, re
 }
 
 export async function createWorkspaceTerminal(
-  port: number, workspaceId: string, thread: ResourceThreadRef | null,
+  port: number, workspaceId: WorkspaceRequestSelection, thread: ResourceThreadRef | null,
   retentionScope: "thread" | "workspace" = "thread",
 ): Promise<WorkspaceResourceDTO> {
   return unwrapApiData(await requestJson<APIResponse<WorkspaceResourceDTO>>(
@@ -85,7 +87,7 @@ export async function createWorkspaceTerminal(
 }
 
 export async function createWorkspaceBrowser(
-  port: number, workspaceId: string, thread: ResourceThreadRef | null,
+  port: number, workspaceId: WorkspaceRequestSelection, thread: ResourceThreadRef | null,
   retentionScope: "thread" | "workspace" = "thread",
   viewport?: { width: number; height: number },
 ): Promise<WorkspaceResourceDTO> {
@@ -101,7 +103,7 @@ export async function createWorkspaceBrowser(
   ));
 }
 
-export async function openPersistentWorkspaceBrowser(port: number, workspaceId: string): Promise<WorkspaceResourceDTO> {
+export async function openPersistentWorkspaceBrowser(port: number, workspaceId: WorkspaceRequestSelection): Promise<WorkspaceResourceDTO> {
   return unwrapApiData(await requestJson<APIResponse<WorkspaceResourceDTO>>(
     port, "/api/v1/resources/browsers/persistent/open", {
       method: "POST", headers: workspaceHeader(workspaceId), timeoutMs: 35_000,
@@ -109,7 +111,7 @@ export async function openPersistentWorkspaceBrowser(port: number, workspaceId: 
   ));
 }
 
-export async function setWorkspaceBrowserPolicy(port: number, workspaceId: string, resource: WorkspaceResourceDTO,
+export async function setWorkspaceBrowserPolicy(port: number, workspaceId: WorkspaceRequestSelection, resource: WorkspaceResourceDTO,
   policy: BrowserResourcePolicy): Promise<WorkspaceResourceDTO> {
   const result = unwrapApiData(await requestJson<APIResponse<{ browser: WorkspaceResourceDTO }>>(
     port, `/api/v1/resources/${encodeURIComponent(resource.resource_id)}/browser-operation`, {
@@ -121,7 +123,7 @@ export async function setWorkspaceBrowserPolicy(port: number, workspaceId: strin
 }
 
 export async function controlWorkspaceResource(
-  port: number, workspaceId: string, resource: WorkspaceResourceDTO,
+  port: number, workspaceId: WorkspaceRequestSelection, resource: WorkspaceResourceDTO,
   action: ResourceAction, thread?: ResourceThreadRef,
 ): Promise<WorkspaceResourceDTO> {
   if (action === "attach" && !thread) throw new Error("关联资源必须提供明确的 session_id 与 thread_id");
@@ -133,7 +135,7 @@ export async function controlWorkspaceResource(
   ));
 }
 
-export async function observeSessionResources(port: number, workspaceId: string, sessionId: string, signal: AbortSignal,
+export async function observeSessionResources(port: number, workspaceId: WorkspaceRequestSelection, sessionId: string, signal: AbortSignal,
   changed: () => void): Promise<void> {
   await consumeRealtimeSubscription(port, () => ({ path: `/api/v1/sessions/${encodeURIComponent(sessionId)}/resources/events`,
     headers: workspaceHeader(workspaceId) }), { signal, events: {

@@ -1,3 +1,4 @@
+import type { WorkspaceRequestSelection } from "../../../api/workspaceIdentity";
 import type { RenderPanelToolbar } from "./PanelToolbar";
 import { t, formatNumber } from "../../../../../shared/core/i18n/index.js";
 import { useMemo, useState } from "react";
@@ -33,7 +34,7 @@ function browserRuntimeLabel(resource: WorkspaceResourceDTO) {
 export function BrowserContent({ controller, workspaceId, currentThread, active, selectedId, onSelect, renderToolbar,
   onOpenEditor, onChooseHtml, onBrowseCaptures }: {
   controller: WorkspaceResourcesController;
-  workspaceId: string;
+  workspaceId: WorkspaceRequestSelection;
   currentThread: ResourceThreadRef | null;
   active: boolean;
   selectedId: string | null;

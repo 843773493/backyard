@@ -84,7 +84,8 @@ async def search(
         execution = GatewaySearchService(
             registry, navigation, _http_client(request), gateway_id=request.app.state.gateway_id,
             catalog_mirror=getattr(request.app.state, "session_catalog_search_service", None),
-        ).prepare(payload, request_id=request_id, encode=_encode_search_sse)
+        ).prepare(payload, request_id=request_id, encode=_encode_search_sse,
+                  gateway_connection_id=request.headers.get("X-BoxTeam-Gateway-Connection-Id"))
     except SearchScopeError as error:
         raise HTTPException(error.status_code, detail={"code": error.code, "message": str(error)}) from error
     except TimeoutError as error:

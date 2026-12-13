@@ -5,7 +5,7 @@ import { errorMessage } from "../../utils/errorMessage";
 import { requestTaskMutation, settleTaskOperation, type TaskMutation } from "./taskActions";
 
 export function usePersistentTasks(port: number, target: GatewayWorkspaceRequestTarget, sessionId?: string, active = true, observe?: (event: api.TaskObservation) => void) {
-  const owner = useMemo(() => ({ ...target }), [target.gateway_id, target.workspace_id]);
+  const owner = useMemo(() => ({ ...target }), [target.gateway_id, target.workspace_id, target.gateway_connection_id]);
   const scope = useMemo(() => ({ controller: new AbortController(), reader: new AbortController(), busy: false, observation: 0 }), [port, owner, sessionId]);
   const current = useRef(scope);
   current.current = scope;

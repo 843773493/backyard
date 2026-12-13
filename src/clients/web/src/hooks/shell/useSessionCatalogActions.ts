@@ -351,7 +351,7 @@ export function useSessionCatalogActions({
     parentSessionId: string | null,
   ) => {
     await setSessionParent(workspaceId, sessionId, parentSessionId);
-    invalidateSessionCatalog(workspaceId);
+    invalidateSessionCatalog(gatewayWorkspaceKey(workspaceOwnerFromKey(workspaceId)));
   };
   const closeNameDialog = () => {
     if (nameDialogSubmitting) {
@@ -379,7 +379,7 @@ export function useSessionCatalogActions({
 
     void action
       .then(() => {
-        invalidateSessionCatalog(nameDialog.workspaceId);
+        invalidateSessionCatalog(gatewayWorkspaceKey(workspaceOwnerFromKey(nameDialog.workspaceId)));
         setNameDialog(null);
         dialogAction?.complete();
         nameDialogAction.current = undefined;

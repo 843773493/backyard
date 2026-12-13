@@ -84,9 +84,12 @@ async def _navigate_target(
 ) -> Response:
     gateway_id = request.app.state.gateway_id
     requested_gateway_id = parse_target_gateway_id(request.headers.get(TARGET_GATEWAY_ID_HEADER))
+    connection_id = request.headers.get("X-BoxTeam-Gateway-Connection-Id")
     try:
         if auth is not None and auth.kind == "federation":
             raise HTTPException(400, detail="联邦资源导航必须通过原 read grant relay")
+        if connection_id is not None and (not connection_id or auth is None):
+            raise HTTPException(400, detail="明确 Gateway 连接只允许当前页面选择已关联的远端目标")
         resource = parse_resource_uri(payload.uri, local_gateway_id=gateway_id)
         uri_gateway_id = parse_target_gateway_id(resource.gateway_authority)
         payload = payload.model_copy(update={"uri": resource.display_uri})
@@ -163,11 +166,19 @@ async def _navigate_target(
                 raise ResourceUriResolveError("scope_mismatch", "远端导航 scope 需要明确的目标 owner")
             payload = payload.model_copy(update={"response_uri_prefix_bytes": len(resource.gateway_authority) + 1})
             target = ResourceNavigationGrantTarget(gateway_id=resource.gateway_authority, uri=resource.display_uri)
+            if connection_id is not None and (resource.scope == "workspace" or skill_workspace_id is not None):
+                registry = _registry(request)
+                try:
+                    workspace = registry.resolve_request_target(skill_workspace_id or resource.scope_id, target.gateway_id)
+                    registry.remote_connection_for_target(workspace, connection_id=connection_id)
+                except LookupError as error:
+                    raise HTTPException(404, detail=str(error)) from error
             envelope = ResourceNavigationRelayRequest(source_gateway_id=gateway_id, navigation_target=target,
                                                      navigation=payload, workspace_id=skill_workspace_id)
             data = await request.app.state.federation_rpc_service.relay_operation(
                 target=target, operation="read", body=envelope.model_dump(mode="json"),
                 deadline_at=min(time.time() + FEDERATION_DEADLINE_SECONDS, navigation_deadline_at(deadline)),
+                connection_id=connection_id,
             )
             while isinstance(data.get("result"), dict) and "relayed_by" in data:
                 data = data["result"]

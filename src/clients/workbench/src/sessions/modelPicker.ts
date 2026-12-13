@@ -1,5 +1,6 @@
 import { t } from '../../../shared/core/i18n/index.js';
 import { AgentDirectory } from '../../../web/src/state/agentDirectory.js';
+import type { WorkspaceRouteOwner } from '../../../web/src/api/workspaceIdentity.js';
 import { EMPTY_MODEL_PREFERENCES, modelPlanSearch, updateModelPreference,
   type ModelPickerRequest, type ModelPreferences } from '../../../web/src/state/modelPicker.js';
 import type { ModelPlan } from '../../../web/src/types/backend.js';
@@ -55,13 +56,15 @@ export class ComposerModelPicker extends Disposable {
     @IStorageService private readonly storage: IStorageService,
     @IActionWidgetService private readonly widget: IActionWidgetService) { super(); }
 
-  async show(owner: { gatewayId: string; workspaceId: string }, request: ModelPickerRequest): Promise<void> {
+  async show({ gatewayId, workspaceId, gatewayConnectionId }: WorkspaceRouteOwner, request: ModelPickerRequest): Promise<void> {
     await workspaceContext.ensureReady();
     const anchor = request.anchor;
     if (this._store.isDisposed || anchor && !anchor.checkVisibility()) throw new Error(t('composer.model.sourceGone'));
     this.hide();
-    const key = 'boxteam.modelPlanPicker.' + JSON.stringify([owner.gatewayId, owner.workspaceId]);
-    const agentDirectory = AgentDirectory.forWorkspace(0, { gateway_id: owner.gatewayId, workspace_id: owner.workspaceId });
+    const key = 'boxteam.modelPlanPicker.' + JSON.stringify([gatewayId, workspaceId]);
+    const agentDirectory = AgentDirectory.forWorkspace(0, {
+      gateway_id: gatewayId, workspace_id: workspaceId, gateway_connection_id: gatewayConnectionId,
+    });
     const lifetime = createManagementTargetLifecycle(t('composer.model.sourceGone'));
     const bindings = new DisposableStore();
     const picker = anchor ? undefined : this.quick.createQuickPick<PlanPick>();

@@ -111,10 +111,19 @@ def _route(connection: HTTPConnection, auth: GatewayAuthContext, *, package_id: 
     if header_gateway and query_gateway and header_gateway != query_gateway:
         raise ValueError("插件服务目标 Gateway 头部与查询冲突")
     gateway_id = header_gateway or query_gateway or registry.gateway_id
-    with management_gateway_route(connection, gateway_id=gateway_id,
-        gateway_connection_id=connection.headers.get("X-BoxTeam-Gateway-Connection-Id"), auth=auth) as remote:
-        query = [(key, value) for key, value in connection.query_params.multi_items()
-                 if key not in {"token", "target_gateway_id"}]
+    header_connection = connection.headers.get("X-BoxTeam-Gateway-Connection-Id")
+    query_connection = connection.query_params.get("gateway_connection_id") if websocket else None
+    if header_connection is not None and query_connection is not None and header_connection != query_connection:
+        raise ValueError("插件服务 Gateway 连接头部与查询冲突")
+    connection_id = header_connection if header_connection is not None else query_connection
+    if (connection_id is not None and workspace_id is not None and gateway_id != registry.gateway_id
+            and package_id == "boxteam.developer-tools" and plugin_id in {"terminal", "browser"}):
+        registry.remote_connection_for_target(registry.resolve((gateway_id, workspace_id)), connection_id=connection_id)
+    routing_params = {"token", "target_gateway_id"}
+    if websocket:
+        routing_params.add("gateway_connection_id")
+    with management_gateway_route(connection, gateway_id=gateway_id, gateway_connection_id=connection_id, auth=auth) as remote:
+        query = [(key, value) for key, value in connection.query_params.multi_items() if key not in routing_params]
         headers = {key: value for key, value in connection.headers.items()
                    if key.lower() in {"content-type", "content-encoding", "accept", "last-event-id", "mcp-session-id", "mcp-protocol-version", "x-boxteam-plugin-instance-id", "x-boxteam-workspace-id"}}
         if bounded_stream:

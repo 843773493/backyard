@@ -140,9 +140,9 @@ class FederationRpcService:
     credential_store: FederationCredentialStore
     spoke_directory: FederationSpokeDirectoryPort | None = None
     gateway_skill_sources: GatewaySkillSourcePort | None = None
-    _channels: dict[str, FederationChannelSession] = field(default_factory=dict)
+    _channels: dict[tuple[str, str], FederationChannelSession] = field(default_factory=dict)
     _local_channels: dict[str, FederationChannelSession] = field(default_factory=dict)
-    _hub_channels: dict[str, FederationChannelSession] = field(default_factory=dict)
+    _hub_channels: dict[tuple[str, str], FederationChannelSession] = field(default_factory=dict)
 
     # --- channel 生命周期 -------------------------------------------------
 
@@ -157,7 +157,8 @@ class FederationRpcService:
 
     async def _register_channel(self, session: FederationChannelSession, *, direction: str) -> None:
         channels = self._hub_channels if session.local_role == "spoke" else self._channels
-        previous = channels.get(session.peer_gateway_id)
+        key = (session.peer_gateway_id, session.handshake.peer.connection_id)
+        previous = channels.get(key)
         self.control_store.register_channel(
             channel_instance_id=session.channel_instance_id,
             peer_gateway_id=session.peer_gateway_id,
@@ -166,7 +167,7 @@ class FederationRpcService:
             direction=direction,
         )
         self._local_channels[session.channel_instance_id] = session
-        channels[session.peer_gateway_id] = session
+        channels[key] = session
         if previous is not None and previous.channel_instance_id != session.channel_instance_id:
             await previous.close(FederationError(FEDERATION_AUTHORIZATION_REVOKED, "channel 已被新的 epoch 替代"))
             await previous.join()
@@ -178,9 +179,9 @@ class FederationRpcService:
         )
         self._local_channels.pop(channel_instance_id, None)
         for channels in (self._channels, self._hub_channels):
-            for gateway_id, session in tuple(channels.items()):
+            for key, session in tuple(channels.items()):
                 if session.channel_instance_id == channel_instance_id:
-                    channels.pop(gateway_id)
+                    channels.pop(key)
 
     async def adopt_outbound_channel(self, session: FederationChannelSession) -> None:
         """hub 记录到 spoke 的 outbound channel（拨号成功后调用）。"""
@@ -194,17 +195,29 @@ class FederationRpcService:
         return self._hub_channel_for(None)
 
     def _hub_channel_for(self, gateway_id: str | None) -> FederationChannelSession | None:
-        if gateway_id is not None and gateway_id in self._hub_channels and not self._hub_channels[gateway_id].closed:
-            return self._hub_channels[gateway_id]
-        channels = tuple(channel for channel in self._hub_channels.values() if not channel.closed)
+        active = tuple(channel for channel in self._hub_channels.values() if not channel.closed)
+        matches = tuple(channel for channel in active if channel.peer_gateway_id == gateway_id)
+        channels = matches or active
         if len(channels) > 1:
             raise FederationError(FEDERATION_TARGET_AMBIGUOUS, "存在多个入口 Gateway，无法唯一确定协作中继")
         return channels[0] if channels else None
 
-    def channel_to(self, gateway_id: str, *, qualified: bool = False) -> FederationChannelSession:
-        session = self._channels.get(gateway_id)
-        if qualified and self.spoke_directory is not None and gateway_id not in {spoke.gateway_id for spoke in self.spoke_directory.active_spokes()}:
+    def channel_to(self, gateway_id: str, *, qualified: bool = False, connection_id: str | None = None) -> FederationChannelSession:
+        directory = self.spoke_directory
+        registered = tuple(spoke.connection_id for spoke in directory.active_spokes() if spoke.gateway_id == gateway_id) if directory is not None else ()
+        if qualified and directory is not None and not registered:
             raise FederationError(FEDERATION_UNKNOWN_PEER, "authority 指向未登记的直接 spoke")
+        if connection_id is not None and directory is not None and connection_id not in registered:
+            raise FederationError(FEDERATION_UNKNOWN_PEER, "所选连接未登记为目标 Gateway 的直接 spoke")
+        candidates = (connection_id,) if connection_id is not None else registered or tuple(
+            route for peer, route in self._channels if peer == gateway_id)
+        if len(candidates) > 1:
+            raise FederationError(FEDERATION_TARGET_AMBIGUOUS, "目标 Gateway 有多条连接，请明确选择连接")
+        session = self._channels.get((gateway_id, candidates[0])) if candidates else None
+        if session is None and qualified and connection_id is None and registered and any(
+            peer == gateway_id and not channel.closed for (peer, _), channel in self._channels.items()
+        ):
+            raise FederationError(FEDERATION_UNKNOWN_PEER, "目标 Gateway 的现有 channel 与登记连接不一致")
         if session is None or session.closed:
             raise FederationError(
                 FEDERATION_CHANNEL_CLOSED if qualified else FEDERATION_TARGET_NOT_RESOLVABLE,
@@ -359,7 +372,7 @@ class FederationRpcService:
         matches = await self._local_matches(session_id, workspace_id=workspace_id) if gateway_id in {None, self.gateway_id} else []
         if gateway_id == self.gateway_id:
             pass
-        elif self.local_role == "hub" and gateway_id not in self._hub_channels:
+        elif self.local_role == "hub" and not any(peer == gateway_id for peer, _ in self._hub_channels):
             # 本地即 hub：直接向其它 active spoke fan-out 一次。
             remaining_deadline(deadline_at)
             matches.extend(
@@ -433,6 +446,7 @@ class FederationRpcService:
         operation: OperationKind,
         body: dict[str, object],
         deadline_at: float | None = None,
+        connection_id: str | None = None,
     ) -> dict[str, object]:
         """把一个 operation 经唯一 hub transit 送到目标并取回 target envelope。
 
@@ -446,8 +460,10 @@ class FederationRpcService:
         remaining = remaining_deadline(deadline_at)
         self._authorize(capability=operation, origin=self.gateway_id, session=None)
         if target.gateway_id == self.gateway_id:
+            if connection_id is not None:
+                raise FederationError(FEDERATION_UNKNOWN_PEER, "本机目标没有远端连接")
             return await self._execute_local(target=target, operation=operation, body=body, origin=self.gateway_id, remaining=remaining)
-        if self.local_role == "hub" and target.gateway_id not in self._hub_channels:
+        if connection_id is not None or (self.local_role == "hub" and not any(peer == target.gateway_id for peer, _ in self._hub_channels)):
             assert_hop_budget((self.gateway_id, target.gateway_id))
             forwarded = {
                 "body": body, "request_id": require_current_request_id("联邦 relay"),
@@ -465,7 +481,8 @@ class FederationRpcService:
                 operation=operation,
                 request_preimage=forwarded,
             )
-            channel = self.channel_to(target.gateway_id, qualified=isinstance(target, (ContextGrantTarget, ForkGrantTarget, ResourceNavigationGrantTarget, TextMutationGrantTarget)))
+            channel = self.channel_to(target.gateway_id, connection_id=connection_id,
+                                      qualified=isinstance(target, (ContextGrantTarget, ForkGrantTarget, ResourceNavigationGrantTarget, TextMutationGrantTarget)))
             require_relay_capability(channel, operation)
             result = await channel.request(
                 method=METHOD_RELAY,
@@ -646,22 +663,22 @@ class FederationRpcService:
             if not spokes:
                 raise FederationError(FEDERATION_UNKNOWN_PEER, "authority 指向未登记的直接 spoke")
         principal = principal_ref_for_gateway(origin)
-        eligible_spokes: list[FederationSpoke] = []
+        eligible_spokes: dict[str, None] = {}
         for spoke in spokes:
             if spoke.gateway_id in path:
                 if gateway_id is not None:
                     raise FederationError(FEDERATION_TRANSIT_LIMIT_EXCEEDED, "discovery authority 指向已访问 Gateway")
                 continue
 
-            eligible_spokes.append(spoke)
+            eligible_spokes[spoke.gateway_id] = None
 
-        async def query_spoke(spoke: FederationSpoke) -> list[dict[str, object]]:
+        async def query_spoke(peer_gateway_id: str) -> list[dict[str, object]]:
             self._authorize(capability="discovery", origin=origin, session=origin_channel)
             if origin != self.gateway_id:
                 self._authorize(capability="transit", origin=origin, session=origin_channel)
             remaining = remaining_deadline(deadline_at)
-            channel = self.channel_to(spoke.gateway_id, qualified=gateway_id is not None)
-            target_path = (*path, spoke.gateway_id)
+            channel = self.channel_to(peer_gateway_id, qualified=gateway_id is not None)
+            target_path = (*path, peer_gateway_id)
             assert_hop_budget(target_path)
             forwarded = {
                 "request_id": require_current_request_id("联邦 discovery"), "session_id": session_id,
@@ -672,7 +689,7 @@ class FederationRpcService:
             grant = self._sign_grant(
                 grant_kind="discovery",
                 origin_gateway_id=origin,
-                audience_gateway_id=spoke.gateway_id,
+                audience_gateway_id=peer_gateway_id,
                 transit_path=target_path,
                 principal_ref=principal,
                 lifetime=min(DISCOVERY_GRANT_LIFETIME_SECONDS, remaining),
@@ -1045,7 +1062,7 @@ class FederationRpcService:
         if credential.peer_gateway_id != expected_peer or not secrets.compare_digest(hashlib.sha256(credential.token.encode()).hexdigest(), session.handshake.credential_digest):
             raise FederationError(FEDERATION_AUTHORIZATION_REVOKED, "channel 凭据已变更或不属于当前 peer")
         channels = self._hub_channels if session.local_role == "spoke" else self._channels
-        current = channels.get(session.peer_gateway_id)
+        current = channels.get((session.peer_gateway_id, session.handshake.peer.connection_id))
         if current is not session:
             raise FederationError(FEDERATION_AUTHORIZATION_REVOKED, "旧 channel 已被新的 epoch 替代")
 

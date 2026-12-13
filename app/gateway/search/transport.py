@@ -34,12 +34,13 @@ logger = logging.getLogger(__name__)
 
 class SearchTransport:
     def __init__(self, registry: GatewayWorkspaceRegistry, client: httpx.AsyncClient, *, gateway_id: str, request_id: str,
-                 catalog_mirror: GatewaySessionCatalogSearchService | None = None) -> None:
+                 catalog_mirror: GatewaySessionCatalogSearchService | None = None, gateway_connection_id: str | None = None) -> None:
         self.registry = registry
         self.client = client
         self.gateway_id = gateway_id
         self.request_id = request_id
         self.catalog_mirror = catalog_mirror
+        self.gateway_connection_id = gateway_connection_id
 
     async def query(self, job: SearchJob) -> SearchPage:
         if job.key.diagnostics is not None:
@@ -66,7 +67,7 @@ class SearchTransport:
         try:
             return SearchPage(await self._query_owner(job))
         except SearchBranchError as error:
-            if error.code != "target_unavailable" or not job.allow_catalog_mirror:
+            if error.code != "target_unavailable" or not job.allow_catalog_mirror or self.gateway_connection_id is not None:
                 raise
             return await run_sync_shielded(self._query_mirror, job, error)
 
@@ -108,11 +109,11 @@ class SearchTransport:
         target_id = (job.key.owner.gateway_id, job.key.owner.workspace_id)
         target = self.registry.resolve(target_id)
         try:
-            url = self.registry.resolve_service_url(target_id, "workspace_api")
+            url = self.registry.resolve_service_url(target_id, "workspace_api", gateway_connection_id=self.gateway_connection_id)
+            headers = self.registry.target_request_headers(target, gateway_connection_id=self.gateway_connection_id)
+            lease = self.registry.acquire_route_reference(target_id, streaming=False, gateway_connection_id=self.gateway_connection_id)
         except LookupError as error:
             raise SearchBranchError("target_unavailable", str(error), retryable=True) from error
-        headers = self.registry.target_request_headers(target)
-        lease = self.registry.acquire_route_reference(target_id, streaming=False)
         operation = asyncio.create_task(self._read(job, url, headers))
         invalidated = asyncio.create_task(lease.invalidated.wait())
 

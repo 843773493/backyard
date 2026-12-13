@@ -863,7 +863,7 @@ async def test_qualified_discovery_and_context_rejects_share_original_star_chann
                 body={**body, "resource_target":unknown.to_payload(), "read":{**body["read"],"uri":unknown.uri}},
             )
         assert error.value.code == FEDERATION_UNKNOWN_PEER
-        channel = hub.service._channels["gateway_c"]
+        channel = hub.service.channel_to("gateway_c")
         await channel.close()
         await channel.join()
         hub.service.unregister_channel(channel.channel_instance_id)
@@ -928,7 +928,7 @@ async def test_navigation_read_grant_keeps_policy_deadline_and_channel_rejection
             assert error.value.code == FEDERATION_AUTHORIZATION_REVOKED
             owner.service.policy_store.publish({"rules": []})
         assert len(executed) == 1
-        channel = hub.service._channels["gateway_c"]
+        channel = hub.service.channel_to("gateway_c")
         await channel.close()
         await channel.join()
         hub.service.unregister_channel(channel.channel_instance_id)

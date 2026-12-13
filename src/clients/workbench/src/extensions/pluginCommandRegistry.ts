@@ -15,6 +15,7 @@ import { t } from '../../../shared/core/i18n/index.js';
 
 export const pluginGatewayContextKey = 'boxteam.pluginGateway';
 export const pluginWorkspaceContextKey = 'boxteam.pluginWorkspace';
+export const pluginRouteContextKey = 'boxteam.pluginGatewayConnection';
 /** 首批公布的上下文和菜单；不因为上游支持更多位置而隐式开放。 */
 export const pluginCommandContextKeys = new Set([
   pluginGatewayContextKey, pluginWorkspaceContextKey, 'editorTextFocus', 'editorHasSelection',
@@ -24,17 +25,17 @@ export const pluginCommandMenus = new Map([
   ['commandPalette', MenuId.CommandPalette], ['editor/title', MenuId.EditorTitle], ['editor/context', MenuId.EditorContext],
 ]);
 
-export interface PluginCommandOwner { gatewayId: string; workspaceId?: string }
+export interface PluginCommandOwner { gatewayId: string; workspaceId?: string; gatewayConnectionId?: string }
 
 /** Quick Access 在聚焦前捕获的 owner 沿同次模式转接保留，不读管理页选择。 */
 export function pluginCommandPaletteContext(context: IContextKeyService, options?: object): IContextKeyService {
   const invocation = options as { pluginCommandOwner?: PluginCommandOwner; pluginCommandContext?: readonly [string, unknown][] } | undefined;
   const owner = invocation?.pluginCommandOwner;
   const captured = new Map(invocation?.pluginCommandContext);
-  return context.createOverlay([...pluginCommandContextKeys].map(key => [key,
+  return context.createOverlay([[pluginRouteContextKey, owner?.gatewayConnectionId ?? ''], ...[...pluginCommandContextKeys].map(key => [key,
     key === pluginGatewayContextKey ? owner?.gatewayId ?? ''
       : key === pluginWorkspaceContextKey ? owner?.workspaceId ?? ''
-        : captured.has(key) ? captured.get(key) : context.getContextKeyValue(key)] as [string, unknown]));
+        : captured.has(key) ? captured.get(key) : context.getContextKeyValue(key)] as [string, unknown])]);
 }
 
 /** 原生命令保持原 scoped context；只有自有贡献使用打开浮层前的冻结条件。 */
@@ -53,7 +54,7 @@ export function pluginCommandId(packageId: string, pluginId: string, commandId: 
 }
 
 export function pluginTargetKey(target: PluginContributionTarget): string {
-  return JSON.stringify([target.gateway_id, target.workspace_id ?? null]);
+  return JSON.stringify([target.gateway_id, target.workspace_id ?? null, target.gateway_connection_id ?? null]);
 }
 
 function condition(value?: string): ContextKeyExpression | undefined {
@@ -145,7 +146,8 @@ export class PluginCommandContributions implements IDisposable {
     if (!binding?.enabled || (binding.workspace_id ?? undefined) !== target.workspace_id) throw new Error(t('plugins.commandBindingInvalid'));
     const key = JSON.stringify([binding.package_id, binding.plugin_id]);
     const scope = ContextKeyExpr.and(ContextKeyExpr.equals(pluginGatewayContextKey, target.gateway_id),
-      target.workspace_id ? ContextKeyExpr.equals(pluginWorkspaceContextKey, target.workspace_id) : undefined)!;
+      target.workspace_id ? ContextKeyExpr.equals(pluginWorkspaceContextKey, target.workspace_id) : undefined,
+      ContextKeyExpr.equals(pluginRouteContextKey, target.gateway_connection_id ?? ''))!;
     if (new Set(publication.commands.map(command => command.id)).size !== publication.commands.length) throw new Error(t('plugins.commandDuplicateDeclaration'));
     const ids = new Set(publication.commands.map(command => command.id));
     for (const entries of [publication.menus, publication.keybindings]) {
@@ -192,7 +194,8 @@ export class PluginCommandContributions implements IDisposable {
         const frozen = args[0] instanceof PluginCommandSource ? args.shift() as PluginCommandSource : undefined;
         const owner = frozen ? undefined : this.owner(accessor);
         const candidates = frozen ? [frozen] : [...sources].filter(item => item.target.gateway_id === owner!.gatewayId
-          && (!item.target.workspace_id || item.target.workspace_id === owner!.workspaceId));
+          && (!item.target.workspace_id || item.target.workspace_id === owner!.workspaceId)
+          && item.target.gateway_connection_id === owner!.gatewayConnectionId);
         if (candidates.length !== 1) throw new Error(t('plugins.commandTargetAmbiguous', id));
         this.assertCurrent(candidates[0]);
         return this.execute(accessor, candidates[0], args);

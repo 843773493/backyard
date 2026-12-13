@@ -1,4 +1,4 @@
-import { gatewayWorkspaceKey, workspaceOwnerFromKey } from "../../api/workspaceIdentity";
+import { gatewayWorkspaceKey, workspaceOwnerFromKey, workspaceRequestKey } from "../../api/workspaceIdentity";
 import { afterEach, describe, expect, test } from "bun:test";
 import type { Session, SessionForkRequest, ThreadSelectionDTO } from "../../types/backend";
 import type { GatewayWorkspaceRequestTarget } from "../../api/workspaceIdentity";
@@ -715,6 +715,28 @@ describe("会话生命周期失败后的后端重取校准", () => {
     expect(runtime.submitted[0]?.intent.kind).toBe("rename_node");
     expect(readState().currentSession).toEqual(committed);
     expect(readState().sessions[0]).toEqual(committed);
+  });
+
+  test("独立 Thread 用冻结连接回读重命名，并更新当前会话镜像", async () => {
+    const before = raceSession("ses_lifecycle");
+    const committed = { ...before, title: "新标题", updated_at: "2026-10-04T00:00:00Z" };
+    const workspaceId = workspaceRequestKey({ ...workspaceOwnerFromKey(RACE_WORKSPACE), gatewayConnectionId: "connection-2" });
+    installGatewayFetch(({ path, method, init }) => {
+      if (path === `/api/v1/sessions/${before.session_id}` && method === "GET") {
+        expect(new Headers(init?.headers).get("X-BoxTeam-Gateway-Connection-Id")).toBe("connection-2");
+        return apiSuccessResponse(committed);
+      }
+      return undefined;
+    });
+    const { state: readState, actions } = mountSessionLifecycleActions({
+      apiPort: 8014, currentSession: before, workspaceId,
+      state: createSessionHookState({ workspaceId, currentSession: before, sessions: [before] }),
+    });
+
+    await actions.renameSession(before.session_id, committed.title);
+
+    expect(readState().currentSession).toEqual(committed);
+    expect(readState().sessionsByWorkspace.get(workspaceId)).toEqual([committed]);
   });
 
   test("W9-b2 会话命名空标题也走统一失败上报", async () => {

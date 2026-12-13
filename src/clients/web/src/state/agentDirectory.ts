@@ -1,7 +1,7 @@
 import { watchConfigChanges } from "../api/configSources";
 import { getApiBaseUrl, HttpRequestError } from "../api/http";
 import { listAgents } from "../api/workspace";
-import { gatewayWorkspaceKey, workspaceOwnerFromKey, type GatewayWorkspaceRequestTarget } from "../api/workspaceIdentity";
+import { gatewayWorkspaceKey, workspaceRequestTargetFromKey, type GatewayWorkspaceRequestTarget } from "../api/workspaceIdentity";
 import type { Agent } from "../types/backend";
 
 type Snapshot = { agents?: Agent[]; error?: unknown };
@@ -10,11 +10,8 @@ const directories = new Map<string, AgentDirectory>();
 /** 分屏和 Settings 共用工作区的已生效目录。 */
 export class AgentDirectory {
   static forWorkspace(port: number, owner: string | GatewayWorkspaceRequestTarget): AgentDirectory {
-    const workspace = typeof owner === "string" ? owner : gatewayWorkspaceKey(owner);
-    const identity = workspaceOwnerFromKey(workspace);
-    const target = typeof owner === "string"
-      ? { gateway_id: identity.gatewayId, workspace_id: identity.workspaceId } : owner;
-    const key = JSON.stringify([getApiBaseUrl(port), workspace, target.gateway_connection_id]);
+    const target = typeof owner === "string" ? workspaceRequestTargetFromKey(owner) : owner;
+    const key = JSON.stringify([getApiBaseUrl(port), gatewayWorkspaceKey(target), target.gateway_connection_id]);
     const existing = directories.get(key);
     if (existing) return existing;
     return new AgentDirectory(port, target, key);

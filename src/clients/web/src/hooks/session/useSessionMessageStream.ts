@@ -165,25 +165,26 @@ export function observeTranscript(
 }
 
 export function useSessionMessageStream({
-  apiPort, sessionId, threadId, workspaceId, sessionCacheKey, setState, reconcileHistory, reloadNonce = 0,
+  apiPort, sessionId, threadId, workspaceId, observationWorkspaceId = workspaceId, sessionCacheKey, setState, reconcileHistory, reloadNonce = 0,
 }: {
   apiPort: number | null;
   sessionId: string | null;
   threadId: string | null;
   workspaceId: string | null;
+  observationWorkspaceId?: string | null;
   sessionCacheKey: string | null;
   setState: SetAppState;
   reconcileHistory: (position: TranscriptHistoryVersion) => Promise<void>;
   reloadNonce?: number;
 }) {
-  const observationState = useWorkspaceObservationState(workspaceId);
+  const observationState = useWorkspaceObservationState(observationWorkspaceId);
   const reconcileHistoryRef = useRef(reconcileHistory);
   const lastReload = useRef(reloadNonce);
   reconcileHistoryRef.current = reconcileHistory;
   useEffect(() => {
     if (apiPort === null || !sessionId || !threadId || !sessionCacheKey || observationState.paused) return;
     const controller = new AbortController();
-    const unregister = registerWorkspaceObservation(workspaceId, controller);
+    const unregister = registerWorkspaceObservation(observationWorkspaceId, controller);
     const owner = { sessionId, threadId, workspaceId };
     const reload = lastReload.current !== reloadNonce;
     lastReload.current = reloadNonce;
@@ -258,5 +259,5 @@ export function useSessionMessageStream({
       unregister();
       controller.abort();
     };
-  }, [apiPort, sessionId, threadId, sessionCacheKey, workspaceId, observationState, setState, reloadNonce]);
+  }, [apiPort, sessionId, threadId, sessionCacheKey, workspaceId, observationWorkspaceId, observationState, setState, reloadNonce]);
 }

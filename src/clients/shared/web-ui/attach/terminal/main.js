@@ -9,6 +9,7 @@ const params = new URLSearchParams(window.location.search);
 const terminalId = params.get("terminalId");
 const workspaceId = params.get("workspaceId");
 const targetGatewayId = params.get("target_gateway_id");
+const gatewayConnectionId = params.get("gateway_connection_id");
 const ownerApiBase = window.location.origin;
 let ownerResource = null;
 let resumeLoading = false;
@@ -106,6 +107,7 @@ function backendWsUrl(service) {
   const url = new URL(`/api/gateway/service-plugins/${parts.join("/")}/instances/${encodeURIComponent(service.instance_id)}/services/socket/terminal`, window.location.origin);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   url.searchParams.set("token", gatewayToken);
+  if (gatewayConnectionId) url.searchParams.set("gateway_connection_id", gatewayConnectionId);
   url.searchParams.set("workspace_id", workspaceId);
   url.searchParams.set("target_gateway_id", service.gateway_id);
   url.searchParams.set("package_version", service.package_version);
@@ -123,6 +125,7 @@ async function initializeGatewayAuth() {
   backendRequestHeaders = {
     "X-Local-Token": token, "X-BoxTeam-Workspace-Id": workspaceId,
     "X-BoxTeam-Target-Gateway-Id": targetGatewayId,
+    ...(gatewayConnectionId ? { "X-BoxTeam-Gateway-Connection-Id": gatewayConnectionId } : {}),
   };
 }
 
@@ -378,6 +381,7 @@ async function startStatusObservation() {
       const response = await openRealtimeSubscription(url.href, gatewayToken, {
         path: '/api/v1/resources/events', headers: {
           'X-BoxTeam-Workspace-ID': workspaceId, 'X-BoxTeam-Target-Gateway-ID': targetGatewayId,
+          ...(gatewayConnectionId ? { 'X-BoxTeam-Gateway-Connection-Id': gatewayConnectionId } : {}),
         },
       }, controller.signal);
       if (!response.ok) {

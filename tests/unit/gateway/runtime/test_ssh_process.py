@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -35,7 +36,8 @@ def test_managed_ssh_forward_uses_only_requested_ports(
         ),
     )
 
-    def fake_spawn(command: list[str], **_: object) -> object:
+    def fake_spawn(command: list[str], *, cwd: Path | None, **_: object) -> object:
+        assert cwd == ((tmp_path / "logs").resolve() if os.name == "nt" else None)
         commands.append(command)
         return process
 

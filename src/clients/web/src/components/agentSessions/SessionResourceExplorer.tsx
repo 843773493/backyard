@@ -62,6 +62,7 @@ interface SessionResourceExplorerProps {
   activeWorkspaceId: string | null;
   currentSessionId: string;
   currentSessionWorkspaceId: string | null;
+  currentSessionConnectionId?: string;
   selectedSessionKey: string | null;
   searchOpen: boolean;
   searchQuery: string;
@@ -166,6 +167,7 @@ export default function SessionResourceExplorer({
   activeWorkspaceId,
   currentSessionId,
   currentSessionWorkspaceId,
+  currentSessionConnectionId,
   selectedSessionKey,
   searchOpen,
   searchQuery,
@@ -218,6 +220,7 @@ export default function SessionResourceExplorer({
     searchQuery,
     currentSessionId,
     currentSessionWorkspaceId,
+    currentSessionConnectionId,
     workspaceNavigationSyncKey: buildWorkspaceNavigationSyncKey(workspaces),
     catalogRefreshVersions,
     sessionCatalogOutboxRuntime,

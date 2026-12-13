@@ -2,11 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { t } from "../../../../shared/core/i18n/index.js";
 import { controlWorkspaceResource, createWorkspaceBrowser, createWorkspaceTerminal, listWorkspaceResources, observeWorkspaceResources, openPersistentWorkspaceBrowser, setWorkspaceBrowserPolicy } from "../../api/workspaceResources";
 import type { BrowserResourcePolicy, ResourceAction, ResourceThreadRef, WorkspaceConnectionKind, WorkspaceResourceDTO } from "../../api/workspaceResources";
+import { gatewayWorkspaceKey, type WorkspaceRequestSelection } from "../../api/workspaceIdentity";
 import { errorMessage } from "../../utils/errorMessage";
 import { HttpRequestError } from "../../api/http";
 import { settleWorkspaceResourceOperation, type DispatchWorkspaceResourceAction } from "./resourceActions";
 
-export function useWorkspaceResources(apiPort: number, workspaceId: string | null, kind: WorkspaceConnectionKind, enabled: boolean,
+export function useWorkspaceResources(apiPort: number, workspaceId: WorkspaceRequestSelection | null, kind: WorkspaceConnectionKind, enabled: boolean,
   dispatchControl: DispatchWorkspaceResourceAction, retentionScope?: WorkspaceResourceDTO["retention_scope"]) {
   const [items, setItems] = useState<WorkspaceResourceDTO[]>([]);
   const [loading, setLoading] = useState(false);
@@ -57,14 +58,15 @@ export function useWorkspaceResources(apiPort: number, workspaceId: string | nul
       }
     }
   }, [apiPort, scope, workspaceId, kind, retentionScope]);
-  useEffect(() => {
+  const [renderedScope, setRenderedScope] = useState(scope);
+  if (renderedScope !== scope) {
+    setRenderedScope(scope);
     setItems([]);
     setReadError(null);
     setOperationError(null);
     setLoading(false);
     setMutating(false);
-    return () => { ++scope.generation; };
-  }, [scope]);
+  }
   useEffect(() => {
     if (!enabled || !workspaceId) return;
     scope.observing = true;
@@ -112,7 +114,9 @@ export function useWorkspaceResources(apiPort: number, workspaceId: string | nul
   }, [apiPort, replace, refresh, scope, workspaceId, kind, retentionScope]);
   const control = useCallback(async (resource: WorkspaceResourceDTO, action: ResourceAction, thread?: ResourceThreadRef) => {
     const run = (selected: ResourceAction, ref?: ResourceThreadRef) => mutate(() => controlWorkspaceResource(apiPort, workspaceId!, resource, selected, ref));
-    const result = await dispatchControl(action, { workspaceKey: workspaceId!, resource, run }, thread);
+    const route = typeof workspaceId === "string" ? undefined : workspaceId ?? undefined;
+    const workspaceKey = route ? gatewayWorkspaceKey(route) : workspaceId as string;
+    const result = await dispatchControl(action, { workspaceKey, route, resource, run }, thread);
     // 原组件只在写入确已执行时消费完整回执；命令取消不伪造资源。
     if (!result) throw new Error(t("resources.errors.operationCancelled"));
     return result;

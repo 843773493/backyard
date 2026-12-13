@@ -4,21 +4,23 @@ import { INotificationService } from '../../upstream/src/vs/platform/notificatio
 import { IViewsService } from '../../upstream/src/vs/workbench/services/views/common/viewsService.js';
 import { registerWorkbenchContribution2, WorkbenchPhase } from '../../upstream/src/vs/workbench/common/contributions.js';
 import { t } from '../../../shared/core/i18n/index.js';
-import type { WorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
-import { gatewayWorkspaceOwner, requireGatewayWorkspaceRequestTarget } from '../../../web/src/api/workspaceIdentity.js';
+import type { WorkspaceRouteOwner } from '../../../web/src/api/workspaceIdentity.js';
+import { requireGatewayWorkspaceRequestTarget, workspaceRequestTargetFromKey } from '../../../web/src/api/workspaceIdentity.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
 import { managementGateway, onDidChangePanelManagementTarget, panelManagementSelection, selectManagementTarget, type ManagementTarget } from '../workspace/managementTarget.js';
 
 interface PanelSelection { target: ManagementTarget; workspaceId?: string }
 
 /** 显式资源定位只改变面板自己的范围，不激活导航工作区。 */
-export function selectPanelWorkspace(owner: WorkspaceOwner): void {
+export function selectPanelWorkspace(owner: WorkspaceRouteOwner): void {
   const workspace = requireGatewayWorkspaceRequestTarget(workspaceContext.getSnapshot().workspaces, owner);
-  const target = managementGateway('panel', workspace.gateway_id);
-  if (workspace.connection_kind === 'remote_gateway') {
-    const connections = workspace.remote_gateways.filter(item => item.gateway_id === workspace.gateway_id);
-    if (connections.length !== 1) throw new Error(t('workbench.resource.gatewayNotLoaded'));
-    target.gateway_connection_id = connections[0].gateway_connection_id;
+  const connection = workspace.remote_gateways.find(item => item.gateway_connection_id === owner.gatewayConnectionId);
+  const target = owner.gatewayConnectionId ? {
+    gateway_id: workspace.gateway_id, connection_kind: workspace.connection_kind,
+    gateway_connection_id: owner.gatewayConnectionId, name: connection?.name ?? owner.gatewayConnectionId,
+  } : managementGateway('panel', workspace.gateway_id);
+  if (!target.gateway_connection_id && workspace.remote_gateways.length === 1) {
+    target.gateway_connection_id = workspace.remote_gateways[0].gateway_connection_id;
   }
   selectManagementTarget('panel', target, workspace.workspace_id);
 }
@@ -57,8 +59,12 @@ export class WorkspacePanelState extends Disposable {
     }
     if (this.openMcpAfterRestore && !snapshot.loading && !snapshot.error) {
       this.openMcpAfterRestore = false;
-      const explicit = new URLSearchParams(location.search).get('mcp_workspace')!;
-      try { selectPanelWorkspace(gatewayWorkspaceOwner(requireGatewayWorkspaceRequestTarget(snapshot.workspaces, explicit))); }
+      const query = new URLSearchParams(location.search);
+      try {
+        const { gateway_id, workspace_id, gateway_connection_id } = workspaceRequestTargetFromKey(query.get('mcp_workspace')!);
+        selectPanelWorkspace({ gatewayId: gateway_id, workspaceId: workspace_id,
+          gatewayConnectionId: query.get('gateway_connection_id') ?? gateway_connection_id });
+      }
       catch (cause) { this.notifications.error(String(cause)); }
       void this.views.openView('boxteam.mcp.view', true).catch((cause: unknown) => this.notifications.error(String(cause)));
     }

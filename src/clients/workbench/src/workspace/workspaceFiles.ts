@@ -21,7 +21,7 @@ import type { WorkspaceFileList } from '../../../web/src/types/backend.js';
 import type { ResourceNavigationResultDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
 import type { WorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
 import { AUDIO_PREVIEW_EDITOR_ID, IMAGE_PREVIEW_EDITOR_ID, VIDEO_PREVIEW_EDITOR_ID } from '../../upstream/src/vs/workbench/contrib/mediaPreview/common/mediaPreview.js';
-import { gatewayWorkspaceKey } from '../../../web/src/api/workspaceIdentity.js';
+import { gatewayWorkspaceKey, workspaceRequestKey } from '../../../web/src/api/workspaceIdentity.js';
 import { streamWorkspaceFileEvents } from '../../../web/src/api/stream/workspaceFileEvents.js';
 import { getWorkspaceFileRoots, getWorkspaceFiles, readWorkspaceRawFile, getWorkspaceRawFileMimeType } from '../../../web/src/api/workspaceFilesystem.js';
 import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
@@ -32,6 +32,34 @@ import { openWorkspaceFileIntentStore } from '../../../web/src/state/workspaceFi
 import { waitForWorkspaceFileOperation, WorkspaceFileIntentRejectedError } from '../../../web/src/state/workspaceFiles/dispatcher.js';
 
 const scheme = 'boxteam-file';
+// 文件和 SCM 共用浏览选择；单独打开的原生编辑器可持有自己的显式连接。
+const fileConnections = new Map<string, string>();
+const editorConnections = new Map<string, string>();
+let fileEntryGateway = workspaceContext.getSnapshot().gatewayId;
+workspaceContext.subscribe(() => {
+  const entry = workspaceContext.getSnapshot().gatewayId;
+  if (entry !== fileEntryGateway) { fileConnections.clear(); editorConnections.clear(); fileEntryGateway = entry; }
+});
+
+export function setWorkspaceFileConnection(owner: WorkspaceOwner, connectionId?: string): void {
+  const key = gatewayWorkspaceKey(owner);
+  if (connectionId) fileConnections.set(key, connectionId);
+  else fileConnections.delete(key);
+}
+
+export function bindWorkspaceFileConnection(resource: URI, connectionId?: string): URI {
+  const key = resource.scheme === scheme ? resource.with({ query: '', fragment: '' }).toString() : resource.toString();
+  if (connectionId) editorConnections.set(key, connectionId);
+  else editorConnections.delete(key);
+  return resource;
+}
+
+export function workspaceFileRequestKey(owner: WorkspaceOwner, resource?: URI): string {
+  const editorRoute = resource && editorConnections.get(resource.scheme === scheme
+    ? resource.with({ query: '', fragment: '' }).toString() : resource.toString());
+  return workspaceRequestKey({ ...owner, gatewayConnectionId: editorRoute ?? fileConnections.get(gatewayWorkspaceKey(owner)) });
+}
+
 interface FileWatch {
   controller: AbortController;
   resources: Map<string, { resource: URI; references: number }>;
@@ -78,16 +106,15 @@ export function restoreWorkspaceFileRevision(files: IFileService, resource: URI,
 /** 每次准入按 owner 批量取规范引用；结果只沿本次调用传递，不保存身份缓存。 */
 export async function canonicalWorkspaceFileResources(resources: readonly URI[], signal?: AbortSignal): Promise<URI[]> {
   const result = [...resources];
-  const groups = new Map<string, { source: ReturnType<typeof workspaceFileSource>; indices: number[] }>();
+  const groups = new Map<string, number[]>();
   resources.forEach((resource, index) => {
     if (resource.scheme !== scheme) return;
-    const source = workspaceFileSource(resource), key = JSON.stringify([source.gatewayId, source.workspaceId]);
+    const source = workspaceFileSource(resource), key = workspaceFileRequestKey(source, resource);
     if (source.path === source.root) return;
-    const group = groups.get(key) ?? { source, indices: [] };
-    group.indices.push(index); groups.set(key, group);
+    const group = groups.get(key) ?? [];
+    group.push(index); groups.set(key, group);
   });
-  await Promise.all([...groups.values()].map(async ({ source, indices }) => {
-    const workspaceKey = gatewayWorkspaceKey(source);
+  await Promise.all([...groups.entries()].map(async ([workspaceKey, indices]) => {
     for (let offset = 0; offset < indices.length; offset += 100) {
       signal?.throwIfAborted();
       const batch = indices.slice(offset, offset + 100);
@@ -100,7 +127,9 @@ export async function canonicalWorkspaceFileResources(resources: readonly URI[],
         const root = resourceFileRootUri(reply.uris[position]);
         if (!root) throw new Error('文件规范引用响应缺少 owner 文件根');
         const canonical = workspaceFileUri(original, reply.uris[position], root).with({ query: resources[index].query });
-        result[index] = canonical.path === resources[index].path ? resources[index] : canonical;
+        if (canonical.path === resources[index].path) return;
+        const key = resources[index].with({ query: '', fragment: '' }).toString();
+        result[index] = bindWorkspaceFileConnection(canonical, editorConnections.get(key));
       });
     }
   }));
@@ -147,7 +176,7 @@ export async function workspaceFileMimeType(resource: URI, token?: CancellationT
   const cancellation = token?.onCancellationRequested(() => controller.abort());
   if (token?.isCancellationRequested) controller.abort();
   try {
-    const mime = await getWorkspaceRawFileMimeType(0, source.path, gatewayWorkspaceKey(source), controller.signal);
+    const mime = await getWorkspaceRawFileMimeType(0, source.path, workspaceFileRequestKey(source, resource), controller.signal);
     controller.signal.throwIfAborted();
     return mime;
   } finally { cancellation?.dispose(); release(); }
@@ -222,7 +251,7 @@ class WorkspaceFiles implements IFileSystemProviderWithFileReadWriteCapability, 
   private async access<T>(resource: URI, action: (workspaceKey: string) => Promise<T>, signal?: AbortSignal): Promise<T> {
     const source = workspaceFileSource(resource);
     // 真实请求由 Gateway 按完整 owner 解析和授权，不在每次 I/O 前重复枚举登记表。
-    const workspaceKey = gatewayWorkspaceKey(source);
+    const workspaceKey = workspaceFileRequestKey(source, resource);
     signal?.throwIfAborted();
     try { return await action(workspaceKey); }
     catch (error) {
@@ -245,7 +274,7 @@ class WorkspaceFiles implements IFileSystemProviderWithFileReadWriteCapability, 
   }
   private async createEntry(resource: URI, kind: 'file' | 'directory'): Promise<void> {
     const source = workspaceFileSource(resource);
-    const workspaceKey = gatewayWorkspaceKey(source);
+    const workspaceKey = workspaceFileRequestKey(source, resource);
     const roots = await getWorkspaceFileRoots(0, workspaceKey);
     const root = source.root;
     const scope: 'workspace' | 'filesystem' | null = root === roots.workspace_uri ? 'workspace'
@@ -260,7 +289,7 @@ class WorkspaceFiles implements IFileSystemProviderWithFileReadWriteCapability, 
     const intentStore = await openWorkspaceFileIntentStore();
     const intentScope = { gatewayId: source.gatewayId, workspaceId: source.workspaceId, workspaceRoot: roots.workspace_uri, actor: 'local' as const };
     for (const previous of await intentStore.load(intentScope)) {
-      const previousReceipt = await waitForWorkspaceFileOperation(0, previous, intentStore);
+      const previousReceipt = await waitForWorkspaceFileOperation(0, previous, intentStore, undefined, undefined, workspaceKey);
       await intentStore.remove(previous);
       if (previousReceipt.state !== 'committed') throw new Error(`前序文件操作未提交: ${previousReceipt.error_detail ?? previousReceipt.state}`);
     }
@@ -276,7 +305,7 @@ class WorkspaceFiles implements IFileSystemProviderWithFileReadWriteCapability, 
     });
     let conflict = false;
     try {
-      const receipt = await waitForWorkspaceFileOperation(0, record, intentStore);
+      const receipt = await waitForWorkspaceFileOperation(0, record, intentStore, undefined, undefined, workspaceKey);
       if (receipt.state !== 'committed') {
         if (['rejected', 'cancelled', 'dependency_failed'].includes(receipt.state)) await intentStore.remove(record);
         conflict = receipt.state === 'rejected' && receipt.error_code === 'file_operation_conflict'
@@ -411,13 +440,14 @@ class WorkspaceFiles implements IFileSystemProviderWithFileReadWriteCapability, 
   }
   watch(resource: URI): IDisposable {
     const source = workspaceFileSource(resource);
-    const key = this.key(workspaceFileUri(source, source.path, source.root));
+    const requestKey = workspaceFileRequestKey(source, resource);
+    const key = JSON.stringify([this.key(workspaceFileUri(source, source.path, source.root)), requestKey]);
     let watch = this.watches.get(key);
     if (!watch) {
       watch = { controller: new AbortController(), resources: new Map() };
       this.watches.set(key, watch);
       const active = watch;
-      void this.watchPath(source, active).catch(error => {
+      void this.watchPath(source, active, requestKey).catch(error => {
         if (!active.controller.signal.aborted) this.watchErrors.fire(`文件监听失败：${error instanceof Error ? error.message : String(error)}`);
       });
     }
@@ -431,9 +461,8 @@ class WorkspaceFiles implements IFileSystemProviderWithFileReadWriteCapability, 
   }
 
   /** 只订阅调用者请求的资源；目标后端在实际父目录共享原生监听。 */
-  private async watchPath(source: ReturnType<typeof workspaceFileSource>, watch: FileWatch): Promise<void> {
+  private async watchPath(source: ReturnType<typeof workspaceFileSource>, watch: FileWatch, workspaceKey: string): Promise<void> {
     const signal = watch.controller.signal;
-    const workspaceKey = gatewayWorkspaceKey(source);
     if (signal.aborted) return;
     const invalidate = () => this.changes.fire([...watch.resources.values()].map(({ resource }) => ({ resource, type: FileChangeType.UPDATED })));
     let connected = false;

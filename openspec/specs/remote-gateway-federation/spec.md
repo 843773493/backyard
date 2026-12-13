@@ -45,6 +45,11 @@ SSH 远程连接 SHALL（必须）只转发远程 Gateway 控制端点，MUST NO
 - **WHEN** 发现两个来源 Gateway 各自直接管理相同 UUID 的工作区
 - **THEN** 投影、活动选择及代理按来源 Gateway 区分两者，不生成本地工作区别名
 
+#### Scenario: 同一工作区通过多条连接访问
+- **WHEN** 同一入口 Gateway 有多条连接通向同一个原生工作区，用户明确选择其中一条
+- **THEN** 客户端把该连接随请求和后续观察提交给入口 Gateway，入口 Gateway 校验并按指定连接路由，资源身份保持原 Gateway ID 和工作区 UUID
+- **AND** 连接无效或不可用时返回原路由错误；没有明确选择且无法唯一解析时报告歧义
+
 ### Requirement: 委托后端生命周期
 本地 Gateway SHALL（必须）把远程工作区的重启和状态操作委托给拥有该工作区的远程 Gateway。
 

@@ -9,7 +9,7 @@ import { IEditorService } from '../../upstream/src/vs/workbench/services/editor/
 import { IViewsService } from '../../upstream/src/vs/workbench/services/views/common/viewsService.js';
 import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
 import { controlWorkspaceResource, getWorkspaceResource, listWorkspaceResources, type ResourceAction, type ResourceThreadRef, type WorkspaceResourceDTO } from '../../../web/src/api/workspaceResources.js';
-import { gatewayWorkspaceKey, requireGatewayWorkspaceRequestTarget, type WorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
+import { gatewayWorkspaceKey, workspaceRequestKey, workspaceRequestTargetFromKey, requireGatewayWorkspaceRequestTarget, type WorkspaceRouteOwner } from '../../../web/src/api/workspaceIdentity.js';
 import { resourceActionLabels, resourceActionMessageKeys, settleWorkspaceResourceOperation, workspaceResourceName, type WorkspaceResourceActionSource } from '../../../web/src/hooks/workspace/resourceActions.js';
 import { gateway } from '../workspace/agentApi.js';
 import { captureSearchOwner, type SearchInvocationOptions } from '../search/target.js';
@@ -21,7 +21,7 @@ import type { WorkspacePanel } from '../panels/workspacePanel.js';
 export const resourceActionCommand = (action: ResourceAction) => `boxteam.resource.${action}`;
 export const resourceFocusCommand = 'boxteam.resource.focus';
 export interface RuntimeResourceCommandTarget {
-  owner: WorkspaceOwner;
+  owner: WorkspaceRouteOwner;
   resource: WorkspaceResourceDTO | Pick<WorkspaceResourceDTO, 'resource_id' | 'owner_revision'>;
   thread?: ResourceThreadRef;
   source?: WorkspaceResourceActionSource;
@@ -57,13 +57,13 @@ async function runResourceAction(accessor: ServicesAccessor, action: ResourceAct
     }
     if (!owner) return;
     assertAccess();
-    const workspaceKey = gatewayWorkspaceKey(owner);
+    const workspaceKey = workspaceRequestKey(explicit?.source?.route ?? owner);
     // 已挂载组件持有精确 owner 与 scope 句柄，不为原按钮重复查询控制面。
     if (!explicit?.source) {
       const routes = await gateway.workspaces(false);
       assertAccess();
       const target = requireGatewayWorkspaceRequestTarget(routes.items, owner);
-      if (target.status !== 'ready') throw new Error(t('workbench.resource.workspaceUnavailable', target.status));
+      if (!owner.gatewayConnectionId && target.status !== 'ready') throw new Error(t('workbench.resource.workspaceUnavailable', target.status));
     }
     const resource = explicit?.resource ? 'workspace_id' in explicit.resource ? explicit.resource
       : await getWorkspaceResource(0, workspaceKey, explicit.resource.resource_id) : (await quick.pick(
@@ -84,7 +84,7 @@ async function runResourceAction(accessor: ServicesAccessor, action: ResourceAct
     let thread = action === 'attach' || action === 'detach' ? explicit?.thread : undefined;
     if (action === 'attach' && !thread && originThread?.owner.gatewayId === owner.gatewayId && originThread.owner.workspaceId === owner.workspaceId) thread = originThread.thread;
     if (action === 'attach' && !thread) {
-      const providerOptions: SearchInvocationOptions = { searchOwners: [owner], resourceSelection: 'thread' };
+      const providerOptions: SearchInvocationOptions = { searchOwners: [owner], searchRoute: workspaceRequestTargetFromKey(workspaceKey), resourceSelection: 'thread' };
       const selected = await quick.quickAccess.pick('thread ', { preserveValue: true, enabledProviderPrefixes: ['thread '],
         placeholder: t('workbench.resource.chooseAttachThread'), providerOptions });
       assertAccess();
@@ -119,7 +119,8 @@ async function runResourceAction(accessor: ServicesAccessor, action: ResourceAct
     let result: WorkspaceResourceDTO;
     if (explicit?.source) {
       const source = explicit.source;
-      if (source.workspaceKey !== workspaceKey || source.resource.resource_id !== resource.resource_id
+      if (gatewayWorkspaceKey(source.route ?? owner) !== gatewayWorkspaceKey(owner)
+        || source.workspaceKey !== gatewayWorkspaceKey(owner) || source.resource.resource_id !== resource.resource_id
         || source.resource.owner_revision !== resource.owner_revision) throw new Error(t('workbench.resource.sourceMismatch'));
       result = await source.run(action, thread);
     } else {

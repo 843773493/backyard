@@ -456,7 +456,7 @@ class SessionContextForkService:
             raise ValueError("fork source export 的目标 Gateway 与授权 origin 不一致")
         _, source_session_id, source_thread_id = parse_session_thread_uri(payload.request.source_uri)
         if payload.action == "intent":
-            intent = await self._new_intent(payload.request, source_session_id, source_thread_id, None)
+            intent = await self._new_intent(payload.request, source_session_id, source_thread_id)
             target_creation = None
             if destination.scope_id == self._session_service.workspace_id:
                 key = self._creation_key(payload.request.idempotency_key)
@@ -987,7 +987,7 @@ class SessionContextForkService:
             except KeyError:
                 record = None
             if record is None:
-                intent = await self._new_intent(request, source_session_id, source_thread_id, None)
+                intent = await self._new_intent(request, source_session_id, source_thread_id)
             else:
                 if record.purpose != "fork" or record.request_intent_json is None:
                     raise RuntimeError("fork key 不属于 child fork 创建意图")
@@ -1061,7 +1061,7 @@ class SessionContextForkService:
                         target_container_uri=thread_resource_uri(self._session_service.workspace_id, session_id, parent_thread_id),
                         creation_kind="new_child_thread", title=str(collaboration_member["title"]),
                     )
-                intent = await self._new_intent(request, session_id, parent_thread_id, None)
+                intent = await self._new_intent(request, session_id, parent_thread_id)
             return await self._create_context_child(
                 service=service, key=key, target_session_id=session_id, intent=intent,
                 delivery_request_id=None, session_metadata=session_metadata,

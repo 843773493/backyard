@@ -47,6 +47,7 @@ Var UpdateRoot
 Var UpdateId
 Var UpdateHome
 Var UpdateAccepted
+Var UpdateDataMigration
 Var TrialStarted
 Var RollingBack
 Var UpdateFailure
@@ -174,7 +175,7 @@ FunctionEnd
 
 !ifdef ONLINE_UPDATE
 !macro UpdateWorker PHASE
-  nsExec::ExecToStack /TIMEOUT=300000 '"$UpdateRoot\node.exe" "$UpdateRoot\worker.mjs" --worker ${PHASE} "$INSTDIR" "$UpdateRoot"'
+  nsExec::ExecToStack /TIMEOUT=300000 '"$UpdateRoot\node.exe" "$PLUGINSDIR\update-worker.mjs" --worker ${PHASE} "$INSTDIR" "$UpdateRoot"'
   Pop $0
   Pop $1
   Push "$1"
@@ -366,6 +367,12 @@ Function RollbackInstallation
         Return
       ${EndIf}
       Call RequireProgramFilesReleased
+      ${If} $UpdateDataMigration == "migration"
+        StrCpy $UpdateFailure "$UpdateFailure$\r$\n数据可能已迁移。已保留两版程序、数据原件及事务，请按安装日志处理：$UpdateRoot"
+        Push "$UpdateFailure"
+        Call LogMessage
+        Return
+      ${EndIf}
     ${EndIf}
   !endif
   ${If} $Replacing != ""
@@ -504,6 +511,7 @@ Section "BoxTeam" MainSection
   File /oname=windows-lifecycle.mjs "${__FILEDIR__}\windows-lifecycle.mjs"
   System::Call 'kernel32::SetEnvironmentVariableW(w "BOXTEAM_NO_PAUSE", w "1")'
   !ifdef ONLINE_UPDATE
+    File /oname=update-worker.mjs "${INPUTDIR}\launcher\windows-apply-update.mjs"
     !insertmacro UpdateWorker "accept"
     ${If} $0 != 0
       !insertmacro Fail "" "在线更新预检未通过，原程序继续运行。详见安装日志。"
@@ -522,6 +530,15 @@ Section "BoxTeam" MainSection
         !insertmacro Fail "" "后台未确认停止（$0），原程序未替换。详见安装日志。"
       ${EndIf}
       Call RequireProgramFilesReleased
+      !insertmacro UpdateWorker "before-trial"
+      ${If} $0 != 0
+        !insertmacro Fail "" "停旧后数据预检失败，原程序未替换。详见安装日志。"
+      ${EndIf}
+      ${If} $1 != "compatible"
+      ${AndIf} $1 != "migration"
+        !insertmacro Fail "" "停旧后数据预检结果无效，原程序未替换。详见安装日志。"
+      ${EndIf}
+      StrCpy $UpdateDataMigration "$1"
     !else
       Call CloseInstalledApplications
     !endif
@@ -556,7 +573,7 @@ Section "BoxTeam" MainSection
     Call StartApplication
     !insertmacro UpdateWorker "ready"
     ${If} $0 != 0
-      !insertmacro Fail "" "新版工作台未就绪，将恢复原程序。详见安装日志。"
+      !insertmacro Fail "" "新版工作台未就绪。详见安装日志。"
     ${EndIf}
     StrCpy $LaunchArguments "--installed-tray --show-client"
   !endif

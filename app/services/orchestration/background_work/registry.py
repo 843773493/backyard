@@ -20,6 +20,10 @@ from app.abstractions.background_task_registry import (
     BackgroundTaskHandler,
     DerivedBackgroundTaskHandler,
 )
+from app.core.execution_identity import (
+    get_current_gateway_id,
+    set_current_gateway_id,
+)
 from app.core.failures import failure_detail
 from app.core.session_lifecycle_gate import (
     OperationHolderGate,
@@ -29,7 +33,6 @@ from app.core.thread_residency_contracts import (
     BackgroundResidencyPort,
     ResidencyBlocker,
 )
-from app.core.trace_middleware import get_current_gateway_id, set_current_gateway_id
 from app.domain.background_work import (
     ACTIVE_BACKGROUND_TASK_STATUSES,
     BackgroundTaskDescriptor,

@@ -8,10 +8,13 @@ from boxteam_plugin_sdk.request_context import (
 from app.abstractions.job_event_bus import JobEventBusProtocol
 from app.abstractions.job_executor import JobRuntimeStateProtocol
 from app.abstractions.job_step_executor import JobStepExecutor
+from app.core.execution_identity import (
+    reset_current_gateway_id,
+    set_current_gateway_id,
+)
 from app.core.execution_pause import bind_execution_pause
 from app.core.failures import execution_failure_message, report_failure
 from app.core.job_event_bus import EventType
-from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
 from app.schemas.internal_v2.common import JobStatus
 from app.services.business.job.lifecycle import transition_job_status
 from app.services.business.message_service import MessageService

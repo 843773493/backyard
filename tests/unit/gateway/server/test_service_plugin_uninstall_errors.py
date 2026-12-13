@@ -16,6 +16,7 @@ from httpx import ASGITransport
 from app.gateway.auth import GatewayAuthContext, verify_gateway_access
 from app.gateway.registry import GatewayWorkspaceRegistry
 from app.gateway.server import service_plugins
+from app.gateway.server.plugin_package_retention import BundledPackageRetention
 
 
 @asynccontextmanager
@@ -28,7 +29,7 @@ async def uninstall_gateway(tmp_path: Path) -> AsyncIterator[tuple[FastAPI, Mock
     gateway_id = "gateway_" + "a" * 32
     owner = Mock()
     owner.references.return_value = []
-    owner.packages.get.side_effect = FileNotFoundError(
+    owner.packages.installed_metadata.side_effect = FileNotFoundError(
         "插件包不存在: example.missing@9.0.0"
     )
 
@@ -38,22 +39,13 @@ async def uninstall_gateway(tmp_path: Path) -> AsyncIterator[tuple[FastAPI, Mock
     app = FastAPI()
     app.include_router(service_plugins.router)
     app.state.registry = registry
-    app.state.service_plugins = owner
-    app.state.gateway_config_reload = SimpleNamespace(
-        mutation_guard=_mutation_guard,
-        config=SimpleNamespace(payload={}),
+    app.state.plugin_package_retention = BundledPackageRetention({},
+        config_reload=SimpleNamespace(mutation_guard=_mutation_guard, config=SimpleNamespace(payload={})),
+        registry=registry, state_store=Mock(), workspace_bindings=Mock(), runtime=owner, skill_sources=Mock(),
     )
-    app.state.skill_source_owner = SimpleNamespace(
-        read_references=Mock(return_value=[])
-    )
-    app.state.gateway_state = SimpleNamespace(
-        list_pending_config_candidates=Mock(return_value=())
-    )
-    app.state.workspace_plugin_bindings = Mock()
     app.dependency_overrides[verify_gateway_access] = lambda: GatewayAuthContext(
         kind="local"
     )
-    app.dependency_overrides[service_plugins.plugin_owner] = lambda: owner
     try:
         yield app, owner
     finally:
@@ -78,5 +70,5 @@ async def test_uninstall_missing_package_returns_conflict_without_deleting(
 
     assert response.status_code == 409
     assert response.json()["detail"] == "插件包不存在: example.missing@9.0.0"
-    owner.packages.get.assert_called_once_with("example.missing", "9.0.0")
+    owner.packages.installed_metadata.assert_called_once_with("example.missing", "9.0.0")
     owner.packages.uninstall.assert_not_called()

@@ -4,7 +4,7 @@
 
 本目录与同级会话子包的分工边界：
 
-- `hooks/sessionEventStream/`：会话实时事件流的连接生命周期、重连与批次更新，输入是事件流数据；本目录的消息流 hook 与后台活动 hook 复用其重连策略与等待原语，不重复实现连接。
+- `hooks/sessionEventStream/` 编排 Trace 实时订阅、游标失效恢复与批次更新，工作区后台活动复用其中的领域游标恢复策略。Turn 消息由本目录的 `useSessionMessageStream` 管理。连接与传输重试统一归[实时订阅入口](../../api/stream/realtime.ts)。
 - `hooks/sessionTurnHistory/`：Turn 历史分页与详情加载，本目录只读取其结果、不实现分页。
 - `hooks/sessionTraceHistory/`：Trace 历史分页，与 Turn 历史相互独立。
 - `hooks/sessionResourceExplorer/`：会话资源树同步与生成器资源的纯逻辑，本目录的 useSessionResourceExplorer 只负责编排调用它。

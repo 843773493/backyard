@@ -11,8 +11,9 @@ from fastapi import FastAPI
 
 from app.api import sessions
 from app.core.checkpoint_config import build_checkpoint_config
+from app.core.execution_identity import get_current_gateway_id
 from app.core.session_thread_context import session_thread_owner_scope
-from app.core.trace_middleware import TraceMiddleware, get_current_gateway_id
+from app.core.trace_middleware import TraceMiddleware
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.services.infrastructure.rollout_context.checkpoint.codec.message_channel import (
     checkpoint_messages,

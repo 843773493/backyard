@@ -446,7 +446,7 @@ async def observe_communication(
 ):
     if payload.target.session_id != session_id or payload.source.gateway_id != origin:
         raise HTTPException(status_code=400, detail="观察 path/source 与认证 origin 不一致")
-    from app.core.trace_middleware import require_current_gateway_id
+    from app.core.execution_identity import require_current_gateway_id
     if payload.target.gateway_id != require_current_gateway_id("target observation"):
         raise HTTPException(status_code=400, detail="观察 Gateway audience 不一致")
     try:

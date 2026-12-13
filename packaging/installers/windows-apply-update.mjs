@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
+import { existsSync } from "node:fs";
 import { copyFile, lstat, mkdir, readFile, readdir, realpath, rename, rm, statfs, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -92,7 +93,6 @@ async function prepareWindowsUpdate(descriptorPath) {
     const executor = plan.manifest.executor;
     await rename(path.join(runRoot, executor.archive_sha256), engine);
     await copyFile(process.execPath, path.join(runRoot, "node.exe"));
-    await copyFile(process.argv[1], path.join(runRoot, "worker.mjs"));
     const current = await readWindowsComponentInstallation(root);
     if (current?.installed.generation !== installation.installed.generation) throw new Error("准备期间安装代次已改变");
     await writeFile(path.join(runRoot, "transaction.ini"), Buffer.from("\uFEFF" + iniSection("transaction", {
@@ -116,6 +116,28 @@ async function prepareWindowsUpdate(descriptorPath) {
   }
 }
 
+function previewStartupUpgrade(root, boxteamHome) {
+  const incoming = path.join(root, ".boxteam-incoming", "runtime");
+  const stagedOrRetained = (...parts) => {
+    const staged = path.join(incoming, ...parts);
+    return existsSync(staged) ? staged : path.join(root, "runtime", ...parts);
+  };
+  const application = path.join(incoming, "application");
+  // 解释器和依赖是独立组件，预检要加载目标版本实际会使用的组合。
+  const preview = execFileSync(stagedOrRetained("python", "python.exe"),
+    ["-I", "-S", "-B", "-X", "utf8", "-c",
+      "import sys, site; site.addsitedir(sys.argv.pop()); sys.path.insert(0, sys.argv.pop()); from configs.cli import main; main()",
+      "initialize", "--preview", "--project-root", application, application,
+      stagedOrRetained("python", "Lib", "site-packages")],
+    { cwd: application, env: { ...process.env, BOXTEAM_HOME: boxteamHome }, encoding: "utf8",
+      windowsHide: true, timeout: 120_000 });
+  const report = JSON.parse(preview);
+  if (report.read_only !== true || typeof report.upgrade_required !== "boolean") {
+    throw new Error("目标数据预检缺少明确的只读结果");
+  }
+  return report.upgrade_required;
+}
+
 async function worker(phase, root, runRoot) {
   const plan = JSON.parse(await readFile(path.join(runRoot, "receipt-plan.json"), "utf8"));
   const active = path.join(root, stateName, "active.json");
@@ -127,14 +149,7 @@ async function worker(phase, root, runRoot) {
           (plan.sequence === installation.accepted.sequence && plan.indexDigest !== installation.accepted.digest)))) {
       throw new Error("当前安装或信任渠道在准备后已变化");
     }
-    const application = path.join(root, ".boxteam-incoming", "runtime", "application");
-    const preview = execFileSync(path.join(root, "runtime", "python", "python.exe"),
-      ["-IB", "-c", "import sys; sys.path.insert(0, sys.argv.pop(1)); from configs.cli import main; main()", application,
-        "initialize", "--preview", "--project-root", application],
-      { cwd: application, env: { ...process.env, BOXTEAM_HOME: plan.boxteamHome }, encoding: "utf8",
-        windowsHide: true, timeout: 120_000 });
-    const check = JSON.parse(preview);
-    if (check.read_only !== true || check.upgrade_required !== false) throw new Error(`目标需要显式数据维护：${preview}`);
+    previewStartupUpgrade(root, plan.boxteamHome);
     const lockPath = path.join(plan.boxteamHome, "state", "launcher.lock");
     const oldLauncher = JSON.parse(await readFile(lockPath, "utf8"));
     if (oldLauncher.version !== plan.sourceVersion ||
@@ -158,9 +173,14 @@ async function worker(phase, root, runRoot) {
     await writeFile(active, JSON.stringify({ ...plan, receipt, oldLauncherPid: oldLauncher.pid }), { flag: "wx" });
     return;
   }
-  if (phase === "finish") {
+  if (phase === "before-trial" || phase === "finish") {
     const owned = JSON.parse(await readFile(active, "utf8"));
     if (owned.id !== plan.id) throw new Error("安装事务归属变化");
+    if (phase === "before-trial") {
+      // 停旧期间可以结算原操作。只用停写后的结论判定是否能自动回退程序。
+      process.stdout.write(previewStartupUpgrade(root, plan.boxteamHome) ? "migration" : "compatible");
+      return;
+    }
     await rename(active, path.join(runRoot, "finished"));
     return;
   }

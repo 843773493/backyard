@@ -30,6 +30,7 @@ from app.abstractions.job_executor import (
 from app.abstractions.state_conflict import SessionArchiveConflictError
 from app.abstractions.turn_terminal_status import TurnTerminalStatusWriter
 from app.core.exceptions import NotFoundError
+from app.core.execution_identity import get_current_gateway_id
 from app.core.execution_pause import ExecutionPause
 from app.core.failures import execution_failure_message, public_error, report_failure
 from app.core.identifier import create_prefixed_id
@@ -43,7 +44,6 @@ from app.core.session_interrupt_state import (
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
 from app.core.session_subtree_delete import SubtreeDeleteWaitTimeout
 from app.core.shielded_cleanup import run_sync_shielded
-from app.core.trace_middleware import get_current_gateway_id
 from app.domain.itemized.execution_admission import (
     ExecutionAdmission,
     ExecutionBinding,

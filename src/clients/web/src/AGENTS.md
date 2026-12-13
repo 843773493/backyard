@@ -27,8 +27,8 @@ src/
 ├── layout/                       工作台尺寸和布局纯计算
 ├── theme/                        运行时主题应用
 ├── styles/                       按基础样式和界面领域组织的 CSS
-├── protocol/                     协议载荷解析、校验与 JSON/SSE 转换
-├── sse/                          SSE 帧消费、载荷校验与共享空闲期限
+├── protocol/                     协议载荷解析、校验与转换
+├── sse/                          有限 HTTP SSE 帧原语及领域事件载荷校验
 ├── runtime/                      重量级依赖的按需加载入口
 ├── types/                        前端类型和后端协议类型
 │   ├── backend.ts, frontend.ts    手写后端 DTO 与前端视图类型

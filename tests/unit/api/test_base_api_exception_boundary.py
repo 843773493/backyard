@@ -1,18 +1,4 @@
-"""冻结 ``BaseAPIException`` 家族「无路由级 except 也不泄漏成 500」的结构性收口。
-
-``ForbiddenError``/``NotFoundError`` 继承 ``HTTPException``，基类过去硬编码
-``status_code=500`` 且 ``detail`` 是内部字典。只要某条路由漏接，异常冒泡到
-全局 ``HTTPException`` 处理器就会下发 500 + 内部字典 repr。
-
-本文件锁住两层保障：
-- ``BaseAPIException`` 自身按 ``code // 1000`` 派生语义状态码，并提供
-  ``readable_message()`` 抽取纯文本 detail；
-- ``app.main`` 注册了比 ``HTTPException`` 更具体的 ``BaseAPIException``
-  处理器，Starlette 按异常具体程度派发，冒泡即得 4xx + 纯文本，且不影响
-  普通 ``HTTPException``。
-
-探测路由在测试内临时挂载并在 finally 中移除，避免污染真实 app 的路由表。
-"""
+"""验证领域异常在 Workspace HTTP 边界保留状态码、脱敏文本与请求 ID。"""
 
 from __future__ import annotations
 
@@ -22,36 +8,32 @@ import pytest
 from fastapi import HTTPException, Request
 from fastapi.testclient import TestClient
 
-from app.api.errors import client_error_message, forbidden_http_error
-from app.core.exceptions import BaseAPIException, ForbiddenError, NotFoundError
-from app.main import app, workspace_base_api_exception_handler
+from app.api.errors import (
+    client_error_message,
+    forbidden_http_error,
+    workspace_error_status,
+)
+from app.core.exceptions import ForbiddenError, NotFoundError, WorkspaceError
+from app.main import app, workspace_domain_exception_handler
 
 
-def test_base_api_exception_status_is_derived_from_code() -> None:
-    assert ForbiddenError("x").status_code == 403
-    assert NotFoundError("x").status_code == 404
-    assert BaseAPIException("x").status_code == 500
+def test_workspace_error_status_is_mapped_at_http_boundary() -> None:
+    assert not isinstance(ForbiddenError("x"), HTTPException)
+    assert workspace_error_status(ForbiddenError("x")) == 403
+    assert workspace_error_status(NotFoundError("x")) == 404
+    assert workspace_error_status(WorkspaceError("x")) == 500
 
 
-def test_readable_message_never_returns_dict_repr() -> None:
-    assert ForbiddenError("Path traversal detected").readable_message() == (
-        "Path traversal detected"
-    )
-    # 无 details 时回退到 message，同样不是字典 repr。
-    assert ForbiddenError().readable_message() == "forbidden"
-    assert "{" not in ForbiddenError().readable_message()
-
-
-def test_forbidden_http_error_delegates_to_readable_message() -> None:
+def test_forbidden_http_error_preserves_the_message() -> None:
     error = ForbiddenError("Path traversal detected")
     assert client_error_message(error) == "Path traversal detected"
     assert forbidden_http_error(error).detail == "Path traversal detected"
 
 
-def test_base_api_exception_handler_is_registered_for_the_subclass() -> None:
-    """收口点必须注册在 ``BaseAPIException`` 这一具体类型上。"""
-    assert app.exception_handlers[BaseAPIException] is (
-        workspace_base_api_exception_handler
+def test_workspace_error_handler_is_registered() -> None:
+    """收口点必须注册在 ``WorkspaceError`` 这一具体类型上。"""
+    assert app.exception_handlers[WorkspaceError] is (
+        workspace_domain_exception_handler
     )
 
 
@@ -78,9 +60,9 @@ def test_base_api_exception_handler_is_registered_for_the_subclass() -> None:
         ),
     ],
 )
-def test_bubbling_base_api_exception_is_never_a_500(
+def test_bubbling_workspace_error_keeps_its_http_contract(
     path: str,
-    raised: Callable[[], BaseAPIException],
+    raised: Callable[[], WorkspaceError],
     expected_status: int,
     expected_detail: str,
 ) -> None:
@@ -108,7 +90,7 @@ def test_bubbling_base_api_exception_is_never_a_500(
 
 
 def test_plain_http_exception_is_unaffected_by_base_handler() -> None:
-    """非 ``BaseAPIException`` 的普通 ``HTTPException`` 仍走通用处理器。"""
+    """非 ``WorkspaceError`` 的普通 ``HTTPException`` 仍走通用处理器。"""
     path = "/api/v1/__probe_plain_http"
 
     async def handler(request: Request):

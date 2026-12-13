@@ -39,11 +39,11 @@ from app.api.deps import (
 )
 from app.api.errors import state_conflict_error
 from app.core.exceptions import ForbiddenError
+from app.core.execution_identity import require_current_gateway_id
 from app.core.resource_uri import (
     ResourceUriGrammarError,
     workspace_agent_spec_display_uri,
 )
-from app.core.trace_middleware import require_current_gateway_id
 from app.protocol.event_stream import (
     EVENT_HEARTBEAT_INTERVAL_SECONDS,
     EVENT_NO_CACHE_HEADERS,

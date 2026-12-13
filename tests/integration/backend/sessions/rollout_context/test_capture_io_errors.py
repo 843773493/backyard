@@ -14,7 +14,8 @@ from fastapi import FastAPI
 
 from app.api import sessions
 from app.container import AppContainer
-from app.core.trace_middleware import TraceMiddleware, get_current_gateway_id
+from app.core.execution_identity import get_current_gateway_id
+from app.core.trace_middleware import TraceMiddleware
 from app.schemas.internal_v2.session import SessionDTO
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,

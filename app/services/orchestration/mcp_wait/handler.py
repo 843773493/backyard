@@ -23,9 +23,12 @@ from app.abstractions.mcp_connection_wait import (
 )
 from app.abstractions.tool_selection import ToolSelectionReader
 from app.agents.policy.tool_capability import ToolMetadata
+from app.core.execution_identity import (
+    reset_current_gateway_id,
+    set_current_gateway_id,
+)
 from app.core.phase_observer import observe_phase
 from app.core.session_control_store.contracts import ThreadSelectionChangedError
-from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
 from app.domain.background_work import (
     BackgroundMessageDTO,
     BackgroundMessageKind,

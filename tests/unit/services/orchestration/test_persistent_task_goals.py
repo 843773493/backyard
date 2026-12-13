@@ -15,13 +15,13 @@ from boxteam_plugin_sdk.request_context import (
 from langchain_core.messages import HumanMessage
 
 from app.core.exceptions import NotFoundError
-from app.core.identifier import create_prefixed_id
-from app.core.resource_uri import thread_resource_uri
-from app.core.trace_middleware import (
+from app.core.execution_identity import (
     get_current_gateway_id,
     reset_current_gateway_id,
     set_current_gateway_id,
 )
+from app.core.identifier import create_prefixed_id
+from app.core.resource_uri import thread_resource_uri
 from app.domain.itemized.runtime_wakeup import (
     RuntimeExecutionProgress,
 )

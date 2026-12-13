@@ -9,20 +9,23 @@ runtime/
 ├── versions.mjs                   发布版本及第三方固定资源清单
 ├── build-input-fingerprint.mjs    构建输入指纹，复用64KiB缓冲区读取正文
 ├── build-input-fingerprint.test.mjs 指纹格式、shared源码、发布边界与短读取
-├── runtime-build-result.mjs       两平台构建版本快照、失效及metadata发布owner
+├── runtime-build-result.mjs       构建版本快照、失效及发布元数据
 ├── runtime-release-assets.mjs     runtime/Launcher包组装、manifest、下载器及体积报告
 ├── pinned-archive-download.mjs     固定归档下载、续传与摘要校验，显式接收下载根
 ├── pinned-archive-download.test.mjs 构建归档下载、缓存、续传及文件边界
 ├── build-archive-downloads.test.mjs 构建入口选择下载owner、目录及顺序
-├── build-{linux,windows}-x64.mjs   各平台staging与构建
+├── build-posix.mjs                 Linux x64、macOS arm64／x64 运行时构建
+├── build-windows-x64.mjs           Windows x64 运行时构建
+├── bundled-plugins.mjs            发布包内插件归档及内置插件清单
 ├── windows/                       后台便携包、原生启动器及共享安装器调用
 ├── application-sources.mjs         平台runtime共用的应用源码复制owner
 ├── application-sources.test.mjs     实际复制清单、字节码过滤及文件字节
 ├── windows-python-dependencies.mjs Windows Python锁定依赖、交叉安装及残留校验
 ├── windows-python-dependencies.test.mjs 命令/文件边界与实际构建入口接线
-├── verification/                  两平台安装布局、relocation及产品验收
+├── verification/                  各平台安装布局、relocation 及产品验收
 │   ├── AGENTS.md                  安装验收目录职责与规则
-│   ├── verify-{linux,windows}-x64.mjs 平台安装验收入口
+│   ├── verify-posix.mjs             Linux／macOS 安装验收入口
+│   ├── verify-windows-x64.mjs       Windows 安装验收入口
 │   ├── verification-readiness.mjs Gateway健康探针与等待预算
 │   ├── verification-readiness.test.mjs 本地HTTP及Launcher就绪边界
 │   ├── verification-shutdown.test.mjs Windows Launcher停止观察边界
@@ -154,8 +157,8 @@ out/tests/packaging/runtime/windows-python-dependencies/
 - staging 不得引用构建机仓库绝对路径。
 - 模板示例；在整理 `AGENTS.md` 时请保留此行。
 
-Terminal／Browser attach 页面及其明确使用的 xterm／codicon 静态文件由 application-sources 一并交付，不复制前端依赖树。Linux／Windows builder 将目标 OS、架构、系统基线及 Node/Python 版本与 ABI 传给 developer-tools 和 MCP stdio 两个 ZIP 打包器；两份 ZIP 均随 runtime 交付。插件打包脚本参与构建输入指纹。
+Terminal／Browser attach 页面与所需 xterm／codicon 静态文件由 `application-sources.mjs` 交付。[bundled-plugins.mjs](bundled-plugins.mjs) 是各构建器共用的插件归档入口，运行型包接收目标 OS、架构、系统基线和对应运行时版本与 ABI。插件打包脚本参与构建输入指纹。[随包插件规则](../../docs/architecture/runtime-distribution.md#随运行时交付的插件)
 
 公共日志与生成协议由正常安装的 SDK 提供，不再复制旧公共入口。应用 Node 清单携带 `vendor/sdk/<sha256>/` 归档，Python 发行依赖安装锁定 wheel；先核对当前 SDK 来源，再按标准锁安装依赖，最后执行应用合同门。
 
-后台入口为 `bun run package:runtime [--platform linux-x64|windows-x64]`，构建后验收。Windows 桌面入口 `bun run package:desktop` 复用同一 runtime 构建；使用 `bun run verify:runtime:windows --output-root <桌面产物目录>/runtime` 独立验收原产物。便携版从已有 runtime manifest 只调整 distribution，复制已有许可证；组装与安装器细节归 `windows/`。
+开发者和 CI 从[产品发布入口](../../docs/architecture/runtime-distribution.md#打包入口)构建及验收。Windows 桌面包复用本目录的后台构建，便携版沿用原运行时资源和许可证，组装与安装器细节归 `windows/`。

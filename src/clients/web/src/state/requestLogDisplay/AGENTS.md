@@ -20,7 +20,7 @@ requestLogDisplay/
 
 - `state/display/`：放大盘权威数据（Agent State、工具事件、资源、事件队列）的展示投影。本包同样是「权威数据 → 展示模型」的单向投影，但输入源专指请求日志记录，二者互不内联复制归一逻辑。
 - `state/trace/`：Trace 事件的配对、失败补全与聚合。请求日志里的 `tool_calls` 配对只服务于「本条日志/本组日志」的条目展示与关键流转聚合，不参与 Trace 事件时间线的配对，也不产出 Trace 聚合结果。
-- `state/messageStream/`：Turn SSE 实时实体状态与快照 hydration。本包只读已落盘的历史日志，不读写任何流状态。
+- `state/messageStream/`：Turn 实时实体状态与快照 hydration。本包只读取已落盘的历史日志。
 - `state/skillKeyFlow.ts`、`state/customTools/`：分别提供 skill 关键流转状态机器与 `invoke_extension_tool` 协议解析。本包单向消费它们，不复制其常量与解析规则。
 
 ## 可修改内容

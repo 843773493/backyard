@@ -7,7 +7,6 @@ import json
 import sqlite3
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
-from functools import partial
 from pathlib import Path
 
 import httpx
@@ -26,7 +25,6 @@ from app.gateway.federation.policy import Capability, FederationPolicyStore
 from app.gateway.federation.ports import principal_ref_for_gateway
 from app.gateway.routes.health_config import router
 from app.gateway.runtime.consumer_protocol import GatewayRuntimeConsumerApplyResult
-from app.gateway.runtime_proof import _apply_gateway_runtime_config
 from app.schemas.gateway.config import GatewayConfigSourceEditRequest
 from app.services.infrastructure.config.state import ConfigConflictError
 
@@ -498,10 +496,17 @@ async def test_read_revocation_during_apply_prevents_response_disclosure(source_
     assert len(case.calls) == 1 and len(case.service.list_events()) == 1
 
 
-async def test_start_and_noop_keep_real_runtime_snapshot_identity_before_hot_save(source_owner: SourceOwner) -> None:
+async def test_start_and_noop_keep_real_runtime_snapshot_identity_before_hot_save(
+    source_owner: SourceOwner, runtime_config_consumers_factory,
+) -> None:
     case = source_owner
     case.app.state.gateway_config = case.service.config
-    case.service._on_runtime_config = partial(_apply_gateway_runtime_config, case.app)
+    consumers = runtime_config_consumers_factory(
+        config=case.service.config, read_snapshot=lambda: case.app.state.gateway_config,
+        write_snapshot=lambda config: setattr(case.app.state, "gateway_config", config),
+        state_store=case.store, federation_policy=case.policy,
+    )
+    case.service._on_runtime_config = consumers.apply
     initial = case.service.config
     await case.service.start()
     try:

@@ -14,10 +14,10 @@ from weakref import WeakValueDictionary
 
 from app.core.atomic_fs import native_io_path
 from app.core.exceptions import ForbiddenError
+from app.core.execution_identity import get_current_gateway_id
 from app.core.failures import failure_detail, report_failure
 from app.core.resource_uri import file_uri_child, parse_resource_uri
 from app.core.shielded_cleanup import run_sync_shielded
-from app.core.trace_middleware import get_current_gateway_id
 from app.schemas.internal_v2.workspace import (
     WorkspaceGitAutoFetch,
     WorkspaceGitBlameDTO,

@@ -26,6 +26,7 @@ export interface ModelProbeEditor {
 export interface ModelProbeContent {
   addModel: ReactNode;
   renderModels: (testAction: ReactNode) => ReactNode;
+  upstreamDiscovery?: boolean;
 }
 
 interface TestObservation {
@@ -196,7 +197,7 @@ export function ModelConnectionProbe({ providerId, models, selectedModelId, docu
   };
   const discover = async (inputMode = actualMode) => {
     // 连接失焦和紧接着的手动点击共用同一次获取。
-    if (discovery.current && !discovery.current.signal.aborted) return;
+    if (content.upstreamDiscovery === false || (discovery.current && !discovery.current.signal.aborted)) return;
     const controller = new AbortController(); discovery.current = controller;
     setDiscovering(true); setError(undefined);
     try {
@@ -327,13 +328,13 @@ export function ModelConnectionProbe({ providerId, models, selectedModelId, docu
   return <section className="configuration-model-probe" aria-label={t('configuration.probe.title')}>
     <div className="configuration-section-heading"><h3>{t('configuration.entities.models')}</h3>
       <div className="configuration-probe-actions">
-        <ProbeAction label={t('configuration.probe.discover')} stopLabel={t('configuration.probe.stopDiscovery')}
+        {content.upstreamDiscovery !== false ? <ProbeAction label={t('configuration.probe.discover')} stopLabel={t('configuration.probe.stopDiscovery')}
           active={discovering} disabled={Boolean(secret && secretScope === 'model')}
-          onStart={() => void discover()} onStop={() => stop(discovery.current)} />
+          onStart={() => void discover()} onStop={() => stop(discovery.current)} /> : null}
         {content.addModel}
       </div>
     </div>
-    {catalog ? <details className="configuration-upstream-candidates" open><summary>{t('configuration.probe.browse')}</summary>
+    {content.upstreamDiscovery !== false && catalog ? <details className="configuration-upstream-candidates" open><summary>{t('configuration.probe.browse')}</summary>
       <p role="status">{t(catalog.result.complete ? 'configuration.probe.completeCatalog' : 'configuration.probe.incompleteCatalog', catalog.result.models.length)}
         {stale(catalog.result.observation, catalog.version) ? ` · ${t('configuration.probe.stale')}` : ''}</p>
       {catalog.result.observation ? <details><summary>{t('configuration.probe.observationDetails')}</summary>{observation(catalog.result.observation)}</details> : null}
@@ -368,7 +369,7 @@ export function ModelConnectionProbe({ providerId, models, selectedModelId, docu
     </details> : null}
     {content.renderModels(testAction)}
     <details className="configuration-probe-more"><summary>{t('configuration.probe.diagnostics')}</summary>
-    <label><input type="checkbox" checked={editor.autoDiscover} onChange={event => editor.onAutoDiscover(event.target.checked)} /> {t('configuration.probe.autoDiscover')}</label>
+    {content.upstreamDiscovery !== false ? <label><input type="checkbox" checked={editor.autoDiscover} onChange={event => editor.onAutoDiscover(event.target.checked)} /> {t('configuration.probe.autoDiscover')}</label> : null}
     <label className="configuration-entity-field">{t('configuration.probe.inputMode')}
       <select value={actualMode} disabled={discovering || Boolean(testing)} onChange={event => setMode(event.target.value as 'draft' | 'active')}>
         <option value="draft">{t('configuration.probe.draft')}</option><option value="active">{t('configuration.probe.active')}</option>

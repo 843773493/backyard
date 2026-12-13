@@ -19,8 +19,9 @@ app/gateway/config/
 完成合并与校验，`values.py` 定义返回的配置值。热重载链：`__init__.py` 组装公开服务，
 `reload_lifecycle.py` 在唯一 reload 锁内管理 watcher 和 reload 状态，`source_edit.py` 将文件 CAS
 与来源提交绑定到同一 pending/claim 链，`reload_pending_restart.py` 管理重启提交与健康证明。
-旧版 connection_id 配置由 `configs.boxteam migrate-runtime-config` 显式迁移；普通 Gateway
-加载遇到缺少身份的 v1 配置时明确失败。新增 v4 连接仍可由 loader 生成并登记稳定 ID。
+受支持的旧 `connection_id` 记录由启动维护转换，显式预检及恢复复用
+`configs.boxteam migrate-runtime-config`。普通 Gateway loader 校验当前配置；允许生成
+ID 的调用可以为当前格式的新连接登记稳定 ID，配置来源编辑要求显式填写新连接 ID。
 新增职责先归入对应的垂直模块；只有出现独立 owner 和调用边界时才继续下沉目录。
 
 # 可修改内容
@@ -31,7 +32,7 @@ app/gateway/config/
 # 不可修改内容
 
 - 不得回退 `load_gateway_config` 的 schema 解析与校验逻辑（含 `schema_path` 兜底）。
-- 不得改变 `load_gateway_config`、`GatewayConfig` 等对外配置契约；旧 connection_id 自动迁移与回滚入口已由显式配置维护命令统一取代。
+- 不得改变 `load_gateway_config`、`GatewayConfig` 等对外配置契约。旧数据升级与回退归 [configs/maintenance/](../../../configs/maintenance)。
 - 来源类别只描述归属，优先级来自实际父链，不恢复固定来源权威表。
 - 不得引入 `__file__`/`parents` 向上推导仓库根的路径解析；路径一律基于显式传入的
   绝对路径或 `get_user_config_root()` 等既有解析器。

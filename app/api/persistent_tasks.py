@@ -87,7 +87,7 @@ async def task_events(service: TaskService, session_id: str | None = None):
 
 
 async def open_persistent_task_events(service: PersistentTaskService, session_id: str | None = None):
-    """独立接口与工作区聚合流共享同一任务订阅及错误语义。"""
+    """按工作区或会话交付任务快照、增量事件及间隙恢复快照。"""
     with service.runtime.events.subscribe(session_id) as (scope, subscription):
         try:
             failures = scope.failures

@@ -26,11 +26,11 @@ from app.agents.graph_binding import (
     DEEP_AGENT_CAPABILITY_PROFILE,
     DEEP_AGENT_GRAPH_BINDING,
 )
+from app.core.execution_identity import get_current_gateway_id
 from app.core.job_context import get_current_model_plan
 from app.core.key_lock_pool import KeyLockPool
 from app.core.session_control_store.contracts import ThreadSelection
 from app.core.thread_creation import ThreadCreationResult, ThreadCreationService
-from app.core.trace_middleware import get_current_gateway_id
 from app.schemas.internal_v2.session import SessionTaskContext, SessionTaskEmptyContext
 from app.services.orchestration.initial_execution_binding_worker import (
     InitialExecutionBinder,

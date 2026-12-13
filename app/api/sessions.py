@@ -41,6 +41,10 @@ from app.api.errors import (
     state_conflict_http_error,
 )
 from app.core.exceptions import NotFoundError
+from app.core.execution_identity import (
+    require_current_gateway_id,
+    require_current_navigation_actor,
+)
 from app.core.resource_uri import parse_session_thread_uri
 from app.core.session_control_thread_catalog.search import (
     ThreadCatalogRevisionChangedError,
@@ -48,7 +52,6 @@ from app.core.session_control_thread_catalog.search import (
 )
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
 from app.core.shielded_cleanup import run_sync_shielded
-from app.core.trace_middleware import require_current_gateway_id
 from app.protocol.codecs.workspace_events import trace_to_json, trace_to_proto
 from app.protocol.event_stream import (
     EVENT_HEARTBEAT_INTERVAL_SECONDS,
@@ -460,7 +463,11 @@ async def update_thread_archival(
     service: Annotated[SessionService, Depends(get_session_service)],
 ):
     try:
-        result = await service.set_thread_archived(session_id, thread_id, payload)
+        result = await service.set_thread_archived(
+            session_id, thread_id, payload,
+            gateway_id=require_current_gateway_id("Thread 归档"),
+            navigation_actor=require_current_navigation_actor("Thread 归档"),
+        )
     except ThreadCatalogRevisionChangedError as error:
         raise HTTPException(status_code=409, detail=error.detail()) from error
     except ClientStateConflictError as error:

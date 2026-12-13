@@ -18,13 +18,13 @@ from app.agents.providers.request_parameters import (
     validate_configured_parameters,
     validate_extra_body,
 )
+from app.core.execution_identity import get_current_gateway_id
 from app.core.failures import (
     execution_failure_message,
     public_failure_message,
     report_failure,
 )
 from app.core.path_utils import get_workspace_id
-from app.core.trace_middleware import get_current_gateway_id
 from app.domain.context_compaction import ModelCapacity
 from app.domain.itemized.identity.model_source import ModelSource
 

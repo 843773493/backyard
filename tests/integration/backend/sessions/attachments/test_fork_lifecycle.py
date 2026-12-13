@@ -12,16 +12,16 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.container import AppContainer
+from app.core.execution_identity import (
+    get_current_gateway_id,
+    reset_current_gateway_id,
+    set_current_gateway_id,
+)
 from app.core.resource_uri import (
     file_uri_child,
     parse_attachment_uri,
     resource_display_uri,
     thread_resource_uri,
-)
-from app.core.trace_middleware import (
-    get_current_gateway_id,
-    reset_current_gateway_id,
-    set_current_gateway_id,
 )
 from app.schemas.internal_v2.session import (
     SessionCreateRequest,

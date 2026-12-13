@@ -6,7 +6,7 @@ BoxTeam 区分“代码从哪里来”和“以什么方式运行”，不为每
 
 | 发行来源 | 运行模式 | 默认数据目录 | Web UI | Python |
 |---|---|---|---|---|
-| 源码 checkout | development | 当前 worktree 的 `out/development-runtime/boxteam-home/` | Vite/HMR | 仓库 `.venv` |
+| 源码 checkout | development | 后端 checkout 的 `out/development-runtime/boxteam-home/` | Vite/HMR | 后端 checkout 的 `.venv` |
 | 源码安装产物 | installed | `~/.boxteams/` | Gateway 静态资源 | 安装产物内置 |
 | npm 安装产物 | installed | `~/.boxteams/` | Gateway 静态资源 | 平台包内置 |
 
@@ -17,12 +17,12 @@ BoxTeam 区分“代码从哪里来”和“以什么方式运行”，不为每
 ## 源码实例运行与验证
 
 1. 在 JS/TS 环境中使用 `bun`；使用 `bun install` 安装依赖，使用 `bun run dev` 启动本地开发环境。
-2. `bun run dev` 等价于 `bun run workspace dev start`：从根 worktree 启动 Vite 与 Browser 前端，从固定 `out/worktrees/dev/` 启动 Launcher、Gateway、Workspace 与辅助后端；Terminal attach 资源由 Gateway 发布，Terminal 插件由 Gateway 管理。Home 默认属于 dev。根源码自测使用 `bun run dev:root`；显式指定后端使用 `bun run dev --backend-root <绝对源码路径>`，状态与停止命令传同一选项。启动器用 `BOXTEAM_PROJECT_ROOT` 绑定后端、`BOXTEAM_FRONTEND_ROOT` 绑定前端，展示两侧路径和实际 Home；Linux 使用 transient user-systemd unit，Windows/macOS 使用 detached 进程组。基础端口为后端 8010、Vite 8011、Gateway 8014、Browser 辅助端口 8015/8016；固定 dev 默认偏移 100，实际以管理记录为准。默认监听 `127.0.0.1`，跨机访问需显式设置 `BOXTEAM_DEV_LISTEN_HOST`。
-3. `scripts/launch/dev.mjs` 启动前核对所选端口布局；默认包括 8010–8016 和调试端口 8002。发现占用直接报错，不按端口杀进程。实例启停由其已有 manager/launcher 归属管理；其他任务或开发者实例占用时选择独立布局。需要验证完整 Web 产品时统一重启本实例，不只重启后端而保留旧 Gateway 或旧前端；固定 dev 使用 `bun run workspace dev start|stop|status`。
+2. 默认开发入口以根 checkout 提供 Workbench/Vite，以固定 dev checkout 启动 Launcher、Gateway 和受管 Workspace。Terminal 与 Browser 的实例和服务端口由 Gateway 管理。dev/root/实验实例的 Home、源码选择和启停命令见 [Home 与服务实例](worktree-and-release-policy.md#home-与服务实例)。
+3. [源码实例基础端口](../../scripts/launch/development/environment.mjs)为后端 8010、Vite 8011、Gateway 8014、后端调试 8002。按管理器报告的偏移和实际监听地址访问。默认监听 `127.0.0.1`，跨机访问通过 `BOXTEAM_DEV_LISTEN_HOST` 显式配置。在需要验证整个 Web 产品时，通过原管理器重启同一实例的完整服务组。
 4. `bun run dev` 在完整服务就绪后返回，`bun run dev:status` 查看状态，`bun run dev:stop` 停止并回收对应平台的服务组。只有需要前台调试整组进程时才使用 `bun run dev:foreground`；任一关键进程退出时仍会停止其余进程。
-5. 验证 Web 可用性不能只检查 8010 健康接口或 8011 HTML。至少应通过 8011 实际请求 `/api/gateway/health`、`/api/gateway/workspaces` 和 `/api/v1/workspace`，确认页面初始化链路、激活工作区以及响应头/响应体 `request_id` 均正确；涉及交互时还应进行真实浏览器测试。
-6. 在 Python 环境中使用 `uv`；使用 `uv sync` 安装依赖。仅调试单个工作区后端时可使用 `uv run uvicorn app.main:app --host 127.0.0.1 --port 8010`，但这不代表 Gateway 和 Web 全链路已经启动。
-7. 工作区后端 API 文档位于 http://127.0.0.1:8010/api/v1/docs；Gateway API 文档位于 http://127.0.0.1:8014/api/gateway/docs。
+5. 从实例实际报告的前端地址通过同源 API 请求 `/api/gateway/health`、`/api/gateway/workspaces` 和 `/api/v1/workspace`，核对页面初始化、所选工作区以及 `request_id` 透传。交互验收走真实浏览器。
+6. 在 Python 环境中使用 `uv`，使用 `uv sync` 安装依赖。单独启动 Uvicorn 调试 Backend 时，使用隔离 Home，并在 `BOXTEAM_MOUNTED_WORKSPACES` 提供完整的工作区挂载清单。普通挂载包含工作区 UUID、绝对路径和三个置为 `null` 的配置交接字段，沿用开发启动器的清单格式。[开发启动器](../../scripts/launch/development/services.mjs) · [Backend 挂载合同](../../app/core/mounted_workspaces.py)
+7. 工作区后端和 Gateway 的 API 文档分别在各自监听地址的 `/api/v1/docs` 与 `/api/gateway/docs`。
 
 ## 进程所有权
 
@@ -45,17 +45,17 @@ Linux 源码开发完整启动由 worktree 专属的 transient user-systemd unit
 
 ## 远程 Gateway
 
-远程连接的控制边界是 Gateway，不是单个 Workspace API：
+远程连接指向来源 Gateway。入口 Gateway 通过已认证的直连或 SSH 隧道访问它：
 
 ```text
 本地 Gateway
-└── SSH loopback tunnel
+└── 已选连接（直连或 SSH 隧道）
     └── 远程 Gateway
         ├── 远程工作区 A
         └── 远程工作区 B
 ```
 
-本地 Gateway 从远程 Gateway 发现其直接管理的工作区，并把业务请求、事件流、辅助服务请求和后端重启请求委托给远程 Gateway。首个协议版本不导出远程 Gateway 从第三个 Gateway 导入的工作区，避免递归、循环和不清晰的进程所有权。
+入口 Gateway 从来源 Gateway 发现其直接管理的工作区，并委托业务请求、事件流、辅助服务请求和后端重启。来源 Gateway 只导出它直接管理的工作区。目标身份及连接选择见[跨端路由与资源归属](cross-end-routing.md)。
 
 Gateway-to-Gateway 凭据与浏览器本地凭据分离，只存放在 `${BOXTEAM_HOME}/state/gateway/` 控制面目录，不进入工作区 `.boxteam/`、前端 DTO 或日志。
 
@@ -65,14 +65,14 @@ Gateway-to-Gateway 凭据与浏览器本地凭据分离，只存放在 `${BOXTEA
 
 ```text
 业务 API／Hook
-  → api/stream/realtime.ts：凭据、逻辑订阅消费和领域错误
+  → src/clients/web/src/api/stream/realtime.ts：凭据、逻辑订阅消费和领域错误
   → src/shared/realtime.js：页面共享 WS、订阅 ID、取消、字节额度和有界重连
   → 入口 Gateway /api/gateway/realtime
   → 原 ASGI HTTP 路由／目标代理
   → 原领域事件 owner：授权、快照、事件、游标和心跳
 ```
 
-Gateway 只复用传输，不合并领域事件、不读写工作区业务数据，也不创建第二事件总线。工作区活动、导航快照、消息、Trace、文件、持续任务、留言和插件状态／命令／配置声明均走该入口。领域 HTTP 事件端点统一返回 `application/x-ndjson`（每行一个 `{type:"event",event,id,data}` 或 `{type:"heartbeat"}`），继续服务透明代理及非页面消费者；不再生成或解析常驻业务 SSE。有限搜索和模型配置测试仍是原请求的 HTTP 流，不自动重放。
+Gateway 只复用传输，不合并领域事件、不读写工作区业务数据，也不创建第二事件总线。工作区活动、导航快照、消息、Trace、文件、持久任务、留言和插件状态／命令／配置声明均走该入口。领域 HTTP 事件端点统一返回 `application/x-ndjson`（每行一个 `{type:"event",event,id,data}` 或 `{type:"heartbeat"}`），继续服务透明代理及非页面消费者；不再生成或解析常驻业务 SSE。有限搜索和模型配置测试仍是原请求的 HTTP 流，不自动重放。
 
 - 客户端复用 `http.ts` 的凭据获取／失效机制，凭据放认证首帧，不放 URL。同一旧连接的并发认证失败只按原凭据身份发起一次刷新，不让迟到的旧 401 撤销新连接。认证完成后以 `subscribe`／`unsubscribe` 管理逻辑请求；`ack` 只确认已消费字节，不代表业务执行成功或推进领域游标。
 - 逻辑请求保留原路径、方法、请求体、目标身份和游标；Gateway 仅允许已登记的事件入口及路由／游标头，并使它重新经过原 HTTP 鉴权和 Trace。每条逻辑请求有自己的 `request_id`，响应头和错误仍属于原 owner；握手身份不替代逻辑请求身份。
@@ -93,8 +93,10 @@ ${BOXTEAM_HOME}/
 ├── config/
 │   ├── .env
 │   ├── gateway.jsonc
+│   ├── gateway_local.jsonc
 │   ├── gateway_schema.jsonc
 │   ├── workspace.jsonc
+│   ├── workspace_local.jsonc
 │   └── workspace_schema.jsonc
 ├── state/
 │   └── gateway/
@@ -107,15 +109,15 @@ ${BOXTEAM_HOME}/
 `user:workspace_local`；启动只跟随所选入口的单父链，不按文件名额外叠加。
 上图中的 `gateway.jsonc`、`workspace.jsonc` 是用户定义节点，`.env` 仍是环境变量来源。
 
-产品级 Agent Skill 源码位于 `resources/skills/`，不属于 `asset/` 测试模板。运行时发行包将其复制到 `application/resources/skills/`；manifest 通过 `skill_resources` 声明该目录。Gateway 根据 `runtime.workspace.default_skill_groups` 把默认 Skill 组传给受管 Workspace，Workspace 以只读虚拟路径加载它们。
+运行时 manifest 通过 `skill_resources` 声明发行包中的 Skill 资源。默认组和插件来源见 [Agent Skill 资源布局](agent-skills.md)。
 
 工作区业务数据继续位于 `${workspace}/.boxteam/`。Launcher、Gateway 和安装器不得把会话、检查点或工具结果写入全局控制面目录。
 
-同一个 `BOXTEAM_HOME` 同一时间只允许一个 Launcher 监督的 Gateway。npm 与独立安装默认共用当前用户的 `~/.boxteams`，开发环境默认使用隔离的 `~/.boxteams-dev`。安装位置只决定程序资源，不另建一套用户配置或密钥。
+同一个 `BOXTEAM_HOME` 同一时间只允许一个 Launcher 监督的 Gateway。npm 与独立安装默认共用当前用户的 `~/.boxteams/`。开发模式使用上表所示的后端 checkout Home，或使用明确选择的隔离 Home。安装路径只决定程序资源的位置。
 
 启动和显式配置初始化通过同一实例准入：短时原生文件锁串行检查并发布生命周期锁，只有取得所有权的入口执行配置初始化和启动。第二个兼容入口通过既有本地控制通道发送带 PID/token 的连接请求；后台尚未就绪时等待同一次启动，已就绪时直接返回实际地址，不重复启动或健康探测。当前兼容规则为软件版本完全一致，且开发与安装模式不能混用同一个 Home。版本不一致时报告现有版本、安装来源和请求版本，原实例保持运行；普通 start 不自动停旧服务，用户显式 restart 才进行切换。失效锁只在确认原进程不存在后替换，损坏或无法确认的记录保留并报错。
 
-关闭窗口后，托盘和后台继续运行。托盘「退出」保存并关闭窗口，再由原 Launcher 停止所属服务组。重复打开桌面仍由 Electron 自己的单实例机制唤起窗口。当前 Launcher 在 Gateway 就绪后打开桌面，启动服务前的加载窗口和分阶段动画尚未实现。Windows 安装器目前仍自带后台运行时，没有改为在线 npm 安装器。
+Windows 完整桌面安装器提供自带后台的托盘入口。Electron 通过随包 Launcher 启动或连接同 Home 的服务，取得就绪后的 Gateway 地址，再显示工作台。关闭窗口后，托盘和后台继续运行。托盘「退出」保存并关闭窗口，再由原 Launcher 停止所属服务组。重复打开桌面时，由 Electron 的单实例机制唤起窗口。启动方式见 [Electron 主进程](../../src/clients/electron/main/main.mjs)。
 
 Windows 安装器从 64 位系统安装记录读取原目录和版本：新版替换原目录，同版本允许修复，较旧版本拒绝覆盖；首次安装不会覆盖未登记的同名程序资产。交互升级在确认后解包新资产，通过交互桌面请求旧客户端保存退出，再调用原 Launcher 停止当前 Home 的后台。退出失败时可在安装器重试或取消。替换前由 Restart Manager 核对文件占用；其它安装（含 npm）占用同一 Home，或其它 Home 仍占用该安装的文件时，保留旧程序并报告原因。
 
@@ -125,34 +127,49 @@ Windows 安装器从 64 位系统安装记录读取原目录和版本：新版�
 
 安装结束默认勾选“启动 BoxTeam”，通过交互桌面 Shell 启动，避免继承管理员身份；静默安装不自动启动。卸载也先正常关闭桌面并停止所属后台，只删除程序资产，保留 Home、工作区和安装目录中的其它文件。安装或卸载错误显示原因，并追加到 `%TEMP%\BoxTeam-install.log`。NSIS 事务的 Wine 测试使用明确的 OS API 替身；真实 Restart Manager、UAC 和后台停机仍需 Windows 产品验收。
 
-启用在线更新的 Windows 完整安装包预置渠道地址和 Ed25519 公钥，并登记来源提交、协议及安装代次。没有这些记录或选择自定义安装位置时，使用同版或新版完整 EXE 维护。系统默认位置的用户可以在托盘菜单选择「检查更新」，确认下载及退出安装。下载期间原实例仍可使用。安装器在原程序关闭前核对签名、安装代次、数据兼容性及磁盘空间。新版经实际 Gateway、工作区和桌面工作台就绪确认后提交，失败时先确认新版退出，再恢复旧程序。若诊断显示存在未结清的事务，保留日志及备份目录并按维护入口核对原安装。
+启用在线更新的 Windows 完整安装包预置渠道地址和 Ed25519 公钥，并登记来源提交、协议及安装代次。没有这些记录或选择自定义安装位置时，使用同版或新版完整 EXE 维护。系统默认位置的用户可以在托盘菜单选择「检查更新」，确认下载及退出安装。下载期间原实例仍可使用。安装器在原程序关闭前核对签名、安装代次、数据兼容性及磁盘空间。新版经实际 Gateway、工作区和桌面工作台就绪确认后提交。可自动回退的失败先确认新版退出，再恢复旧程序。
+
+Windows 在线更新在停旧前只读预检，停旧后复核。受支持且无需取舍的数据迁移由候选 Launcher 在试启动期间调用原数据 owner，完成备份、迁移和校验后再确认工作台就绪。若试启动失败且数据可能已迁移，安装器保留两版程序、安装事务和已有的迁移备份，待原 owner 确认恢复方向。见[在线更新预检](../../packaging/installers/windows-apply-update.mjs)和[配置演进规范](../../openspec/specs/configuration-evolution/spec.md#requirement-受支持旧版本自动完成停写与可恢复升级)。
 
 ## 配置生命周期
 
-配置生成属于安装或显式初始化动作：
+启动和 `boxteam config init` 沿同一实例准入执行适用的启动升级，然后创建缺失配置并刷新变更的 schema。正常启动与显式预检的关系见[启动升级与显式维护](worktree-and-release-policy.md#启动升级与显式维护)。
 
-- `boxteam config init` 只创建缺失配置。
-- `boxteam config init --force` 才允许整文件重建。
-- `config init`（包括 `--force`）在同 Home 服务启动或运行期间拒绝修改，须先停止服务。
-- 普通 `boxteam start` 只初始化缺失配置，不覆盖已有用户配置。
-- `bun run dev` 在启动进程前把源码 `.env`、完整 Gateway 开发配置和完整 Workspace 开发配置安装到 development home。
-- development、源码安装和 npm 安装在运行期都只读取 `${BOXTEAM_HOME}/config/.env`、`gateway.jsonc`、`workspace.jsonc` 和显式工作区的 `.boxteam/workspace.jsonc`，不直接读取源码配置。
-- Gateway 只读取用户级 Gateway 配置；Workspace 只沿入口文档显式声明的 `extends` 父链解析，只有最终有效配置发生变化才触发 reload revision。
+- `boxteam config init --force` 显式重建 Home 的双域用户配置及本机覆盖层。`config init` 在同 Home 服务启动或运行期间拒绝修改，须先停止服务。
+- `bun run dev` 在启动进程前为 development Home 补齐源码 `.env` 和开发配置。已有文件沿原配置维护入口升级。
+- 各运行模式都从 `${BOXTEAM_HOME}/config/.env` 加载环境配置。Gateway 默认从用户级 `gateway_local.jsonc` 解析，Workspace 从挂载工作区的 `.boxteam/workspace.jsonc` 解析。两者沿所选入口的 `extends` 父链读取各自配置，只有有效配置变化才产生对应的 reload revision。
 
 ## Runtime manifest
 
-每个可运行产物携带版本化 manifest，至少声明：
+每个可运行产物携带版本化 manifest。以下是 Linux npm 运行时的字段示例：
 
 ```json
 {
   "schema_version": 1,
   "distribution": "npm",
   "version": "<root package.json version>",
-  "python_executable": "python/bin/python",
+  "python_executable": "python/bin/python3.12",
   "application_root": "application",
+  "config_resources": {
+    "gateway_inline": "application/configs/gateway_inline.jsonc",
+    "gateway_schema": "application/configs/gateway_schema.jsonc",
+    "workspace_inline": "application/configs/workspace_inline.jsonc",
+    "workspace_schema": "application/configs/workspace_schema.jsonc"
+  },
   "skill_resources": "application/resources/skills",
-  "web_assets": "web/dist",
-  "chromium_executable": "chromium/chrome",
+  "bundled_plugins": [
+    {
+      "package_id": "boxteam.developer-tools",
+      "package_version": "<插件清单版本>",
+      "archive": "application/resources/plugins/developer-tools.zip"
+    },
+    {
+      "package_id": "boxteam.alpine-lake",
+      "package_version": "<插件清单版本>",
+      "archive": "application/resources/plugins/alpine-lake.zip"
+    }
+  ],
+  "web_assets": "web",
   "node": {
     "source": "bundled",
     "executable": "node/bin/node"
@@ -160,9 +177,15 @@ Windows 安装器从 64 位系统安装记录读取原目录和版本：新版�
 }
 ```
 
-所有相对路径以 manifest 所在运行时根目录解析。Launcher 不通过当前目录、`.git`、`pyproject.toml` 或自身父目录猜测安装形态。
+所有相对路径由 Launcher 按 manifest 所在的运行时根目录解析。Chromium 和桌面入口路径由对应构建器写入。[Launcher manifest 校验](../../packages/launcher/src/configuration/runtime-manifest.mjs)
 
 npm 与独立发行版的 Node 来源均为 `bundled`，通过 manifest 中的相对路径定位（Linux `node/bin/node`，Windows `node/node.exe`），不要求加入用户 PATH。源码开发可以显式选择 `node.source=launcher` 使用启动命令的 Node。
+
+### 随运行时交付的插件
+
+- Developer Tools 和 Alpine Lake 登记在 `bundled_plugins`，发行模式使用预装配的 ZIP，源码开发使用预装配目录。Launcher 初始化时按清单交给配置安装器发布到 Home，插件启用和主题选择由各自配置决定。[发行归档](../../packaging/runtime/bundled-plugins.mjs) · [开发装配](../../scripts/launch/development/bundled-plugins.mjs) · [安装入口](../../configs/installer.py)
+- MCP stdio 的 ZIP 随后台运行时交付，通过插件安装入口安装。Gateway Channels 使用独立的 `bun run plugin:pack:gateway-channels`，须传入 `--out`、`--target-json`、`--bun` 和 `--node`。[发行归档](../../packaging/runtime/bundled-plugins.mjs) · [通道插件打包](../../scripts/plugins/pack-gateway-channels.mjs)
+- Node 插件装配时由 Bun 按锁准备依赖，禁用安装脚本，Developer Tools 单独为目标 Node ABI 构建 `node-pty`。Python 插件由 uv 准备包内依赖。Gateway 安装验证完整制品，运行使用目标 Node 或 Python。[插件源码指引](../../plugins/AGENTS.md) · [Gateway 包安装指引](../../app/gateway/plugins/AGENTS.md)
 
 ## 正式 Web UI
 
@@ -170,9 +193,9 @@ npm 与独立发行版的 Node 来源均为 `bundled`，通过 manifest 中的�
 
 installed 模式下由 Python Gateway 直接监听 8014；Launcher 只负责启动、信号转发和进程生命周期，不再占用 8014 做反向代理。源码 development 模式仍可由 Launcher 使用稳定代理支持 Gateway generation handoff。
 
-installed 模式不启动 Vite，由 Gateway 同源托管静态 Web 资源。Electron 是现有工作台的桌面容器，自带静态资源并连接已有 Gateway，宿主只负责窗口、生命周期和固定存储；使用 `bun run build:electron`／`bun run package:desktop` 构建打包。React Native 和 Mobile Web parity 仍是独立 TODO，不能替代原生验收。
+installed 模式下，浏览器的静态 Web 资源由 Gateway 同源托管。Electron 自带 Workbench 资源，普通桌面入口通过 `--gateway` 连接已有 Gateway。Windows 完整安装版使用上文的托盘入口。构建与打包分别使用 `bun run build:electron` 和 `bun run package:desktop`。移动客户端的验证边界见 [客户端运行面与验收](../design-decisions/cross-client-testing-architecture.md)。
 
-静态资源和 SPA fallback 必须位于 API、SSE、WebSocket 与辅助代理路由之后。未知 `/api/*` 必须返回 API 错误，不能返回 `index.html`。
+静态资源和 SPA fallback 必须位于 API、实时 WebSocket 与辅助代理路由之后。未知 `/api/*` 必须返回 API 错误，不能返回 `index.html`。
 
 ## 后端安全重启
 
@@ -191,12 +214,7 @@ installed 模式不启动 Vite，由 Gateway 同源托管静态 Web 资源。Ele
 
 ## 打包入口
 
-省略 `--platform` 时，打包目标是执行命令的机器的系统和架构。`--platform` 选择产物的平台，以下是桌面和后台共用的构建约定。
-
-| 执行环境 | 目标 | 构建方式 |
-| --- | --- | --- |
-| 入口支持的宿主 | 省略 `--platform` 或指定与宿主一致的目标 | 在当前机器原生构建 |
-| Windows x64 | `--platform windows-x64` | 在当前 Windows 机器原生构建 |
+桌面与后台都在目标系统及架构上原生构建。省略 `--platform` 时使用当前宿主，显式目标必须与宿主一致。支持的目标见各入口的 `--help`。
 
 | 命令 | 产物和验收 |
 | --- | --- |

@@ -18,8 +18,11 @@ import pytest
 
 from app.abstractions.terminal.resources import TerminalRequestError
 from app.agents.tools.terminal import create_exec_command_tool
+from app.core.execution_identity import (
+    reset_current_gateway_id,
+    set_current_gateway_id,
+)
 from app.core.resource_uri import file_uri_child, parse_resource_uri
-from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
 from app.schemas.internal_v2.message import MessageCreateRequest
 from app.services.business.workspace_resources.records import ThreadRef
 from app.services.infrastructure.external_resource_leases import (

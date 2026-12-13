@@ -1,9 +1,4 @@
-"""冻结「会话不存在」在 API 适配层统一映射为 404。
-
-业务服务用 ``NotFoundError``（Session 详情）或目录解析器的 ``KeyError``
-（``会话目录节点不存在``）表达会话缺失。``NotFoundError`` 继承 ``HTTPException``
-但基类默认 ``status_code=500``；适配层漏接就会把「找不到」报成服务端故障。
-"""
+"""验证缺失会话在 API 边界统一返回 404。"""
 
 from __future__ import annotations
 

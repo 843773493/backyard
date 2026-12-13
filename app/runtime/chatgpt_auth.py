@@ -38,6 +38,11 @@ def is_chatgpt_oauth_provider(provider: Mapping[str, object]) -> bool:
     )
 
 
+def _codex_auth_file() -> Path:
+    codex_home = os.environ.get("CODEX_HOME", "").strip()
+    return (Path(codex_home or "~/.codex").expanduser() / "auth.json").resolve()
+
+
 def configure_litellm_chatgpt_auth_directory() -> Path:
     """配置凭据目录，并在首次使用时从 Codex 原生凭据迁移。"""
     configured_token_directory = os.environ.get(CHATGPT_TOKEN_DIR_ENV)
@@ -51,7 +56,7 @@ def configure_litellm_chatgpt_auth_directory() -> Path:
     if auth_file.is_file():
         return token_directory
 
-    codex_auth_file = Path("~/.codex/auth.json").expanduser().resolve()
+    codex_auth_file = _codex_auth_file()
     if codex_auth_file.is_file():
         _publish_auth_record(auth_file, _build_litellm_auth_record(codex_auth_file), replace_existing=False)
     return token_directory
@@ -97,7 +102,7 @@ def _ready_chatgpt_credential(token_directory: Path, *, routes: ProxyRoutes | No
     if not isinstance(expires_at, int):
         expires_at = _jwt_exp(access_token)
     if time.time() >= expires_at - TOKEN_EXPIRY_SKEW_SECONDS:
-        codex_auth_file = Path("~/.codex/auth.json").expanduser().resolve()
+        codex_auth_file = _codex_auth_file()
         source_record = _build_litellm_auth_record(codex_auth_file) if codex_auth_file.is_file() else None
         if source_record is not None and time.time() < source_record["expires_at"] - TOKEN_EXPIRY_SKEW_SECONDS:
             auth_data = source_record

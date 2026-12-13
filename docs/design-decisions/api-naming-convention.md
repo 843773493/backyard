@@ -2,7 +2,7 @@
 
 ## 1. 概述
 
-本规范定义 `app/schemas` 目录下所有 Pydantic Schema 类的命名规则，确保数据流向清晰、命名一致、易于理解。
+以下是 HTTP 边界 Pydantic 请求和响应的命名约定。内部业务模型沿用所属模块的名称，公开 Protobuf 类型以 [协议定义](../../proto/)为准。
 
 **核心原则**：
 
@@ -84,7 +84,7 @@ class WorkspaceDTO(BaseModel):    # 工作区实体
 ```python
 class SessionCreateRequest(BaseModel):    # 创建会话
 class SessionUpdateRequest(BaseModel):    # 更新会话
-class MessageCreateRequest(BaseModel):    # 创建消息（已存在 MessageCreate，需重命名）
+class MessageCreateRequest(BaseModel):    # 创建消息
 ```
 
 **字段特点**：
@@ -126,7 +126,7 @@ class SessionGoalSetRequest(BaseModel):           # 设置会话目标
 **示例**：
 
 ```python
-class JobControlResponseDTO(BaseModel):    # 控制操作结果（当前为 JobControlResponse，需修改）
+class JobControlResponseDTO(BaseModel):    # 控制操作结果
 # 可能的其他响应类型：
 # class SessionResetResponseDTO(BaseModel):
 # class JobRetryResponseDTO(BaseModel):
@@ -190,68 +190,15 @@ Event = Union[MessageCreatedEvent, JobCreatedEvent, ...]
 
 ---
 
-## 4. 命名映射表（当前需调整项）
+## 4. 当前端点与协议
 
-| 当前类名               | 文件       | 数据流向         | 建议修改为                | 理由                      |
-| ---------------------- | ---------- | ---------------- | ------------------------- | ------------------------- |
-| `JobControlResponse` | job.py     | 服务器 → 客户端 | `JobControlResponseDTO` | 操作响应，需 DTO 后缀     |
-| `MessageCreate`      | message.py | 客户端 → 服务器 | `MessageCreateRequest`  | 创建请求，需 Request 后缀 |
+以实际实例的 `/api/v1/docs` 和 `/api/gateway/docs` 核对路径、请求、响应和状态码。会话消息使用精确 Thread 路由。Goal 保留会话 API，设置和清除交给持久任务运行时。[消息路由](../../app/api/messages.py) · [会话 Goal 路由](../../app/api/sessions.py)
 
----
-
-## 5. API 端点命名参照
-
-基于上述 Schema 命名，API 端点的 RESTful 设计建议：
-
-### 5.1 资源端点
-
-```python
-# 会话
-GET    /api/v1/sessions              → List[SessionDTO]
-POST   /api/v1/sessions              → SessionCreateRequest → SessionDTO
-GET    /api/v1/sessions/{id}         → SessionDTO
-PATCH  /api/v1/sessions/{id}         → SessionUpdateRequest → SessionDTO
-DELETE /api/v1/sessions/{id}         → None
-
-# 消息
-POST   /api/v1/messages              → MessageCreateRequest → MessageDTO
-GET    /api/v1/messages/{id}         → MessageDTO
-
-# 作业
-GET    /api/v1/jobs/{id}             → JobDTO
-POST   /api/v1/jobs/{id}/control     → JobControlRequest → JobControlResponseDTO
-POST   /api/v1/jobs/{id}/retry       → JobRetryRequest → JobRetryResponseDTO（如需）
-```
-
-### 5.2 操作端点
-
-```python
-# 工具调用
-POST   /api/v1/tools/{id}/invoke     → ToolInvokeRequest → ToolInvokeResponseDTO
-
-# 会话 Goal
-PUT    /api/v1/sessions/{id}/goal
-    → SessionGoalSetRequest → SessionGoalDTO
-```
-
-### 5.3 流式端点
-
-运行受理与事件订阅是不同请求，不能在同一个响应里同时返回 JSON 202 和 SSE。常驻事件由页面共享 `/api/gateway/realtime` 逻辑订阅到原领域 SSE 路由；有限请求流继续使用 HTTP。以下仅示意两阶段数据流，实际路径与 DTO 以 `app/api/messages.py`、`app/api/message_stream.py` 和 OpenAPI 为准。
-
-```python
-# 消息运行：一次性 JSON 受理
-POST   /api/v1/sessions/{session_id}/messages
-    → MessageRunRequest
-    ← 200 + APIResponse[MessageRunAccepted]（受理确认）
-
-# 原领域订阅入口；页面经共享 WS 传输其 SSE 字节
-GET    /api/v1/sessions/{session_id}/turns/{turn_id}/message-stream?thread_id={thread_id}
-    ← stream.snapshot / 消息增量 / stream.completed 等领域事件
-```
+运行受理使用一次性 JSON 回执，事件观察使用独立订阅。常驻业务 HTTP 事件源以 NDJSON 交付，页面通过共享 `/api/gateway/realtime` 接收 JSON 文本事件。有限请求流沿用各自的 HTTP 合同。消息的现行 DTO、状态码和路由见[消息受理](../../app/api/messages.py)、[消息流](../../app/api/message_stream.py)及服务的 OpenAPI。[页面实时订阅](../architecture/runtime-distribution.md#页面实时订阅)
 
 ---
 
-## 6. 命名一致性检查清单
+## 5. 命名一致性检查清单
 
 创建新的 Schema 类时，请确认：
 
@@ -265,7 +212,7 @@ GET    /api/v1/sessions/{session_id}/turns/{turn_id}/message-stream?thread_id={t
 
 ---
 
-## 7. 反面示例（应避免）
+## 6. 反面示例（应避免）
 
 ```python
 # ❌ 模糊不清：不知道是请求还是响应
@@ -286,12 +233,12 @@ class SessionCreateForm(BaseModel): ...
 
 ---
 
-## 8. 与事件系统的区别
+## 7. 与事件系统的区别
 
 注意：**事件（Event）系统**独立于 API 请求/响应流：
 
 - **API Schema**：`Request` / `DTO` — 用于 HTTP 接口
-- **Event Schema**：`Event` / `Payload` — 用于 SSE 事件总线
+- **Event Schema**：`Event` / `Payload` — 描述领域事件与事件正文
 
 两者数据结构和用途不同：
 
@@ -300,21 +247,11 @@ class SessionCreateForm(BaseModel): ...
 MessageCreateRequest  → 创建消息（HTTP POST）
 MessageDTO            ← 查询消息（HTTP GET）
 
-# 事件：服务器内部/到客户端（SSE）
+# 事件：领域事件及其正文
 MessageCreatedEvent   → 消息已创建事件（事件总线）
 MessageCreatedPayload → 事件负载
 ```
 
 ---
 
-## 9. 参考资料
-
-- 类似设计：[kilocode/packages/opencode/src/session/status.ts](http://kilocode/packages/opencode/src/session/status.ts)（事件 discriminated union 实现）
-- Pydantic 文档：Discriminated Unions（用于 Event 类型安全）
-- RESTful API 设计指南：请求/响应命名规范
-
----
-
-**维护者**：Backend Team
-**最后更新**：2026-04-25
-**状态**：草案
+现用事件类型及派生结构见 [事件模型](../../app/schemas/event/__init__.py)。

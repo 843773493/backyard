@@ -20,12 +20,10 @@ from app.core.failures import HTTP_FAILURE_HEADER
 from app.core.shielded_cleanup import run_sync_shielded
 from app.gateway.auth import (
     GatewayAuthContext,
-    verify_gateway_access,
-    verify_gateway_token,
-)
-from app.gateway.federation.policy import (
     federation_capability_allowed,
     require_federation_capability,
+    verify_gateway_access,
+    verify_gateway_token,
 )
 from app.gateway.plugins.dependencies import compatible_package_target
 from app.gateway.plugins.sources import enabled_source, read_catalog, source_status
@@ -100,7 +98,7 @@ from app.services.infrastructure.config.plugin_private_inputs import (
 )
 from configs.plugin_parameters import plugin_parameters
 
-from .plugin_package_retention import configuration_references, package_references
+from .plugin_package_retention import BundledPackageRetention
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -575,24 +573,19 @@ async def cleanup_bundled(payload: PluginCleanupRequest, request: Request,
 @router.post("/api/gateway/service-plugins/uninstall")
 async def uninstall(payload: PluginVersionRequest, request: Request,
     auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
-    owner: Annotated[GatewayPluginRuntime, Depends(plugin_owner)],
 ) -> APIResponse[PluginUninstallResultDTO]:
     response = await relay(request, payload, auth)
     if response is not None:
         if response.is_error:
             raise relay_http_error(response, gateway_id=payload.gateway_id, request_id=get_request_id(request))
         return APIResponse[PluginUninstallResultDTO].model_validate(response.json())
-    require_federation_capability(request, auth, "service_plugin_installation_manage")
+    def authorize() -> None:
+        require_federation_capability(request, auth, "service_plugin_installation_manage")
+
+    authorize()
+    retention: BundledPackageRetention = request.app.state.plugin_package_retention
     try:
-        async with request.app.state.gateway_config_reload.mutation_guard(), request.app.state.registry.backend_topology_lock:
-            require_federation_capability(request, auth, "service_plugin_installation_manage")
-            package = await asyncio.to_thread(owner.packages.installed_metadata, payload.package_id, payload.package_version)
-            references = await configuration_references(request.app.state, workspace=any(
-                plugin.instance_scope == "workspace" for plugin in package.manifest.plugins))
-            require_federation_capability(request, auth, "service_plugin_installation_manage")
-            await run_sync_shielded(owner.packages.uninstall, payload.package_id, payload.package_version,
-                references=package_references(request.app.state, package, references))
-            owner.release_uninstalled(payload.package_id, payload.package_version)
+        await retention.uninstall(payload.package_id, payload.package_version, authorize=authorize)
     except (ValueError, RuntimeError, LookupError, FileNotFoundError, httpx.HTTPError) as error:
         raise HTTPException(409, str(error)) from error
     data = PluginUninstallResultDTO(package_id=payload.package_id, package_version=payload.package_version,

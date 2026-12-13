@@ -97,7 +97,7 @@ from app.gateway.runtime.service_plugins.runtime import plugin_runtime_lifespan
 from app.gateway.runtime.skill_sources import GatewaySkillSourceOwner
 from app.gateway.runtime.workspace_uploads import WorkspaceUploadProcesses
 from app.gateway.runtime_proof import (
-    _apply_gateway_runtime_config,
+    GatewayRuntimeConfigConsumers,
     _gateway_federation_policy_payload,
     _gateway_pending_consumer_health_digests,
     _gateway_pending_runtime_consumer_stages,
@@ -237,12 +237,18 @@ async def _lifespan_owned(
                 [error, recovery_error],
             ) from None
         raise
-    app.state.gateway_config = gateway_config
+    def read_runtime_snapshot() -> GatewayConfig:
+        return app.state.gateway_config
+
+    def write_runtime_snapshot(config: GatewayConfig) -> None:
+        app.state.gateway_config = config
+
+    write_runtime_snapshot(gateway_config)
     registry = await create_registry(
         gateway_config,
         state_store=gateway_state,
         preserve_existing_managed_runtimes=startup_candidate_ref is not None,
-        runtime_config_provider=lambda: app.state.gateway_config,
+        runtime_config_provider=read_runtime_snapshot,
     )
     runtime_generation_record = None
     registry_preserve_policy: Callable[[], bool] = lambda: startup_candidate_ref is not None
@@ -270,19 +276,18 @@ async def _lifespan_owned(
     upload_processes = WorkspaceUploadProcesses(_gateway_root() / "file-receivers")
     lifetime_scope.register(upload_processes.close, label="workspace-upload-processes")
     app.state.workspace_upload_processes = upload_processes
-    app.state.gateway_config = gateway_config
 
     async def apply_committed_config(config: GatewayConfig) -> None:
         settings = RuntimeObservationSettings.from_gateway_config(config.payload)
-        await app.state.runtime_observation.apply(settings, config.revision)
-        await app.state.gateway_instance_resources.apply(settings.statistics)
-        await app.state.service_plugins.apply(config.payload, config.revision)
-        app.state.maintenance_coordinator.schedule("bundled_plugin_retention")
+        await runtime_observation.apply(settings, config.revision)
+        await instance_resources.apply(settings.statistics)
+        await service_plugins.apply(config.payload, config.revision)
+        maintenance.schedule("bundled_plugin_retention")
 
     def apply_source_config(candidate: GatewayConfig, previous: GatewayConfig) -> None:
-        if app.state.gateway_config is not previous:
+        if read_runtime_snapshot() is not previous:
             raise RuntimeError("Gateway 运行快照已变化，拒绝覆盖来源定义")
-        app.state.gateway_config = candidate
+        write_runtime_snapshot(candidate)
 
     gateway_config_reload = GatewayConfigReloadService(
         state_store=gateway_state,
@@ -290,13 +295,7 @@ async def _lifespan_owned(
         config_path=get_user_gateway_config_path(),
         local_config_path=get_user_gateway_local_config_path(),
         on_runtime_config=lambda candidate, previous, fencing_token, fence_check: (
-            _apply_gateway_runtime_config(
-                app,
-                candidate,
-                previous,
-                fencing_token,
-                fence_check,
-            )
+            runtime_config_consumers.apply(candidate, previous, fencing_token, fence_check)
         ),
         gateway_id=gateway_id,
         on_committed_config=apply_committed_config,
@@ -311,15 +310,15 @@ async def _lifespan_owned(
         if not references:
             return
         source_payloads: dict[str, dict[str, object]] = {}
-        app.state.gateway_config_reload._source_config(payloads=source_payloads)
+        gateway_config_reload._source_config(payloads=source_payloads)
         active = gateway_state.get_active_config_snapshot("gateway")
         pending = gateway_state.list_pending_config_candidates(config_domain="gateway")
-        retained_values: list[object] = [app.state.gateway_config_reload.config.payload]
+        retained_values: list[object] = [gateway_config_reload.config.payload]
         retained_values.extend(source_payloads.values())
         if active is not None:
             retained_values.append(active.payload)
         retained_values.extend(record.payload for record in pending)
-        owner = app.state.service_plugins.private_inputs
+        owner = service_plugins.private_inputs
         owner.remove_unreferenced(candidates=references, retained=tuple(
             reference for value in retained_values for reference in private_input_references(value)
         ))
@@ -421,7 +420,11 @@ async def _lifespan_owned(
         workspace_plugin_bindings = WorkspacePluginBindings(registry, service_plugins)
         listener_scope.register(workspace_plugin_bindings.close, label="workspace-plugin-bindings")
         app.state.workspace_plugin_bindings = workspace_plugin_bindings
-        retention = BundledPackageRetention(app.state, load_bundled_plugin_versions())
+        retention = BundledPackageRetention(
+            load_bundled_plugin_versions(), config_reload=gateway_config_reload, registry=registry,
+            state_store=gateway_state, workspace_bindings=workspace_plugin_bindings,
+            runtime=service_plugins, skill_sources=skill_source_owner,
+        )
         app.state.plugin_package_retention = retention
         maintenance = MaintenanceCoordinator()
         # 无内置清单时 collect(automatic=True) 立即返回空结果，保留唯一调度路径。
@@ -433,9 +436,9 @@ async def _lifespan_owned(
         app.state.workspace_navigation_store = WorkspaceNavigationStore(
             storage_path=_gateway_root() / "navigation" / "workspace-tree.json"
         )
-        app.state.session_catalog_search_service = GatewaySessionCatalogSearchService(
+        catalog_search = GatewaySessionCatalogSearchService(
             registry=registry,
-            http_client=app.state.http_client,
+            http_client=http_client,
             cache_dir=_gateway_root() / "indexes" / "session-catalogs",
             gateway_id=gateway_id,
             refresh_interval_seconds=(
@@ -446,9 +449,10 @@ async def _lifespan_owned(
                 gateway_config.session_catalog_request_timeout_seconds
             ),
         )
+        app.state.session_catalog_search_service = catalog_search
         app.state.search_service = GatewaySearchService(
             registry, app.state.workspace_navigation_store, http_client, gateway_id=gateway_id,
-            catalog_mirror=app.state.session_catalog_search_service,
+            catalog_mirror=catalog_search,
         )
         app.state.federation_rpc_service = FederationRpcService(
             gateway_id=gateway_id,
@@ -477,13 +481,15 @@ async def _lifespan_owned(
             )
         )
         _refresh_federation_workspace_ports(app.state.federation_rpc_service, registry)
-        app.state.port_forward_manager = PortForwardManager(
+        port_forward_manager = PortForwardManager(
             registry=registry,
             storage_path=_gateway_root() / "port-forwards.json",
             log_dir=get_runtime_log_root(),
         )
-        lifetime_scope.register(app.state.port_forward_manager.close, label="port-forward-manager")
-        await app.state.port_forward_manager.restore()
+        app.state.port_forward_manager = port_forward_manager
+        lifetime_scope.register(port_forward_manager.close, label="port-forward-manager")
+        await port_forward_manager.restore()
+
         async def reconcile_runtime_dependents() -> None:
             await upload_processes.reconcile({
                 target.workspace_id for target in registry.targets()
@@ -491,7 +497,7 @@ async def _lifespan_owned(
             })
             await workspace_plugin_bindings.reconcile()
 
-        app.state.workspace_runtime_controller = GatewayWorkspaceRuntimeController(
+        runtime_controller = GatewayWorkspaceRuntimeController(
             registry=registry,
             project_root=get_project_root(),
             log_dir=get_runtime_log_root(),
@@ -506,6 +512,13 @@ async def _lifespan_owned(
                 gateway_config.gateway_process_connection_drain_timeout_seconds
             ),
             default_skill_groups=gateway_config.default_workspace_skill_groups,
+        )
+        app.state.workspace_runtime_controller = runtime_controller
+        runtime_config_consumers = GatewayRuntimeConfigConsumers(
+            registry=registry, state_store=gateway_state, external_http=external_http,
+            service_plugins=service_plugins, skill_sources=skill_source_owner,
+            catalog=catalog_search, controller=runtime_controller, federation_policy=federation_policy,
+            read_snapshot=read_runtime_snapshot, write_snapshot=write_runtime_snapshot,
         )
         # 事件流会长期占用到工作区后端的连接。单独使用一个连接池，避免大量
         # 会话事件流耗尽普通 API 请求的连接额度，导致 bootstrap 等请求排队。
@@ -576,7 +589,7 @@ async def _lifespan_owned(
 
         listener_scope.register(close_channels, label="channels")
         listener_scope.register(app.state.federation_channel_owner.stop, label="federation-channels")
-        listener_scope.register(app.state.session_catalog_search_service.stop, label="catalog-search")
+        listener_scope.register(catalog_search.stop, label="catalog-search")
         # 配置应用会验收目录消费者，须在目录关闭之前排空。
         listener_scope.register(gateway_config_reload.stop, label="config-reload")
 
@@ -673,7 +686,7 @@ async def _lifespan_owned(
         pending_consumer_result: GatewayRuntimeConsumerApplyResult | None = None
         try:
             await app.state.federation_channel_owner.start()
-            await app.state.session_catalog_search_service.start()
+            await catalog_search.start()
             await gateway_config_reload.start()
             lifetime_scope.start_task(
                 lambda: _prune_process_logs_periodically(lambda: gateway_config_reload.config),
@@ -845,7 +858,8 @@ async def _lifespan_owned(
                             record=logging_progress_recorder(gateway_state, claim.fencing_token),
                             service_plugins=service_plugins,
                         ).stage(), *_gateway_pending_runtime_consumer_stages(
-                            app, generation=startup_generation,
+                            registry=registry, port_forward_manager=port_forward_manager,
+                            generation=startup_generation,
                             fencing_token_digest=runtime_fencing_token_digest(pending_apply_claim.fencing_token) or "",
                             fence_check=assert_pending_apply_claim,
                         ))
@@ -863,19 +877,12 @@ async def _lifespan_owned(
                         expected_registry_revision=registry_baseline,
                     )
                     registry.assert_runtime_consumers_healthy()
-                    app.state.port_forward_manager.assert_healthy()
-                    if isinstance(
-                        app.state.session_catalog_search_service,
-                        GatewaySessionCatalogSearchService,
-                    ):
-                        app.state.session_catalog_search_service.assert_healthy()
-                    if isinstance(
-                        app.state.workspace_runtime_controller,
-                        GatewayWorkspaceRuntimeController,
-                    ):
-                        app.state.workspace_runtime_controller.assert_health_controller_healthy()
+                    port_forward_manager.assert_healthy()
+                    catalog_search.assert_healthy()
+                    runtime_controller.assert_health_controller_healthy()
                     consumer_health_digests = _gateway_pending_consumer_health_digests(
-                        app,
+                        registry=registry, port_forward_manager=port_forward_manager,
+                        catalog=catalog_search, controller=runtime_controller,
                         generation=startup_generation,
                         fencing_token_digest=(
                             runtime_fencing_token_digest(claim.fencing_token) or ""

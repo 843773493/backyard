@@ -14,6 +14,7 @@ from fastapi import (
     HTTPException,
     Request,
 )
+from starlette.requests import HTTPConnection
 
 from app.core.exceptions import ForbiddenError
 from app.core.failures import failure_detail, mark_public_failure
@@ -262,7 +263,7 @@ async def _managed_workspace_list(
     )
 
 
-def get_registry(request: Request) -> GatewayWorkspaceRegistry:
+def get_registry(request: HTTPConnection) -> GatewayWorkspaceRegistry:
     registry = getattr(request.app.state, "registry", None)
     if not isinstance(registry, GatewayWorkspaceRegistry):
         raise RuntimeError("Gateway registry 尚未初始化")

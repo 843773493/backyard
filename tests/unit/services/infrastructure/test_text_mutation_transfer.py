@@ -12,9 +12,12 @@ from boxteam_plugin_sdk.request_context import (
     set_current_request_id,
 )
 
+from app.core.execution_identity import (
+    reset_current_gateway_id,
+    set_current_gateway_id,
+)
 from app.core.hashing import sha256_hex
 from app.core.resource_uri import resource_display_uri
-from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.schemas.internal_v2.text_mutation import (
     CreateText,

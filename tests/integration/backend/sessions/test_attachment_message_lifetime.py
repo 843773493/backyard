@@ -25,18 +25,18 @@ from app.api import messages as messages_api
 from app.api.deps import get_session_orchestrator, verify_local_token
 from app.core.checkpoint_config import build_checkpoint_config
 from app.core.execution_admission_context import execution_admission_scope
+from app.core.execution_identity import (
+    get_current_gateway_id,
+    reset_current_gateway_id,
+    set_current_gateway_id,
+)
 from app.core.identifier import create_prefixed_id, create_uuid_hex
 from app.core.job_event_bus import JobEventBus
 from app.core.phase_observer import observe_phase_sync
 from app.core.resource_uri import resource_display_uri
 from app.core.session_control_store.contracts import ThreadSelection
 from app.core.session_thread_context import session_thread_owner_scope
-from app.core.trace_middleware import (
-    TraceMiddleware,
-    get_current_gateway_id,
-    reset_current_gateway_id,
-    set_current_gateway_id,
-)
+from app.core.trace_middleware import TraceMiddleware
 from app.core.turn_execution_scope import TurnExecutionScopeRegistry
 from app.core.workspace_identity import read_workspace_id
 from app.domain.itemized.epoch.tool_set import ToolSetSnapshot

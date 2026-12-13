@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -20,19 +21,18 @@ from tests.support.paths import chromium_temporary_environment
 
 
 @pytest.fixture(autouse=True)
-def entity_assets(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+def entity_assets(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     prepared = os.getenv("BOXTEAM_ENTITIES_WEB_ASSETS")
     assets = source_workbench_assets(request, prepared)
     monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(assets))
     monkeypatch.setenv("LITELLM_LOCAL_MODEL_COST_MAP", "true")
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
 
 
-@pytest.mark.parametrize("mcp_plugin_case", ["user:workspace_local"], indirect=True, ids=["explicit-user-chain"])
-async def test_configuration_entities_use_original_source_model(mcp_plugin_case: McpPluginCase, request: pytest.FixtureRequest) -> None:
-    case = mcp_plugin_case
+async def _run_browser(case: McpPluginCase, script: str) -> dict:
     executable = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
     assert executable, "管理表单验收需要 Chromium"
-    command = ["bun", "tests/integration/clients/web/configuration_entities.mjs"]
+    command = ["bun", f"tests/integration/clients/web/{script}"]
     with chromium_temporary_environment(case.context.runtime_root_for_node("browser") / "chromium-tmp") as temporary:
         # 完整流程跨多次保存和重载；单步仍由浏览器超时约束。
         result = await asyncio.to_thread(subprocess.run, command, cwd=case.context.project_root,
@@ -47,6 +47,13 @@ async def test_configuration_entities_use_original_source_model(mcp_plugin_case:
     observed = json.loads((case.context.artifacts_dir / "result.json").read_text())
     assert observed["phase"] == "completed"
     assert observed["pageErrors"] == []
+    return observed
+
+
+@pytest.mark.parametrize("mcp_plugin_case", ["user:workspace_local"], indirect=True, ids=["explicit-user-chain"])
+async def test_configuration_entities_use_original_source_model(mcp_plugin_case: McpPluginCase, request: pytest.FixtureRequest) -> None:
+    case = mcp_plugin_case
+    observed = await _run_browser(case, "configuration_entities.mjs")
     secret = observed["namedSecret"]
     home = case.context.boxteam_home_for_node(request.node.nodeid)
     vault = home / "state/gateway/credentials/secrets/vault.json"
@@ -64,3 +71,8 @@ async def test_configuration_entities_use_original_source_model(mcp_plugin_case:
     (case.context.artifacts_dir / "secret-restart.json").write_text(json.dumps({
         "metadata": restored, "decrypted_after_restart": True, "request_id": resolved.json()["request_id"],
     }, ensure_ascii=False) + "\n")
+
+
+@pytest.mark.parametrize("mcp_plugin_case", ["user:workspace_local"], indirect=True, ids=["explicit-user-chain"])
+async def test_configuration_entities_create_codex_provider(mcp_plugin_case: McpPluginCase) -> None:
+    await _run_browser(mcp_plugin_case, "configuration_entities_codex.mjs")

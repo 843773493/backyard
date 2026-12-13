@@ -27,13 +27,13 @@ from app.core.logging_layout import get_runtime_log_root
 from app.core.shielded_cleanup import run_sync_shielded
 from app.gateway.auth import (
     GatewayAuthContext,
+    require_federation_capability,
     verify_gateway_access,
     verify_gateway_token,
 )
 from app.gateway.federation import (
     request_remote_gateway_management,
 )
-from app.gateway.federation.policy import require_federation_capability
 from app.gateway.managed_workspaces import create_direct_managed_workspace
 from app.gateway.registry import (
     GatewayWorkspaceRegistry,

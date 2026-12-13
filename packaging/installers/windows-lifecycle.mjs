@@ -91,9 +91,47 @@ async function closeInstalledDesktop(root, boxteamHome) {
         })
         if (!$running) { return }
         foreach ($process in $running) { $null = $process.Handle }
-        # 由交互桌面启动次实例，沿用正在运行的用户身份与 Electron 单实例入口。
-        & $env:BOXTEAM_INSTALL_LAUNCHER --installer-launch $desktop "--installed-tray --update-quit=$env:BOXTEAM_INSTALL_QUIT"
-        if ($LASTEXITCODE -ne 0) { throw '无法通过交互桌面发送退出请求。' }
+        Add-Type -TypeDefinition @'
+        using System;
+        using System.Runtime.InteropServices;
+        using System.Security.Principal;
+        using Microsoft.Win32.SafeHandles;
+
+        public static class BoxTeamDesktopToken {
+          [DllImport("advapi32.dll")]
+          static extern bool OpenProcessToken(IntPtr process, uint access, out SafeAccessTokenHandle token);
+
+          [DllImport("advapi32.dll")]
+          static extern bool GetTokenInformation(SafeAccessTokenHandle token, int kind,
+            out int value, int size, out int returned);
+
+          public static bool IsElevatedUser(IntPtr process, SecurityIdentifier user) {
+            const uint TOKEN_QUERY = 8;
+            const int TokenElevation = 20;
+            SafeAccessTokenHandle token;
+            if (!OpenProcessToken(process, TOKEN_QUERY, out token)) return false;
+            using (token) {
+              int elevated, returned;
+              if (!GetTokenInformation(token, TokenElevation, out elevated, sizeof(int), out returned) ||
+                  elevated == 0) return false;
+              using (var identity = new WindowsIdentity(token.DangerousGetHandle())) {
+                return user.Equals(identity.User);
+              }
+            }
+          }
+        }
+'@
+        $user = [Security.Principal.WindowsIdentity]::GetCurrent().User
+        $quit = "--update-quit=$env:BOXTEAM_INSTALL_QUIT"
+        if ($running | Where-Object { [BoxTeamDesktopToken]::IsElevatedUser($_.Handle, $user) } | Select-Object -First 1) {
+          # Windows 会阻止普通 Explorer 向提权实例发送 Electron 的单实例通知。
+          # 已提权且同属当前用户时，用同等级令牌启动仅发送退出请求的次实例。
+          Start-Process -FilePath $desktop -ArgumentList '--installed-tray', $quit
+        } else {
+          # 普通桌面和使用另一账户提权的安装继续使用交互用户的 Shell。
+          & $env:BOXTEAM_INSTALL_LAUNCHER --installer-launch $desktop "--installed-tray $quit"
+          if ($LASTEXITCODE -ne 0) { throw '无法通过交互桌面发送退出请求。' }
+        }
         $deadline = [Diagnostics.Stopwatch]::StartNew()
         foreach ($process in $running) {
           if (!$process.WaitForExit([Math]::Max(0, 45000 - [int]$deadline.ElapsedMilliseconds))) {
@@ -109,7 +147,7 @@ async function closeInstalledDesktop(root, boxteamHome) {
         const timedOut = detail?.match(/BOXTEAM_DESKTOP_EXIT_TIMEOUT pid=(\d+)/);
         if (timedOut) throw new DesktopQuitError(accepted ? 23 : 24, `桌面进程 ${timedOut[1]} 未退出：${accepted
           ? '桌面已确认接收请求，但尚未关闭。'
-          : '未收到桌面确认；旧版可能不支持回执。请从托盘退出后重试。'}`);
+          : '未收到桌面确认。请从托盘退出后重试。'}`);
         throw new Error(detail || (error.killed ? '等待 BoxTeam 桌面退出超时。' : `无法执行桌面退出请求（${error.code}）。`));
       });
     } finally {

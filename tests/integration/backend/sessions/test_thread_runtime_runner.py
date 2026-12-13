@@ -69,6 +69,10 @@ from app.core.execution_admission_context import (
     execution_admission_scope,
     require_current_execution_admission,
 )
+from app.core.execution_identity import (
+    reset_current_gateway_id,
+    set_current_gateway_id,
+)
 from app.core.model_delta_context import (
     AgentRunLifecycleCallbackHandler,
     AgentToolExecutionCallbackHandler,
@@ -81,12 +85,7 @@ from app.core.session_thread_context import (
     session_thread_owner_scope,
 )
 from app.core.thread_creation import ThreadCreationService
-from app.core.trace_middleware import (
-    GATEWAY_ID_HEADER,
-    TraceMiddleware,
-    reset_current_gateway_id,
-    set_current_gateway_id,
-)
+from app.core.trace_middleware import TraceMiddleware
 from app.domain.background_work import BackgroundTaskDescriptor
 from app.domain.itemized.execution_admission import ExecutionAdmission
 from app.domain.itemized.hashing import canonical_json_bytes
@@ -95,6 +94,7 @@ from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.domain.itemized.records import CanonicalItemRecord
 from app.domain.itemized.resource_activation import ResourceActivationSnapshotRef
 from app.gateway.runtime.skill_sources import GatewaySkillSourceOwner
+from app.protocol.gateway_http import GATEWAY_ID_HEADER
 from app.schemas.gateway.skill_sources import GatewaySkillPublicationRequest
 from app.schemas.internal_v2.common import JobStatus
 from app.schemas.internal_v2.job import JobControlRequest

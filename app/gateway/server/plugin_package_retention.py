@@ -9,14 +9,19 @@ from collections.abc import Callable
 
 import httpx
 from portalocker.exceptions import LockException
-from starlette.datastructures import State
 
 from app.core.shielded_cleanup import run_sync_shielded
+from app.gateway.config import GatewayConfigReloadService
+from app.gateway.control.gateway_state import GatewayStateStore
 from app.gateway.plugins.packages import InstalledPluginPackage
+from app.gateway.plugins.workspaces import WorkspacePluginBindings
+from app.gateway.registry import GatewayWorkspaceRegistry
 from app.gateway.runtime.service_plugins.runtime import (
+    GatewayPluginRuntime,
     gateway_plugin_bindings,
     workspace_default_bindings,
 )
+from app.gateway.runtime.skill_sources import GatewaySkillSourceOwner
 from app.schemas.gateway.plugin_installation import (
     PluginCleanupEntry,
     PluginCleanupVersion,
@@ -25,38 +30,6 @@ from app.schemas.gateway.service_plugin_workspace import WorkspacePluginCreation
 
 logger = logging.getLogger(__name__)
 _CHECK_ERRORS = (ValueError, LookupError, RuntimeError, OSError, httpx.HTTPError, LockException)
-
-
-async def configuration_references(state: State, *, workspace: bool) -> dict[tuple[str, str], list[str]]:
-    """调用方持配置和拓扑锁；同批只读取一次原工作区 owner。"""
-    references: dict[tuple[str, str], list[str]] = defaultdict(list)
-    payload = state.gateway_config_reload.config.payload
-    for binding in gateway_plugin_bindings(payload):
-        references[binding.package_id, binding.package_version].append(f"configuration:{binding.plugin_id}")
-    for binding in workspace_default_bindings(payload):
-        references[binding.package_id, binding.package_version].append(f"workspace-default:{binding.plugin_id}")
-    for target in state.registry.targets():
-        if target.plugin_creation is not None:
-            creation = WorkspacePluginCreation.model_validate(target.plugin_creation)
-            for binding in creation.bindings:
-                references[binding.package_id, binding.package_version].append(
-                    f"workspace-create:{target.workspace_id}:{creation.intent_id}:{binding.plugin_id}")
-    for pending in state.gateway_state.list_pending_config_candidates(config_domain="gateway"):
-        for binding in [*gateway_plugin_bindings(pending.payload), *workspace_default_bindings(pending.payload)]:
-            references[binding.package_id, binding.package_version].append(f"candidate:{pending.candidate_id}:{binding.plugin_id}")
-    coordinator = state.workspace_plugin_bindings
-    workspace_bindings = await coordinator.read_references() if workspace else coordinator.referenced_bindings()
-    for binding in workspace_bindings:
-        references[binding.package_id, binding.package_version].append(
-            f"workspace-configuration:{binding.workspace_id}:{binding.plugin_id}")
-    return references
-
-
-def package_references(state: State, package: InstalledPluginPackage,
-                       references: dict[tuple[str, str], list[str]]) -> list[str]:
-    key = package.manifest.package_id, package.manifest.version
-    return [*references.get(key, ()), *state.service_plugins.references(*key),
-            *state.skill_source_owner.read_references(*key)]
 
 
 def _key(package: InstalledPluginPackage) -> tuple[str, str]:
@@ -72,9 +45,64 @@ def _has_workspace_scope(package: InstalledPluginPackage) -> bool:
 
 
 class BundledPackageRetention:
-    def __init__(self, state: State, current: dict[str, str]) -> None:
-        self._state = state
+    def __init__(
+        self, current: dict[str, str], *,
+        config_reload: GatewayConfigReloadService,
+        registry: GatewayWorkspaceRegistry,
+        state_store: GatewayStateStore,
+        workspace_bindings: WorkspacePluginBindings,
+        runtime: GatewayPluginRuntime,
+        skill_sources: GatewaySkillSourceOwner,
+    ) -> None:
         self._current = current
+        self._gateway_config_reload = config_reload
+        self._registry = registry
+        self._gateway_state = state_store
+        self._workspace_plugin_bindings = workspace_bindings
+        self._service_plugins = runtime
+        self._skill_source_owner = skill_sources
+
+    async def _configuration_references(self, *, workspace: bool) -> dict[tuple[str, str], list[str]]:
+        """调用方持配置和拓扑锁；同批只读取一次原工作区 owner。"""
+        references: dict[tuple[str, str], list[str]] = defaultdict(list)
+        payload = self._gateway_config_reload.config.payload
+        for binding in gateway_plugin_bindings(payload):
+            references[binding.package_id, binding.package_version].append(f"configuration:{binding.plugin_id}")
+        for binding in workspace_default_bindings(payload):
+            references[binding.package_id, binding.package_version].append(f"workspace-default:{binding.plugin_id}")
+        for target in self._registry.targets():
+            if target.plugin_creation is not None:
+                creation = WorkspacePluginCreation.model_validate(target.plugin_creation)
+                for binding in creation.bindings:
+                    references[binding.package_id, binding.package_version].append(
+                        f"workspace-create:{target.workspace_id}:{creation.intent_id}:{binding.plugin_id}")
+        for pending in self._gateway_state.list_pending_config_candidates(config_domain="gateway"):
+            for binding in [*gateway_plugin_bindings(pending.payload), *workspace_default_bindings(pending.payload)]:
+                references[binding.package_id, binding.package_version].append(f"candidate:{pending.candidate_id}:{binding.plugin_id}")
+        coordinator = self._workspace_plugin_bindings
+        workspace_bindings = await coordinator.read_references() if workspace else coordinator.referenced_bindings()
+        for binding in workspace_bindings:
+            references[binding.package_id, binding.package_version].append(
+                f"workspace-configuration:{binding.workspace_id}:{binding.plugin_id}")
+        return references
+
+
+    def _package_references(self, package: InstalledPluginPackage,
+                           references: dict[tuple[str, str], list[str]]) -> list[str]:
+        key = package.manifest.package_id, package.manifest.version
+        return [*references.get(key, ()), *self._service_plugins.references(*key),
+                *self._skill_source_owner.read_references(*key)]
+
+    async def uninstall(self, package_id: str, version: str, *, authorize: Callable[[], None]) -> None:
+        owner = self._service_plugins
+        async with self._gateway_config_reload.mutation_guard(), self._registry.backend_topology_lock:
+            authorize()
+            package = await asyncio.to_thread(owner.packages.installed_metadata, package_id, version)
+            references = await self._configuration_references(workspace=_has_workspace_scope(package))
+            authorize()
+            await run_sync_shielded(owner.packages.uninstall, package_id, version,
+                references=self._package_references(package, references))
+            owner.release_uninstalled(package_id, version)
 
     def bundled_state(self, package: InstalledPluginPackage) -> str | None:
         package_id, version = _key(package)
@@ -103,10 +131,9 @@ class BundledPackageRetention:
                       automatic: bool = False, authorize: Callable[[], None] | None = None) -> list[PluginCleanupEntry]:
         if not self._current:
             return []
-        state = self._state
-        owner = state.service_plugins
+        owner = self._service_plugins
         selected = None if confirmed is None else {(item.package_id, item.package_version) for item in confirmed}
-        async with state.gateway_config_reload.mutation_guard(), state.registry.backend_topology_lock:
+        async with self._gateway_config_reload.mutation_guard(), self._registry.backend_topology_lock:
             if authorize:
                 authorize()
             packages = [pkg for pkg in await asyncio.to_thread(owner.packages.inventory)
@@ -136,13 +163,13 @@ class BundledPackageRetention:
                 if any(_has_workspace_scope(pkg) for pkg in candidates):
                     try:
                         async with asyncio.timeout(12):
-                            references = await configuration_references(state, workspace=True)
+                            references = await self._configuration_references(workspace=True)
                     except _CHECK_ERRORS as error:
                         # 原 Backend 不可读只阻止工作区作用域包，其他旧包仍可核引用。
                         reference_failure = f"references-unavailable:{type(error).__name__}: {error}"
-                        references = await configuration_references(state, workspace=False)
+                        references = await self._configuration_references(workspace=False)
                 else:
-                    references = await configuration_references(state, workspace=False)
+                    references = await self._configuration_references(workspace=False)
             result: list[PluginCleanupEntry] = []
             for pkg in candidates if automatic else packages:
                 if authorize:
@@ -150,7 +177,7 @@ class BundledPackageRetention:
                 package_id, version = _key(pkg)
                 if selected is not None and _key(pkg) not in selected:
                     continue
-                reasons = protection.get(_key(pkg)) or package_references(state, pkg, references)
+                reasons = protection.get(_key(pkg)) or self._package_references(pkg, references)
                 if not reasons and reference_failure and _has_workspace_scope(pkg):
                     reasons = [reference_failure]
                 outcome = "retained" if reasons else "eligible"
@@ -161,7 +188,7 @@ class BundledPackageRetention:
                             bytes_to_reclaim = await asyncio.to_thread(_size, pkg)
                         if automatic or selected is not None:
                             # 大小统计期间可能产生新读取；删除前再核进程与读取引用。
-                            reasons = package_references(state, pkg, references)
+                            reasons = self._package_references(pkg, references)
                             if reasons:
                                 outcome = "retained"
                             else:

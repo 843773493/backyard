@@ -16,8 +16,11 @@ from app.abstractions.session_context import (
     WorkspaceSessionContextAccessError,
 )
 from app.agents.custom_tools import CustomToolFactoryContext
+from app.core.execution_identity import (
+    get_current_gateway_id,
+    require_current_gateway_id,
+)
 from app.core.failures import report_failure
-from app.core.trace_middleware import get_current_gateway_id, require_current_gateway_id
 from app.domain.communication_observation import RemoteObservationError
 from app.schemas.gateway.federation_targets import ContextGrantTarget
 from app.schemas.gateway.search import GatewaySearchScopeRequest

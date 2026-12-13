@@ -21,6 +21,7 @@ from pydantic import ValidationError
 from app.core import resource_uri
 from app.core.atomic_fs import native_io_path
 from app.core.exceptions import ForbiddenError
+from app.core.execution_identity import get_current_gateway_id
 from app.core.failures import failure_detail, file_access
 from app.core.path_utils import (
     is_resource_uri_input,
@@ -32,7 +33,6 @@ from app.core.resource_uri import (
     parse_resource_uri,
     resource_display_uri,
 )
-from app.core.trace_middleware import get_current_gateway_id
 from app.schemas.gateway.native_directories import (
     NativeDirectoryBindingDTO,
     NativeDirectoryResolveDTO,

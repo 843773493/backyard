@@ -1,9 +1,4 @@
-"""冻结「找不到」404 响应体的 detail 形态，禁止泄漏 Python repr。
-
-``NotFoundError.detail`` 是 ``{"code", "message", "details"}`` 字典；
-``KeyError`` 的 ``str()`` 会给原始消息补一对引号。两者直接下发给调用方都会
-把内部字面量当成契约（信息泄漏 + 契约不稳定），这里锁住只下发消息本体。
-"""
+"""验证缺失资源的 HTTP detail 保留纯文本。"""
 
 from __future__ import annotations
 

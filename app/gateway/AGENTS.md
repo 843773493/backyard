@@ -1,6 +1,6 @@
 # 目录用途
 
-`app/gateway/` 存放独立的本地 Gateway 服务。Gateway 负责管理多个工作区目标，并把浏览器前端的 API 请求转发到当前激活的工作区后端。
+`app/gateway/` 存放独立的本地 Gateway 服务。入口 Gateway 按请求指定的目标及连接解析路由，并校验其归属、可用性和授权。未指定连接时由 Gateway 判定能否唯一解析。详见[跨端路由与资源归属](../../docs/architecture/cross-end-routing.md)。
 
 ## 职责树
 
@@ -8,7 +8,7 @@
 app/gateway/
 ├── main.py + lifespan.py + route_registry.py   应用装配、启动恢复、路由注册
 ├── routes/                                      Gateway 自有 HTTP API，按资源分组
-├── server/                                      启动装配、工作区 HTTP/SSE 透明代理
+├── server/                                      启动装配、工作区透明代理、页面实时复用
 ├── protocol/                                    Gateway 控制面协议与代理元数据转换
 ├── registry/                                    工作区目标注册、持久化、路由租约和投影
 ├── runtime/                                     本机/SSH 工作区进程、端口和生命周期
@@ -21,7 +21,7 @@ app/gateway/
 ├── federation/                                  Gateway 间身份、授权、通道与 RPC
 ├── search/                                      联邦搜索范围、跨目标查询编排及稳定归属
 ├── config/                                      Gateway 配置读取、校验和热重载
-├── theme/                                       Gateway 控制面的主题和图片资源
+├── theme/                                       Gateway 图片资源和壁纸来源
 └── 根层模块                                     鉴权、凭据、SSH、设备连接、代理等横切能力
 ```
 
@@ -42,7 +42,7 @@ app/gateway/
 - Gateway FastAPI 入口
 - 工作区目标注册、激活状态、完整重连来源信息的持久化和状态检查
 - 本机后端进程与 SSH 隧道进程管理
-- HTTP/SSE 代理逻辑
+- HTTP 透明代理和页面实时订阅的 WebSocket／NDJSON 转发
 
 # 不可修改内容
 
@@ -57,8 +57,7 @@ app/gateway/
 - Gateway 自有控制面持久化数据位于 `${BOXTEAM_HOME:-~/.boxteams}/state/gateway/`；产品诊断日志按共享合同归 `${BOXTEAM_HOME:-~/.boxteams}/state/logs/`。
 - 诊断入口在事件循环取得工作区来源快照；目录枚举、日志元数据和选中正文读取复用 `run_sync_shielded` 交给 worker，避免旧实例文件累积时阻塞其他 Gateway 请求。
 - 旧实例日志维护由 lifespan 持有唯一后台任务，启动后及每小时从当前配置读取预算，在受保护 worker 中执行；失败立即记录，关闭等待正在执行的维护结算。空间维护不进入普通请求。
-- `workspaces.json` 必须保存重启后重建目标所需的来源信息；SSH 工作区须保存主机、端口、用户、远端路径和私钥路径等重连参数，临时 `backend_url` 不能作为重连权威来源。
-- 注册表写入必须原子替换并限制为当前用户可读写；私钥文件内容不得复制进注册表。
+- 运行中的 Gateway 通过 [Gateway 状态库](control/gateway_state/AGENTS.md)持久化注册表。重启后的 SSH 重连沿用登记的主机、端口、用户、远端路径和私钥路径等来源参数，临时 `backend_url` 仅用于当前代连接。私钥内容保留在原凭据文件。
 - 恢复目标失败时应保留明确的 `connection_error` 供 API 和前端观察，不得伪装为已连接。
 - 失败时直接抛出明确错误，不要静默切换到其它工作区。
 - 连接配置与运行事实分开：配置来源连接沿原配置 writer 提交，手工来源连接由 registry 保存参数及启用状态；SSH 参数解析只接收 active 配置快照。`remote_gateway.py` 编排原注册、重连和停用，registry 负责来源、修订和路由引用约束，隧道与联邦 channel 仍各自拥有释放职责；HTTP 不复制生命周期编排。

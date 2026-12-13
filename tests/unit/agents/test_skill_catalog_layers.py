@@ -20,8 +20,11 @@ from app.agents.skill_catalog import (
     build_workspace_skill_catalog,
     start_workspace_skill_catalog_publication,
 )
+from app.core.execution_identity import (
+    reset_current_gateway_id,
+    set_current_gateway_id,
+)
 from app.core.path_utils import get_boxteam_home
-from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.gateway.runtime.skill_sources import GatewaySkillSourceOwner
 from app.services.business.resource_derivations.skills import SkillFacetLoader
@@ -228,7 +231,7 @@ def test_catalog_publishes_unique_entry_with_fixed_priority(
 
 
 def test_inline_gateway_workspace_priority_and_cross_workspace_availability(tmp_path, monkeypatch):
-    from app.core.trace_middleware import (
+    from app.core.execution_identity import (
         reset_current_gateway_id,
         set_current_gateway_id,
     )

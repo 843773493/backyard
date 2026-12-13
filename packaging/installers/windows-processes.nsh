@@ -66,7 +66,7 @@ Function ${PREFIX}CloseInstalledDesktop
     ${ElseIf} $4 == 23
       StrCpy $1 "桌面已确认接收退出请求，但仍未关闭。请检查客户端。"
     ${ElseIf} $4 == 24
-      StrCpy $1 "未收到桌面确认。旧版本可能不支持回执，请从托盘退出后重试。"
+      StrCpy $1 "未收到桌面确认。请从托盘退出后重试。"
     ${ElseIf} $4 != 0
       StrCpy $1 "BoxTeam 客户端未退出（$4）。"
     ${EndIf}

@@ -351,11 +351,15 @@ export class ConfigurationEntityView extends Disposable {
     if (!target) throw new Error(t('configuration.inspect.missing'));
     const options = definitionObject(definitionValue(this.source.readDraft(), [...target.path, 'settings', 'model_options']));
     const inherited = target.resolved;
-    const changes = [{ path: ['model_options', 'custom_llm_provider'], value: choice.id }];
+    const changes: { path: string[]; value: unknown }[] = [{ path: ['model_options', 'custom_llm_provider'], value: choice.id }];
     // 模板只补缺失字段；手填或无模板的目录项不改地址、协议、推理与流式设置。
     if (choice.endpoint && !(options.endpoint ?? inherited?.endpoint)) changes.push({ path: ['model_options', 'endpoint'], value: choice.endpoint });
     const mode = definitionObject(options.api_mode), inheritedMode = inherited?.api_mode;
     if (choice.protocol && !(mode.protocol ?? inheritedMode?.protocol)) changes.push({ path: ['model_options', 'api_mode', 'protocol'], value: choice.protocol });
+    if (choice.id === 'chatgpt' && choice.endpoint && !(options.api_key ?? inherited?.api_key) && !(options.auth ?? inherited?.auth)) {
+      changes.push({ path: ['model_options', 'auth'], value: { type: 'oauth', method: 'chatgpt' } });
+      if (mode.streaming === undefined) changes.push({ path: ['model_options', 'api_mode', 'streaming'], value: true });
+    }
     this.editNodeFields(selector, changes);
     // 首次选服务商只填模板；存在明确凭据后才自动发现目录。
     if ((options.api_key ?? inherited?.api_key) || (options.auth ?? inherited?.auth)) this.commitConnection(id);

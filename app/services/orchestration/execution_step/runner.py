@@ -30,6 +30,7 @@ from app.core.execution_admission_context import (
     reset_current_execution_admission,
     set_current_execution_admission,
 )
+from app.core.execution_identity import get_current_gateway_id
 from app.core.failures import execution_failure_message, report_failure
 from app.core.job_context import (
     reset_active_tool_name,
@@ -57,7 +58,6 @@ from app.core.session_interrupt_state import (
 )
 from app.core.session_thread_context import session_thread_owner_scope
 from app.core.shielded_cleanup import run_sync_shielded
-from app.core.trace_middleware import get_current_gateway_id
 from app.core.turn_execution_scope import (
     AgentControlInbox,
     AgentLoopControlCoordinator,

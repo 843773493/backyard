@@ -15,6 +15,7 @@ from PIL import Image
 from pydantic import ValidationError
 
 from app.agents.workspace_backend import build_workspace_backend
+from app.core.execution_identity import get_current_gateway_id
 from app.core.failures import mark_public_failure
 from app.core.identifier import create_uuid_hex
 from app.core.resource_uri import (
@@ -22,7 +23,6 @@ from app.core.resource_uri import (
     parse_session_artifact_uri,
     resource_display_uri,
 )
-from app.core.trace_middleware import get_current_gateway_id
 from app.core.workspace_identity import bind_workspace_id
 from app.schemas.internal_v2.message import AttachmentRef
 from app.services.infrastructure.attachment_blob_catalog.store import (

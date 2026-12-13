@@ -15,7 +15,7 @@ from app.api.deps import (
 )
 from app.api.errors import state_conflict_http_error
 from app.container import AppContainer
-from app.core.trace_middleware import require_current_gateway_id
+from app.core.execution_identity import require_current_gateway_id
 from app.protocol.event_stream import (
     EVENT_HEARTBEAT_INTERVAL_SECONDS,
     EVENT_NO_CACHE_HEADERS,

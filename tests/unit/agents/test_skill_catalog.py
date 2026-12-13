@@ -12,15 +12,15 @@ from app.agents.skill_catalog import (
     resolve_bundled_skill_groups,
 )
 from app.agents.workspace_backend import build_workspace_backend
-from app.core.path_utils import get_boxteam_home
-from app.core.trace_middleware import (
-    GATEWAY_ID_HEADER,
-    TraceMiddleware,
+from app.core.execution_identity import (
     get_current_gateway_id,
     reset_current_gateway_id,
     set_current_gateway_id,
 )
+from app.core.path_utils import get_boxteam_home
+from app.core.trace_middleware import TraceMiddleware
 from app.core.workspace_identity import load_or_create_workspace_id
+from app.protocol.gateway_http import GATEWAY_ID_HEADER
 from app.services.infrastructure.resource_platform.registry.semantic_registry import (
     ResourceRegistry,
 )

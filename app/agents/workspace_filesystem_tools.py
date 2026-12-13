@@ -25,6 +25,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.abstractions.resource_file_content import ResourceFileReader
 from app.agents.middleware_prompts import FILESYSTEM_TOOL_DESCRIPTIONS
+from app.core.execution_identity import require_current_gateway_id
 from app.core.failures import (
     file_access_error_detail,
     mark_public_failure,
@@ -36,7 +37,6 @@ from app.core.resource_uri import (
     parse_resource_uri,
 )
 from app.core.shielded_cleanup import run_sync_shielded
-from app.core.trace_middleware import require_current_gateway_id
 from app.protocol.federation import FederationError
 from app.runtime.image_preparation import prepare_image
 from app.schemas.internal_v2.resource_navigation import (

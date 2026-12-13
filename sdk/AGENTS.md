@@ -14,7 +14,7 @@
 
 # 规范
 
-- 软件版本由根 `package.json` 在准备／构建时同步，生成协议不手改。
+- Node SDK 版本取 [sdk/node/package.json](node/package.json)，Python SDK 版本取 [sdk/python/pyproject.toml](python/pyproject.toml)。产品发行消费对应版本的独立 SDK 制品。生成协议由仓库统一生成入口维护。
 - 根入口保持轻量，HTTP、日志与诊断由对应公开子模块显式使用。
 - 包资源及第三方依赖随制品交付，安装和启动不补装依赖。
 - 共享实现测试分别位于 `tests/unit/sdk/{python,node}`、`tests/contracts/sdk/{python,node}` 与 `tests/integration/sdk/{python,node}`；产品消费者验收留在产品 owner 目录。新增 SDK 模块须迁齐对应测试与矩阵，不能只修改旧 app 测试导入。

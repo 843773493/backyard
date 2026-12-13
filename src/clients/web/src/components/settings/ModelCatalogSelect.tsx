@@ -36,7 +36,7 @@ export function ModelCatalogSelect({ kind, provider, value, target, signal, disa
     const request = kind === 'provider'
       ? listLlmProviders(target, requestSignal).then(result => result.providers
         .sort((a, b) => Number(Boolean(b.default_endpoint)) - Number(Boolean(a.default_endpoint)) || a.provider.localeCompare(b.provider)).map(item => ({
-        id: item.provider, label: item.provider,
+        id: item.provider, label: item.provider === 'chatgpt' ? t('configuration.catalog.codexAuthFile') : item.provider,
         endpoint: item.default_endpoint, protocol: item.protocol,
         detail: t(item.default_endpoint ? 'configuration.catalog.connectionTemplate' : 'configuration.catalog.manualSetup'),
       })))
@@ -52,7 +52,7 @@ export function ModelCatalogSelect({ kind, provider, value, target, signal, disa
   useEffect(() => { setDraft(null); }, [value]);
   const open = query !== null && !disabled && !signal.aborted;
   const input = draft ?? value;
-  const items = (choices ?? []).filter(item => `${item.label} ${item.detail ?? ''}`.toLowerCase().includes((query ?? '').trim().toLowerCase()));
+  const items = (choices ?? []).filter(item => `${item.id} ${item.label} ${item.detail ?? ''}`.toLowerCase().includes((query ?? '').trim().toLowerCase()));
   const selectedChoice = open ? items[active] : undefined;
   const current = kind === 'provider' ? choices?.find(item => item.id === provider) : undefined;
   const label = t(kind === 'provider' ? 'configuration.catalog.chooseProvider' : 'configuration.catalog.chooseModel');

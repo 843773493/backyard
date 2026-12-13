@@ -20,13 +20,13 @@ from app.core.failures import failure_detail, public_failure_message
 from app.core.shielded_cleanup import run_sync_shielded
 from app.gateway.auth import (
     GatewayAuthContext,
+    require_federation_capability,
     verify_federation_token,
 )
 from app.gateway.control.gateway_state import GatewayStateStore
 from app.gateway.credentials import load_or_create_gateway_id
 from app.gateway.diagnostics import collect_gateway_diagnostics
 from app.gateway.federation import FEDERATION_PROTOCOL_VERSION
-from app.gateway.federation.policy import require_federation_capability
 from app.gateway.managed_workspaces import (
     create_direct_managed_workspace,
     remove_direct_managed_workspace,

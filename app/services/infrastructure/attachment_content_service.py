@@ -16,12 +16,12 @@ import tempfile
 from pathlib import Path
 
 from app.core.atomic_fs import native_io_path
+from app.core.execution_identity import get_current_gateway_id
 from app.core.path_utils import get_workspace_root
 from app.core.resource_uri import (
     parse_resource_uri,
     resource_display_uri,
 )
-from app.core.trace_middleware import get_current_gateway_id
 from app.core.workspace_identity import read_workspace_id
 from app.runtime.image_preparation import MODEL_IMAGE_MAX_EDGE, prepare_image
 from app.schemas.internal_v2.message import AttachmentRef

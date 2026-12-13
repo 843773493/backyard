@@ -46,6 +46,7 @@ def oauth_refresh(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     monkeypatch.delenv("CHATGPT_AUTH_FILE", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
     requests = []
     tokens = [_token(int(time.time()) + 3600 + index) for index in range(3)]
 

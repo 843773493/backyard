@@ -8,7 +8,10 @@ import time
 import httpx
 import pytest
 
-from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
+from app.core.execution_identity import (
+    reset_current_gateway_id,
+    set_current_gateway_id,
+)
 from app.services.business.session_turn_history import workspace_search
 from app.services.infrastructure.rollout_history import message_search
 from tests.integration.backend.sessions.test_history_message_search import (

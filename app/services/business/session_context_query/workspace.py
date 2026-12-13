@@ -18,9 +18,9 @@ from app.abstractions.session_context import (
     SessionInformationSourceProtocol,
 )
 from app.abstractions.session_read import SessionListReaderProtocol
+from app.core.execution_identity import get_current_gateway_id
 from app.core.phase_observer import observe_phase
 from app.core.shielded_cleanup import run_sync_shielded
-from app.core.trace_middleware import get_current_gateway_id
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.schemas.internal_v2.session import SessionDTO
 from app.schemas.internal_v2.session_context import (

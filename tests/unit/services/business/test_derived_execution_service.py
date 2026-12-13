@@ -12,6 +12,10 @@ from langchain_core.messages import ToolMessage
 from langgraph.prebuilt.tool_node import ToolCallRequest
 
 from app.agents.tool_node_adapter import DerivedToolPolicyMiddleware
+from app.core.execution_identity import (
+    reset_current_gateway_id,
+    set_current_gateway_id,
+)
 from app.core.identifier import create_prefixed_id
 from app.core.job_context import (
     reset_current_agent_id,
@@ -20,7 +24,6 @@ from app.core.job_context import (
     set_current_model_plan,
 )
 from app.core.session_control_store.contracts import ThreadSelection
-from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
 from app.domain.background_work import BackgroundTaskHandle
 from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
 from app.domain.itemized.hashing import sha256_jcs

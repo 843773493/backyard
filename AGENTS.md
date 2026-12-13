@@ -4,8 +4,11 @@
 
 修改前阅读目标目录适用的 `AGENTS.md`，并按涉及的边界查阅对应设计。OpenSpec 保存对外行为、协议与验收场景，`docs/architecture/` 说明模块职责和实际链路，`.codex/skills/` 提供可按需启用的操作流程。引用原有约定，避免在多个入口各维护一份。
 
+现行合同查对应 OpenSpec，现行链路查源码 owner。旧方案和原型用于追溯设计背景；替换架构时同步更新已有指引，并给退役方案补上现行入口。
+
 - Gateway、联邦、跨端请求、资源打开或实时订阅：[跨端路由与资源归属](docs/architecture/cross-end-routing.md)。
 - 前端面板、导航和扩展窗口的数据范围：[主窗口区域与数据层级](docs/architecture/main-window-data-scopes.md)。
+- 产品 Agent Skill 的来源、优先级与工具关系：[Agent Skill 资源布局](docs/architecture/agent-skills.md)。
 - 测试、真实工作台验收、进程保护及产物：[测试与验证约定](docs/architecture/testing-and-verification.md)。
 - 进程归属、开发服务和发行运行时：[运行时与分发架构](docs/architecture/runtime-distribution.md)。
 - worktree、dev、release 与升级边界：[共享 worktree 与发布迁移约定](docs/architecture/worktree-and-release-policy.md)。实施格式迁移时同时查阅[版本升级与迁移技能](.codex/skills/version-upgrade-conventions/SKILL.md)。
@@ -92,7 +95,7 @@
 1. 如果 `package.json` 中的命令过长，将其移到 `scripts/` 下的 `.mjs` 脚本中。
 2. 仓库中的 JavaScript 代码必须始终使用 ESM（ES 模块）通过 `import`/`export`，避免使用 CommonJS。
 3. `src/clients/` 按运行面组织客户端：`workbench` 是 Web 与 Electron 共用的完整 Code OSS 入口和外层布局，`web` 是其复用的 React 会话产品，`electron` 是 Electron 的 main/preload 原生宿主，`electron-web` 是 Electron renderer 的浏览器可运行 parity 客户端，`mobile` 是 React Native 客户端，`mobile-web` 是移动布局的浏览器 parity 客户端；可复用的纯客户端核心和桌面 DOM 组件分别位于 `src/clients/shared/core`、`src/clients/shared/web-ui`，移动 Web DOM 组件可放入 `src/clients/shared/mobile-web-ui`。
-4. `app/` 中除 `app/gateway/` 外的工作区后端模块负责 Agent 业务规则、会话状态和核心计算；`app/gateway/` 只负责工作区路由和代理。
+4. 后端目录按 Workspace 业务与 Gateway 控制面分工，具体入口见[后端目录指引](app/AGENTS.md)。
 5. **当前完整工作台入口为 `src/clients/workbench`，会话 React 组件、业务 hook 和共享状态继续在 `src/clients/web` 维护（浏览器前端默认 8011，由 `scripts/launch/dev.mjs` 统一传入）。** Web 与 Electron 构建同一 Workbench；Electron 只承担窗口、生命周期和固定存储位置。`electron-web` 与 `mobile-web` 的浏览器 parity 不能替代原生验收；原生能力必须经对应 OpenSpec 变更进入。用户未指定客户端时，“UI”仍指浏览器中的这一工作台。
 6. 编写纯 Web 代码时应保持共享协议和纯业务模型不绑定浏览器全局对象，但不要为尚未实现的客户端预写 adapter、bridge 或兼容层。
 7. 自有插件的清单、运行源码、资源、锁和包内测试按发行包归入 `plugins/<package>/`。产品发布的终端与浏览器 attach 页面归 `src/clients/shared/web-ui/attach/`，跨宿主协议归公开 SDK，独立消费的公共控件归 `packages/ui/`。
@@ -130,16 +133,7 @@
 
 ### 界面术语
 
-1. **主窗口**是标准前端工作台，包含会话区、左侧侧边栏、中心工作区、右侧侧边栏和底部面板。
-2. 主窗口各区域的数据归属必须统一：
-   - 左侧侧边栏存放 Gateway 层级数据，例如 Gateway、连接和其管理的工作区导航；它是 Gateway 控制面的入口；资源管理器的「文件」和原生「源代码管理」共享独立的工作区浏览目标。
-   - 底部面板是 Gateway 管理入口，标题栏独立选择目标和工作区；首次默认本地目标的默认工作区，之后保留自身选择，不随激活工作区或焦点会话变化，面板选择也不激活工作区。内部终端、输出、端口和自动化仍保留真实工作区及 Thread 归属；显隐、标签和尺寸沿用原生 Workbench 布局存储。
-   - 右侧侧边栏存放当前会话层级数据，例如会话文件和会话资源；不得在这里放 Gateway 全局或工作区面板。
-   - 扩展窗口的资源归属暂不统一规定；扩展窗口可复用并同时承载不同工作区、服务器或 Gateway 资源。
-3. 自动化位于底部面板，不再作为右侧侧边栏选项卡；按面板独立选择的工作区展示，任务内部可以创建或关联会话。
-4. 不要使用“主页面 / 子页面”描述这两个窗口；扩展窗口不是主窗口的子页面。
-5. 不要把扩展窗口称为“浏览器窗口”；浏览器只是扩展窗口中的一个展示区域。
-6. 描述 UI 修改时，优先使用“主窗口的左侧侧边栏”“主窗口的底部面板”“主窗口的右侧侧边栏”“扩展窗口的浏览器区域”和“扩展窗口的……资源区域”等完整表达，并明确资源属于会话、工作区还是 Gateway 全局范围。
+界面采用 Workbench 命名。按改动位置使用“主窗口的主侧栏”“主窗口的底部面板”“Thread 编辑器的右侧资源区”或“扩展窗口的浏览器编辑器”等表述，并写明资源的实际归属。持久任务的界面入口称为「任务」。容器、选择和业务归属见[主窗口区域与数据层级](docs/architecture/main-window-data-scopes.md)。
 
 ### 本地运行时设计
 
@@ -162,7 +156,7 @@
 ### 架构原则
 
 1. 浏览器前端默认请求同源 `/api`，开发模式由 Vite 转发到 Workspace Gateway。前端把显式选择的连接随请求交给入口 Gateway，由 Gateway 判定连接归属、可用性和歧义。工作区及资源身份继续使用来源 Gateway 和工作区 UUID。涉及跨端上下游时阅读[跨端路由与资源归属](docs/architecture/cross-end-routing.md)。
-2. Workspace Gateway 只负责工作区注册、目标生命周期和透明代理，不实现 Agent 业务逻辑，也不直接读写工作区 `.boxteam/` 业务数据。
+2. Gateway 负责自身控制面、受管目标生命周期和工作区路由及透明代理。Agent 业务规则与工作区 `.boxteam/` 数据归 Workspace 后端。
 3. 工作区后端中，`JobService` 调度 `AgentExecutionService`，`AgentExecutionService` 驱动 `DeepAgent` 执行内置工具。
 4. Gateway 自有接口使用 `/api/gateway/*`，工作区业务接口使用 `/api/v1/*`；浏览器访问后者时仍先经过 Gateway。
 5. Gateway 与工作区后端都必须安装 `TraceMiddleware`。Gateway 生成或接受本次请求唯一的 `request_id`，自有 API 在响应体和 `X-Request-ID` 响应头中返回它，代理 API 通过 `X-Request-ID` 向工作区后端透传同一值；任何一层不得补造第二个请求 ID。
@@ -184,16 +178,12 @@
 
 ### 前端状态管理原则
 
-1. 后端是业务状态的唯一权威来源；Gateway 负责选择目标工作区并透明传输，前端只保存展示态和后端状态镜像。
-2. 前端不拥有业务状态的权威来源；所有业务状态更改必须通过后端 API，不能仅修改本地 React 状态伪造成功。
-3. 成功时，用后端返回的完整对象完全替换前端状态，而不是部分修补字段。
-4. 失败时，主动从后端重新获取数据以确保一致性。
-5. 这适用于核心业务状态，如代理切换、会话管理和消息发送。
+业务更改由所属后端提交。前端维护权威镜像、待确认操作的展示投影及本地展示态。对象替换、集合收敛与失败恢复见[前端状态管理](docs/design-decisions/frontend-state-management-backend-first.md)。
 
 ### 测试与依赖注入分层
 
 1. 测试文件里统一用 pytest fixture 进行依赖注入。
-2. 应用代码里统一用 FastAPI Depends 进行依赖注入。
+2. FastAPI 路由复用原 `Depends` 提供者解析鉴权、请求身份和所需服务。服务实例由所属容器或进程生命周期装配，业务服务与后台任务通过构造参数或显式调用参数接收依赖。
 
 ### 测试工作区隔离
 
@@ -227,8 +217,8 @@
 3. 开发数据不匹配时明确报告；优先使用新的隔离 Home/测试工作区。清理或重建只适用于已确认可丢弃且属于本任务的数据，不自动覆盖用户数据、身份、凭据或授权账本。
 4. 缺少可核验 release 基线时，继续当前功能实现并报告缺口，不根据开发残留推测旧版契约。也不得因此直接删除既有迁移；移除前先核对两个 release 提交中的调用方、持久化契约和历史迁移依赖。
 5. 两个 release 提交限定默认支持评估范围，不等于配置版本号只允许相邻或可随意截断 SQLite 历史。保留从支持基线到目标的必要链路；未知版本明确拒绝，需要更旧版本支持时由用户明确授权。
-6. 配置迁移按配置域组织；SQLite 有序迁移放在各数据库 owner 的 `migrations/`，复用既有执行原语。日期用于实验与产物，不决定迁移顺序。已有结构 SQL 与离线维护保持 owner 归属；本次整理范围和发布基线登记见 [worktree 与发布迁移约定](docs/architecture/worktree-and-release-policy.md)。设计、实现或审查版本升级与迁移恢复时，使用 [版本升级与迁移约定技能](.codex/skills/version-upgrade-conventions/SKILL.md)。
-7. 新增配置和持久化数据必须登记可核验的格式／结构版本及所属 owner，复用已有 `config_version`、SQLite 版本／迁移账本或事件 envelope，不另建版本账本。当前项目尚未发布，显式迁移用于验证固定实验来源与完善规范，不据此推定发布兼容合同；旧数据缺失事实时不得伪造默认值，经用户授权丢弃的内容必须明确报告。
+6. 配置迁移按配置域组织；SQLite 有序结构迁移放在各数据库 owner 的 `migrations/`，复用既有执行原语。日期用于实验与产物，不决定迁移顺序。目录归属和发布基线登记见 [worktree 与发布迁移约定](docs/architecture/worktree-and-release-policy.md)。设计、实现或审查版本升级与迁移恢复时，使用 [版本升级与迁移约定技能](.codex/skills/version-upgrade-conventions/SKILL.md)。
+7. 新增配置和持久化数据必须登记可核验的格式／结构版本及所属 owner，复用已有 `config_version`、SQLite 版本／迁移账本或事件 envelope，不另建版本账本。固定实验来源的显式迁移只覆盖已核实且经用户授权的输入，发布兼容范围以可核验的发布证据为准。旧数据缺失事实时不得伪造默认值，经用户授权丢弃的内容必须明确报告。
 
 ## 代理协作
 

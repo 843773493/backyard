@@ -16,13 +16,16 @@ from langchain_core.messages import HumanMessage
 
 from app.abstractions.job_service import JobServiceProtocol
 from app.abstractions.state_conflict import SessionArchiveConflictError
+from app.core.execution_identity import (
+    reset_current_gateway_id,
+    set_current_gateway_id,
+)
 from app.core.failures import bounded_failure_text
 from app.core.job_event_bus import EventType
 from app.core.key_lock_pool import KeyLockPool
 from app.core.session_control_store import ThreadExecutionIntent
 from app.core.session_control_store.contracts import ThreadSelection
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
-from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
 from app.domain.itemized.execution_admission import TurnExecutionIdentity
 from app.domain.itemized.execution_queue import ExecutionQueueInput
 from app.prompting import PromptSection, internal_message_factory

@@ -35,9 +35,12 @@ from app.agents.tools.terminal import (
 from app.agents.tools.terminal_command import _build_terminal_input
 from app.agents.tools.terminal_contract import tool_output, truncate_output
 from app.core.execution_admission_context import execution_admission_scope
+from app.core.execution_identity import (
+    reset_current_gateway_id,
+    set_current_gateway_id,
+)
 from app.core.resource_uri import resource_display_uri
 from app.core.session_thread_context import session_thread_owner_scope
-from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
 from app.core.turn_execution_scope import (
     TurnExecutionScope,
     reset_current_turn_execution_scope,

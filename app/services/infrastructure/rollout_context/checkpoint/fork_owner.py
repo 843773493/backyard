@@ -11,6 +11,7 @@ from contextlib import closing, nullcontext
 from dataclasses import replace
 
 from app.abstractions.session_context import SessionForkTransportProtocol
+from app.core.execution_identity import get_current_gateway_id
 from app.core.identifier import create_uuid_hex
 from app.core.phase_observer import observe_phase
 from app.core.resource_uri import (
@@ -28,7 +29,6 @@ from app.core.session_lifecycle_gate import NavigationTopologyGate, SessionLifec
 from app.core.shielded_cleanup import run_sync_shielded
 from app.core.sqlite_state import sqlite_file_uri
 from app.core.thread_creation import compute_thread_creation_preimage_hash
-from app.core.trace_middleware import get_current_gateway_id
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.domain.session_catalog import ForkSourceCaptureRecord
 from app.schemas.internal_v2.session import (

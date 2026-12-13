@@ -22,8 +22,11 @@ from app.agents.providers.wire_finalize import (
 )
 from app.agents.sealed_assembly_dispatch import sealed_assembly_dispatch_scope
 from app.core.execution_admission_context import execution_admission_scope
+from app.core.execution_identity import (
+    reset_current_gateway_id,
+    set_current_gateway_id,
+)
 from app.core.session_thread_context import session_thread_owner_scope
-from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
 from app.domain.itemized.epoch.source_protocol import parse_source_blocks
 from app.domain.itemized.hashing import sha256_jcs
 from app.domain.itemized.mutation_intents import MutationIntentOwner

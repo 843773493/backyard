@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Literal
 import httpx
 
 from app.core.gateway_credentials import get_gateway_local_token
-from app.core.trace_middleware import GATEWAY_ID_HEADER
+from app.protocol.gateway_http import GATEWAY_ID_HEADER
 from app.schemas.internal_v2.node_debug import (
     NodeDebugBreakpointEdits,
     NodeDebugDebuggerContributionsDTO,

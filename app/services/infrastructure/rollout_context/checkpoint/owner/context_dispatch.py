@@ -12,10 +12,10 @@ from app.abstractions.resource_file_content import ResourceFileContent
 from app.agents.policy.tool_capability import ToolCapabilityPolicy, ToolMetadata
 from app.agents.providers.wire_finalize import ChatWireProfile, ResponsesWireProfile
 from app.core.execution_admission_context import require_current_execution_admission
+from app.core.execution_identity import get_current_gateway_id
 from app.core.failures import mark_public_failure
 from app.core.resource_uri import parse_attachment_uri, parse_message_attachment_uri
 from app.core.sqlite_state import utc_now_text
-from app.core.trace_middleware import get_current_gateway_id
 from app.domain.context_compaction import ModelCapacity
 from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
 from app.domain.itemized.dispatch_ref import SealedContextDispatchRef

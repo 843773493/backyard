@@ -15,8 +15,8 @@ from app.agents.tools.debug_redaction import (
     contains_redaction,
     redact_variable_value,
 )
+from app.core.execution_identity import require_current_gateway_id
 from app.core.failures import execution_failure_message, report_failure
-from app.core.trace_middleware import require_current_gateway_id
 from app.schemas.internal_v2.node_debug import (
     ExtensionCatalogBindingAuditDTO,
     NodeDebugActionRequest,

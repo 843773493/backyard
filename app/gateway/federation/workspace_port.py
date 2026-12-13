@@ -20,7 +20,7 @@ from app.abstractions.session_context import (
     SessionContextSearchPatternError,
 )
 from app.abstractions.state_conflict import ARCHIVE_ADMISSION_CODES
-from app.core.trace_middleware import require_current_gateway_id
+from app.core.execution_identity import require_current_gateway_id
 from app.domain.communication_observation import observation_error_code
 from app.gateway.auth import LOCAL_TOKEN
 from app.gateway.federation.rpc import FederationSpoke

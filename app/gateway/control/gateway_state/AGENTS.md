@@ -1,6 +1,6 @@
 # 目录用途
 
-`app/gateway/control/gateway_state/` 是 Gateway 全局状态库 `gateway-state.sqlite` 基础设施
+`app/gateway/control/gateway_state/` 是 Gateway 全局状态库 `gateway.sqlite` 基础设施
 `GatewayStateStore` 的唯一实现点（原先的 `app/gateway/control/gateway_state.py` 单文件已拆分
 入本包）。facade 落在本包 `__init__.py`，保留 `GatewayConfigRecord`、`GatewayStateStore` 的
 类声明（四个既有兄弟子包 mixin + 本包七个 mixin）与连接生命周期 / KV 读写方法

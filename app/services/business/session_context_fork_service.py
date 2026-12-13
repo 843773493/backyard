@@ -28,6 +28,12 @@ from app.agents.graph_binding import (
     DEEP_AGENT_CAPABILITY_PROFILE,
     DEEP_AGENT_GRAPH_BINDING,
 )
+from app.core.execution_identity import (
+    get_current_gateway_id,
+    require_current_gateway_id,
+    reset_current_gateway_id,
+    set_current_gateway_id,
+)
 from app.core.failures import failure_detail
 from app.core.identifier import create_prefixed_id
 from app.core.key_lock_pool import KeyLockPool
@@ -51,13 +57,6 @@ from app.core.thread_creation import (
     ThreadCreationResult,
     ThreadCreationService,
 )
-from app.core.trace_middleware import (
-    get_current_gateway_id,
-    require_current_gateway_id,
-    reset_current_gateway_id,
-    set_current_gateway_id,
-)
-from app.domain.itemized.hashing import canonical_json_bytes
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.domain.session_catalog import (
     ForkSourceCaptureRecord,

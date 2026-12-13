@@ -18,13 +18,13 @@ from app.api.errors import (
     state_conflict_http_error,
 )
 from app.core.exceptions import NotFoundError
+from app.core.execution_identity import require_current_gateway_id
 from app.core.failures import failure_detail
 from app.core.history_loading import parse_history_loading_header
 from app.core.session_control_thread_catalog.search import (
     ThreadCatalogRevisionChangedError,
 )
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
-from app.core.trace_middleware import require_current_gateway_id
 from app.domain.itemized.errors import ItemSchemaError
 from app.schemas.canonical_params import CanonicalSessionId, CanonicalThreadId
 from app.schemas.internal_v2.common import APIResponse

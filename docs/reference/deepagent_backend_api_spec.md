@@ -1,12 +1,10 @@
 # BoxTeam 本地工作区后端接口文档
 
-> 本文保留了早期设计中的目录和初始化示例。定位当前实现时，入口与边界以 [本目录指引](AGENTS.md)、实际路由和协议为准；不要据此新建旧目录或无参数实例化服务。
-
-> 当前页面到 Gateway 的常驻事件统一走 `/api/gateway/realtime` WebSocket，后端仍提供各领域 SSE owner。下文 SSE 接口表示领域格式／后端入口，不表示每个会话要在浏览器创建独立 HTTP 长连接；早期 EventBuffer、轮询补偿和目录示例也不构成当前实现要求。接入方式见[页面实时订阅](../architecture/runtime-distribution.md#页面实时订阅)。
+> **历史设计。** 下文的路由、事件格式、存储布局和装配示例记录早期方案。当前 Workspace 接口见实际实例的 `/api/v1/docs`，源码定位见[本目录指引](AGENTS.md)。当前常驻事件由领域 HTTP 入口以 NDJSON 交付，页面经 Gateway 的共享 WebSocket 订阅。[页面实时订阅](../architecture/runtime-distribution.md#页面实时订阅)
 
 ## 1. 文档范围
 
-本文档定义 BoxTeam 的本地工作区 Python 后端接口。
+下文记录 BoxTeam 本地工作区 Python 后端接口的早期设计。
 
 运行方式如下：
 

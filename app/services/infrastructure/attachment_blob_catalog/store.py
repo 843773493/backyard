@@ -24,6 +24,7 @@ from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
 from app.abstractions.resource_file_content import ResourceFileContent
 from app.core.atomic_fs import fsync_directory
 from app.core.exceptions import ForbiddenError
+from app.core.execution_identity import get_current_gateway_id
 from app.core.failures import mark_public_failure
 from app.core.file_permissions import restrict_private_path_access
 from app.core.path_utils import get_session_path_resolver
@@ -43,7 +44,6 @@ from app.core.session_lifecycle_gate import (
     SessionLifecycleGate,
 )
 from app.core.shielded_cleanup import run_sync_shielded
-from app.core.trace_middleware import get_current_gateway_id
 from app.core.workspace_identity import read_workspace_id
 from app.domain.itemized.hashing import canonical_json_bytes
 from app.runtime.image_preparation import (

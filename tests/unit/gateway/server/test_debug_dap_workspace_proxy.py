@@ -66,7 +66,7 @@ def dap_workspace_proxy(monkeypatch: pytest.MonkeyPatch, request: pytest.Fixture
             released.append((target.key, streaming))
 
     registry = Registry()
-    monkeypatch.setattr(workspace_proxy, "_registry", lambda _connection: registry)
+    monkeypatch.setattr(workspace_proxy, "get_registry", lambda _connection: registry)
     monkeypatch.setattr(
         workspace_proxy,
         "verify_gateway_access",

@@ -1,17 +1,4 @@
-"""冻结 ``ForbiddenError`` 家族不再泄漏 5xx / 内部字典 repr。
-
-触发源唯一：``app/core/path_utils.py`` 的 ``safe_join`` 路径越界抛
-``ForbiddenError``。该类继承 ``HTTPException`` 但基类硬编码 ``status_code=500``，
-且 ``str()`` 返回 ``"500: {'code': 403000, ...}"``。适配层漏接会冒泡成 500，
-已捕获时 ``detail=str(error)`` 又把内部字典 repr 当契约下发。
-
-本文件覆盖两类入口：
-- node_debug 的配置/启动/动作入口：原先 500 + 内部字典；
-- workspace 的文件读取/写入/浏览入口：原先 403 但 detail 泄漏字典 repr，或 500。
-
-按 tests/unit/api 规范：用依赖注入隔离服务，文件系统用 pytest 临时目录。
-workspace 入口使用真实 ``WorkspaceService``，只改工作区磁盘状态。
-"""
+"""验证路径保护错误在 API 边界返回 403。"""
 
 from __future__ import annotations
 
@@ -96,8 +83,7 @@ def test_client_error_message_extracts_forbidden_message_body() -> None:
     error = ForbiddenError("Path traversal detected")
 
     assert client_error_message(error) == "Path traversal detected"
-    # 未泛化前 str(error) 会带上状态码前缀与内部字典 repr。
-    assert client_error_message(error) != str(error)
+    assert str(error) == "Path traversal detected"
 
 
 # --- node_debug：9 处入口 ---------------------------------------------------

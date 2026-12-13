@@ -37,11 +37,12 @@ from app.core.gateway_credentials import get_gateway_local_token
 from app.core.history_loading import HistoryLoadingConfig
 from app.core.path_utils import get_gateway_root
 from app.core.resource_uri import ResourceUriGrammarError
-from app.core.trace_middleware import NAVIGATION_ACTOR_HEADER
 from app.domain.file_transfer import UPLOAD_LONG_REQUEST_SECONDS
 from app.gateway.auth import (
     LOCAL_TOKEN,
     GatewayAuthContext,
+    federation_capability_allowed,
+    require_federation_capability,
     verify_gateway_access,
     verify_gateway_download_access,
     verify_gateway_token,
@@ -49,11 +50,7 @@ from app.gateway.auth import (
 from app.gateway.control.catalog_search import GatewaySessionCatalogSearchService
 from app.gateway.credentials import FederationCredentialStore
 from app.gateway.federation.messages import FEDERATION_DEADLINE_SECONDS
-from app.gateway.federation.policy import (
-    FederationPolicyStore,
-    federation_capability_allowed,
-    require_federation_capability,
-)
+from app.gateway.federation.policy import FederationPolicyStore
 from app.gateway.protocol.proxy import (
     is_proxied_event_stream_path,
     proxy_target_to_proto,
@@ -74,16 +71,16 @@ from app.gateway.proxy_upstream import (
     send_upstream_request,
 )
 from app.gateway.registry import (
-    GatewayWorkspaceRegistry,
     WorkspaceRouteLease,
     WorkspaceSelector,
     WorkspaceTarget,
 )
 from app.gateway.registry.owners import workspace_owner
+from app.gateway.routes._shared import get_registry
 from app.gateway.runtime.workspace_uploads import WorkspaceUploadProcesses
 from app.protocol.event_stream import EVENT_MEDIA_TYPE, encode_event
 from app.protocol.federation import FederationError
-from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
+from app.protocol.gateway_http import NAVIGATION_ACTOR_HEADER, TARGET_GATEWAY_ID_HEADER
 from app.protocol.realtime import (
     REALTIME_STALL_SECONDS,
     REALTIME_TERMINAL_EVENT,
@@ -146,13 +143,6 @@ class NativeDownloadBinding:
 
 def native_download_bindings() -> TTLCache[str, NativeDownloadBinding]:
     return TTLCache(maxsize=2048, ttl=600)
-
-
-def _registry(request: HTTPConnection) -> GatewayWorkspaceRegistry:
-    registry = getattr(request.app.state, "registry", None)
-    if not isinstance(registry, GatewayWorkspaceRegistry):
-        raise RuntimeError("Gateway registry 尚未初始化")  # noqa: TRY004 - 运行时装配错误，保留既有异常类型。
-    return registry
 
 
 def _http_client(request: Request, *, streaming: bool = False) -> httpx.AsyncClient:
@@ -222,7 +212,7 @@ def _proxy_headers(
         if target.connection_kind == "remote_gateway":
             headers[TARGET_GATEWAY_ID_HEADER] = target.gateway_id
         if include_credentials:
-            headers.update(_registry(request).target_request_headers(target, gateway_connection_id=gateway_connection_id))
+            headers.update(get_registry(request).target_request_headers(target, gateway_connection_id=gateway_connection_id))
     elif include_credentials:
         headers["X-Local-Token"] = LOCAL_TOKEN
     return headers
@@ -410,7 +400,7 @@ async def _proxy_workspace_request(
     if "X-BoxTeam-Backend-Workspace-Id" in request.headers:
         raise HTTPException(status_code=400, detail="旧 Backend 工作区身份头已失效，请使用同一工作区 UUID")
     requested_gateway_id = parse_target_gateway_id(request.headers.get(TARGET_GATEWAY_ID_HEADER))
-    registry = _registry(request)
+    registry = get_registry(request)
     local_gateway_id = load_proxy_gateway_id()
     header_workspace_id = request.headers.get("X-BoxTeam-Workspace-Id")
     path_workspace_id = path.split("/", 2)[1] if path.startswith("workspaces/") else None
@@ -824,7 +814,7 @@ async def _proxy_context_request(
         query = query.model_copy(update={"uri":resource.uri})
         if resource.gateway_authority is None and resource.scope == "workspace":
             targets = [
-                target for target in _registry(request).targets()
+                target for target in get_registry(request).targets()
                 if target.connection_kind == "local" and target.workspace_id == resource.scope_id
             ]
             if not targets:
@@ -846,7 +836,7 @@ async def _proxy_context_request(
         )
         connection_id = request.headers.get("X-BoxTeam-Gateway-Connection-Id")
         if connection_id is not None and resource.scope == "workspace":
-            registry = _registry(request)
+            registry = get_registry(request)
             try:
                 workspace = registry.resolve_request_target(resource.scope_id, target.gateway_id)
                 registry.remote_connection_for_target(workspace, connection_id=connection_id)
@@ -902,7 +892,7 @@ def authorize_file_transfer_publication(
     request: Request, workspace_id: CanonicalWorkspaceId, gateway_id: str, peer_gateway_id: str,
     require_source_read: bool = False,
 ) -> Response:
-    registry = _registry(request)
+    registry = get_registry(request)
     if registry.gateway_id != gateway_id:
         raise HTTPException(403, "文件发布必须交给原目标 Gateway 核验")
     try:
@@ -940,7 +930,7 @@ async def bind_native_download(
         query = [("file_id", path)]
         if thread_id is not None:
             query.append(("thread_id", thread_id))
-    registry = _registry(request)
+    registry = get_registry(request)
     try:
         target = registry.resolve_request_target(
             request.headers.get("X-BoxTeam-Workspace-Id"),
@@ -1015,7 +1005,7 @@ async def proxy_node_debug_dap(
     gateway_connection_id: str | None = None,
 ) -> None:
     """把冻结的 Debug run DAP 连接送到其 Workspace route owner。"""
-    registry = _registry(websocket)
+    registry = get_registry(websocket)
     route_lease: WorkspaceRouteLease | None = None
     try:
         if websocket.query_params.get("token") is not None:

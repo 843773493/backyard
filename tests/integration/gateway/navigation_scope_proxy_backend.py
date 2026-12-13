@@ -10,13 +10,13 @@ from pathlib import Path
 from fastapi import FastAPI
 
 from app.api import session_navigation
-from app.core.path_utils import catalog_provider_scope
-from app.core.session_catalog_components import build_session_catalog_components
-from app.core.trace_middleware import (
-    TraceMiddleware,
+from app.core.execution_identity import (
     get_current_gateway_id,
     get_current_navigation_actor,
 )
+from app.core.path_utils import catalog_provider_scope
+from app.core.session_catalog_components import build_session_catalog_components
+from app.core.trace_middleware import TraceMiddleware
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.schemas.internal_v2.session_navigation.operations import (
     NavigationMutationEnqueueRequest,

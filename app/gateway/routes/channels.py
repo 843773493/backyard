@@ -14,11 +14,11 @@ from fastapi.responses import StreamingResponse
 
 from app.gateway.auth import (
     GatewayAuthContext,
+    require_federation_capability,
     verify_gateway_access,
     verify_gateway_token,
 )
 from app.gateway.channels.service import ChannelService
-from app.gateway.federation.policy import require_federation_capability
 from app.gateway.proxy_upstream import (
     UPSTREAM_RESPONSE_HEADERS_TIMEOUT_SECONDS,
     UpstreamResponseBody,

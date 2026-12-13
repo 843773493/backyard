@@ -12,14 +12,14 @@ from app.abstractions.state_conflict import (
     SessionArchiveConflictError,
 )
 from app.core.exceptions import NotFoundError
-from app.core.failures import report_failure
-from app.core.session_lifecycle_gate import SessionDeletionPendingError
-from app.core.shielded_cleanup import run_sync_shielded
-from app.core.trace_middleware import (
+from app.core.execution_identity import (
     get_current_gateway_id,
     reset_current_gateway_id,
     set_current_gateway_id,
 )
+from app.core.failures import report_failure
+from app.core.session_lifecycle_gate import SessionDeletionPendingError
+from app.core.shielded_cleanup import run_sync_shielded
 from app.domain.itemized.derived_execution import NamingAdoption
 from app.domain.itemized.hashing import sha256_jcs
 from app.schemas.internal_v2.derived_execution import (

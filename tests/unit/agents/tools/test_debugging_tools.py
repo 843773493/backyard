@@ -15,8 +15,11 @@ from app.agents.tool_invocation_context import (
 )
 from app.agents.tools.debug_redaction import REDACTION_PLACEHOLDER
 from app.agents.tools.debugging import create_debugging_tools
+from app.core.execution_identity import (
+    reset_current_gateway_id,
+    set_current_gateway_id,
+)
 from app.core.resource_uri import resource_display_uri
-from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
 from app.core.workspace_identity import bind_workspace_id
 from app.schemas.internal_v2.node_debug import (
     NodeDebugBreakpointDTO,

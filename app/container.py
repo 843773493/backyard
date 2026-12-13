@@ -24,6 +24,7 @@ from app.agents.skill_catalog import (
     build_workspace_skill_catalog,
 )
 from app.core.env import get_project_root
+from app.core.execution_identity import get_current_gateway_id
 from app.core.gateway_credentials import get_gateway_local_token
 from app.core.job_event_bus import JobEventBus
 from app.core.mounted_workspaces import MountedWorkspace, MountedWorkspaceRegistry
@@ -40,7 +41,6 @@ from app.core.session_catalog_components import build_session_catalog_components
 from app.core.session_catalog_resolver import SessionCatalogPathResolver
 from app.core.session_lifecycle_gate import SessionLifecycleGate
 from app.core.shielded_cleanup import run_sync_shielded
-from app.core.trace_middleware import get_current_gateway_id
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.runtime.agent_runtime import (
     AgentRuntimeDependencyProvider,

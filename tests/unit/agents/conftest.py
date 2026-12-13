@@ -32,7 +32,7 @@ def configure_filesystem_tools() -> Iterator[Callable[..., ResourceNavigation]]:
     from app.agents.workspace_filesystem_tools import (
         configure_workspace_filesystem_tools,
     )
-    from app.core.trace_middleware import (
+    from app.core.execution_identity import (
         reset_current_gateway_id,
         set_current_gateway_id,
     )

@@ -11,6 +11,8 @@ from fastapi.responses import StreamingResponse
 from app.core.failures import failure_detail
 from app.gateway.auth import (
     GatewayAuthContext,
+    federation_capability_allowed,
+    require_federation_capability,
     verify_federation_token,
     verify_gateway_access,
     verify_gateway_token,
@@ -23,10 +25,6 @@ from app.gateway.control.diagnostic_logs import (
     read_diagnostic_log_history,
 )
 from app.gateway.diagnostics import collect_gateway_log_catalog
-from app.gateway.federation.policy import (
-    federation_capability_allowed,
-    require_federation_capability,
-)
 from app.gateway.proxy_upstream import parse_target_gateway_id
 from app.gateway.registry import GatewayWorkspaceRegistry
 from app.gateway.routes._shared import get_registry

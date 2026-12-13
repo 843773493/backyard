@@ -22,9 +22,9 @@ from app.gateway.auth import (
 )
 from app.gateway.federation.messages import FEDERATION_DEADLINE_SECONDS
 from app.gateway.proxy_upstream import parse_target_gateway_id
+from app.gateway.routes._shared import get_registry
 from app.gateway.server.workspace_proxy import (
     _proxy_workspace_request,
-    _registry,
 )
 from app.protocol.federation import (
     FEDERATION_AUTHORIZATION_REVOKED,
@@ -98,7 +98,7 @@ async def _navigate_target(
             skill_workspace_id = workspace_id or request.headers.get("X-BoxTeam-Workspace-Id")
             workspace_id = skill_workspace_id
         if workspace_id is not None:
-            registry = _registry(request)
+            registry = get_registry(request)
             header_workspace_id = request.headers.get("X-BoxTeam-Workspace-Id")
             if header_workspace_id is not None and header_workspace_id != workspace_id:
                 raise HTTPException(400, detail="路径与请求头的工作区 UUID 不一致")
@@ -127,7 +127,7 @@ async def _navigate_target(
         if requested_gateway_id is not None and requested_gateway_id != (resource.gateway_authority or gateway_id):
             raise HTTPException(400, detail="目标 Gateway 与导航 URI 归属不一致")
         if resource.gateway_authority is None and resource.scope == "workspace":
-            targets = [target for target in _registry(request).targets() if target.connection_kind == "local" and target.workspace_id == resource.scope_id]
+            targets = [target for target in get_registry(request).targets() if target.connection_kind == "local" and target.workspace_id == resource.scope_id]
             if not targets:
                 raise ResourceUriResolveError("unknown_resource", "workspace 未注册或不存在")
             if len(targets) != 1:
@@ -145,7 +145,7 @@ async def _navigate_target(
                 file_owner = min(
                     (
                         target
-                        for target in _registry(request).targets()
+                        for target in get_registry(request).targets()
                         if target.connection_kind == "local"
                         and target.backend_url.strip()
                     ),
@@ -167,7 +167,7 @@ async def _navigate_target(
             payload = payload.model_copy(update={"response_uri_prefix_bytes": len(resource.gateway_authority) + 1})
             target = ResourceNavigationGrantTarget(gateway_id=resource.gateway_authority, uri=resource.display_uri)
             if connection_id is not None and (resource.scope == "workspace" or skill_workspace_id is not None):
-                registry = _registry(request)
+                registry = get_registry(request)
                 try:
                     workspace = registry.resolve_request_target(skill_workspace_id or resource.scope_id, target.gateway_id)
                     registry.remote_connection_for_target(workspace, connection_id=connection_id)
@@ -238,6 +238,6 @@ async def navigate_from_workspace(
 ) -> Response:
     """已注册本机 Workspace 的服务调用；不伪造浏览器登录态。"""
     if not any(target.connection_kind == "local" and target.workspace_id == source_workspace_id
-               for target in _registry(request).targets()):
+               for target in get_registry(request).targets()):
         raise HTTPException(403, detail="文件导航来源不是当前 Gateway 的本机 Workspace")
     return await _navigate(payload, request, auth=None, )

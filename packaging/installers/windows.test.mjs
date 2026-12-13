@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 const wine = Bun.which('wine');
@@ -69,6 +69,22 @@ static int shortcut_arguments(const wchar_t *kind) {
 }
 
 int wmain(int argc, wchar_t **argv) {
+  if (argc == 6 && wcscmp(argv[2],L"--worker") == 0) {
+    if (GetFileAttributesW(argv[1]) == INVALID_FILE_ATTRIBUTES) return 74;
+    if (wcscmp(argv[3],L"accept") == 0) return 0;
+    if (wcscmp(argv[3],L"before-trial") == 0) {
+      fputs(GetEnvironmentVariableW(L"BOXTEAM_TEST_DURABLE_UPGRADE",NULL,0) ? "migration" : "compatible",stdout);
+      return 0;
+    }
+    if (wcscmp(argv[3],L"ready") == 0) return 75;
+    if (wcscmp(argv[3],L"finish") == 0) {
+      WCHAR active[MAX_PATH], finished[MAX_PATH];
+      swprintf(active,MAX_PATH,L"%ls\\.boxteam-updates\\active.json",argv[4]);
+      swprintf(finished,MAX_PATH,L"%ls\\finished",argv[5]);
+      return MoveFileW(active,finished) ? 0 : 76;
+    }
+    return 77;
+  }
   if (argc == 3 && wcscmp(argv[1],L"--shortcut-arguments") == 0) return shortcut_arguments(argv[2]);
   if (argc == 2 && wcscmp(argv[1],L"--version-from-registry") == 0) {
     wchar_t value[128]=L""; DWORD size=sizeof(value);
@@ -97,7 +113,7 @@ function windowsPath(file) { return 'Z:' + file.replaceAll('/', '\\'); }
 
 // 真实系统 API 的退出行为另需 Windows 实机验收；不把 Wine 替身当成该证据。
 test.skipIf(process.platform !== 'linux' || !wine || !compiler32 || !nsis)(
-  '真实 NSIS 复用升级组件、修复同版本安装、失败回滚并保留用户数据', async () => {
+  '真实 NSIS 复用组件、修复同版本安装并按数据兼容性处理失败', async () => {
     const workspace = path.join(output, 'workspace', runId);
     const artifacts = path.join(output, 'artifacts', runId);
     const installed = path.join(workspace, 'BoxTeam-installed');
@@ -142,17 +158,20 @@ test.skipIf(process.platform !== 'linux' || !wine || !compiler32 || !nsis)(
       '  ${Else}',
       '  ' + writeUninstaller,
       '  ${EndIf}',
-    ].join('\n')));
+    ].join('\n')).replace(
+      'MessageBox MB_ICONSTOP|MB_OK "$UpdateFailure$\\r$\\n安装日志：$TEMP\\BoxTeam-install.log"',
+      '$& /SD IDOK', // 仅关闭 Wine 静默验收的错误弹窗。
+    ));
     writeFileSync(path.join(templates, 'windows-lifecycle.mjs'), readFileSync('packaging/installers/windows-lifecycle.mjs'));
     // 明确替换 OS DLL 边界，不改变安装事务的任何指令或条件。
     writeFileSync(path.join(templates, 'windows-processes.nsh'), readFileSync('packaging/installers/windows-processes.nsh', 'utf8')
       .replaceAll('rstrtmgr::', windowsPath(path.join(workspace, 'rstrtmgr.dll')) + '::'));
     const builder = path.join(artifacts, 'compile.mjs');
     writeFileSync(builder, `import { compileWindowsInstaller } from ${JSON.stringify(new URL('./windows-package.mjs', import.meta.url).href)};
-const [packageRoot, output, version] = process.argv.slice(2);
-await compileWindowsInstaller({ projectRoot: process.cwd(), packageRoot, output, version });
+const [packageRoot, output, version, mode] = process.argv.slice(2);
+await compileWindowsInstaller({ projectRoot: process.cwd(), packageRoot, output, version, online: mode === 'online' });
 `);
-    function build(version) {
+    function build(version, online = false) {
       const payload = path.join(workspace, 'payload-' + version);
       const files = { 'runtime/version.txt': version, 'launcher/version.txt': version, 'runtime/runtime-manifest.json': '{}',
         'runtime/application/resources/branding/icon.ico': readFileSync('resources/branding/icon.ico'),
@@ -162,11 +181,20 @@ await compileWindowsInstaller({ projectRoot: process.cwd(), packageRoot, output,
         'runtime/application/boxteam_plugin_sdk/source.py': version,
         'runtime/chromium/Bin/chrome.exe': '同一浏览器' };
       if (version === '1.2.3') files['runtime/obsolete.txt'] = '旧版已删除的程序文件';
+      if (online) {
+        files['launcher/windows-apply-update.mjs'] = '// 在线 worker 进程边界由 Windows fixture 接管。';
+        // 这一案例更换所有组件，停旧后的数据判断由上面的 worker 替身提供。
+        for (const file of ['runtime/desktop/boxteam.exe', 'runtime/node/node.exe', 'runtime/python/python.exe',
+          'runtime/python/Lib/site-packages/dependency/source.py', 'runtime/chromium/Bin/chrome.exe']) {
+          files[file] = Buffer.concat([Buffer.from(files[file]), Buffer.from(version)]);
+        }
+      }
       for (const [name, body] of Object.entries(files)) {
         const file = path.join(payload, name); mkdirSync(path.dirname(file), { recursive: true }); writeFileSync(file, body);
       }
       const setup = path.join(workspace, `setup-${version}.exe`);
-      const result = run(process.execPath, [builder, payload, setup, version], { ...environment, BOXTEAM_NSIS_BIN: nsis });
+      const result = run(process.execPath, [builder, payload, setup, version, ...(online ? ['online'] : [])],
+        { ...environment, BOXTEAM_NSIS_BIN: nsis });
       if (result.status !== 0) throw new Error(result.stderr);
       return setup;
     }
@@ -268,8 +296,41 @@ await compileWindowsInstaller({ projectRoot: process.cwd(), packageRoot, output,
     for (const file of [path.join(home, 'credentials.txt'), userFile, path.join(workspace, 'project/.boxteam/sessions/keep.json')]) {
       expect(readFileSync(file, 'utf8')).toBe('用户数据原字节');
     }
+    expect(run(wine, [third, '/S', '/D=' + windowsPath(installed)], environment, 90_000).status).toBe(0);
+    const onlineVersion = '1.2.6';
+    const online = build(onlineVersion, true);
+    const updates = path.join(installed, '.boxteam-updates');
+    const active = path.join(updates, 'active.json');
+    const backup = path.join(installed, '.boxteam-previous', 'runtime/version.txt');
+    const generation = readFileSync(path.join(installed, 'runtime/.boxteam-components.ini'), 'utf8')
+      .match(/^generation=(.+)$/m)?.[1]?.trim();
+    expect(generation).toBeTruthy();
+    function prepareOnline() {
+      const id = randomUUID();
+      const attempt = path.join(updates, id);
+      mkdirSync(attempt, { recursive: true });
+      cpSync(path.join(workspace, 'payload-' + onlineVersion), path.join(attempt, 'payload'), { recursive: true });
+      cpSync(binary, path.join(attempt, 'node.exe'));
+      writeFileSync(path.join(attempt, 'transaction.ini'),
+        Buffer.from(`\uFEFF[transaction]\r\nid=${id}\r\nfrom=${generation}\r\nto=${onlineVersion}\r\nhome=${environment.BOXTEAM_HOME}\r\ninstaller_pid=0\r\n`, 'utf16le'));
+      writeFileSync(active, JSON.stringify({ id }));
+      return { id, attempt };
+    }
+    const compatible = prepareOnline();
+    expect(run(wine, [online, '/S', '/BOXTEAM_UPDATE=' + compatible.id], environment, 60_000).status).not.toBe(0);
+    expect(readFileSync(path.join(installed, 'runtime/version.txt'), 'utf8')).toBe('1.2.5');
+    expect(existsSync(backup)).toBe(false);
+    expect(existsSync(path.join(compatible.attempt, 'finished'))).toBe(true);
+
+    const migrating = prepareOnline();
+    expect(run(wine, [online, '/S', '/BOXTEAM_UPDATE=' + migrating.id],
+      { ...environment, BOXTEAM_TEST_DURABLE_UPGRADE: '1' }, 60_000).status).not.toBe(0);
+    expect(readFileSync(path.join(installed, 'runtime/version.txt'), 'utf8')).toBe(onlineVersion);
+    expect(readFileSync(backup, 'utf8')).toBe('1.2.5');
+    expect(JSON.parse(readFileSync(active, 'utf8')).id).toBe(migrating.id);
+    expect(existsSync(path.join(migrating.attempt, 'finished'))).toBe(false);
     } finally {
       run(Bun.which('wineserver'), ['-k']);
     }
-  }, 210_000,
+  }, 270_000,
 );

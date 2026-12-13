@@ -29,7 +29,7 @@ from app.api.deps import (
     workspace_container_scope,
 )
 from app.api.derived_executions import router as derived_executions_router
-from app.api.errors import client_error_message
+from app.api.errors import client_error_message, workspace_error_status
 from app.api.jobs import router as jobs_router
 from app.api.mcp import router as mcp_router
 from app.api.message_stream import router as message_stream_router
@@ -59,7 +59,7 @@ from app.backend_lifecycle import BackendLifespan
 from app.container import WorkspaceContainerRegistry
 from app.core.backend_identity import load_or_create_backend_id
 from app.core.env import load_boxteam_env
-from app.core.exceptions import BaseAPIException
+from app.core.exceptions import WorkspaceError
 from app.core.http_cache import NoStoreErrorsMiddleware
 from app.core.mounted_workspaces import MountedWorkspaceRegistry
 from app.core.path_utils import get_boxteam_home
@@ -161,36 +161,15 @@ app.add_middleware(
 )
 
 
-@app.exception_handler(BaseAPIException)
-async def workspace_base_api_exception_handler(
+@app.exception_handler(WorkspaceError)
+async def workspace_domain_exception_handler(
     request: Request,
-    error: BaseAPIException,
+    error: WorkspaceError,
 ) -> JSONResponse:
-    """``BaseAPIException`` 家族冒泡时的唯一收口点。
-
-    ``ForbiddenError``/``NotFoundError`` 继承 ``HTTPException``；若某路由漏接，
-    异常会冒泡到这里。没有本处理器时 Starlette 会命中上面的 ``HTTPException``
-    处理器，把内部 ``detail`` 字典原样下发（历史实现还会带 500 状态码）。
-
-    这里按异常自身的语义状态码与 ``readable_message()`` 下发，使「任何
-    ``BaseAPIException`` 冒泡」都得到 4xx + 纯文本 detail，与路由显式映射
-    （``not_found_http_error`` / ``forbidden_http_error``）复用同一份状态码与
-    文本抽取，结构性消除「漏接即 500 + 泄漏」。
-
-    Starlette 按异常类型的具体程度派发处理器，故本处理器优先于
-    ``HTTPException`` 通用处理器，且不影响其它 ``HTTPException``。
-    """
     request_id = get_request_id(request)
-    response_headers = {
-        key: value
-        for key, value in (error.headers or {}).items()
-        if key.lower() != "x-request-id"
-    }
-    response_headers["X-Request-ID"] = request_id
-    response_headers = {**http_failure_headers(request, error), **response_headers}
     return JSONResponse(
-        status_code=error.status_code,
-        headers=response_headers,
+        status_code=workspace_error_status(error),
+        headers={**http_failure_headers(request, error), "X-Request-ID": request_id},
         content={"detail": client_error_message(error), "request_id": request_id},
     )
 

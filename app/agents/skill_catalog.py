@@ -20,9 +20,9 @@ from app.agents.agents_md_publication import (
 )
 from app.core.distribution_identity import load_distribution_id
 from app.core.env import get_project_root
+from app.core.execution_identity import get_current_gateway_id
 from app.core.failures import failure_detail
 from app.core.path_utils import get_workspace_root
-from app.core.trace_middleware import get_current_gateway_id
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.schemas.gateway.skill_sources import PluginSkillSourceDTO
 from app.services.business.resource_derivations.skills import (

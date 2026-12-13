@@ -19,6 +19,11 @@ from boxteam_plugin_sdk.request_context import (
 from app.agents.instruction_producers import freeze_initial_derived_sources
 from app.agents.model_retry_policy import ModelCooldowns
 from app.agents.policy import ToolPolicyResolver
+from app.core.execution_identity import (
+    get_current_gateway_id,
+    reset_current_gateway_id,
+    set_current_gateway_id,
+)
 from app.core.identifier import create_uuid_hex
 from app.core.job_context import (
     reset_current_agent_id,
@@ -28,11 +33,6 @@ from app.core.job_context import (
 )
 from app.core.path_utils import get_session_catalog_components
 from app.core.session_control_store.contracts import ThreadSelection
-from app.core.trace_middleware import (
-    get_current_gateway_id,
-    reset_current_gateway_id,
-    set_current_gateway_id,
-)
 from app.domain.background_work import BackgroundTaskDescriptor
 from app.domain.itemized.hashing import sha256_jcs
 from app.runtime.derived_tools import build_derived_tools

@@ -4,7 +4,7 @@
 
 ## 子包索引
 
-- `gateway_state/`：Gateway 全局状态库 `gateway-state.sqlite` 基础设施 `GatewayStateStore` 的唯一实现点（facade 在 `__init__.py`，保留类声明、连接生命周期、KV 读写与模块级符号再导出）。其下按垂直链路分 mixin：legacy 秘密迁移（`lifecycle.py`）、active snapshot 与 pending candidate（`active_snapshot.py`）、active 提升（`apply_promotion.py`）、config apply journal（`apply_journal.py`）、config apply claim（`apply_claim.py`）、gateway restart intent（`restart_intent.py`）、restart apply 与失败记录（`restart_apply.py`），schema 迁移序列与一次性镜像行迁移由 `_schema.py` 协调，静态 SQL 位于同包 `migrations/`。`_GATEWAY_MIGRATIONS` 的条目顺序即 `SQLiteStateDatabase.schema_version` 的权威来源，不得改动。
+- [gateway_state/](gateway_state/AGENTS.md) 提供 Gateway 全局状态库的连接、配置快照、应用与重启事务，以及有序 SQLite 迁移。
 - `gateway_registry/`：Gateway 全局 workspace registry 与 registry apply journal 垂直链路（`GatewayRegistryMixin`）。
 - `gateway_config_source/`：Gateway config source layer、source journal 与 generation 水位垂直链路（`GatewayConfigSourceMixin`）。
 - `gateway_config_events/`：Gateway 全局 config event outbox 与 consumer/relay 投递账本垂直链路（`GatewayConfigEventMixin`）。

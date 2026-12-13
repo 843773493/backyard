@@ -22,16 +22,16 @@ from app.abstractions.internal_message import (
 )
 from app.abstractions.job_service import JobServiceProtocol
 from app.abstractions.state_conflict import SessionArchiveConflictError
+from app.core.execution_identity import (
+    get_current_gateway_id,
+    reset_current_gateway_id,
+    set_current_gateway_id,
+)
 from app.core.failures import failure_detail
 from app.core.key_lock_pool import KeyLockPool
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.core.session_control_store import SessionControlStore
 from app.core.session_control_store.contracts import ThreadSelection
-from app.core.trace_middleware import (
-    get_current_gateway_id,
-    reset_current_gateway_id,
-    set_current_gateway_id,
-)
 from app.domain.itemized.execution_admission import (
     InternalExecutionIntent,
     TaskTrigger,

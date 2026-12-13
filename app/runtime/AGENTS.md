@@ -48,7 +48,7 @@ app/runtime/
 
 - 插件通用命令、日志和诊断由 `boxteam_plugin_sdk.commands`／`logging`／`observation` 提供；不在产品目录恢复副本、转发入口或协议别名。完整扩展 API 不属于这些公共运行库。
 - 不在本目录实现业务规则或会话状态计算；这些属于 `app/services/`，本目录只做装配与编排转发。
-- 不在本目录重复定义服务实例的创建与生命周期管理：服务与基础设施实例由 `app/container.py` 装配，本目录只消费依赖提供协议传入的对象。
+- Workspace 业务服务及其基础设施由 `app/container.py` 装配。Agent 运行时使用显式传入的服务，在所属生命周期内创建所需的模型和执行图。
 - 不通过文件位置向上推导仓库根目录；需要全局目录时使用 `app.core.path_utils` 提供的路径函数。
 - 不在装配失败时返回虚假默认值：缺少必需依赖（如 checkpointer）必须显式抛错。
 
@@ -56,7 +56,7 @@ app/runtime/
 
 - 受管 Backend 仅在 listener ready 后开始 MCP 与其余工作区业务启动；普通工作区请求等待所属生命周期 ready。
 
-- 依赖提供协议优先于直接 import 具体实现；新增外部依赖时同步在协议与 `app/container.py` 装配处补齐，并移除旧的兼容分支（发现 `hasattr` / TODO 兼容分支应尽快消除）。
+- 新增依赖时更新所属装配入口，复用现有依赖协议及 owner 的公开操作。
 - 懒加载：需要重依赖的模块只在运行时真正使用时导入，不要提到模块顶层。
 - `anthropic_messages.py` 只把最终 Messages 正文交给 LiteLLM 的传输与响应解析，复用已有连接池、认证、工具名还原和错误分类；不得重新转换历史或维护另一份请求正文。
 - `image_preparation.py` 在调用时加载 Pillow，统一图片源字节／像素和预览编码预算；附件与 `read_file` 复用它，UI 可请求较小缩略图。原件、资源版本与模型能力判断仍归原 owner，不在此建立缓存或持久化状态。

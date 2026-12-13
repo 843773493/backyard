@@ -7,8 +7,8 @@ import httpx
 from boxteam_plugin_sdk.request_context import require_current_request_id
 from pydantic import BaseModel
 
+from app.core.execution_identity import require_current_gateway_id
 from app.core.gateway_credentials import get_gateway_local_token
-from app.core.trace_middleware import require_current_gateway_id
 from app.schemas.gateway.channels import (
     ChannelBindingTarget,
     ChannelMessageSendRequest,

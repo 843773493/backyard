@@ -13,10 +13,10 @@ import regex
 from langchain_core.messages import ToolMessage
 
 from app.abstractions.resource_file_content import ResourceFileContent
+from app.core.execution_identity import get_current_gateway_id
 from app.core.failures import mark_public_failure
 from app.core.path_utils import get_session_path_resolver
 from app.core.resource_uri import parse_session_artifact_uri, session_artifact_uri
-from app.core.trace_middleware import get_current_gateway_id
 from app.core.workspace_identity import read_workspace_id
 
 DEFAULT_MAX_OUTPUT_LINES = 2_000

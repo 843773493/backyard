@@ -34,15 +34,16 @@ export function definitionValue(value: unknown, path: readonly (string | number)
 }
 const text = (value: unknown): string => typeof value === 'string' ? value : '';
 
-function AddModel({ disabled, catalog, onAdd }: { disabled: boolean; catalog: (value: string, select: (model: string) => void) => ReactNode;
+function AddModel({ disabled, inline, catalog, onAdd }: { disabled: boolean; inline: boolean;
+  catalog: (value: string, select: (model: string) => void) => ReactNode;
   onAdd: (model: string) => void }) {
   const [model, setModel] = useState('');
   const form = useRef<HTMLFormElement>(null);
-  useEffect(() => { form.current?.querySelector('input')?.focus(); }, []);
+  useEffect(() => { if (!inline) form.current?.querySelector('input')?.focus(); }, [inline]);
   return <form ref={form} className="configuration-add-model" onSubmit={event => {
     event.preventDefault(); if (model.trim()) { onAdd(model.trim()); setModel(''); }
   }}>
-    <label className="configuration-entity-field">{t('configuration.catalog.newModel')}
+    <label className="configuration-entity-field">{t(inline ? 'configuration.catalog.litellmCandidates' : 'configuration.catalog.newModel')}
       {catalog(model, setModel) ?? <input disabled={disabled} value={model} onChange={event => setModel(event.target.value)} />}
     </label>
     <button type="submit" disabled={disabled || !model.trim()}>{t('configuration.entities.addModel')}</button>
@@ -259,7 +260,7 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
     const auth = definitionObject(definitionValue(node.local, ['model_options', 'auth']) ?? definitionValue(node.lower, ['model_options', 'auth']) ?? prepared?.auth);
     const oauth = auth.type === 'oauth';
     const env = /^(?:\$\{(.+)\}|env:(.+))$/.exec(reference);
-    const label = oauth ? t('configuration.entities.oauth') : value === '' ? t('configuration.entities.noAuthentication')
+    const label = oauth ? t(auth.method === 'chatgpt' ? 'configuration.catalog.codexAuthFile' : 'configuration.entities.oauth') : value === '' ? t('configuration.entities.noAuthentication')
       : reference.startsWith('secret:') ? t('configuration.credentials.named', credentialNames[reference.slice(7)] ?? t('configuration.credentials.unavailable'))
       : env ? t('configuration.credentials.environment', env[1] ?? env[2])
       : t(reference ? 'configuration.entities.credentialConfigured'
@@ -286,23 +287,22 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
       needsConnection={kind === 'provider' && selected !== undefined && !text(definitionValue(providerNode?.local, ['model_options', 'endpoint'])
         ?? definitionValue(providerNode?.lower, ['model_options', 'endpoint']) ?? preparedConnection?.endpoint)}
       onSelect={onSelect} /> : null;
+  const codex = provider === 'chatgpt';
   const addModelOpen = selected !== undefined && modelAddFor === selected.id;
   const addModelButton = useRef<HTMLButtonElement>(null);
-  const addModelAction = selected && onAddModel ? <button ref={addModelButton} type="button" disabled={!editable} aria-expanded={addModelOpen}
+  const addModelAction = selected && onAddModel && !codex ? <button ref={addModelButton} type="button" disabled={!editable} aria-expanded={addModelOpen}
     aria-controls={`${formId}-add-model`} onClick={() => setModelAddFor(addModelOpen ? undefined : selected.id)}>
     <span className="codicon codicon-add" aria-hidden="true" /> {t('configuration.catalog.addModel')}
   </button> : null;
   const renderModels = (testAction?: ReactNode) => {
     if (!selected) return null;
+    const addModelForm = onAddModel && (codex || addModelOpen) ? <AddModel key={selected.id} disabled={!editable} inline={codex} onAdd={model => {
+      addModelButton.current?.focus();
+      onAddModel(selected.id, model);
+      setModelAddFor(undefined);
+    }} catalog={(value, select) => catalog('model', value, choice => select(choice.id), select)} /> : null;
     return <>
-      <div id={`${formId}-add-model`} hidden={!addModelOpen}>{addModelOpen && onAddModel ?
-        <AddModel disabled={!editable} onAdd={model => {
-          addModelButton.current?.focus();
-          onAddModel(selected.id, model);
-          setModelAddFor(undefined);
-        }}
-          catalog={(value, select) => catalog('model', value, choice => select(choice.id), select)} /> : null}
-      </div>
+      {!codex ? <div id={`${formId}-add-model`} hidden={!addModelOpen}>{addModelForm}</div> : null}
       {modelIds.length > 6 || modelSearch ? <div className="configuration-entity-field configuration-model-search">
         <input type="search" aria-label={t('configuration.catalog.searchModels')} placeholder={t('configuration.catalog.searchModels')}
           value={modelSearch} onChange={event => setModelSearch(event.target.value)} />
@@ -317,7 +317,7 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
           </button>;
         })}
         {!visibleModels.length ? <p role="status">{t('configuration.catalog.noMatches')}</p> : null}
-      </nav> : <p>{t('configuration.entities.noModels')}</p>}
+      </nav> : !codex ? <p>{t('configuration.entities.noModels')}</p> : null}
       {modelId !== undefined && modelIds.includes(modelId) ? <section key={JSON.stringify([selected.id, modelId])} data-model-id={modelId} className="configuration-model-detail">
         <div className="configuration-section-heading">
           <h4 title={modelTitle}>{t('configuration.catalog.selectedModel', modelTitle)}</h4>
@@ -344,6 +344,7 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
           {nodeFields(modelId)}
         </details>
       </section> : selectedModelId !== undefined ? <p role="alert">{t('configuration.entities.definitionChanged', selectedModelId)}</p> : null}
+      {codex ? addModelForm : null}
     </>;
   };
   const definitionDetails = selected ? <details className="configuration-definition-details">
@@ -424,7 +425,7 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
           <section className="configuration-models-section">
           {renderModelProbe ? renderModelProbe(selected.id, modelIds.map(id => ({ id,
             model: text(selectedValue(['models', id, 'model']) ?? inherited(['models', id, 'model'])),
-          })), modelIds.includes(modelId ?? '') ? modelId : undefined, { addModel: addModelAction, renderModels }) : <>
+          })), modelIds.includes(modelId ?? '') ? modelId : undefined, { addModel: addModelAction, renderModels, upstreamDiscovery: !codex }) : <>
             <div className="configuration-section-heading"><h3>{t('configuration.entities.models')}</h3>{addModelAction}</div>
             {renderModels()}
           </>}

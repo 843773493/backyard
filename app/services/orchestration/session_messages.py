@@ -15,11 +15,11 @@ from app.abstractions.internal_message import (
 from app.abstractions.job_event_bus import JobEventBusProtocol
 from app.abstractions.job_service import JobServiceProtocol
 from app.abstractions.state_conflict import SessionArchiveConflictError
+from app.core.execution_identity import get_current_gateway_id
 from app.core.job_event_bus import EventType
 from app.core.session_control_store.contracts import ThreadSelection
 from app.core.session_lifecycle_gate import OperationHolderGate
 from app.core.shielded_cleanup import run_sync_shielded
-from app.core.trace_middleware import get_current_gateway_id
 from app.core.turn_execution_scope import TurnExecutionScopeRegistry
 from app.domain.itemized.execution_admission import (
     TaskTrigger,

@@ -22,7 +22,7 @@ federation/
 └── store.py + schema.sql          replay registry、channel、route hint 持久化
 ```
 
-稳定联邦错误码与关闭码使用 `app/protocol/federation.py`；Backend 客户端不导入联邦运行时。
+稳定联邦错误码与关闭码使用 `app/protocol/federation.py`。HTTP 边界通过 [Gateway 鉴权](../auth.py)读取请求身份并校验联邦能力，`policy.py` 维护并匹配策略快照。Backend 客户端不导入联邦运行时。
 
 `rpc.py` 是共享 channel 与授权状态的协调 owner；hub/spoke 的路径差异留在同一
 dispatch 流程中，纯帧、载荷、grant 和策略规则分别归上面的专用模块。不要按

@@ -19,12 +19,6 @@ from app.core.identifier import create_prefixed_id
 from app.core.job_context import reset_current_model_plan, set_current_model_plan
 from app.core.session_control_store import SessionControlStore, ThreadExecutionIntent
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
-from app.core.trace_middleware import (
-    reset_current_gateway_id,
-    reset_current_navigation_actor,
-    set_current_gateway_id,
-    set_current_navigation_actor,
-)
 from app.schemas.internal_v2.session import SessionCreateRequest, ThreadArchiveRequest
 from app.services.business import archive_stop
 from app.services.orchestration.initial_execution_binding_worker import (
@@ -286,10 +280,10 @@ async def test_archival_settles_unbound_initial_execution_without_replaying_it(
             archived=archived, operation_id=create_prefixed_id("op"),
             expected_session_node_revision=selection.session_node_revision,
             expected_thread_catalog_revision=selection.thread_catalog_revision,
-        ))
+        ), gateway_id=gateway, navigation_actor=actor)
 
-    gateway = set_current_gateway_id(create_prefixed_id("gateway"))
-    actor = set_current_navigation_actor("user:archive-initial-execution")
+    gateway = create_prefixed_id("gateway")
+    actor = "user:archive-initial-execution"
     try:
         result = await request_archival(True)
         assert result.operation.state == "running"
@@ -310,8 +304,6 @@ async def test_archival_settles_unbound_initial_execution_without_replaying_it(
     finally:
         release.set()
         await sessions.close_thread_archives()
-        reset_current_navigation_actor(actor)
-        reset_current_gateway_id(gateway)
 
 
 @pytest.mark.parametrize("interrupted", [False, True])
@@ -364,12 +356,12 @@ async def test_thread_archive_settles_unpublished_delegation(
             archived=archived, operation_id=create_prefixed_id("op"),
             expected_session_node_revision=selection.session_node_revision,
             expected_thread_catalog_revision=selection.thread_catalog_revision,
-        ))
+        ), gateway_id=gateway, navigation_actor=actor)
 
     monkeypatch.setattr(thread_creation, "observe_phase", gate)
     monkeypatch.setattr(sessions, "stop_for_archive", stop)
-    gateway = set_current_gateway_id(create_prefixed_id("gateway"))
-    actor = set_current_navigation_actor("user:archive-delegation")
+    gateway = create_prefixed_id("gateway")
+    actor = "user:archive-delegation"
     task = asyncio.create_task(create(key))
     try:
         reached = asyncio.create_task(entered.wait())
@@ -414,8 +406,6 @@ async def test_thread_archive_settles_unpublished_delegation(
         release.set()
         await asyncio.gather(task, return_exceptions=True)
         await sessions.close_thread_archives()
-        reset_current_navigation_actor(actor)
-        reset_current_gateway_id(gateway)
 
 
 @pytest.mark.parametrize("fault", ["stop", "progress_write", "terminal_ack"])
@@ -459,10 +449,12 @@ async def test_thread_archival_keeps_original_admission_until_stop_settles(
         expected_session_node_revision=selected.session_node_revision,
         expected_thread_catalog_revision=selected.thread_catalog_revision,
     )
-    gateway = set_current_gateway_id(create_prefixed_id("gateway"))
-    actor = set_current_navigation_actor("user:archive-stop-test")
+    gateway = create_prefixed_id("gateway")
+    actor = "user:archive-stop-test"
     try:
-        original = await sessions.set_thread_archived(session_id, thread_id, request)
+        original = await sessions.set_thread_archived(
+            session_id, thread_id, request, gateway_id=gateway, navigation_actor=actor,
+        )
         assert original.operation.state == "running"
         assert await asyncio.to_thread(progress.wait, 5)
         pending = await sessions.thread_selection(session_id, thread_id)
@@ -476,11 +468,15 @@ async def test_thread_archival_keeps_original_admission_until_stop_settles(
         release.set()
         async with asyncio.timeout(5):
             while True:
-                settled = await sessions.set_thread_archived(session_id, thread_id, request)
+                settled = await sessions.set_thread_archived(
+                    session_id, thread_id, request, gateway_id=gateway, navigation_actor=actor,
+                )
                 if settled.operation.state != "running":
                     break
                 await asyncio.sleep(0.01)
-        replay = await sessions.set_thread_archived(session_id, thread_id, request)
+        replay = await sessions.set_thread_archived(
+            session_id, thread_id, request, gateway_id=gateway, navigation_actor=actor,
+        )
         assert replay.operation == settled.operation
         assert stop_count == 1
         if fault == "terminal_ack":
@@ -494,5 +490,3 @@ async def test_thread_archival_keeps_original_admission_until_stop_settles(
     finally:
         release.set()
         await sessions.close_thread_archives()
-        reset_current_navigation_actor(actor)
-        reset_current_gateway_id(gateway)

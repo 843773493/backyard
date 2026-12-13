@@ -23,11 +23,10 @@ REMOVABLE = "0.0.9"
 OWNER_ID = "bundled_plugin_retention"
 
 
-class _FakeState(SimpleNamespace):
+class _RetentionDependencies:
     """只提供保留策略真正读取的 owner 投影；failures_remaining 注入临界区失败。"""
 
     def __init__(self, store: PluginPackageStore) -> None:
-        super().__init__()
         self.failures_remaining = 0
         self.released: list[tuple[str, str]] = []
         self.service_plugins = SimpleNamespace(
@@ -47,6 +46,12 @@ class _FakeState(SimpleNamespace):
         self.gateway_state = SimpleNamespace(list_pending_config_candidates=lambda config_domain: [])
         self.skill_source_owner = SimpleNamespace(read_references=lambda *_key: [])
 
+    def retention(self) -> BundledPackageRetention:
+        return BundledPackageRetention({PACKAGE_ID: CURRENT},
+            config_reload=self.gateway_config_reload, registry=self.registry, state_store=self.gateway_state,
+            workspace_bindings=self.workspace_plugin_bindings, runtime=self.service_plugins,
+            skill_sources=self.skill_source_owner)
+
     def _guard(self) -> _Guard:
         return _Guard(self)
 
@@ -57,7 +62,7 @@ class _FakeState(SimpleNamespace):
 class _Guard:
     """充当配置变更锁；注入失败时在临界区入口报错。"""
 
-    def __init__(self, owner: _FakeState) -> None:
+    def __init__(self, owner: _RetentionDependencies) -> None:
         self._owner = owner
 
     async def __aenter__(self) -> None:
@@ -106,8 +111,8 @@ def _historical_root(store: PluginPackageStore) -> Path:
 
 
 async def test_run_once_removes_unreferenced_historical_version(bundled_store: PluginPackageStore) -> None:
-    state = _FakeState(bundled_store)
-    retention = BundledPackageRetention(state, {PACKAGE_ID: CURRENT})
+    state = _RetentionDependencies(bundled_store)
+    retention = state.retention()
 
     assert await retention.run_once() == "removed 1 of 1"
     assert not _historical_root(bundled_store).exists()
@@ -119,8 +124,8 @@ async def test_run_once_keeps_package_when_uninstall_fails(
     bundled_store: PluginPackageStore,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    state = _FakeState(bundled_store)
-    retention = BundledPackageRetention(state, {PACKAGE_ID: CURRENT})
+    state = _RetentionDependencies(bundled_store)
+    retention = state.retention()
 
     def fail(*_: object, **__: object) -> None:
         raise OSError("磁盘只读")
@@ -139,8 +144,8 @@ async def test_run_once_keeps_package_when_uninstall_fails(
 async def test_collect_failure_is_visible_and_waits_for_explicit_retry(
     bundled_store: PluginPackageStore,
 ) -> None:
-    state = _FakeState(bundled_store)
-    retention = BundledPackageRetention(state, {PACKAGE_ID: CURRENT})
+    state = _RetentionDependencies(bundled_store)
+    retention = state.retention()
     coordinator = MaintenanceCoordinator()
     coordinator.register(MaintenanceTask(OWNER_ID, retention.run_once))
 

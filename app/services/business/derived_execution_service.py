@@ -14,9 +14,9 @@ from pydantic import JsonValue
 
 from app.abstractions.background_task_registry import BackgroundTaskRegistryProtocol
 from app.agents.instruction_producers import freeze_initial_derived_sources
+from app.core.execution_identity import get_current_gateway_id
 from app.core.job_context import get_current_agent_id, get_current_model_plan
 from app.core.shielded_cleanup import run_sync_shielded
-from app.core.trace_middleware import get_current_gateway_id
 from app.domain.background_work import (
     ACTIVE_BACKGROUND_TASK_STATUSES,
     BackgroundTaskDescriptor,

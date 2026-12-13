@@ -1,6 +1,6 @@
 # 目录用途
 
-`src/clients/web/src/state/messageStream/` 放浏览器前端消息流（Turn SSE 实时流）的状态派生逻辑，供 `hooks/useSessionMessageStream.ts`、`state/conversations.ts` 等消费方使用。
+存放 Turn 消息快照及结构化实时事件的状态派生逻辑，由 [会话消息 Hook](../../hooks/session/useSessionMessageStream.ts)和[会话状态](../conversations.ts)消费。
 
 ## 可修改内容
 
@@ -9,7 +9,7 @@
 
 ## 不可修改内容
 
-- 不新增第二套手写 DTO 或复制既有协议派生类型；类型只能来自 `src/clients/web/src/types/` 与 `api/messageStreamSnapshot.ts`。
+- 复用 `types/` 的协议类型和[消息快照 API](../../api/stream/messageStreamSnapshot.ts)导出的类型。
 - 不放 React 组件。
 - 不直接调用后端 API 或发起 HTTP 请求。
 

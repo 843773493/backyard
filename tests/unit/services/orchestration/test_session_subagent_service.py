@@ -12,6 +12,10 @@ from boxteam_plugin_sdk.request_context import (
     set_current_request_id,
 )
 
+from app.core.execution_identity import (
+    reset_current_gateway_id,
+    set_current_gateway_id,
+)
 from app.core.job_context import reset_current_model_plan, set_current_model_plan
 from app.core.path_utils import get_session_path_resolver
 from app.core.session_catalog_resolver import SessionCatalogPathResolver
@@ -20,7 +24,6 @@ from app.core.session_catalog_store import (
 )
 from app.core.session_creation import SessionCreationService
 from app.core.session_lifecycle_gate import NavigationTopologyGate
-from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.schemas.internal_v2.session import SessionDTO
 from app.services.business.session_context_query.resources import (

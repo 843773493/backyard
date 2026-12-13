@@ -12,11 +12,11 @@ import httpx
 import pytest
 
 from app.container import AppContainer
-from app.core.path_utils import workspace_context
-from app.core.trace_middleware import (
+from app.core.execution_identity import (
     reset_current_gateway_id,
     set_current_gateway_id,
 )
+from app.core.path_utils import workspace_context
 from app.gateway.runtime.skill_sources import GatewaySkillSourceOwner
 from app.schemas.gateway.skill_sources import GatewaySkillPublicationRequest
 from app.schemas.internal_v2.attachment import AttachmentRef

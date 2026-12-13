@@ -14,15 +14,15 @@ from types import SimpleNamespace
 
 import pytest
 
+from app.core.execution_identity import (
+    reset_current_gateway_id,
+    set_current_gateway_id,
+)
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.core.session_control_store import SessionControlStore
 from app.core.session_lifecycle_gate import (
     SessionDeletionPendingError,
     SessionLifecycleGate,
-)
-from app.core.trace_middleware import (
-    reset_current_gateway_id,
-    set_current_gateway_id,
 )
 from app.domain.communication_observation import RemoteObservationError
 from app.schemas.internal_v2.communication import CommunicationObservationRequest

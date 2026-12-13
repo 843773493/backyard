@@ -23,7 +23,7 @@ display/
 
 - `state/timeline/`：聊天时间线族，产出统一的 `TimelineItem` 序列。`display/toolDisplay` 与之相邻但不属于同一职责——它只负责工具项的展示判定与文案（`isRoutineInternalToolItem`、`deriveToolRowDisplay`），组件在拿到 `TimelineItem` 后调用。生产代码允许 `toolDisplay` 仅通过 `import type` 依赖 `TimelineItem` 来保持输入类型与时间线产物一致；禁止运行时依赖，且 `timeline/` 不得反向依赖 `display/`。工具行组件通过一次 `deriveToolRowDisplay` 同时取得摘要与展开内容，避免重复解析同一工具参数和结果。
 - `state/trace/`：Trace 事件的配对、失败补全与聚合，产出的是事件聚合结果。`display/eventQueueDisplay` 消费已聚合的 Trace 结果做事件队列文案，不参与事件配对。
-- `state/messageStream/`：Turn SSE 实时实体状态与快照 hydration。本包不读写流状态，只对上游产出的权威数据做展示投影。
+- `state/messageStream/`：Turn 实时实体状态与快照 hydration。本包只对上游的权威数据做展示投影。
 - 本包是"权威数据到展示模型"的单向投影，不产生也不回写协议数据；与 `messageStream/responseProjection`（生成协议 parts）分工不同。
 
 ## 可修改内容

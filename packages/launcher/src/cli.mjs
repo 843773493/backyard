@@ -140,10 +140,10 @@ export async function main(args, { onReady } = {}) {
   }
   const runtime = discoverRuntime({ environment });
   if (process.platform === "win32" && runtime.distribution === "standalone" &&
-      (command === "start" || command === "restart")) {
+      (command === "start" || command === "restart" || command === "config")) {
     const { readWindowsTrial, windowsTrialPath } = await import("./configuration/windows-trial.mjs");
     const root = path.dirname(runtime.runtimeRoot);
-    const trial = readWindowsTrial(root, environment.BOXTEAM_WINDOWS_TRIAL_TOKEN);
+    const trial = readWindowsTrial(root, command === "config" ? undefined : environment.BOXTEAM_WINDOWS_TRIAL_TOKEN);
     if (trial) {
       if (trial.boxteamHome !== boxteamHome || trial.to !== runtime.version) throw new Error("试启动 Home 或目标版本不匹配");
       environment.BOXTEAM_WINDOWS_INSTALLATION_TRIAL = windowsTrialPath(root);

@@ -13,8 +13,8 @@ from boxteam_plugin_sdk.request_context import get_current_request_id
 from langchain_core.messages import HumanMessage
 
 from app.container import AppContainer, build_app_container
+from app.core.execution_identity import get_current_gateway_id
 from app.core.identifier import create_prefixed_id
-from app.core.trace_middleware import get_current_gateway_id
 from app.domain.itemized.execution_admission import (
     ExecutionAdmission,
     InternalExecutionIntent,

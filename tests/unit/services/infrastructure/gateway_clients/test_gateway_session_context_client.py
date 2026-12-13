@@ -18,9 +18,12 @@ from boxteam_plugin_sdk.request_context import (
 from pydantic import ValidationError
 
 from app.abstractions.session_context import WorkspaceSessionContextAccessError
+from app.core.execution_identity import (
+    reset_current_gateway_id,
+    set_current_gateway_id,
+)
 from app.core.identifier import create_uuid_hex
 from app.core.resource_uri import parse_session_thread_uri, thread_resource_uri
-from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
 from app.schemas.gateway.federation_targets import ForkGrantTarget
 from app.schemas.internal_v2.session import SessionForkRequest
 from app.schemas.internal_v2.session_context import (

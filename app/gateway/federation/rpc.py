@@ -36,7 +36,10 @@ from boxteam_plugin_sdk.request_context import (
     set_current_request_id,
 )
 
-from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
+from app.core.execution_identity import (
+    reset_current_gateway_id,
+    set_current_gateway_id,
+)
 from app.gateway.credentials import FederationCredentialStore
 from app.gateway.federation.channel import (
     THREAD_COLLABORATION_OPERATIONS,

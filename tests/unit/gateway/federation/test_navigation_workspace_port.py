@@ -7,7 +7,7 @@ import json
 import httpx
 import pytest
 
-from app.core.trace_middleware import (
+from app.core.execution_identity import (
     reset_current_gateway_id,
     set_current_gateway_id,
 )

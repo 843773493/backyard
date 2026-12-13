@@ -240,7 +240,7 @@ test('OAuth节点不误报缺少API密钥，显式预检后重置仅移除本地
     document={sourceDocument()} {...callbacks} onEditOptions={onEditOptions} onSetSecret={onSetSecret} onInspectModel={async () => receipt} />);
   const credential = view.root.findAllByProps({ className: 'configuration-credential' })[0];
   expect(credential.findByType('h4').children).toEqual([t('configuration.entities.authentication')]);
-  expect(credential.findByType('p').children).toEqual([t('configuration.entities.oauth')]); expect(credential.findAllByType('button')).toHaveLength(0);
+  expect(credential.findByType('p').children).toEqual([t('configuration.catalog.codexAuthFile')]); expect(credential.findAllByType('button')).toHaveLength(0);
   await act(async () => { view.root.findAllByProps({ className: 'configuration-model-inspection' })[0].findAllByType('button')[0].props.onClick(); await flush(); });
   const endpoint = view.root.findAllByProps({ 'data-search-key': 'model_options.endpoint' })[0];
   endpoint.findByType('button').props.onClick();

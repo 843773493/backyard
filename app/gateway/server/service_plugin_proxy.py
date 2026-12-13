@@ -30,12 +30,15 @@ from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
 from app.core.async_channel import close_channel, run_channel
-from app.gateway.auth import GatewayAuthContext, verify_gateway_access
+from app.gateway.auth import (
+    GatewayAuthContext,
+    federation_capability_allowed,
+    require_federation_capability,
+    verify_gateway_access,
+)
 from app.gateway.federation.policy import (
     Capability,
     FederationPolicyStore,
-    federation_capability_allowed,
-    require_federation_capability,
 )
 from app.gateway.proxy_upstream import (
     GATEWAY_PROXY_DROPPED_HEADERS,

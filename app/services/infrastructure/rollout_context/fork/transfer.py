@@ -19,11 +19,11 @@ from typing import BinaryIO
 
 from app.abstractions.session_context import SessionForkTransportProtocol
 from app.core.atomic_fs import fsync_directory, native_io_path
+from app.core.execution_identity import require_current_gateway_id
 from app.core.phase_observer import observe_phase
 from app.core.resource_uri import parse_resource_uri
 from app.core.shielded_cleanup import run_sync_shielded
 from app.core.sqlite_state import sqlite_file_uri
-from app.core.trace_middleware import require_current_gateway_id
 from app.domain.session_catalog import ForkSourceCaptureRecord
 from app.schemas.gateway.federation_targets import ForkGrantTarget
 from app.schemas.internal_v2.session import SessionForkRequest

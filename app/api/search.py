@@ -23,12 +23,12 @@ from app.api.errors import (
     state_conflict_http_error,
 )
 from app.core.exceptions import NotFoundError
+from app.core.execution_identity import require_current_gateway_id
 from app.core.resource_uri import ResourceUriGrammarError
 from app.core.session_control_thread_catalog.search import (
     ThreadCatalogRevisionChangedError,
 )
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
-from app.core.trace_middleware import require_current_gateway_id
 from app.protocol.federation import FederationError
 from app.schemas.internal_v2.common import APIResponse
 from app.schemas.internal_v2.search import (

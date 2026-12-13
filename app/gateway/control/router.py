@@ -13,6 +13,8 @@ from app.core.failures import failure_detail
 from app.core.path_utils import get_gateway_root
 from app.gateway.auth import (
     GatewayAuthContext,
+    federation_capability_allowed,
+    require_federation_capability,
     verify_gateway_access,
     verify_gateway_token,
 )
@@ -25,10 +27,6 @@ from app.gateway.control.workspace_discovery import (
 from app.gateway.credentials import FederationCredentialStore
 from app.gateway.diagnostics import collect_gateway_diagnostics
 from app.gateway.federation import request_remote_gateway_management
-from app.gateway.federation.policy import (
-    federation_capability_allowed,
-    require_federation_capability,
-)
 from app.gateway.proxy_upstream import parse_target_gateway_id
 from app.gateway.registry import GatewayWorkspaceRegistry
 from app.gateway.routes._shared import get_registry, get_workspace_navigation_store

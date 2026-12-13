@@ -7,6 +7,7 @@ import json
 from collections.abc import AsyncIterator
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import httpx
 import pytest
@@ -61,7 +62,10 @@ async def plugin_configuration_gateway(
     app.include_router(router)
     app.state.service_plugins = owner
     app.state.registry = registry
-    app.state.plugin_package_retention = BundledPackageRetention(app.state, {})
+    app.state.plugin_package_retention = BundledPackageRetention({},
+        config_reload=Mock(), registry=registry, state_store=Mock(), workspace_bindings=Mock(),
+        runtime=owner, skill_sources=skill_sources,
+    )
     app.state.federation_policy_store = FederationPolicyStore(initial={"default_effect": "deny", "rules": [
         {"capability": "configuration_read", "effect": "allow",
          "principal_ref": principal_ref_for_gateway(PEER_GATEWAY_ID)},

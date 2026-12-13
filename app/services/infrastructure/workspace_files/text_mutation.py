@@ -6,11 +6,11 @@ from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 
 from app.core.exceptions import ForbiddenError
+from app.core.execution_identity import get_current_gateway_id
 from app.core.failures import file_access_error_detail, mark_public_failure
 from app.core.hashing import sha256_hex
 from app.core.path_utils import is_resource_uri_input, resolve_native_file_path
 from app.core.resource_uri import ResourceUriGrammarError, parse_resource_uri
-from app.core.trace_middleware import get_current_gateway_id
 from app.services.infrastructure.resource_platform.virtual_resources.resolver import (
     ResourceUriResolveError,
 )
@@ -139,7 +139,7 @@ def _resolve_targets(names: list[str], root: Path, root_uri: str, paths: Workspa
             paths.require_access(path, root_uri=root_uri, for_write=True)
             uri = paths.reference(path, root_uri=root_uri)
         except ForbiddenError as error:
-            raise ResourceUriResolveError("capability_denied", error.readable_message()) from error
+            raise ResourceUriResolveError("capability_denied", str(error)) from error
         if authorize is not None:
             authorize(uri)
         targets[name] = TextTarget(uri, path)

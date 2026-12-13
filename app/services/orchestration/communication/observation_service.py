@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Literal, cast
 import psutil
 
 from app.core.exceptions import NotFoundError
+from app.core.execution_identity import require_current_gateway_id
 from app.core.phase_observer import observe_phase
 from app.core.session_control_communication_ledger.observations import RemoteObservation
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
@@ -27,7 +28,6 @@ from app.core.session_lifecycle_gate import (
     SessionLifecycleGate,
     SessionOperationLease,
 )
-from app.core.trace_middleware import require_current_gateway_id
 from app.domain.communication_observation import (
     RemoteObservationError,
     observation_error_code,

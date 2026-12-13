@@ -6,7 +6,8 @@
 
 ```text
 orchestration/
-├── background_work/                     精确 Thread 后台工具任务、持久邮箱与恢复；不管理工作区自动化定义
+├── background_work/                     精确 Thread 后台工具任务、持久邮箱与恢复
+├── persistent_tasks/                    工作区持久任务、手动触发及运行对账
 ├── session_messages.py                  SessionMessageOrchestrator：用户消息准入、幂等接收、Job 派发与内部消息投递
 ├── execution_queue.py                    ExecutionQueueService：聚合 rollout 队列、领取与启动持有权、待处理投影；不另存队列
 ├── job_execution_service.py             Job 状态转换、标题触发、step 调用及完成事件；失败归 JobService 结算
@@ -66,7 +67,7 @@ orchestration/
 - 以流程控制为中心，不承担数据持久化职责。
 - 会话停止在 Job owner 关闭准入期间结算执行，再等待原 holder 并在 Session gate 外排空资源；各 owner 的短写取得原 gate，不能持有等待者结算所需的 gate。每次冻结一份 `runtime.session_stop` 策略。普通停止完成后允许显式新操作，旧队列保留或丢弃；删除前必要排空不可由配置禁用，资源未核实停止时禁止继续数据删除。
 - `execution_queue.py` 的全工作区恢复扫描逐个取得短 topology 准入和 Session read guard，重新核对 catalog active 状态后读取 main/child 队列；guard 覆盖同步读取线程及取消结算，不并持两个 Session 锁。删除排空中的精确 Session 读取沿用调用方已有准入，不重入该锁；原存储故障继续抛出。执行数据由 rollout owner 保存，既有 v5 显式迁移仍经同一 owner 导入。
-- 保持装配边界清晰，依赖协议而不是具体实现。
+- 由装配入口显式传入依赖，通过 owner 的公开操作编排流程。
 - `AgentExecutionService` 只驱动真实执行，不承担工具定义查询或缓存。当前目录由 `business/agent_tool_settings/catalog.py` 独立读取；冻结工具发现继续消费原调用的封存目录，不能用最新管理定义替换。
 - 失败必须立即暴露，不能默认继续。
 - `workspace_runtime_lifecycle.py` 协调工作区执行，不管理 Backend 进程或 SDK 装配。启动恢复在受保护 worker 中耗尽 SQLite Trace 快照，只保留 Job owner 和生命周期 ID；全部历史格式、协议与跨会话归属检查通过后才领取队列、调用恢复端口或写入终态，不用尾部窗口代替完整校验，不另建恢复账本。

@@ -14,7 +14,10 @@ from boxteam_plugin_sdk.request_context import (
     set_current_request_id,
 )
 
-from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
+from app.core.execution_identity import (
+    reset_current_gateway_id,
+    set_current_gateway_id,
+)
 from app.core.workspace_identity import read_workspace_id
 from app.schemas.internal_v2.session_context import (
     SessionContextReadRequest,

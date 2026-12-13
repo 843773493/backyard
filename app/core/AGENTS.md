@@ -15,7 +15,7 @@ app/core/
 │   ├── user_storage_migration.py
 │   └── logging_layout.py（产品 Home 到日志根目录的解析）
 ├── 请求、模型与执行上下文
-│   ├── trace_middleware.py / job_context.py
+│   ├── trace_middleware.py / execution_identity.py / job_context.py
 │   ├── model_delta_context.py
 │   ├── execution_admission_context.py / session_thread_context.py
 │   ├── turn_execution_scope.py / cancelable_stream.py
@@ -49,6 +49,7 @@ app/core/
 ## 共享原语与专用子包说明
 
 - 进程内 `LifetimeScope`、异步收尾和周期调度由 `boxteam_plugin_sdk.lifecycle`／`maintenance` 唯一实现；request_id 上下文由 SDK `request_context` 持有，Trace 中间件只绑定和恢复。工作区六项维护由 `app/workspace_lifecycle.py` 静态装配，先排空再关闭依赖；fork 恢复、Terminal steering、Gateway 与 federation 自身维护继续沿原 owner。
+- `execution_identity.py` 持有执行作用域的 Gateway 和操作者身份。HTTP 中间件负责从传输解析并绑定，独立后台执行由创建方从原业务事实显式传入。
 - `child_process_state.py`：资源账本使用的进程身份与退出状态值；它不创建或管理进程。Gateway 的进程生命周期继续由 `app/gateway/runtime/` 负责。
 - `http_cache.py`：对显式登记的 HTTP 路由模板统一设置失败响应 no-store，Backend 与 Gateway 共用；沿 Starlette 的路由模板匹配，不解析资源 URI、不处理权限或正文校验器，不改变其它接口策略。
 - `shielded_cleanup.py`：同步 worker 结算前保留调用方准入；线程桥接以结果值传递原异常，再在原异步任务抛出，保留异常身份、cause 与 notes，避免标准库重建 TimeoutError 等异常。正常返回的异常对象仍为返回值；取消继续等待 worker 结算。

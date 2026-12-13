@@ -11,8 +11,8 @@ import pytest
 from app.agents.provider_capabilities import (
     detect_required_capabilities,
 )
+from app.core.execution_identity import get_current_gateway_id
 from app.core.resource_uri import resource_display_uri
-from app.core.trace_middleware import get_current_gateway_id
 from app.core.workspace_identity import read_workspace_id
 from app.schemas.internal_v2.message import AttachmentRef
 from app.services.business.user_content_builder import UserContentBuilder

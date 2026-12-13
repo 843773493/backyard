@@ -42,6 +42,7 @@ def discovered_model_metadata(
 # 这里只登记项目已提供的连接模板；目录中的其它 Provider 仍全部开放。
 _PROVIDER_TEMPLATES = {
     "openai": ("https://api.openai.com/v1", "responses"),
+    "chatgpt": ("https://chatgpt.com/backend-api/codex", "responses"),
     "anthropic": ("https://api.anthropic.com", "anthropic_messages"),
     "openrouter": ("https://openrouter.ai/api/v1", "chat_completions"),
     "deepseek": ("https://api.deepseek.com", "chat_completions"),
@@ -60,7 +61,7 @@ def list_catalog_providers(*, owner_key: str | None = None) -> LlmProvidersDTO:
         if provider not in providers:
             endpoint, protocol = _PROVIDER_TEMPLATES.get(provider, (None, None))
             providers[provider] = LlmProviderDTO(provider=provider, model_count=0, chat_model_count=0,
-                default_endpoint=endpoint, protocol=protocol, upstream_discovery=provider in _PROVIDER_TEMPLATES)
+                default_endpoint=endpoint, protocol=protocol, upstream_discovery=endpoint is not None and provider != "chatgpt")
         item = providers[provider]
         item.model_count += 1
         item.chat_model_count += entry.get("mode") in {"chat", "responses"}

@@ -24,8 +24,11 @@ from app.abstractions.workspace_resources import (
     ResourceChanges,
 )
 from app.core.exceptions import NotFoundError
+from app.core.execution_identity import (
+    reset_current_gateway_id,
+    set_current_gateway_id,
+)
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
-from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
 from app.prompting.factory import internal_message_factory
 from app.services.business.workspace_resources.owner import ResourceConflict
 from app.services.infrastructure.rollout_context.checkpoint.saver import (

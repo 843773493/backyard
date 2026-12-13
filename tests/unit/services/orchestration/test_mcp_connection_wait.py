@@ -15,11 +15,11 @@ from boxteam_plugin_sdk.request_context import get_current_request_id
 
 from app.abstractions.mcp_connection_wait import McpWaitCheckpoint, McpWaitPayload
 from app.agents.policy.tool_capability import ToolPolicyResolver
+from app.core.execution_identity import get_current_gateway_id
 from app.core.session_control_store.contracts import (
     ThreadSelection,
     ThreadSelectionChangedError,
 )
-from app.core.trace_middleware import get_current_gateway_id
 from app.domain.background_work import (
     BackgroundTaskDescriptor,
     BackgroundTaskHandle,

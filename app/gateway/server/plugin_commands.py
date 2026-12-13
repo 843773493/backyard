@@ -21,12 +21,13 @@ from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError
 
 from app.core.async_channel import run_channel
-from app.gateway.auth import GatewayAuthContext, verify_gateway_access
-from app.gateway.federation.policy import (
-    Capability,
+from app.gateway.auth import (
+    GatewayAuthContext,
     federation_capability_allowed,
     require_federation_capability,
+    verify_gateway_access,
 )
+from app.gateway.federation.policy import Capability
 from app.gateway.proxy_upstream import (
     UPSTREAM_RESPONSE_HEADERS_TIMEOUT_SECONDS,
     UpstreamResponseBody,

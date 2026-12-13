@@ -15,7 +15,7 @@ from app.abstractions.mcp_connection_wait import (
 )
 from app.agents.custom_tools import CustomToolFactoryContext
 from app.core.execution_admission_context import require_current_execution_admission
-from app.core.trace_middleware import get_current_gateway_id
+from app.core.execution_identity import get_current_gateway_id
 from app.domain.background_work import BackgroundTaskDescriptor
 from app.schemas.internal_v2.mcp import McpConnectionRequestDTO
 

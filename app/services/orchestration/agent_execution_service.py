@@ -28,6 +28,7 @@ from app.agents.skill_catalog import (
     build_workspace_skill_catalog,
     start_workspace_skill_catalog_publication,
 )
+from app.core.execution_identity import get_current_gateway_id
 from app.core.failures import report_failure
 from app.core.path_utils import (
     SessionCatalogComponents,
@@ -36,7 +37,6 @@ from app.core.path_utils import (
 )
 from app.core.phase_observer import observe_phase
 from app.core.session_thread_context import session_thread_owner_scope
-from app.core.trace_middleware import get_current_gateway_id
 from app.core.turn_execution_scope import (
     TurnExecutionScopeRegistry,
 )

@@ -22,6 +22,11 @@ from google.protobuf.json_format import ParseDict
 from PIL import Image
 
 from app.container import AppContainer
+from app.core.execution_identity import (
+    get_current_gateway_id,
+    reset_current_gateway_id,
+    set_current_gateway_id,
+)
 from app.core.hashing import sha256_hex
 from app.core.resource_uri import (
     file_uri_child,
@@ -29,11 +34,6 @@ from app.core.resource_uri import (
     parse_resource_uri,
     resource_display_uri,
     thread_resource_uri,
-)
-from app.core.trace_middleware import (
-    get_current_gateway_id,
-    reset_current_gateway_id,
-    set_current_gateway_id,
 )
 from app.schemas.internal_v2.job import JobStatus
 from app.schemas.internal_v2.message import (

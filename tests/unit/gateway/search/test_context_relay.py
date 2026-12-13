@@ -13,7 +13,10 @@ from boxteam_plugin_sdk.request_context import (
 )
 from pydantic import ValidationError
 
-from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
+from app.core.execution_identity import (
+    reset_current_gateway_id,
+    set_current_gateway_id,
+)
 from app.gateway.control.navigation import WorkspaceNavigationStore
 from app.gateway.federation.workspace_port import WorkspaceSessionMainPort
 from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceTarget

@@ -61,10 +61,6 @@ from app.core.session_lifecycle_gate import (
 )
 from app.core.shielded_cleanup import run_sync_shielded
 from app.core.thread_creation import settle_thread_creations
-from app.core.trace_middleware import (
-    require_current_gateway_id,
-    require_current_navigation_actor,
-)
 from app.core.workspace_identity import validate_workspace_id
 from app.domain.itemized.hashing import sha256_jcs
 from app.domain.session_catalog import (
@@ -534,13 +530,10 @@ class SessionService:
         return ArchiveOperationDTO.model_validate(dict(row))
 
     async def set_thread_archived(
-        self, session_id: str, thread_id: str, payload: ThreadArchiveRequest,
+        self, session_id: str, thread_id: str, payload: ThreadArchiveRequest, *,
+        gateway_id: str, navigation_actor: str,
     ) -> ThreadArchiveResultDTO:
-        identity = (
-            require_current_gateway_id("Thread 归档"),
-            require_current_navigation_actor("Thread 归档"),
-            payload.operation_id,
-        )
+        identity = (gateway_id, navigation_actor, payload.operation_id)
 
         def write() -> tuple[ThreadArchiveResultDTO, int | None]:
             resolver = self._path_resolver

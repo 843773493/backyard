@@ -24,6 +24,11 @@ from app.abstractions.state_conflict import (
     ClientStateConflictError,
     SessionArchiveConflictError,
 )
+from app.core.execution_identity import (
+    require_current_gateway_id,
+    reset_current_gateway_id,
+    set_current_gateway_id,
+)
 from app.core.key_lock_pool import KeyLockPool
 from app.core.phase_observer import observe_phase
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
@@ -36,11 +41,6 @@ from app.core.session_lifecycle_gate import (
     SessionDeletionPendingError,
 )
 from app.core.shielded_cleanup import run_sync_shielded
-from app.core.trace_middleware import (
-    require_current_gateway_id,
-    reset_current_gateway_id,
-    set_current_gateway_id,
-)
 from app.domain.itemized.execution_queue import InterruptDependency
 from app.domain.itemized.execution_steering import (
     SteerConflictError,

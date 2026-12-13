@@ -21,10 +21,13 @@ from boxteam_plugin_sdk.request_context import (
     set_current_request_id,
 )
 
+from app.core.execution_identity import (
+    reset_current_gateway_id,
+    set_current_gateway_id,
+)
 from app.core.resource_uri import parse_resource_uri
 from app.core.session_control_store import SessionControlStore
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
-from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
 from app.domain.communication_observation import RemoteObservationError
 from app.protocol.federation import FEDERATION_TARGET_OWNER_REJECTED
 from app.schemas.internal_v2.communication import (

@@ -32,16 +32,16 @@ from app.container import AppContainer
 from app.core import identifier, phase_observer
 from app.core.checkpoint_config import build_checkpoint_config
 from app.core.execution_admission_context import execution_admission_scope
+from app.core.execution_identity import (
+    reset_current_gateway_id,
+    set_current_gateway_id,
+)
 from app.core.gateway_credentials import get_gateway_local_token
 from app.core.path_utils import get_session_path_resolver
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.core.session_control_store import SessionControlStore, ThreadExecutionIntent
 from app.core.session_thread_context import session_thread_owner_scope
-from app.core.trace_middleware import (
-    TraceMiddleware,
-    reset_current_gateway_id,
-    set_current_gateway_id,
-)
+from app.core.trace_middleware import TraceMiddleware
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.domain.itemized.epoch.source_protocol import (
     SourceVersionRef,

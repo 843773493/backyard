@@ -19,12 +19,12 @@ from fastapi.responses import StreamingResponse
 from app.api.deps import get_workspace_service
 from app.api.workspace_file_response import file_operation_http_error
 from app.core.exceptions import ForbiddenError
-from app.core.session_lifecycle_gate import SessionDeletionPendingError
-from app.core.shielded_cleanup import run_sync_shielded
-from app.core.trace_middleware import (
+from app.core.execution_identity import (
     require_current_gateway_id,
     require_current_navigation_actor,
 )
+from app.core.session_lifecycle_gate import SessionDeletionPendingError
+from app.core.shielded_cleanup import run_sync_shielded
 from app.protocol.event_stream import (
     EVENT_HEARTBEAT_INTERVAL_SECONDS,
     EVENT_MEDIA_TYPE,

@@ -10,8 +10,11 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from app.abstractions.session_context import WorkspaceSessionContextAccessError
+from app.core.execution_identity import (
+    reset_current_gateway_id,
+    set_current_gateway_id,
+)
 from app.core.resource_uri import thread_resource_uri
-from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
 from app.schemas.internal_v2.session import (
     SessionDTO,
     SessionForkCreationKind,

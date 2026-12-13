@@ -28,9 +28,9 @@ from app.api.workspace_file_response import (
     file_operation_http_error,
 )
 from app.core.exceptions import ForbiddenError
+from app.core.execution_identity import get_current_navigation_actor
 from app.core.failures import failure_detail, file_access_error_detail, report_failure
 from app.core.shielded_cleanup import run_sync_shielded
-from app.core.trace_middleware import get_current_navigation_actor
 from app.protocol.codecs.workspace_events import (
     file_change_batch_to_json,
     file_change_batch_to_proto,

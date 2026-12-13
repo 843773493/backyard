@@ -15,7 +15,7 @@ from pydantic import Secret
 
 from app.api.deps import workspace_control_scope
 from app.container import AppContainer
-from app.core.trace_middleware import require_current_gateway_id
+from app.core.execution_identity import require_current_gateway_id
 from app.schemas.gateway.plugin_private_inputs import (
     PluginParameterDelivery,
     PluginParameterDeliveryRequest,

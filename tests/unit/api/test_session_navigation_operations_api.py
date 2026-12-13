@@ -9,7 +9,7 @@ import pytest
 from fastapi import HTTPException
 
 from app.api import session_navigation as nav
-from app.core.trace_middleware import (
+from app.core.execution_identity import (
     reset_current_gateway_id,
     reset_current_navigation_actor,
     set_current_gateway_id,

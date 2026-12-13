@@ -18,6 +18,7 @@ from app.runtime.chatgpt_auth import (
 
 def _set_test_home(monkeypatch, home: Path) -> None:
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("CODEX_HOME", raising=False)
     # TODO: Windows 的 pathlib.expanduser 使用 USERPROFILE，不读取 HOME。
     if os.name == "nt":
         monkeypatch.setenv("USERPROFILE", str(home))
@@ -81,12 +82,17 @@ def test_chatgpt_auth_preserves_explicit_token_directory(
     assert token_dir == explicit_dir.resolve()
 
 
-def test_chatgpt_auth_migrates_codex_tokens_once(monkeypatch, tmp_path: Path) -> None:
+@pytest.mark.parametrize("custom_codex_home", [False, True])
+def test_chatgpt_auth_migrates_codex_tokens_once(monkeypatch, tmp_path: Path, custom_codex_home: bool) -> None:
     home = tmp_path / "home"
-    source = home / ".codex" / "auth.json"
-    _write_codex_auth(source)
-    boxteam_home = tmp_path / "boxteam-home"
     _set_test_home(monkeypatch, home)
+    codex_home = tmp_path / "codex-home" if custom_codex_home else home / ".codex"
+    if custom_codex_home:
+        monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    source = codex_home / "auth.json"
+    _write_codex_auth(source)
+    original = source.read_bytes()
+    boxteam_home = tmp_path / "boxteam-home"
     monkeypatch.setenv("BOXTEAM_HOME", str(boxteam_home))
     monkeypatch.delenv("CHATGPT_TOKEN_DIR", raising=False)
     monkeypatch.delenv("CHATGPT_AUTH_FILE", raising=False)
@@ -94,6 +100,7 @@ def test_chatgpt_auth_migrates_codex_tokens_once(monkeypatch, tmp_path: Path) ->
     token_dir = configure_litellm_chatgpt_auth_directory()
     target = token_dir / "auth.json"
     migrated = json.loads(target.read_text(encoding="utf-8"))
+    assert source.read_bytes() == original
 
     assert migrated == {
         "access_token": _access_token(2_000_000_000),

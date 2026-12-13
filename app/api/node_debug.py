@@ -22,8 +22,8 @@ from app.api.deps import get_node_debug_service, verify_local_token
 from app.api.errors import forbidden_http_error, state_conflict_http_error
 from app.core.async_channel import run_channel
 from app.core.exceptions import ForbiddenError
+from app.core.execution_identity import require_current_gateway_id
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
-from app.core.trace_middleware import require_current_gateway_id
 from app.protocol.event_stream import (
     EVENT_HEARTBEAT_INTERVAL_SECONDS,
     EVENT_NO_CACHE_HEADERS,

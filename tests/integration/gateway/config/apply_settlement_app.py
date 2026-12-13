@@ -11,6 +11,7 @@ from fastapi import Depends
 import app.gateway.lifespan as gateway_lifespan
 from app.gateway.auth import verify_gateway_access
 from app.gateway.control.gateway_state import GatewayStateStore
+from app.gateway.runtime_proof import GatewayRuntimeConfigConsumers
 from app.services.infrastructure.config.apply_settlement import ConfigApplySettlement
 from app.services.infrastructure.config.state import new_config_id
 from tests.support.e2e_control.gateway_app import app
@@ -70,7 +71,7 @@ class FaultPromotionStore(GatewayStateStore):
         raise OSError("Gateway 对账期间应用权已换代")
 
 
-_original_apply = gateway_lifespan._apply_gateway_runtime_config
+_original_apply = GatewayRuntimeConfigConsumers.apply
 
 
 async def _apply_with_cleanup_failure(*args, **kwargs):
@@ -91,7 +92,7 @@ async def _apply_with_cleanup_failure(*args, **kwargs):
 
 
 gateway_lifespan.GatewayStateStore = FaultPromotionStore
-gateway_lifespan._apply_gateway_runtime_config = _apply_with_cleanup_failure
+GatewayRuntimeConfigConsumers.apply = _apply_with_cleanup_failure
 
 
 @app.get("/__test__/config-runtime", dependencies=[Depends(verify_gateway_access)])

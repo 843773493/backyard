@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 from app.agents.graph_binding import DEEP_AGENT_CAPABILITY_PROFILE
+from app.core.execution_identity import require_current_gateway_id
 from app.core.key_lock_pool import KeyLockPool
 from app.core.phase_observer import observe_phase
 from app.core.resource_uri import thread_resource_uri
@@ -21,7 +22,6 @@ from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.core.session_control_store import SessionControlStore
 from app.core.session_control_store.contracts import ThreadSelection
 from app.core.shielded_cleanup import run_sync_shielded
-from app.core.trace_middleware import require_current_gateway_id
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.schemas.internal_v2.session import (
     SessionForkRequest,

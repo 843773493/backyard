@@ -16,7 +16,7 @@ import pytest
 
 from app.core.path_utils import get_session_path_resolver
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
-from app.core.trace_middleware import GATEWAY_ID_HEADER
+from app.protocol.gateway_http import GATEWAY_ID_HEADER
 from app.services.business.session_context_fork_service import SessionContextForkService
 from app.services.infrastructure.rollout_context.fork.source_capture import (
     read_captured_snapshot,

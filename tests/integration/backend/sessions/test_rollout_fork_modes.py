@@ -50,6 +50,11 @@ from app.container import AppContainer, WorkspaceContainerRegistry
 from app.core import session_subtree_delete
 from app.core.checkpoint_config import build_checkpoint_config
 from app.core.execution_admission_context import execution_admission_scope
+from app.core.execution_identity import (
+    get_current_gateway_id,
+    reset_current_gateway_id,
+    set_current_gateway_id,
+)
 from app.core.identifier import create_uuid_hex
 from app.core.mounted_workspaces import MountedWorkspace, MountedWorkspaceRegistry
 from app.core.resource_uri import (
@@ -75,11 +80,6 @@ from app.core.session_lifecycle_gate import (
 )
 from app.core.session_thread_context import session_thread_owner_scope
 from app.core.thread_creation import ThreadCreationService
-from app.core.trace_middleware import (
-    get_current_gateway_id,
-    reset_current_gateway_id,
-    set_current_gateway_id,
-)
 from app.core.workspace_identity import bind_workspace_id, load_or_create_workspace_id
 from app.domain.itemized.compaction import ApplyCompactionCandidateIntent
 from app.domain.itemized.enums import (

@@ -8,7 +8,7 @@ import json
 import logging
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
@@ -39,7 +39,7 @@ from app.gateway.runtime.consumer_protocol import (
 from app.gateway.runtime.logging_control import RuntimeLoggingProcessControl
 from app.gateway.runtime.service_plugins.runtime import GatewayPluginRuntime
 from app.gateway.runtime.skill_sources import GatewaySkillSourceOwner
-from app.gateway.runtime_proof import _apply_gateway_runtime_config
+from app.gateway.runtime_proof import GatewayRuntimeConfigConsumers
 from app.schemas.gateway.service_plugin import PluginBinding
 from app.services.infrastructure.config.state import ConfigConflictError
 from app.services.infrastructure.resource_platform.observation.source_update_policy import (
@@ -95,6 +95,7 @@ async def skill_application(config_application: ConfigApplicationCase, monkeypat
     skill.write_text("初版正文\n")
     owner = GatewaySkillSourceOwner(gateway_id="gateway_0123456789abcdef0123456789abcdef", skills_root=root / "skills")
     case.app.state.skill_source_owner = owner
+    case.service._on_runtime_config = replace(case.consumers, skill_sources=owner).apply
     case.app.add_middleware(TraceMiddleware)
     case.app.include_router(skill_source_router)
     async with owner.lifespan(), httpx.AsyncClient(
@@ -151,7 +152,7 @@ async def test_http_skill_config_switch_is_atomic_and_drains_old_generation(
         async def candidate_client(_network: dict[str, object]) -> AsyncIterator[httpx.AsyncClient]:
             yield source_client
 
-        case.config.app.state.external_http_transport = SimpleNamespace(candidate_client=candidate_client)
+        monkeypatch.setattr(case.config.consumers.external_http, "candidate_client", candidate_client)
         capability = skill_source_config.skill_fetch_capability("http")
         monkeypatch.setattr(skill_source_config, "SKILL_FETCH_CAPABILITIES", {
             "http": SkillFetchCapability(config_type=capability.config_type,
@@ -270,10 +271,11 @@ class ConfigApplicationCase:
     store: GatewayStateStore
     path: Path
     policy: FederationPolicyStore
+    consumers: GatewayRuntimeConfigConsumers
 
 
 @pytest.fixture
-def config_application(request: pytest.FixtureRequest) -> Iterator[ConfigApplicationCase]:
+def config_application(request: pytest.FixtureRequest, runtime_config_consumers_factory) -> Iterator[ConfigApplicationCase]:
     context = TestRunContext.from_test_file(Path(__file__)).prepare()
     root = context.boxteam_home_for_node(request.node.nodeid)
     root.mkdir(parents=True, exist_ok=True)
@@ -286,14 +288,17 @@ def config_application(request: pytest.FixtureRequest) -> Iterator[ConfigApplica
         app.state.gateway_config = config
         policy = FederationPolicyStore(initial={})
         app.state.federation_policy_store = policy
+        consumers = runtime_config_consumers_factory(
+            config=config, read_snapshot=lambda: app.state.gateway_config,
+            write_snapshot=lambda candidate: setattr(app.state, "gateway_config", candidate),
+            state_store=store, federation_policy=policy,
+        )
         service = GatewayConfigReloadService(
             state_store=store, config=config, config_path=path, local_config_path=root / "gateway_local.jsonc", schema_path=schema,
-            on_runtime_config=lambda candidate, previous, token, check: _apply_gateway_runtime_config(
-                app, candidate, previous, token, check,
-            ),
+            on_runtime_config=consumers.apply,
         )
         service.initialize_active_snapshot()
-        yield ConfigApplicationCase(app, service, store, path, policy)
+        yield ConfigApplicationCase(app, service, store, path, policy, consumers)
 
 
 @pytest.mark.asyncio
@@ -336,7 +341,9 @@ async def test_reload_persists_real_proofs_and_compensates_the_frozen_consumers(
     applied = next(effect for effect in journal.side_effects if effect["action"] == "apply")
     proofs = applied["consumer_proofs"]
     assert isinstance(proofs, list)
-    assert {proof["consumer_id"] for proof in proofs} == {"federation-policy", "gateway-config-snapshot"}
+    assert {proof["consumer_id"] for proof in proofs} == {
+        "session-catalog", "health-controller", "federation-policy", "gateway-config-snapshot",
+    }
     assert len({proof["generation"] for proof in proofs}) == 1
     assert all(proof["state"] == "healthy" and len(proof["fencing_token_digest"]) == 64 for proof in proofs)
 
@@ -402,6 +409,7 @@ def logging_application(
     config.app.state.registry = registry
     config.app.state.gateway_state = config.store
     config.app.state.service_plugins = plugins
+    config.service._on_runtime_config = replace(config.consumers, registry=registry, service_plugins=plugins).apply
 
     async def status(_self, *, pid: int, **_kwargs) -> RuntimeLoggingStatus:
         if pid in {22, 23, 24, 25}:

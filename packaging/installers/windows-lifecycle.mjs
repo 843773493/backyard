@@ -206,13 +206,14 @@ if (!process.versions.electron && process.argv[1] && import.meta.url === pathToF
   if (!installationRoot || (mode !== undefined && mode !== '--close-desktop') || process.argv.length > 4) {
     throw new Error('用法：windows-lifecycle.mjs <已安装程序目录> [--close-desktop]');
   }
+  // 默认 Home 跟随实际用户目录。Windows 的目录短名或联接不能成为另一个 Electron 实例身份。
+  const boxteamHome = path.resolve(process.env.BOXTEAM_HOME?.trim() || path.join(await realpath(homedir()), '.boxteams'));
   if (mode === '--close-desktop') {
-    await closeInstalledDesktop(path.resolve(installationRoot),
-      path.resolve(process.env.BOXTEAM_HOME?.trim() || path.join(homedir(), '.boxteams'))).catch(error => {
+    await closeInstalledDesktop(path.resolve(installationRoot), boxteamHome).catch(error => {
       console.error(error instanceof Error ? error.message : String(error));
       process.exitCode = error instanceof DesktopQuitError ? error.exitCode : 1;
     });
   } else {
-    await stopInstalledWindowsLauncher({ installationRoot });
+    await stopInstalledWindowsLauncher({ installationRoot, boxteamHome });
   }
 }

@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync, existsSync, realpathSync, symlinkSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { stopInstalledWindowsLauncher } from './windows-lifecycle.mjs';
@@ -69,6 +69,16 @@ for (const scenario of ['closed', 'legacy-closed', 'no-receipt', 'not-delivered'
     const active = path.join(root, '.boxteam-updates/active.json');
     for (const directory of [root, powerShell, artifacts]) mkdirSync(directory, { recursive: true });
     writeFileSync(path.join(workspace, 'System.dll'), 'NSIS 原生插件');
+    const environment = { ...process.env, SystemRoot: system, BOXTEAM_HOME: path.join(workspace, 'home') };
+    let expectedHome = environment.BOXTEAM_HOME;
+    if (scenario === 'closed') {
+      const userProfile = path.join(workspace, 'user-profile');
+      mkdirSync(userProfile);
+      environment.HOME = path.join(workspace, 'profile-alias');
+      delete environment.BOXTEAM_HOME;
+      symlinkSync(userProfile, environment.HOME, 'dir');
+      expectedHome = path.join(realpathSync(userProfile), '.boxteams');
+    }
     const receipt = { closed: 'accepted', 'not-delivered': 'no-instance', vetoed: 'close-vetoed',
       'save-failed': 'save-failed', 'accepted-but-running': 'accepted' }[scenario];
     writeFileSync(path.join(powerShell, 'powershell.exe'), '#!/bin/sh\nexec node "$0.mjs" "$@"\n', { mode: 0o755 });
@@ -82,13 +92,14 @@ if (process.cwd() !== ${JSON.stringify(path.join(system, 'System32'))}) {
 process.chdir(${JSON.stringify(workspace)});
 const transaction = JSON.parse(readFileSync(${JSON.stringify(active)}, 'utf8'));
 if (transaction.id !== process.env.BOXTEAM_INSTALL_QUIT) throw Error('请求与回执不是同一安装事务');
+if (transaction.boxteamHome !== ${JSON.stringify(expectedHome)}) throw Error('安装事务与桌面使用的 Home 不一致');
 ${receipt ? `await reportWindowsDesktopQuit(transaction, ${JSON.stringify(receipt)});` : ''}
 ${['no-receipt', 'accepted-but-running'].includes(scenario) ? `console.error('BOXTEAM_DESKTOP_EXIT_TIMEOUT pid=12345'); process.exitCode = 1;` : ''}
 ${['not-delivered', 'vetoed', 'save-failed'].includes(scenario) ? 'setTimeout(() => process.exit(99), 10000);' : ''}
 `);
     const command = [Bun.which('node'), helper, root, '--close-desktop'];
     const result = spawnSync(command[0], command.slice(1), { cwd: workspace,
-      env: { ...process.env, SystemRoot: system, BOXTEAM_HOME: path.join(workspace, 'home') },
+      env: environment,
       encoding: 'utf8', timeout: 5_000 });
     writeFileSync(path.join(artifacts, 'result.json'), JSON.stringify({ command, status: result.status,
       stdout: result.stdout, stderr: result.stderr, signal: result.signal, error: result.error?.message }));

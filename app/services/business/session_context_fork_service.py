@@ -992,7 +992,7 @@ class SessionContextForkService:
                 if record.purpose != "fork" or record.request_intent_json is None:
                     raise RuntimeError("fork key 不属于 child fork 创建意图")
                 intent = json.loads(record.request_intent_json)
-                self._validate_frozen_request(intent, request, None)
+                self._validate_frozen_request(intent, request)
             delivery_request_id = (
                 record.fork_delivery_request_id if record is not None else
                 require_current_request_id("fork child creation delivery") if intent["source_remote"] else None

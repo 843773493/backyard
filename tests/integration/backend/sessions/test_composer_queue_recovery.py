@@ -10,6 +10,7 @@ from datetime import datetime
 from time import perf_counter, time
 from uuid import uuid4
 
+from app.protocol.gateway_http import MESSAGE_SUBMISSION_OUTCOME_HEADER
 from tests.support.api_helpers import create_session
 from tests.support.communication.cases import (
     CommunicationCase,
@@ -230,6 +231,7 @@ async def test_passive_head_blocks_supplement_and_archive_keeps_original_queue(
         await asyncio.to_thread(replay.acknowledged, session, phase, 15)
         competing = await submit("archive-racer", "supplement")
         assert competing.status_code == 409 and competing.json()["detail"]["code"] == "archive_in_progress"
+        assert competing.headers[MESSAGE_SUBMISSION_OUTCOME_HEADER] == "not_received"
         await assert_waiting()
     finally:
         replay.release(session, phase)
@@ -237,6 +239,7 @@ async def test_passive_head_blocks_supplement_and_archive_keeps_original_queue(
     assert archived["state"] == "committed", archived
     competing = await submit("archive-racer", "supplement")
     assert competing.status_code == 409 and competing.json()["detail"]["code"] == "session_archived"
+    assert competing.headers[MESSAGE_SUBMISSION_OUTCOME_HEADER] == "not_received"
     for original in (head, tail):
         receipt_path = f"{thread_root}/message-submissions/{original['operation_id']}"
         receipt = (await case.client.get(receipt_path)).raise_for_status().json()["data"]["accepted"]

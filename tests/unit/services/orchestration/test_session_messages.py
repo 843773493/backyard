@@ -363,6 +363,25 @@ async def test_composer_freezes_selection_and_policy_without_reserving_execution
 
 
 @pytest.mark.asyncio
+async def test_composer_keeps_committed_receipt_when_dispatch_raises_value_error(queued_composer):
+    orchestrator, messages, jobs = queued_composer
+    request = MessageRunRequest(
+        message=MessageCreateRequest(content="提交已持久化"),
+        run=RunOptions(),
+        operation_id=new_message_operation_id(),
+    )
+
+    async def fail_after_commit(_session_id, _thread_id):
+        assert messages.receipt is not None
+        raise ValueError("派发时发现输入已过期")
+
+    jobs.dispatch_composer_input = fail_after_commit
+    with pytest.raises(ValueError, match="派发时发现输入已过期"):
+        await orchestrator.submit_user_message("ses_test", request, thread_id="thr_ses_test")
+    assert messages.receipt.operation_id == request.operation_id
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "user_path",
     ["prepare_user_message", "submit_user_message"],

@@ -54,6 +54,7 @@ from app.domain.itemized.execution_queue import (
     QueueOrderConflictError,
 )
 from app.domain.itemized.execution_steering import SteerConflictError
+from app.protocol.gateway_http import MESSAGE_SUBMISSION_OUTCOME_HEADER
 from app.schemas.canonical_params import CanonicalSessionId, CanonicalThreadId
 from app.schemas.internal_v2.common import APIResponse, CursorPage
 from app.schemas.internal_v2.communication import (
@@ -95,7 +96,10 @@ from app.services.infrastructure.attachment_blob_catalog.store import (
 )
 from app.services.infrastructure.workspace_service import WorkspaceService
 from app.services.orchestration.communication.service import SessionCommunicationService
-from app.services.orchestration.session_messages import SessionMessageOrchestrator
+from app.services.orchestration.session_messages import (
+    ComposerInputNotReceived,
+    SessionMessageOrchestrator,
+)
 from app.services.orchestration.session_turn_replay_service import (
     SessionTurnReplayService,
 )
@@ -277,6 +281,41 @@ async def update_pending_request_policy(
     return APIResponse(data=result, request_id=request_id)
 
 
+async def _submit_composer_message(
+    session_orchestrator: SessionMessageOrchestrator,
+    session_id: str,
+    payload: MessageRunRequest,
+    *,
+    thread_id: str | None = None,
+) -> ComposerInputAccepted:
+    not_received = False
+    try:
+        result = await session_orchestrator.submit_user_message(session_id, payload, thread_id=thread_id)
+        if isinstance(result, ComposerInputNotReceived):
+            not_received = True
+            raise result.error
+        return result
+    except (
+        SessionArchiveConflictError, ThreadSelectionChangedError, SessionDeletionPendingError,
+        MessageSubmissionConflictError, KeyError, NotFoundError, ValueError, JobAdmissionClosedError,
+    ) as error:
+        if isinstance(error, (SessionArchiveConflictError, ThreadSelectionChangedError)):
+            failure = state_conflict_error(error)
+        elif isinstance(error, (SessionDeletionPendingError, MessageSubmissionConflictError)):
+            failure = state_conflict_http_error(error)
+        elif isinstance(error, (KeyError, NotFoundError)):
+            if thread_id is None:
+                raise
+            failure = not_found_http_error(error)
+        elif isinstance(error, JobAdmissionClosedError):
+            failure = HTTPException(status_code=503, detail=str(error))
+        else:
+            failure = HTTPException(status_code=400, detail=str(error))
+        if not_received:
+            failure.headers = {**(failure.headers or {}), MESSAGE_SUBMISSION_OUTCOME_HEADER: "not_received"}
+        raise failure from error
+
+
 @router.post(
     "/{session_id}/messages",
     response_model=APIResponse[ComposerInputAccepted],
@@ -289,18 +328,7 @@ async def create_message_and_run(
     request_id: Annotated[str, Depends(get_request_id)],
     session_orchestrator: Annotated[SessionMessageOrchestrator, Depends(get_session_orchestrator)],
 ):
-    try:
-        result = await session_orchestrator.submit_user_message(session_id, payload)
-    except (SessionArchiveConflictError, ThreadSelectionChangedError) as error:
-        raise state_conflict_error(error) from error
-    except SessionDeletionPendingError as error:
-        raise state_conflict_http_error(error) from error
-    except MessageSubmissionConflictError as error:
-        raise state_conflict_http_error(error) from error
-    except ValueError as error:
-        raise HTTPException(status_code=400, detail=str(error)) from error
-    except JobAdmissionClosedError as error:
-        raise HTTPException(status_code=503, detail=str(error)) from error
+    result = await _submit_composer_message(session_orchestrator, session_id, payload)
     return APIResponse(message="ok", data=result, request_id=request_id)
 
 
@@ -314,20 +342,7 @@ async def create_thread_message_and_run(
     _: Annotated[str, Depends(verify_local_token)], request_id: Annotated[str, Depends(get_request_id)],
     session_orchestrator: Annotated[SessionMessageOrchestrator, Depends(get_session_orchestrator)],
 ):
-    try:
-        result = await session_orchestrator.submit_user_message(session_id, payload, thread_id=thread_id)
-    except (SessionArchiveConflictError, ThreadSelectionChangedError) as error:
-        raise state_conflict_error(error) from error
-    except SessionDeletionPendingError as error:
-        raise state_conflict_http_error(error) from error
-    except (KeyError, NotFoundError) as error:
-        raise not_found_http_error(error) from error
-    except MessageSubmissionConflictError as error:
-        raise state_conflict_http_error(error) from error
-    except ValueError as error:
-        raise HTTPException(status_code=400, detail=str(error)) from error
-    except JobAdmissionClosedError as error:
-        raise HTTPException(status_code=503, detail=str(error)) from error
+    result = await _submit_composer_message(session_orchestrator, session_id, payload, thread_id=thread_id)
     return APIResponse(data=result, request_id=request_id)
 
 

@@ -13,6 +13,7 @@ import httpx
 from app.core.failures import failure_detail
 from app.gateway.proxy_upstream import UPSTREAM_RESPONSE_HEADERS_TIMEOUT_SECONDS
 from app.gateway.registry import GatewayWorkspaceRegistry
+from app.protocol.gateway_http import MESSAGE_SUBMISSION_OUTCOME_HEADER
 from app.schemas.gateway.channels import (
     ChannelBindingRequestTarget,
     ChannelBindingTarget,
@@ -130,7 +131,10 @@ class ChannelWorkspaceBridge:
                     raise ValueError("Workspace 消息交接缺少接收回执")
                 return self._accepted(result.data, target, operation_id)
         except (LookupError, RuntimeError, httpx.HTTPError, ValueError) as error:
-            if not sent or isinstance(error, httpx.HTTPStatusError) and 400 <= error.response.status_code < 500:
+            if not sent or (
+                isinstance(error, httpx.HTTPStatusError)
+                and error.response.headers.get(MESSAGE_SUBMISSION_OUTCOME_HEADER) == "not_received"
+            ):
                 return WorkspaceSubmissionResult("not_received", failure=ChannelFailureDTO(
                     code="workspace_not_received", message=failure_detail(error, stage="channel-submit", label="Workspace 未接收消息"),
                 ))

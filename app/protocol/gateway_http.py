@@ -4,6 +4,7 @@ TARGET_GATEWAY_ID_HEADER = "X-BoxTeam-Target-Gateway-Id"
 
 GATEWAY_ID_HEADER = "X-BoxTeam-Gateway-Id"
 NAVIGATION_ACTOR_HEADER = "X-BoxTeam-Navigation-Actor"
+MESSAGE_SUBMISSION_OUTCOME_HEADER = "X-BoxTeam-Message-Submission-Outcome"
 
 WORKSPACE_COPY_SOURCE_PATH = "/api/gateway/internal/workspace-copy"
 WORKSPACE_COPY_ROUTES_HEADER = "X-BoxTeam-Workspace-Copy-Routes"

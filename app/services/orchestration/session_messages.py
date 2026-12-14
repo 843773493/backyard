@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from contextlib import nullcontext
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 
 from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
 from boxteam_plugin_sdk.request_context import get_current_request_id
@@ -55,6 +55,11 @@ _RESERVED_INTERNAL_METADATA_KEYS = frozenset(
         "internal_display_kind",
     }
 )
+
+
+@dataclass(frozen=True, slots=True)
+class ComposerInputNotReceived:
+    error: Exception
 
 
 class SessionMessageOrchestrator:
@@ -177,7 +182,7 @@ class SessionMessageOrchestrator:
 
     async def submit_user_message(
         self, session_id: str, payload: MessageRunRequest, *, thread_id: str | None = None,
-    ) -> ComposerInputAccepted:
+    ) -> ComposerInputAccepted | ComposerInputNotReceived:
         """幂等冻结 Composer 输入；只有 dispatch owner 能将队首提升为执行。"""
         self._reject_internal_metadata_on_user_path(payload.message.metadata)
         submission_hash = sha256_jcs(payload.model_dump(mode="json", by_alias=True))
@@ -189,10 +194,11 @@ class SessionMessageOrchestrator:
                 submission_hash=submission_hash,
             )
 
+        receipt_absent = False
         admission_started = False
 
         async def submit():
-            nonlocal admission_started
+            nonlocal receipt_absent, admission_started
             self._session_service.path_resolver.resolve_thread_node(session_id, target)
             async with (
                 self._attachment_holder.lock_for(session_id, exclusive=False),
@@ -200,6 +206,7 @@ class SessionMessageOrchestrator:
             ):
                 if receipt := await original():
                     return receipt
+                receipt_absent = True
                 selection = await self._session_service.resolve_thread_input_selection(
                     session_id, target, expected_revision=payload.selection_revision, agent_id=payload.run.agent_id,
                 )
@@ -223,15 +230,17 @@ class SessionMessageOrchestrator:
 
         try:
             receipt = await self._job_service.run_session_preparation(session_id, submit)
-        except SessionArchiveConflictError:
+        except SessionArchiveConflictError as error:
             async with self._session_service.session_read_admission(session_id):
                 await self._session_service.resolve_thread(session_id, target)
                 receipt = await original()
                 if receipt is None:
-                    raise
-        except BaseException:
+                    return ComposerInputNotReceived(error)
+        except BaseException as error:
             if admission_started:
                 await run_cleanup_shielded(settle)
+            elif receipt_absent and isinstance(error, Exception):
+                return ComposerInputNotReceived(error)
             raise
         else:
             if receipt.disposition == "queued":

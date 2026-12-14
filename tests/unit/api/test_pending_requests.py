@@ -55,8 +55,10 @@ class _SessionMessageOrchestrator:
         self,
         session_id: str,
         payload: MessageRunRequest,
+        *,
+        thread_id: str | None = None,
     ) -> dict[str, str]:
-        del session_id
+        del session_id, thread_id
         self.payload = payload
         return {"status": JobStatus.queued.value}
 

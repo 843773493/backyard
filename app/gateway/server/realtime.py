@@ -25,13 +25,13 @@ from app.gateway.protocol.proxy import (
 )
 from app.protocol.realtime import (
     PLUGIN_REALTIME_MAX_LINE_BYTES,
+    REALTIME_ERROR_EVENT,
     REALTIME_MAX_CONNECTION_BYTES,
     REALTIME_MAX_CONTROL_BYTES,
     REALTIME_MAX_ERROR_BYTES,
     REALTIME_MAX_LINE_BYTES,
     REALTIME_MAX_SUBSCRIPTIONS,
     REALTIME_STALL_SECONDS,
-    REALTIME_TERMINAL_EVENT,
     RealtimeLines,
     realtime_frame,
 )
@@ -212,7 +212,7 @@ async def realtime(websocket: WebSocket) -> None:
                     try:
                         for line in lines.feed(body):
                             frame = realtime_frame(line)
-                            if frame.get("event") == REALTIME_TERMINAL_EVENT:
+                            if frame.get("event") == REALTIME_ERROR_EVENT:
                                 detail = frame.get("data")
                                 if (not isinstance(detail, dict) or detail.get("status") not in (403, 422, 503, 504)
                                         or not isinstance(detail.get("message"), str)):

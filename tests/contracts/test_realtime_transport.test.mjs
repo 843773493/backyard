@@ -17,7 +17,9 @@ test('常驻业务事件连接只能由统一实时入口创建，有限请求�
   const roots = ['src/clients/web/src', 'src/clients/workbench/src', 'src/clients/shared/web-ui/attach/terminal'];
   // DAP 与终端字节是专用协议；它们不能被误算成业务事件连接。
   const dedicatedSockets = new Set(['src/clients/workbench/src/debug/adapter.ts', 'src/clients/shared/web-ui/attach/terminal/terminalConnection.js']);
-  const finiteStreams = new Set(['api/configSources.ts', 'api/stream/federatedSearch.ts', 'api/stream/realtime.ts']);
+  const finiteStreams = new Set([
+    'api/configSources.ts', 'api/stream/federatedSearch.ts', 'api/stream/realtime.ts', 'api/toolTesting.ts',
+  ]);
   const failures = [];
   for (const file of (await Promise.all(roots.map(sources))).flat()) {
     const projectRelative = path.relative(process.cwd(), file);

@@ -16,7 +16,7 @@ REALTIME_MAX_CONNECTION_BYTES = 48 * 1024 * 1024
 # 内存边界由连接字节预算与单条行上限承担，计数上限只用于挡住失控客户端。
 REALTIME_MAX_SUBSCRIPTIONS = 128
 REALTIME_STALL_SECONDS = 30
-REALTIME_TERMINAL_EVENT = "realtime_error"
+REALTIME_ERROR_EVENT = "realtime_error"
 
 
 class RealtimeLines:

@@ -30,10 +30,10 @@ from app.core.identifier import validate_gateway_id
 from app.protocol.event_stream import encode_event
 from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
 from app.protocol.realtime import (
+    REALTIME_ERROR_EVENT,
     REALTIME_MAX_ERROR_BYTES,
     REALTIME_MAX_LINE_BYTES,
     REALTIME_STALL_SECONDS,
-    REALTIME_TERMINAL_EVENT,
     RealtimeLines,
     realtime_frame,
 )
@@ -272,15 +272,15 @@ async def forward_realtime_body(body: UpstreamResponseBody, *,
         async with aclosing(body.__aiter__()) as chunks:
             async for chunk in chunks:
                 for line in lines.feed(chunk):
-                    terminal = realtime_frame(line).get("event") == REALTIME_TERMINAL_EVENT
+                    is_realtime_error = realtime_frame(line).get("event") == REALTIME_ERROR_EVENT
                     yield line + b"\n"
-                    if terminal:
+                    if is_realtime_error:
                         return
         lines.finish()
     except ValueError as error:
-        yield encode_event(REALTIME_TERMINAL_EVENT, {"status": 422, "message": str(error)}).encode()
+        yield encode_event(REALTIME_ERROR_EVENT, {"status": 422, "message": str(error)}).encode()
     except httpx.ReadTimeout:
-        yield encode_event(REALTIME_TERMINAL_EVENT, {"status": 504, "message": "实时订阅上游停止交付"}).encode()
+        yield encode_event(REALTIME_ERROR_EVENT, {"status": 504, "message": "实时订阅上游停止交付"}).encode()
 
 
 def build_upstream_url(
@@ -403,7 +403,7 @@ class ProxyStreamingResponse(StreamingResponse):
                 serving = asyncio.current_task()
                 assert serving is not None
                 stop_token = object()
-                terminal = b""
+                error_frame = b""
                 started = completed = False
 
                 async def write(message) -> None:
@@ -414,13 +414,13 @@ class ProxyStreamingResponse(StreamingResponse):
                     completed |= message["type"] == "http.response.body" and not message.get("more_body", False)
 
                 async def watch() -> None:
-                    nonlocal terminal
+                    nonlocal error_frame
                     if self._invalidation is not None:
-                        terminal = await self._invalidation()
+                        error_frame = await self._invalidation()
                     else:
                         assert self._stopped is not None
                         await self._stopped.wait()
-                        terminal = encode_event(REALTIME_TERMINAL_EVENT, {
+                        error_frame = encode_event(REALTIME_ERROR_EVENT, {
                             "status": 503, "message": "原 Gateway 路由已退役",
                         }).encode()
                     if not serving.cancelling():
@@ -434,11 +434,11 @@ class ProxyStreamingResponse(StreamingResponse):
                     if error.args != (stop_token,):
                         raise
                     serving.uncancel()
-                    if terminal and not completed:
+                    if error_frame and not completed:
                         if not started:
                             await write({"type": "http.response.start", "status": self.status_code,
                                          "headers": self.raw_headers})
-                        await write({"type": "http.response.body", "body": terminal, "more_body": False})
+                        await write({"type": "http.response.body", "body": error_frame, "more_body": False})
                 finally:
                     watcher.cancel()
                     async def settle() -> None:

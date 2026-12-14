@@ -81,8 +81,8 @@ from app.protocol.event_stream import EVENT_MEDIA_TYPE, encode_event
 from app.protocol.federation import FederationError
 from app.protocol.gateway_http import NAVIGATION_ACTOR_HEADER, TARGET_GATEWAY_ID_HEADER
 from app.protocol.realtime import (
+    REALTIME_ERROR_EVENT,
     REALTIME_STALL_SECONDS,
-    REALTIME_TERMINAL_EVENT,
     RealtimeLines,
     realtime_frame,
 )
@@ -275,15 +275,15 @@ async def _stream_proxy_response(
             if can_disclose is not None and not can_disclose():
                 error = SseErrorDTO(message="目标 Gateway 已撤销此订阅的读取权限")
                 if ndjson:
-                    yield _stream_terminal(403, error.message)
+                    yield _stream_error_frame(403, error.message)
                 else:
                     yield f"\n\nevent: error\ndata: {error.model_dump_json()}\n\n".encode()
                 return
             if lines is not None:
                 for line in lines.feed(chunk):
-                    terminal = realtime_frame(line).get("event") == REALTIME_TERMINAL_EVENT
+                    is_realtime_error = realtime_frame(line).get("event") == REALTIME_ERROR_EVENT
                     yield line + b"\n"
-                    if terminal:
+                    if is_realtime_error:
                         return
             else:
                 yield chunk
@@ -291,11 +291,11 @@ async def _stream_proxy_response(
     except ValueError as error:
         if lines is None:
             raise
-        yield _stream_terminal(422, str(error))
+        yield _stream_error_frame(422, str(error))
     except TimeoutError:
         if lines is None:
             raise
-        yield _stream_terminal(504, "工作区实时订阅上游停止交付")
+        yield _stream_error_frame(504, "工作区实时订阅上游停止交付")
     finally:
         pending_tasks = [task for task in (next_chunk, route_changed) if task is not None]
         for task in pending_tasks:
@@ -304,8 +304,8 @@ async def _stream_proxy_response(
         await run_cleanup_shielded(partial(close_upstream_response, response, pending_tasks, on_close))
 
 
-def _stream_terminal(status: int, message: str) -> bytes:
-    return encode_event(REALTIME_TERMINAL_EVENT, {"status": status, "message": message}).encode()
+def _stream_error_frame(status: int, message: str) -> bytes:
+    return encode_event(REALTIME_ERROR_EVENT, {"status": status, "message": message}).encode()
 
 
 async def _stream_invalidation(request: Request, lease: WorkspaceRouteLease,
@@ -319,7 +319,7 @@ async def _stream_invalidation(request: Request, lease: WorkspaceRouteLease,
             while not lease.invalidated.is_set():
                 changed = store.changed
                 if not can_disclose():
-                    return _stream_terminal(403, "目标 Gateway 已撤销此订阅的读取权限")
+                    return _stream_error_frame(403, "目标 Gateway 已撤销此订阅的读取权限")
                 policy = asyncio.create_task(changed.wait())
                 try:
                     await asyncio.wait((retired, policy), return_when=asyncio.FIRST_COMPLETED)
@@ -329,7 +329,7 @@ async def _stream_invalidation(request: Request, lease: WorkspaceRouteLease,
         finally:
             retired.cancel()
             await asyncio.gather(retired, return_exceptions=True)
-    return _stream_terminal(503, "原工作区路由已退役")
+    return _stream_error_frame(503, "原工作区路由已退役")
 
 
 async def _wait_for_workspace_runtime(

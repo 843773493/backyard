@@ -64,8 +64,8 @@ from app.protocol.event_stream import (
 from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
 from app.protocol.realtime import (
     PLUGIN_REALTIME_MAX_LINE_BYTES,
+    REALTIME_ERROR_EVENT,
     REALTIME_STALL_SECONDS,
-    REALTIME_TERMINAL_EVENT,
     RealtimeLines,
     realtime_frame,
 )
@@ -234,7 +234,7 @@ def plugin_events_response(
             data = {"status": 503, "message": str(error)}
         except HTTPException as error:
             data = {"status": error.status_code, "message": str(error.detail)}
-        return encode_event(REALTIME_TERMINAL_EVENT, data).encode()
+        return encode_event(REALTIME_ERROR_EVENT, data).encode()
 
     async def release() -> None:
         try:
@@ -258,7 +258,7 @@ async def _observation_events(body: UpstreamResponseBody, route: _ServiceRoute) 
                     yield line + b"\n"
                     continue
                 event = frame["event"]
-                if route.remote and event == REALTIME_TERMINAL_EVENT:
+                if route.remote and event == REALTIME_ERROR_EVENT:
                     yield line + b"\n"
                     return
                 if event == "error":
@@ -279,9 +279,9 @@ async def _observation_events(body: UpstreamResponseBody, route: _ServiceRoute) 
                 await asyncio.sleep(0)
         lines.finish()
     except ValueError as error:
-        yield encode_event(REALTIME_TERMINAL_EVENT, {"status": 422, "message": str(error)}).encode()
+        yield encode_event(REALTIME_ERROR_EVENT, {"status": 422, "message": str(error)}).encode()
     except httpx.ReadTimeout:
-        yield encode_event(REALTIME_TERMINAL_EVENT, {"status": 504, "message": "插件观察上游停止交付"}).encode()
+        yield encode_event(REALTIME_ERROR_EVENT, {"status": 504, "message": "插件观察上游停止交付"}).encode()
 
 
 def _service_response_headers(response: httpx.Response) -> dict[str, str]:
@@ -375,11 +375,11 @@ class _ServiceResponse(StreamingResponse):
                         content={"detail": revoked.detail, "request_id": get_request_id(self.request)})(scope, receive, send)
                 elif not completed:
                     # 已发送响应头后，撤权／退役只结束原流，不能再发送另一个 HTTP 错误。
-                    terminal = encode_event(REALTIME_TERMINAL_EVENT, {
+                    error_frame = encode_event(REALTIME_ERROR_EVENT, {
                         "status": 503 if revoked.status_code == 409 else revoked.status_code,
                         "message": str(revoked.detail),
                     }).encode() if self.bounded_stream else b""
-                    await write({"type": "http.response.body", "body": terminal, "more_body": False})
+                    await write({"type": "http.response.body", "body": error_frame, "more_body": False})
         finally:
             await self.body.aclose()
 

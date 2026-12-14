@@ -23,7 +23,7 @@ from app.protocol.codecs.terminal import (
     terminal_session_to_json,
     terminal_session_to_proto,
 )
-from app.protocol.realtime import REALTIME_TERMINAL_EVENT
+from app.protocol.realtime import REALTIME_ERROR_EVENT
 from app.runtime.http_tls import auxiliary_service_tls_context
 from app.schemas.gateway.service_plugin import PluginBinding, PluginServiceReference
 from app.services.infrastructure.config.workspace_plugins import (
@@ -148,7 +148,7 @@ class TerminalPluginClient:
                         raise self._protocol_error("changes.event", event)
                     if event.get("type") == "heartbeat":
                         continue
-                    if event.get("type") == "event" and event.get("event") == REALTIME_TERMINAL_EVENT:
+                    if event.get("type") == "event" and event.get("event") == REALTIME_ERROR_EVENT:
                         detail = event.get("data")
                         if not isinstance(detail, dict) or not isinstance(detail.get("status"), int):
                             raise self._protocol_error("changes.error", event)

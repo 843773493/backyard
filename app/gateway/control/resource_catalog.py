@@ -98,7 +98,6 @@ class GatewayResourceCatalogService:
                 workspace_name=target.name,
                 connection_kind=target.connection_kind,
                 session_id=resource.source_thread.session_id if resource.source_thread else None,
-                session_title=resource.source_thread.session_id if resource.source_thread else None,
                 resource=resource,
             )
             for resource in resources.items

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import subprocess
@@ -9,6 +10,7 @@ import sys
 from collections.abc import Iterator
 from contextlib import ExitStack
 from pathlib import Path
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -43,6 +45,25 @@ from tests.support.processes.workspace import (
 from tests.support.resource_owners.sessions import SESSION_A, THREAD_A
 
 resource_stub_app = FastAPI()
+BACKEND_ID = str(uuid4())
+
+
+@resource_stub_app.middleware("http")
+async def observe_catalog_upstream(request: Request, call_next):
+    if request_id := request.headers.get("X-Request-ID"):
+        row = {
+            "workspace_id": request.headers.get("X-BoxTeam-Workspace-Id"),
+            "request_id": request_id,
+            "path": request.url.path,
+        }
+
+        def record() -> None:
+            control = json.loads(Path(os.environ["BOXTEAM_TEST_CATALOG_CONTROL"]).read_text())
+            with Path(control["requests_path"]).open("a") as output:
+                output.write(json.dumps(row) + "\n")
+
+        await asyncio.to_thread(record)
+    return await call_next(request)
 
 
 def create_catalog_diagnostic_failure_app() -> FastAPI:
@@ -62,8 +83,6 @@ def create_catalog_diagnostic_failure_app() -> FastAPI:
 def stub_context_read(request: Request, query: dict[str, object]) -> JSONResponse:
     control = json.loads(Path(os.environ["BOXTEAM_TEST_CATALOG_CONTROL"]).read_text())
     request_id = request.headers["X-Request-ID"]
-    with Path(control["requests_path"]).open("a") as output:
-        output.write(json.dumps({"workspace_id": request.headers["X-BoxTeam-Workspace-Id"], "request_id": request_id}) + "\n")
     reference = {
         "display_uri": control.get("display_uri"), "resource_kind": "mcp_catalog", "owner_scope": "workspace",
         "facet": "catalog", "revision": "sha256:jcs:v1:" + "a" * 64, "availability": "available",
@@ -86,7 +105,12 @@ def stub_context_read(request: Request, query: dict[str, object]) -> JSONRespons
 
 @resource_stub_app.get("/api/v1/health")
 async def stub_health(workspace_id: str | None = Header(default=None, alias="X-BoxTeam-Workspace-Id")) -> object:
-    return {"status": "ok", "workspace_id": workspace_id or os.environ["BOXTEAM_TEST_CATALOG_OWNER"]}
+    return {
+        "status": "ok",
+        "workspace_id": workspace_id or os.environ["BOXTEAM_TEST_CATALOG_OWNER"],
+        "backend_id": BACKEND_ID,
+        "process_id": os.getpid(),
+    }
 
 
 @resource_stub_app.get("/api/v1/config/reload-status")
@@ -104,8 +128,6 @@ def stub_context_search(request: Request, query: dict[str, object]) -> JSONRespo
     control = json.loads(Path(os.environ["BOXTEAM_TEST_CATALOG_CONTROL"]).read_text())
     owner = request.headers["X-BoxTeam-Workspace-Id"]
     request_id = request.headers["X-Request-ID"]
-    with Path(control["requests_path"]).open("a") as output:
-        output.write(json.dumps({"workspace_id": owner, "request_id": request_id}) + "\n")
     result = {
         "resource_identity": str(workspace_session_inventory_identity(owner)),
         "uri": workspace_session_inventory_uri(owner, gateway_authority=request.headers["X-BoxTeam-Gateway-Id"]),
@@ -135,8 +157,6 @@ def stub_context_search(request: Request, query: dict[str, object]) -> JSONRespo
 def stub_resources(request: Request) -> JSONResponse:
     control = json.loads(Path(os.environ["BOXTEAM_TEST_CATALOG_CONTROL"]).read_text())
     owner = request.headers["X-BoxTeam-Workspace-Id"]
-    with Path(control["requests_path"]).open("a") as output:
-        output.write(json.dumps({"workspace_id": owner, "request_id": request.headers["X-Request-ID"]}) + "\n")
     resource = {
         "resource_id": f"browser-{owner}", "workspace_id": owner, "kind": "browser", "retention_scope": "workspace",
         "source_thread": {"session_id": SESSION_A, "thread_id": THREAD_A}, "thread_associations": [],
@@ -223,11 +243,22 @@ async def test_resource_catalog_errors_keep_healthy_scope_and_recover(
                 (target["gateway_id"], target["workspace_id"]) for target in targets.values()
             }
             assert all(item["gateway_connection_id"] is None for item in initial.json()["data"]["items"])
+            assert all(
+                item["session_id"] == SESSION_A and item["session_title"] is None
+                for item in initial.json()["data"]["items"]
+            )
+            state = json.loads(control.read_text())
+            initial_reads = [
+                row for line in Path(state["requests_path"]).read_text().splitlines()
+                if (row := json.loads(line))["request_id"] == initial.headers["X-Request-ID"]
+            ]
+            assert sorted((row["workspace_id"], row["path"]) for row in initial_reads) == [
+                (owner, "/api/v1/resources") for owner in sorted(targets)
+            ]
             healthy_resource, = [item for item in initial.json()["data"]["items"]
                                  if item["resource"]["workspace_id"] == sibling_owner]
             if sink_fails:
                 sink_control.touch()
-            state = json.loads(control.read_text())
             for mode in ("envelope", "validation", "http-status", "owner-envelope", "owner-item"):
                 for index, native_path in enumerate(("/private/catalog-marker/state.sqlite", r"C:\private\catalog-marker\state.sqlite", r"\\server\catalog-marker\state.sqlite", sibling_owner)):
                     state.update(mode=mode, native_path=native_path)
@@ -268,7 +299,11 @@ async def test_resource_catalog_errors_keep_healthy_scope_and_recover(
                 assert len(records) == 20
                 assert [record["request_id"] for record in records] == [body["request_id"] for body in evidence[:-1]]
                 assert all(record["workspace_id"] == failed_scope for record in records)
-                assert all(record["error_type"] in {"ValueError", "ValidationError", "HTTPStatusError"} for record in records)
+                for record, response in zip(records, evidence[:-1], strict=True):
+                    public_summary = response["data"]["errors"][0]["message"].split(", diagnostic_sink_error=")[0]
+                    error_type = public_summary.split(": ", 1)[1].split(",", 1)[0]
+                    assert record["message"].startswith(f"{public_summary}\n{error_type}:")
+                    assert "in _load_workspace" in record["message"]
                 assert "catalog-marker" in audit.read_text(encoding="utf-8")
                 # 下游恢复后即使日志故障尚未解除，也不应再产生失败记录或影响资源查询。
                 sink_control.unlink()
@@ -276,7 +311,7 @@ async def test_resource_catalog_errors_keep_healthy_scope_and_recover(
                 assert log_recovered.status_code == 200 and log_recovered.json()["data"] == recovered.json()["data"]
                 assert len(audit.read_text(encoding="utf-8").splitlines()) == 20
         logs = (audit if sink_fails else context.artifacts_dir / "gateway.stderr.log").read_text(encoding="utf-8")
-        assert "catalog-marker" in logs and "Traceback" in logs
+        assert "catalog-marker" in logs and "ValidationError:" in logs and "in _load_workspace" in logs
         assert "catalog-validation-1" in logs
         (context.artifacts_dir / "catalog-errors.json").write_text(json.dumps(evidence, ensure_ascii=False, indent=2) + "\n")
 
@@ -361,7 +396,8 @@ async def test_context_search_validation_errors_keep_healthy_results_and_recover
             assert healthy_page["revision"] == previous_page["revision"] == "query-fixture-1"
             evidence.append(recovered.json())
         logs = (context.artifacts_dir / "gateway.stderr.log").read_text()
-        assert "context-marker" in logs and "ValidationError" in logs and "Traceback" in logs
+        assert "ValidationError:" in logs and "transport.py" in logs
+        assert "('data', 'context', 'total_matches')" in logs and "('data', 'context', 'matches', 0, 'uri')" in logs
         assert all(f"context-validation-{index}" in logs for index in range(len(faults)))
         (context.artifacts_dir / "context-search-errors.json").write_text(json.dumps(evidence, ensure_ascii=False, indent=2) + "\n")
 

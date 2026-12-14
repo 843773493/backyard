@@ -275,7 +275,7 @@ class EpochCase:
                 "SELECT model_call_id, assembly_id, dispatch_state FROM model_calls ORDER BY model_call_id"
             ).fetchall(),
             tuple((key, tuple(item["assembly_id"] for item in queue))
-                  for key, queue in sorted(self.saver._prepared_dispatches.items())),
+                  for key, queue in sorted(self.saver._pending_sealed_dispatches.items())),
         )
 
     def pending_rows(self):
@@ -755,7 +755,7 @@ async def test_explicit_rewind_target_refusal_keeps_storage_and_runtime_before_v
     before_jsonl = jsonl.read_bytes()
     before_view, before_config = case.active_view(), deepcopy(case.config)
     cache_names = (
-        "_context_reconciliations", "_prepared_dispatches",
+        "_context_reconciliations", "_pending_sealed_dispatches",
         "_request_only_content", "_plan_request_content",
     )
     before_caches = tuple(deepcopy(getattr(case.saver, name)) for name in cache_names)

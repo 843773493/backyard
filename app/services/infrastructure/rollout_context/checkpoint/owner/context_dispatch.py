@@ -49,7 +49,7 @@ from app.services.infrastructure.rollout_context.checkpoint.seal.preparation imp
     PreparedProviderContext,
     ProviderPreparationConflict,
     _require_sealed_wire,
-    freeze_registered_context,
+    prepare_context_or_reuse_seal,
     prepared_context_plan_id,
     seal_prepared_context,
 )
@@ -108,7 +108,7 @@ class ContextDispatchOwnerMixin:
         _lock: RLock
         _attachment_store: AttachmentBlobStore | None
         _context_reader: RolloutContextReader
-        _prepared_dispatches: dict[tuple[str, str, str, str], list[dict[str, object]]]
+        _pending_sealed_dispatches: dict[tuple[str, str, str, str], list[dict[str, object]]]
 
         @staticmethod
         def context_owner_namespace(checkpoint_ns: str) -> str: ...
@@ -338,16 +338,16 @@ class ContextDispatchOwnerMixin:
         ):
             for attempt in range(2):
                 try:
-                    return freeze_registered_context(self, session_id, thread_id, **options)
+                    return prepare_context_or_reuse_seal(self, session_id, thread_id, **options)
                 except ProviderPreparationConflict:
                     if attempt:
                         raise
         raise RuntimeError("provider-preparation-unavailable: 未生成冻结请求")
 
     def seal_context_for_provider(
-        self, context: PreparedProviderContext | dict[str, object], *,
+        self, prepared_context: PreparedProviderContext | dict[str, object], *,
         callback_model_call_id: str | None = None, checkpoint_ns: str = "",
-        replacing_revision: int | None = None,
+        expected_draft_revision: int | None = None,
     ) -> ContextDispatchPayload:
         """封存同一次冻结值并登记唯一 dispatch；重试沿原 sealed receipt。"""
         # freeze 与 seal 拆开后，仍沿原同步操作复用 locator 和正文校验。
@@ -356,8 +356,12 @@ class ContextDispatchOwnerMixin:
             self._storage.storage._path_resolver.thread_resolution_scope(),
             self._storage.storage.catalog_body_validation_scope(),
         ):
-            prepared = seal_prepared_context(self, context, replacing_revision=replacing_revision) if isinstance(context, PreparedProviderContext) else context
-            snapshot = prepared["snapshot"]
+            sealed_payload = (
+                seal_prepared_context(self, prepared_context, expected_draft_revision=expected_draft_revision)
+                if isinstance(prepared_context, PreparedProviderContext)
+                else prepared_context
+            )
+            snapshot = sealed_payload["snapshot"]
             if not isinstance(snapshot, ContextAssemblySnapshot):
                 raise TypeError("sealed-assembly binding violation: Saver prepare 缺少 snapshot")
             snapshot_namespace = self.context_owner_namespace(checkpoint_ns)
@@ -366,20 +370,20 @@ class ContextDispatchOwnerMixin:
                 attempt_key=snapshot.plan_id,
                 callback_model_call_id=callback_model_call_id if callback_model_call_id is not None else snapshot.model_call_id,
             )
-            prepared["dispatch_ref"] = reference
+            sealed_payload["dispatch_ref"] = reference
             with self._lock:
                 key = (snapshot.session_id, snapshot.thread_id, snapshot_namespace, snapshot.execution_id)
-                queue = self._prepared_dispatches.setdefault(key, [])
+                queue = self._pending_sealed_dispatches.setdefault(key, [])
                 existing = [item for item in queue if isinstance(stored := item.get("dispatch_ref"), SealedContextDispatchRef)
                             and stored.callback_model_call_id == reference.callback_model_call_id]
                 if existing and existing[0]["dispatch_ref"] != reference:
                     raise ValueError("sealed-assembly binding violation: 同 callback 绑定了不同请求")
                 if not existing:
-                    queue.append(prepared)
-            return cast(ContextDispatchPayload, prepared)
+                    queue.append(sealed_payload)
+            return cast(ContextDispatchPayload, sealed_payload)
 
 
-    def consume_prepared_context_for_dispatch(
+    def consume_pending_sealed_dispatch(
         self,
         session_id: str,
         thread_id: str,
@@ -392,7 +396,7 @@ class ContextDispatchOwnerMixin:
         checkpoint_ns = self.context_owner_namespace(checkpoint_ns)
         with self._lock:
             key = (session_id, thread_id, checkpoint_ns, execution_id)
-            pending = self._prepared_dispatches.get(key)
+            pending = self._pending_sealed_dispatches.get(key)
             if not pending:
                 return None
             matches = [index for index, item in enumerate(pending)
@@ -402,17 +406,17 @@ class ContextDispatchOwnerMixin:
                 raise RuntimeError("sealed-assembly binding violation: callback 没有唯一 prepared reference")
             result = pending.pop(matches[0])
             if not pending:
-                del self._prepared_dispatches[key]
+                del self._pending_sealed_dispatches[key]
             return cast(ContextDispatchPayload, dict(result))
 
     def interrupt_unsent_context(self, snapshot: ContextAssemblySnapshot, *, checkpoint_ns: str = "") -> None:
         self._storage.assemblies.interrupt_unsent_context(snapshot, checkpoint_ns=checkpoint_ns)
-        self.discard_prepared_context_for_dispatch(
+        self.discard_pending_sealed_dispatch(
             snapshot.session_id, snapshot.thread_id, execution_id=snapshot.execution_id,
             assembly_id=snapshot.assembly_id, checkpoint_ns=checkpoint_ns,
         )
 
-    def discard_prepared_context_for_dispatch(
+    def discard_pending_sealed_dispatch(
         self,
         session_id: str,
         thread_id: str,
@@ -425,14 +429,14 @@ class ContextDispatchOwnerMixin:
         checkpoint_ns = self.context_owner_namespace(checkpoint_ns)
         with self._lock:
             key = (session_id, thread_id, checkpoint_ns, execution_id)
-            pending = self._prepared_dispatches.get(key)
+            pending = self._pending_sealed_dispatches.get(key)
             if not pending:
                 return
             pending[:] = [
                 item for item in pending if item.get("assembly_id") != assembly_id
             ]
             if not pending:
-                del self._prepared_dispatches[key]
+                del self._pending_sealed_dispatches[key]
 
 
     def ensure_request_items(

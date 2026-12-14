@@ -310,7 +310,7 @@ def _validate_provider_tool_boundary(
         scoped_boundary.validate(len(sequences))
 
 
-def freeze_registered_context(
+def prepare_context_or_reuse_seal(
     owner, session_id: str, thread_id: str, *,
     turn_id: str | None, execution_id: str,
     plan_creation_idempotency_key: str, seal_idempotency_key: str,
@@ -869,21 +869,21 @@ def freeze_registered_context(
         return pending
 
 
-__all__ = ["PreparedProviderContext", "ProviderPreparationConflict", "freeze_registered_context",
+__all__ = ["PreparedProviderContext", "ProviderPreparationConflict", "prepare_context_or_reuse_seal",
            "prepared_context_plan_id", "seal_prepared_context"]
 
 
 class ProviderSealInputChanged(SteerPendingError):
     """仅携带本次封存未提交的草稿 CAS 资格，不允许重写已封存请求。"""
 
-    def __init__(self, *, creation_key: str, revision: int):
+    def __init__(self, *, creation_key: str, expected_draft_revision: int):
         super().__init__("封存期间待发输入前缀已变化")
         self.creation_key = creation_key
-        self.revision = revision
+        self.expected_draft_revision = expected_draft_revision
 
 
 def seal_prepared_context(owner, prepared: PreparedProviderContext, *,
-                          replacing_revision: int | None = None) -> dict[str, object]:
+                          expected_draft_revision: int | None = None) -> dict[str, object]:
     """只提交上一步冻结的计划；原 writer 仍核 CAS、来源与容量。"""
     with owner._lock:
         if prepared.source_batch is not None and prepared.source_batch.deltas:
@@ -893,11 +893,11 @@ def seal_prepared_context(owner, prepared: PreparedProviderContext, *,
                 if revisions.get(delta.source_id) != (delta.revision, delta.previous_revision):
                     raise ItemSchemaError("context-source-seal-receipt-conflict: 缺少冻结 CSM delta 的 applied 回执")
         plan = replace(prepared.plan, plan_creation_idempotency_key=prepared.creation_key)
-        if replacing_revision is None:
+        if expected_draft_revision is None:
             registered = owner.create_context_plan(prepared.session_id, plan, checkpoint_ns=prepared.checkpoint_ns)
         else:
             registered = owner.revise_context_plan(
-                prepared.session_id, plan, expected_revision=replacing_revision,
+                prepared.session_id, plan, expected_revision=expected_draft_revision,
                 checkpoint_ns=prepared.checkpoint_ns,
             )
         try:
@@ -918,7 +918,7 @@ def seal_prepared_context(owner, prepared: PreparedProviderContext, *,
                 checkpoint_ns=prepared.checkpoint_ns,
             )
         except SteerPendingError as error:
-            raise ProviderSealInputChanged(creation_key=prepared.creation_key, revision=registered.revision) from error
+            raise ProviderSealInputChanged(creation_key=prepared.creation_key, expected_draft_revision=registered.revision) from error
         snapshot, projection = sealed.snapshot, sealed.projection
         if projection is None:
             raise RuntimeError("source-mismatch: Provider seal 未返回本次 wire projection")

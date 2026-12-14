@@ -225,7 +225,7 @@ def create_frozen_provider_prepare(
                 snapshot = prepared["snapshot"]
                 # 静态历史没有 model-start callback，登记前仍须像真实执行器一样
                 # 消费 pending handle，不能让长历史累计持有每轮完整请求快照。
-                dispatched = saver.consume_prepared_context_for_dispatch(
+                dispatched = saver.consume_pending_sealed_dispatch(
                     session, thread, execution_id=admission.execution_id,
                     model_call_id=snapshot.model_call_id,
                 )

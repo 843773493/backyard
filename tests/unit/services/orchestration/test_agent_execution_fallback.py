@@ -353,7 +353,7 @@ def agent_execution_dependencies(
             "append_items",
             "commit_tool_result",
             "register_model_call",
-            "consume_prepared_context_for_dispatch",
+            "consume_pending_sealed_dispatch",
             "update_model_call_outcome",
             "execution_for_turn",
             "execution_admission_for_job",
@@ -414,14 +414,14 @@ def agent_execution_dependencies(
             registry=resource_registry, saver=saver, body_store=activation_body_store,
         )
 
-    saver.consume_prepared_context_for_dispatch.return_value = {
+    saver.consume_pending_sealed_dispatch.return_value = {
         "assembly_id": "assembly_test",
         "execution_id": "execution_test",
     }
-    default_prepared = saver.consume_prepared_context_for_dispatch.return_value
+    default_prepared = saver.consume_pending_sealed_dispatch.return_value
 
     def consume_prepared(session_id, thread_id, *, execution_id, model_call_id, checkpoint_ns):
-        prepared = saver.consume_prepared_context_for_dispatch.return_value
+        prepared = saver.consume_pending_sealed_dispatch.return_value
         if prepared is not default_prepared:
             return prepared
         admission = require_current_execution_admission(langgraph_thread_id=thread_id)
@@ -431,7 +431,7 @@ def agent_execution_dependencies(
             assembly_id=prepared["assembly_id"], callback_model_call_id=model_call_id,
         )}
 
-    saver.consume_prepared_context_for_dispatch.side_effect = consume_prepared
+    saver.consume_pending_sealed_dispatch.side_effect = consume_prepared
 
     saver.execution_for_turn.return_value = "execution_test"
     saver.register_execution_source.return_value = None

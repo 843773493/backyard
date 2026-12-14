@@ -480,7 +480,7 @@ def test_missing_or_changed_sealed_detail_cannot_fall_back_to_inline_body(
                 ).plan_state
                 == "unsealed"
             )
-            assert restarted._prepared_dispatches == {}
+            assert restarted._pending_sealed_dispatches == {}
             with sqlite3.connect(session / "rollout/index.sqlite") as connection:
                 assert (
                     connection.execute(
@@ -558,13 +558,13 @@ def test_required_detail_failure_blocks_prepared_dispatch(
         before_details = connection.execute(
             "SELECT detail_ref FROM context_plan_details ORDER BY detail_ref"
         ).fetchall()
-    saver.discard_prepared_context_for_dispatch(
+    saver.discard_pending_sealed_dispatch(
         session_id,
         thread,
         execution_id=execution_id,
         assembly_id=snapshot.assembly_id,
     )
-    assert saver._prepared_dispatches == {}
+    assert saver._pending_sealed_dispatches == {}
     if damage == "missing":
         target.unlink()
     elif damage == "unreadable":
@@ -593,9 +593,9 @@ def test_required_detail_failure_blocks_prepared_dispatch(
                     context_source_manager=manager,
                     **arguments,
                 )
-            assert restarted._prepared_dispatches == {}
+            assert restarted._pending_sealed_dispatches == {}
             assert (
-                restarted.consume_prepared_context_for_dispatch(
+                restarted.consume_pending_sealed_dispatch(
                     session_id,
                     thread,
                     execution_id=execution_id,

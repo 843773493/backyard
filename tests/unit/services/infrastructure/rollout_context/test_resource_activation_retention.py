@@ -328,7 +328,7 @@ async def _sealed_with_activation(sessions_dir: Path, wire_contract, *, internal
             **wire_contract("activation-retention-test", "chat_completions"),
         )
         sealed = prepared["snapshot"]
-        dispatch = saver.consume_prepared_context_for_dispatch(
+        dispatch = saver.consume_pending_sealed_dispatch(
             binding.session_id, binding.thread_id, execution_id=execution_id, model_call_id=model_call_id,
         )
         assert dispatch is not None and dispatch["assembly_id"] == sealed.assembly_id

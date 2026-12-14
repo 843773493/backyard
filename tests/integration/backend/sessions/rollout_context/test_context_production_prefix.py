@@ -858,7 +858,7 @@ def test_independent_cold_projection_and_retry_reject_persisted_damage_after_ack
         "SELECT latest_visible_committed_revision FROM context_source_control_states"
     ).fetchone() == ("instructions:1",)
     assert connection.execute("SELECT assembly_id FROM context_assemblies").fetchall() == [(acknowledged[0],)]
-    assert list(saver._prepared_dispatches.values()) == [[result]]
+    assert list(saver._pending_sealed_dispatches.values()) == [[result]]
     assert connection.execute(
         "SELECT snapshot_json FROM context_assemblies WHERE assembly_id=?",
         (result["assembly_id"],),

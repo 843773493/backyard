@@ -447,7 +447,7 @@ def test_seal_failure_keeps_prepared_details_out_of_durable_storage(frozen_provi
                     "context_plans", "context_plan_refs", "context_plan_contributions", "tool_set_snapshots",
                 )),
                 tuple((key, tuple(item["assembly_id"] for item in queue))
-                      for key, queue in sorted(saver._prepared_dispatches.items())),
+                      for key, queue in sorted(saver._pending_sealed_dispatches.items())),
                 tuple((path.relative_to(session).as_posix(), path.read_bytes())
                       for path in sorted(session.rglob("*")) if path.is_file() and (
                           "context-plan-details" in path.parts

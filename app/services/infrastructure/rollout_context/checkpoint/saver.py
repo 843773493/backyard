@@ -217,7 +217,7 @@ class RolloutCheckpointSaver(
         # LangChain 的 model-start event 才会给出真实 model_call_id。按
         # session/namespace/execution 暂存已 sealed plan，event 到达后只消费同一
         # assembly；这不是第二份事实，SQLite snapshot 才是权威。
-        self._prepared_dispatches: dict[
+        self._pending_sealed_dispatches: dict[
             tuple[str, str, str, str], list[dict[str, object]]
         ] = {}
         # SessionThread mutation intent 的 per-owner facade 注册表；saver 是多

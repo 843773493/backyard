@@ -122,7 +122,7 @@ def test_prepare_rejects_predecessor_manifest_damage_at_its_fresh_boundary(
         "SELECT DISTINCT assembly_id FROM resource_activation_assembly_bindings",
     ).fetchall() == [(first["assembly_id"],)]
     assert saver._storage.storage.jsonl_path(session).read_bytes() == jsonl
-    assert list(saver._prepared_dispatches.values()) == [[first]]
+    assert list(saver._pending_sealed_dispatches.values()) == [[first]]
 
 
 @pytest.mark.parametrize("target_format", ["chat_completions", "responses"])
@@ -192,7 +192,7 @@ def test_prepare_follows_predecessor_advanced_during_contribution_registration(
         "WHERE plan_creation_idempotency_key='create:advance-continued'",
     ).fetchone() == ("sealed", continued["assembly_id"])
     assert manager.prepare_pending() is None
-    assert list(saver._prepared_dispatches.values()) == [[first, winner, continued]]
+    assert list(saver._pending_sealed_dispatches.values()) == [[first, winner, continued]]
 
 
 @pytest.mark.parametrize("missing_stage", ["guidance", "compose"])
@@ -229,7 +229,7 @@ def test_prepare_exact_predecessor_identity_comparison_handles_none(
         assert all(read_connection not in (compositions[0][0], compositions[0][2])
                    for read_connection, _assembly_id in reads)
         assert connection.execute("SELECT assembly_id FROM context_assemblies").fetchall() == [(first["assembly_id"],)]
-        assert list(saver._prepared_dispatches.values()) == [[first]]
+        assert list(saver._pending_sealed_dispatches.values()) == [[first]]
     assert queried == [first["assembly_id"]] * 3
     assert identities[-1][2] is not None
     assert manager.prepare_pending() is None

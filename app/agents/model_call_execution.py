@@ -1219,7 +1219,7 @@ class ModelCallExecution:
         sealed_model_call_id = callback_id if original is None else original.model_call_id
         if sealed_model_call_id is None:
             raise ValueError("source-mismatch: sealed provider registration 缺少 model-call identity")
-        frozen = self._checkpointer.freeze_context_for_provider(
+        prepared_context = self._checkpointer.freeze_context_for_provider(
             session_id, thread_id,
             turn_id=turn_id, execution_id=admission.execution_id,
             plan_creation_idempotency_key=context.creation_key,
@@ -1243,10 +1243,10 @@ class ModelCallExecution:
         background_target = None
         enabled = False
         generation = None
-        if isinstance(frozen, PreparedProviderContext):
-            if frozen.request is None:
+        if isinstance(prepared_context, PreparedProviderContext):
+            if prepared_context.request is None:
                 raise RuntimeError("provider-preparation-missing: 主模型缺少完整预算投影")
-            budget = frozen.request.budget(context.capacity)
+            budget = prepared_context.request.budget(context.capacity)
             if self._compaction_runtime is not None:
                 base_policy, enabled, resolved_policy, foreground, summarizer = self._compaction_runtime.resolve_policy(
                     request.model, get_current_model_plan_binding(),
@@ -1272,7 +1272,7 @@ class ModelCallExecution:
                 simulated = None
                 if ready is not None:
                     candidate, summary = ready.frozen, ready.result
-                    replacement = frozen.simulate_candidate(candidate, summary)
+                    replacement = prepared_context.simulate_candidate(candidate, summary)
                     simulated = replacement.budget(context.capacity)
                 manual_requested = ready is not None and ready.apply_on_next_request
                 sufficient = simulated is not None and not simulated.exceeds_capacity and (
@@ -1287,9 +1287,9 @@ class ModelCallExecution:
                         # 可选自动采用不应阻塞仍可发送的原请求；不改变完整候选事实。
                         sufficient = False
                 if decision == "compact" or manual_requested or ready is not None and sufficient and enabled:
-                    if frozen.project_retained_input is None:
+                    if prepared_context.project_retained_input is None:
                         raise RuntimeError("provider-preparation-missing: 主模型缺少强制保留输入投影")
-                    retained = frozen.project_retained_input().budget(context.capacity)
+                    retained = prepared_context.project_retained_input().budget(context.capacity)
                     if retained.exceeds_capacity or retained.input_fraction is not None and retained.input_fraction >= policy.apply_fraction:
                         # 连历史全部省去都不能适配时，生成摘要也无助于本次请求。
                         raise ContextCapacityError(retained, apply_fraction=policy.apply_fraction, retained_only=True)
@@ -1297,39 +1297,39 @@ class ModelCallExecution:
                         if not sufficient:
                             require_provider_capabilities(request.model, replacement.semantic_messages)
                         return _CompactionPreparation(
-                            frozen, simulated, candidate, policy,
+                            prepared_context, simulated, candidate, policy,
                             sufficient=sufficient, manual_requested=manual_requested, retained_budget=retained,
                         )
-                    require_provider_capabilities(request.model, frozen.request.semantic_messages)
-                    return _CompactionPreparation(frozen, budget, None, policy, retained_budget=retained)
+                    require_provider_capabilities(request.model, prepared_context.request.semantic_messages)
+                    return _CompactionPreparation(prepared_context, budget, None, policy, retained_budget=retained)
                 if decision == "prepare" and (simulated is None or simulated.decision(policy, auto_summarize=True) in {"prepare", "compact"}):
                     # 以假设采用 S1 后的完整请求判断是否需要 S2，不能被尚未采用的大 view 反复触发。
-                    if frozen.project_retained_input is None:
+                    if prepared_context.project_retained_input is None:
                         raise RuntimeError("provider-preparation-missing: 主模型缺少强制保留输入投影")
-                    background_target = self._compaction_target(budget, policy, frozen.project_retained_input().budget(context.capacity))
-            require_provider_capabilities(request.model, frozen.request.semantic_messages)
+                    background_target = self._compaction_target(budget, policy, prepared_context.project_retained_input().budget(context.capacity))
+            require_provider_capabilities(request.model, prepared_context.request.semantic_messages)
         else:
             # 重用原封存正文仍须核实际模型能力，不能因跳过新计划而绕过检查。
-            require_provider_capabilities(request.model, frozen["messages"])
+            require_provider_capabilities(request.model, prepared_context["messages"])
         draft_retry = state.unsealed_retry if state is not None else None
-        prepared = dict(self._checkpointer.seal_context_for_provider(
-            frozen, callback_model_call_id=callback_id, checkpoint_ns=checkpoint_ns,
-            **({"replacing_revision": draft_retry.revision}
+        sealed_payload = dict(self._checkpointer.seal_context_for_provider(
+            prepared_context, callback_model_call_id=callback_id, checkpoint_ns=checkpoint_ns,
+            **({"expected_draft_revision": draft_retry.expected_draft_revision}
                if draft_retry is not None and draft_retry.creation_key == context.creation_key else {}),
         ))
         if state is not None:
             state.unsealed_retry = None
-            state.composer_inputs_committed |= isinstance(frozen, PreparedProviderContext) and bool(frozen.composer_supplements)
+            state.composer_inputs_committed |= isinstance(prepared_context, PreparedProviderContext) and bool(prepared_context.composer_supplements)
         if background_target is not None:
-            prepared["compaction_target"] = background_target
-        prepared["bound_model"] = context.bound_model
-        prepared["response_format"] = context.response_format
-        prepared["callback_model_call_id"] = callback_id
-        prepared["activation_snapshot"] = activation
-        prepared["include_structured_output"] = include_structured_output
+            sealed_payload["compaction_target"] = background_target
+        sealed_payload["bound_model"] = context.bound_model
+        sealed_payload["response_format"] = context.response_format
+        sealed_payload["callback_model_call_id"] = callback_id
+        sealed_payload["activation_snapshot"] = activation
+        sealed_payload["include_structured_output"] = include_structured_output
         # prepare 返回同一已提交、已验证的 assembly，禁止重新读取另一份
         # snapshot 后把它和本次消息/工具投影拼在一起。
-        snapshot = prepared.get("snapshot")
+        snapshot = sealed_payload.get("snapshot")
         if not isinstance(snapshot, ContextAssemblySnapshot):
             raise TypeError("source-mismatch: Saver 未返回已提交 ContextAssemblySnapshot")
         if (
@@ -1337,35 +1337,35 @@ class ModelCallExecution:
             or snapshot.thread_id != thread_id
             or snapshot.execution_id != admission.execution_id
             or snapshot.turn_id != turn_id
-            or snapshot.assembly_id != prepared["assembly_id"]
-            or snapshot.as_sealed_plan() != prepared["plan"]
+            or snapshot.assembly_id != sealed_payload["assembly_id"]
+            or snapshot.as_sealed_plan() != sealed_payload["plan"]
         ):
             raise ValueError("source-mismatch: Saver assembly 与当前 prepared owner/plan 不一致")
-        prepared["snapshot"] = snapshot
+        sealed_payload["snapshot"] = snapshot
         model_plan = get_current_model_plan_binding()
-        if (enabled and generation is not None and isinstance(frozen, PreparedProviderContext)
+        if (enabled and generation is not None and isinstance(prepared_context, PreparedProviderContext)
                 and self._agent_id is not None and model_plan is not None):
             # 预算、策略和水位均来自同次冻结，不能混入 seal 期间的新配置或跳过稳定内容。
             try:
                 self._compaction_runtime.seed_observation(
-                    MutationIntentOwner(session_id, thread_id), budget, frozen.item_sequence, generation,
+                    MutationIntentOwner(session_id, thread_id), budget, prepared_context.item_sequence, generation,
                     agent_id=self._agent_id, model_plan=model_plan,
                     wire_profile=context.wire_profile,
-                    reassess_sources=partial(frozen.reassess_sources, snapshot) if frozen.reassess_sources is not None else None,
+                    reassess_sources=partial(prepared_context.reassess_sources, snapshot) if prepared_context.reassess_sources is not None else None,
                 )
             except Exception as error:  # noqa: BLE001 — 附加观察失败不撤销已封存的原请求。
                 report_failure(error, detail="压缩稳定内容观察初始化失败", diagnostic_logger=logger)
         if self._extension_call_scope is not None:
             # 冻结正文的读取仍在原 Session gate 内；短期连接占用在真实发送前进入。
-            prepared["extension_call_scope"] = self._extension_call_scope(activation, callback_id, checkpoint_ns)
+            sealed_payload["extension_call_scope"] = self._extension_call_scope(activation, callback_id, checkpoint_ns)
         logger.warning(
             "[itemized-context] provider prepare completed: session_id=%s turn_id=%s checkpoint_ns=%s assembly_id=%s",
             session_id,
             turn_id,
             checkpoint_ns,
-            prepared.get("assembly_id"),
+            sealed_payload.get("assembly_id"),
         )
-        return cast(_PreparedModelCall, prepared)
+        return cast(_PreparedModelCall, sealed_payload)
 
     def _prepare_projection(
         self,
@@ -1591,7 +1591,7 @@ class ModelCallExecution:
                 except Exception as settlement_error:  # noqa: BLE001 — 保留原故障并透明附加结算失败。
                     error.add_note(f"派生执行结算失败: {type(settlement_error).__name__}: {settlement_error}")
             if prepared is not None:
-                self._checkpointer.discard_prepared_context_for_dispatch(
+                self._checkpointer.discard_pending_sealed_dispatch(
                     self._session_id, self._thread_id, execution_id=request.admission.execution_id,
                     assembly_id=prepared["assembly_id"], checkpoint_ns=request.checkpoint_ns,
                 )

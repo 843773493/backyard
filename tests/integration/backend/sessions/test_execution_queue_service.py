@@ -283,7 +283,7 @@ async def test_composer_seal_checks_frozen_prefix_not_queue_revision(
             valid = freeze("contested")
             assert bodies_read == [first.received_commit_id]
             tail = enqueue("冻结之后新来的队尾")
-            sealed = case.saver.seal_context_for_provider(valid, replacing_revision=changed.value.revision)["snapshot"]
+            sealed = case.saver.seal_context_for_provider(valid, expected_draft_revision=changed.value.expected_draft_revision)["snapshot"]
             cold = RolloutCheckpointSaver(sessions_dir=case.workspace.sessions_root)
             applied = cold.composer_queue_receipt(*scope, first.operation_id)
             assert (applied.disposition, applied.assembly_id, applied.turn_id, applied.job_id) == (

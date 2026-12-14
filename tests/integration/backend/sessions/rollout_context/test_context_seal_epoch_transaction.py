@@ -231,7 +231,7 @@ def _sealed_facts(saver, connection):
     return (
         tuple(connection.execute(query).fetchall() for query in queries),
         tuple((key, tuple(item["assembly_id"] for item in queue))
-              for key, queue in sorted(saver._prepared_dispatches.items())),
+              for key, queue in sorted(saver._pending_sealed_dispatches.items())),
         tuple(
             (path.relative_to(saver._storage.storage.sessions_dir).as_posix(), path.read_bytes())
             for path in sorted(saver._storage.storage.sessions_dir.rglob("*"))

@@ -113,7 +113,7 @@ async def test_real_run_mode_reload_rebuilds_r03_registration_and_preserves_old_
                     retry_checks.append((admission.execution_id, old_admission.execution_id))
                 finally:
                     # 只回收本次旧请求重试产生的精确 Saver prepared handle。
-                    saver.discard_prepared_context_for_dispatch(
+                    saver.discard_pending_sealed_dispatch(
                         old_admission.session_id, old_admission.thread_id,
                         execution_id=old_admission.execution_id,
                         assembly_id=old_snapshot.assembly_id,

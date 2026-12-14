@@ -423,7 +423,7 @@ async def test_cancelled_prepare_waits_for_worker_before_terminal_convergence(
         await task
     assert connection.execute("SELECT outcome FROM executions WHERE execution_id='summary-execution:cancel'").fetchone() == ("cancelled",)
     assert connection.execute("SELECT status,outcome FROM context_assemblies WHERE execution_id='summary-execution:cancel'").fetchone() == ("terminal", "cancelled")
-    assert not any(key[3] == "summary-execution:cancel" for key in saver._prepared_dispatches)
+    assert not any(key[3] == "summary-execution:cancel" for key in saver._pending_sealed_dispatches)
     assert not summary_model[1].installed or summary_model[1].transport.call_count == 0
     with saver._context_reader.open_snapshot(session, thread, "") as read_snapshot:
         assert saver._storage.assemblies.latest_context_assembly(read_snapshot).assembly_id == parent["assembly_id"]

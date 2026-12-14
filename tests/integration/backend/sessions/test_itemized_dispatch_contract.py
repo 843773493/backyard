@@ -2067,7 +2067,7 @@ async def test_cold_dispatch_reference_reads_exact_payload_without_preparation(
                 first_payload["snapshot"].request_hash_preimage["tools"].clear()
         assert payload["snapshot"] == snapshot
         assert payload["execution_id"] == snapshot.execution_id
-        assert restarted._prepared_dispatches == {}
+        assert restarted._pending_sealed_dispatches == {}
         with (
             dispatch_execution_scope(restarted, case.session, case.turn),
             sealed_assembly_dispatch_scope(reference, payload["snapshot"], resource_refs=payload["resource_refs"], provider_params=payload["provider_params"]),
@@ -2105,13 +2105,13 @@ async def test_sealed_retry_callback_reference_reaches_real_step_adapter(
     admission = current_execution_admission(langgraph_thread_id=case.thread)
     assert admission is not None
     consumed_ids = []
-    consume = case.saver.consume_prepared_context_for_dispatch
+    consume = case.saver.consume_pending_sealed_dispatch
 
     def consume_actual(*args, **kwargs):
         consumed_ids.append(kwargs["model_call_id"])
         return consume(*args, **kwargs)
 
-    monkeypatch.setattr(case.saver, "consume_prepared_context_for_dispatch", consume_actual)
+    monkeypatch.setattr(case.saver, "consume_pending_sealed_dispatch", consume_actual)
     adapter = StepModelCallAdapter(
         checkpointer=case.saver, session_id=case.session, thread_id=case.thread,
         job_id=admission.job_id, checkpoint_ns="",
@@ -2141,7 +2141,7 @@ async def test_sealed_retry_callback_reference_reaches_real_step_adapter(
             call_id = callback_ids[0] if reject_retry_callback else str(run_id)
             execution_id = await adapter.register(call_id, len(references), case.model.model)
             assert execution_id == reference.execution_id
-            assert case.saver._prepared_dispatches == {}
+            assert case.saver._pending_sealed_dispatches == {}
 
         async def on_llm_error(self, error, *, run_id, **kwargs):
             outcomes.append((str(run_id), "failed"))
@@ -2165,7 +2165,7 @@ async def test_sealed_retry_callback_reference_reaches_real_step_adapter(
         assert len(case.state.requests) == 1
         assert len(set(callback_ids)) == 2
         assert consumed_ids == [callback_ids[0], callback_ids[0]]
-        pending = [prepared for queue in case.saver._prepared_dispatches.values() for prepared in queue]
+        pending = [prepared for queue in case.saver._pending_sealed_dispatches.values() for prepared in queue]
         assert [prepared["dispatch_ref"] for prepared in pending] == [references[-1]]
         with case.saver._storage.storage._connect(case.thread, session_id=case.session, read_only=True) as connection:
             rows = connection.execute("SELECT model_call_id, outcome FROM model_calls").fetchall()

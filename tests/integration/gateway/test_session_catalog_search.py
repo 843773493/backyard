@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 from collections.abc import Iterator
 from contextlib import ExitStack
@@ -267,3 +268,61 @@ async def test_gateway_catalog_owner_and_offline_mirror_share_original_pages(cat
     finally:
         close_gateway_process(gateway)
         (network.artifacts / "catalog-federation-network.json").write_text(json.dumps(observations, ensure_ascii=False, indent=2) + "\n")
+
+
+async def test_unreadable_catalog_mirror_does_not_block_gateway_startup_or_authoritative_reads(
+    catalog_network: CatalogNetwork,
+) -> None:
+    network = catalog_network
+    primary, secondary = network.backends
+    catalog_headers = {"X-BoxTeam-Target-Gateway-Id": network.gateway_id, "X-BoxTeam-Workspace-Id": secondary.workspace_id}
+    cache_key = hashlib.sha256(f"{network.gateway_id}\n{secondary.workspace_id}".encode()).hexdigest()
+    broken = network.home / f"state/gateway/indexes/session-catalogs/owner-v5/{cache_key}.json"
+    # 用目录阻断读取与原子替换，直到故障解除，避免启动同步抢先掩盖问题。
+    broken.mkdir(parents=True)
+    async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{secondary.port}", headers={**LOCAL_TOKEN_HEADERS,
+        "X-BoxTeam-Workspace-Id": secondary.workspace_id, "X-BoxTeam-Gateway-Id": network.gateway_id,
+        "X-BoxTeam-Navigation-Actor": "guest"}, timeout=25, trust_env=False) as backend:
+        created = await submit_navigation_operation(backend, "create_folder", name="镜像故障时仍可读的目录")
+        folder_id = created["created_node_id"]
+
+    with ExitStack() as cleanup:
+        gateway = await asyncio.to_thread(network.start)
+        cleanup.callback(close_gateway_process, gateway)
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{network.port}", headers=LOCAL_TOKEN_HEADERS,
+                                     timeout=25, trust_env=False) as client:
+            roots = "/api/v1/session-catalog/roots"
+            healthy = await client.get(roots, headers={**catalog_headers, "X-BoxTeam-Workspace-Id": primary.workspace_id})
+            assert healthy.status_code == 200, healthy.text
+            assert healthy.json()["data"]["sync"]["workspace_id"] == primary.workspace_id
+            online = await client.get(roots, headers=catalog_headers)
+            assert online.status_code == 200, online.text
+            page = online.json()["data"]
+            assert page["sync"]["source"] == "authoritative"
+            assert folder_id in {item["node_id"] for item in page["items"]}
+            rejected = await client.get("/api/v1/session-catalog/breadcrumb/missing", headers=catalog_headers)
+            assert rejected.status_code == 404, rejected.text
+            assert rejected.headers["X-Request-ID"] == rejected.json()["request_id"]
+
+            await asyncio.to_thread(close_backend_process, secondary)
+            offline = await client.get(roots, headers=catalog_headers)
+            assert offline.status_code == 502, offline.text
+            assert "无法连接工作区后端" in offline.json()["detail"]
+            assert offline.headers["X-Request-ID"] == offline.json()["request_id"]
+
+            broken.rmdir()
+            recovered = await asyncio.to_thread(start_backend_process,
+                workspace_root=secondary.workspace_root, port=secondary.port, log_name="catalog-secondary-recovered",
+                boxteam_home=network.home, artifacts_dir=network.artifacts)
+            cleanup.callback(close_backend_process, recovered)
+            async with asyncio.timeout(25):
+                while True:
+                    result = (await client.get(roots, headers=catalog_headers)).raise_for_status().json()["data"]
+                    if result["sync"]["source"] == "gateway_mirror" and not result["sync"]["stale"]:
+                        break
+                    await asyncio.sleep(0.25)
+            assert result["items"] == page["items"]
+            assert json.loads(broken.read_text())["owner"]["workspace_id"] == secondary.workspace_id
+            log = Path(gateway.stderr_file.name).read_text()
+            assert any("会话目录镜像加载失败" in line and secondary.workspace_id in line
+                and ("IsADirectoryError" in line or "PermissionError" in line) for line in log.splitlines())

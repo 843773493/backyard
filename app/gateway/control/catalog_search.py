@@ -157,7 +157,16 @@ class GatewaySessionCatalogSearchService:
             raise RuntimeError("Gateway 会话目录索引同步器已经启动")
         for target in self._registry.targets():
             owner = workspace_owner(target)
-            snapshot = await run_sync_shielded(self._load_snapshot, owner)
+            try:
+                snapshot = await run_sync_shielded(self._load_snapshot, owner)
+            except (OSError, ValueError, KeyError, TypeError, RuntimeError) as error:
+                self._snapshots.pop(owner, None)
+                self._confirmed_at.pop(owner, None)
+                self._workspace_errors[target.key] = report_failure(error, detail=(
+                    f"会话目录镜像加载失败: gateway_id={owner.gateway_id}, workspace_id={owner.workspace_id}, "
+                    f"path={self._cache_path(owner)}, error={type(error).__name__}"
+                ))
+                continue
             if snapshot is not None:
                 self._snapshots[owner] = snapshot
         self._stop_event.clear()

@@ -14,8 +14,8 @@ from app.schemas.gateway.federation_targets import ContextGrantTarget
 from app.schemas.gateway.search import (
     GatewaySearchScopeRequest,
     GatewaySearchScopeResolutionDTO,
-    GatewaySearchWorkspaceOwnerDTO,
 )
+from app.schemas.gateway.workspace_identity import GatewaySearchWorkspaceOwnerDTO
 from app.schemas.internal_v2.resource_navigation import NavigationResourceURI
 from app.schemas.internal_v2.search import (
     SearchDiagnosticDTO,

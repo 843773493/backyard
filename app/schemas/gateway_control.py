@@ -4,7 +4,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from app.schemas.gateway.search import GatewaySearchWorkspaceOwnerDTO
+from app.schemas.gateway.workspace_identity import GatewaySearchWorkspaceOwnerDTO
 from app.schemas.gateway.workspaces import GatewayConnectionKind
 from app.schemas.internal_v2.workspace_resource import WorkspaceResourceDTO
 

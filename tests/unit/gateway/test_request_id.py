@@ -16,7 +16,7 @@ from app.gateway.federation.channel_owner import FederationChannelOwner
 from app.gateway.main import app
 from app.gateway.routes._shared import get_registry
 from app.gateway.server.workspace_proxy import _proxy_headers
-from app.schemas.gateway.search import GatewaySearchWorkspaceOwnerDTO
+from app.schemas.gateway.workspace_identity import GatewaySearchWorkspaceOwnerDTO
 
 
 class _GatewayRegistryStub:

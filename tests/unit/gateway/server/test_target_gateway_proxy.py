@@ -37,7 +37,7 @@ from app.schemas.gateway.federation_targets import (
     ContextGrantTarget,
     ResourceNavigationGrantTarget,
 )
-from app.schemas.gateway.search import GatewaySearchWorkspaceOwnerDTO
+from app.schemas.gateway.workspace_identity import GatewaySearchWorkspaceOwnerDTO
 from app.schemas.internal_v2.session_navigation import SessionCatalogNodeDTO
 from app.services.business.session_context_query.resources import (
     workspace_session_inventory_identity,

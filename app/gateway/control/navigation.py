@@ -11,7 +11,7 @@ from pydantic import ValidationError
 from app.core.identifier import create_prefixed_id
 from app.gateway.control.storage import atomic_write_json
 from app.gateway.registry import WorkspaceKey, WorkspaceTarget
-from app.schemas.gateway.search import GatewaySearchWorkspaceOwnerDTO
+from app.schemas.gateway.workspace_identity import GatewaySearchWorkspaceOwnerDTO
 from app.schemas.gateway_control import (
     WorkspaceFolderCreateRequest,
     WorkspaceNavigationBreadcrumbDTO,

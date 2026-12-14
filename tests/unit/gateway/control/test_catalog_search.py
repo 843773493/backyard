@@ -28,7 +28,7 @@ from app.gateway.registry import (
 from app.gateway.registry.routes import WorkspaceQueryRouteInvalidated
 from app.gateway.runtime.workspace import WorkspaceRuntime
 from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
-from app.schemas.gateway.search import GatewaySearchWorkspaceOwnerDTO
+from app.schemas.gateway.workspace_identity import GatewaySearchWorkspaceOwnerDTO
 from app.schemas.internal_v2.session_navigation import SessionCatalogNodeDTO
 from app.services.business.session_navigation.catalog_query import (
     catalog_projection_revision,

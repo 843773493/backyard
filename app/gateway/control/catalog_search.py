@@ -21,7 +21,7 @@ from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceTarget
 from app.gateway.registry.owners import workspace_owner
 from app.gateway.registry.routes import WorkspaceQueryRoute
 from app.gateway.runtime.consumer_protocol import GatewayRuntimeHealthProof
-from app.schemas.gateway.search import GatewaySearchWorkspaceOwnerDTO
+from app.schemas.gateway.workspace_identity import GatewaySearchWorkspaceOwnerDTO
 from app.schemas.internal_v2.session_navigation import (
     SessionCatalogBreadcrumbDTO,
     SessionCatalogExportDTO,

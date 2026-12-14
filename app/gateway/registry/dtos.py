@@ -10,7 +10,7 @@ import httpx
 
 from app.core.failures import failure_detail
 from app.gateway.runtime.local_workspace import validate_workspace_health_identity
-from app.schemas.gateway.search import GatewaySearchWorkspaceOwnerDTO
+from app.schemas.gateway.workspace_identity import GatewaySearchWorkspaceOwnerDTO
 from app.schemas.gateway.workspaces import (
     GatewayRemoteConnectionSummaryDTO,
     GatewayServiceStatus,

@@ -12,7 +12,7 @@ from app.protocol.codecs.terminal import (
     terminal_session_to_proto,
 )
 from app.schemas.gateway.diagnostics import GatewayHealthDTO
-from app.schemas.gateway.search import GatewaySearchWorkspaceOwnerDTO
+from app.schemas.gateway.workspace_identity import GatewaySearchWorkspaceOwnerDTO
 
 
 @pytest.fixture

@@ -548,12 +548,12 @@ class ReloadLifecycleMixin:
 
             def assert_apply_claim() -> None:
                 assert_dependencies()
-                settlement.assert_current()
+                settlement.assert_apply_authority()
 
             try:
                 if restart_paths:
                     restart_source = _INSTALLED_UPGRADE_SOURCE if release_upgrade is not None else "gateway-config-watcher"
-                    settlement.assert_current()
+                    settlement.assert_apply_authority()
                     self._state_store.update_pending_config_candidate_state(
                         config_domain=self._CONFIG_DOMAIN,
                         candidate_id=pending.candidate_id,
@@ -724,7 +724,7 @@ class ReloadLifecycleMixin:
                             ),
                         )
 
-                    settlement.commit(promote_active)
+                    settlement.commit_promotion(promote_active)
                     promoted = True
                 except ConfigApplyOutcomeUnknown as error:
                     error_detail = failure_detail(
@@ -742,7 +742,7 @@ class ReloadLifecycleMixin:
                     )
                     # 只允许仍绑定原身份的 owner 写旧 journal／candidate；
                     # rollback 自身仍会用未过期 claim 做外部 fencing。
-                    settlement.assert_identity()
+                    settlement.assert_claim_identity()
                     (
                         recovery_required,
                         recovery_error,
@@ -750,7 +750,7 @@ class ReloadLifecycleMixin:
                         apply_id=claim.apply_id,
                         runtime_apply_started=runtime_apply_started,
                         runtime_result=runtime_result,
-                        assert_rollback_allowed=settlement.assert_current,
+                        assert_rollback_allowed=settlement.assert_apply_authority,
                         error_detail=error_detail,
                         error=error,
                     )

@@ -224,7 +224,7 @@ def test_commit_confirmation_loss_uses_original_receipt_and_preserves_error() ->
         store.commit()
         raise confirmation_error
 
-    receipt = settlement.commit(commit_then_disconnect)
+    receipt = settlement.commit_promotion(commit_then_disconnect)
     assert receipt is store.active
     assert settlement.committed
     with pytest.raises(ConnectionError) as caught:
@@ -241,7 +241,7 @@ def test_unknown_commit_result_keeps_claim_for_recovery_owner() -> None:
     store.fail_readback = OSError("权威存储暂不可读")
 
     with pytest.raises(ConfigApplyOutcomeUnknown) as caught:
-        settlement.commit(lambda: (_ for _ in ()).throw(submit_error))
+        settlement.commit_promotion(lambda: (_ for _ in ()).throw(submit_error))
     assert caught.value.identity.apply_id == "apply-1"
     assert isinstance(caught.value.__cause__, BaseExceptionGroup)
     assert settlement.outcome_unknown
@@ -264,7 +264,7 @@ def test_replaced_owner_is_not_released_and_both_errors_are_preserved() -> None:
 
     with pytest.raises(BaseExceptionGroup) as caught:
         try:
-            settlement.commit(lambda: store.commit())
+            settlement.commit_promotion(lambda: store.commit())
         except ConfigConflictError as error:
             original = error
             settlement.close_sync(error)
@@ -296,7 +296,7 @@ def test_fence_failure_before_operation_does_not_enter_commit_reconciliation() -
         return store.commit()
 
     with pytest.raises(ConfigConflictError, match="claim 已失效"):
-        settlement.commit(operation)
+        settlement.commit_promotion(operation)
 
     assert not operation_called
     assert store.journal_reads == 0
@@ -312,9 +312,9 @@ def test_expired_original_identity_can_settle_but_cannot_commit() -> None:
         lease_expires_at=datetime.now(UTC) - timedelta(seconds=1),
     )
 
-    settlement.assert_identity()
+    settlement.assert_claim_identity()
     with pytest.raises(ConfigConflictError, match="claim 已失效"):
-        settlement.assert_current()
+        settlement.assert_apply_authority()
 
     settlement.close_sync()
     assert store.claim is None
@@ -323,7 +323,7 @@ def test_expired_original_identity_can_settle_but_cannot_commit() -> None:
 def test_committed_cleanup_and_release_errors_preserve_authoritative_receipt() -> None:
     store = _Store()
     settlement = _settlement(store)
-    active = settlement.commit(store.commit)
+    active = settlement.commit_promotion(store.commit)
     notification_error = RuntimeError("通知失败")
     retirement_error = OSError("旧资源退役失败")
     release_error = ConfigConflictError("claim 释放失败")

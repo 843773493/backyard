@@ -296,7 +296,7 @@ class ConfigReloadMixin:
                         return receipt
 
                     if settlement is not None:
-                        settlement.commit(persist_candidate)
+                        settlement.commit_promotion(persist_candidate)
                     committed = True
                     publish_snapshot()
                     publish_shadow()
@@ -344,7 +344,7 @@ class ConfigReloadMixin:
                     raise
                 if settlement is not None:
                     # 过期原 owner 仍可结算自己的失败；已换代 owner 不得改写新 attempt。
-                    settlement.assert_identity()
+                    settlement.assert_claim_identity()
                 journal = (
                     self._workspace_state_store.get_config_apply_journal(apply_id=claim.apply_id)
                     if self._workspace_state_store is not None and claim is not None else None

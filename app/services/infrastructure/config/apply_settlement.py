@@ -224,12 +224,12 @@ class ConfigApplySettlement:
             )
         return current
 
-    def assert_identity(self) -> None:
+    def assert_claim_identity(self) -> None:
         """只允许原 claim owner 结算自身失败，不授予提交或外部补偿权。"""
 
         self._require_original_claim()
 
-    def assert_current(self) -> None:
+    def assert_apply_authority(self) -> None:
         renewal = self._renewal_task
         if renewal is not None and renewal.done() and not renewal.cancelled():
             renewal_error = renewal.exception()
@@ -248,13 +248,13 @@ class ConfigApplySettlement:
             )
 
     def record_side_effect(self, side_effect: dict[str, object]) -> None:
-        self.assert_current()
+        self.assert_apply_authority()
         self._store.append_config_apply_side_effect(
             apply_id=self.identity.apply_id,
             side_effect=side_effect,
         )
 
-    def commit(
+    def commit_promotion(
         self,
         operation: Callable[[], ConfigActiveSnapshotRecord],
     ) -> ConfigActiveSnapshotRecord:
@@ -266,7 +266,7 @@ class ConfigApplySettlement:
             )
         # fencing 在调用权威提交前失败时，提交尚未发生；不能把后续读回故障
         # 误报成结果未知，也不能因此保留本 owner 已明确失效的 claim。
-        self.assert_current()
+        self.assert_apply_authority()
         try:
             active = operation()
             self._assert_active_receipt(active)

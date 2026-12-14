@@ -310,12 +310,12 @@ class PendingRestartCoordinator:
                 )
 
             try:
-                settlement.commit(promote_pending)
+                settlement.commit_promotion(promote_pending)
             except ConfigApplyOutcomeUnknown:
                 raise
             except Exception as error:
                 # claim 已换代时由新 owner 沿原 journal 结算，旧 attempt 不改写 pending。
-                settlement.assert_identity()
+                settlement.assert_claim_identity()
                 error_detail = failure_detail(
                     error,
                     stage="pending_resolve",

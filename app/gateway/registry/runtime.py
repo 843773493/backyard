@@ -14,6 +14,7 @@ from app.core.shielded_cleanup import run_sync_shielded
 from app.gateway.runtime.consumer_protocol import GatewayRuntimeHealthProof
 from app.gateway.runtime.managed_backend import (
     ManagedBackendContract,
+    ManagedBackendExitedError,
     ManagedBackendOwner,
 )
 from app.gateway.runtime.workspace import WorkspaceRuntime
@@ -348,6 +349,18 @@ class RegistryRuntimeMixin:
                         owner.unpublished_runtimes.pop(workspace_id)
                 for workspace_id in affected:
                     self.invalidate_route(workspace_id)
+
+    def assert_backend_route_healthy(self, owner: ManagedBackendOwner) -> None:
+        """运行路由只能为当前、已公布且确证退出的进程结算故障。"""
+        try:
+            owner.assert_healthy()
+        except ManagedBackendExitedError as error:
+            if (
+                owner.starting_contract is None and not owner.lock.locked()
+                and self._backend_owners.get(owner.contract.owner_id) is owner
+            ):
+                self.mark_backend_error(owner, failure_detail(error, stage="backend_exit", label="受管 Backend 退出"))
+            raise
 
     def mark_backend_error(self, owner: ManagedBackendOwner, error: str) -> None:
         staged_targets = dict(self._targets)

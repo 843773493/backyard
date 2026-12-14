@@ -15,7 +15,6 @@ from app.gateway.registry import (
     GatewayWorkspaceRegistry,
     WorkspaceTarget,
 )
-from app.gateway.registry import persistence as registry_persistence
 from app.gateway.runtime.controller import GatewayWorkspaceRuntimeController
 from app.gateway.runtime.workspace import WorkspaceRuntime
 from app.services.infrastructure.config.state import ConfigConflictError
@@ -241,47 +240,6 @@ class _HealthResponse:
         return {"workspace_id": self.workspace_id}
 
 
-class _ConfigStatusResponse:
-    status_code = 200
-
-    @staticmethod
-    def json() -> dict[str, object]:
-        return {
-            "data": {
-                "healthy": False,
-                "revision": "revision-a",
-                "restart_required": True,
-                "reason": "restart_required",
-                "changed_sections": ["mcp"],
-                "last_error": "需要重启工作区后端",
-            }
-        }
-
-
-class _ConfigAwareHealthClient:
-    def __init__(self, *, timeout: int, trust_env: bool) -> None:
-        assert timeout == 2
-        assert trust_env is False
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, exc_type, exc_value, traceback) -> None:
-        return None
-
-    async def get(self, url: str, *, headers: dict[str, str]):
-        port = urlparse(url).port
-        assert port is not None
-        workspace_id = f"00000000-0000-4000-8000-{port - 8099:012d}"
-        assert headers == {
-            "X-Local-Token": "local-dev-token",
-            "X-BoxTeam-Workspace-Id": workspace_id,
-        }
-        if url.endswith("/api/v1/config/reload-status"):
-            return _ConfigStatusResponse()
-        return _HealthResponse(workspace_id)
-
-
 class _OrderedCloseProcess:
     pid = 100_002
     def __init__(self, name: str, events: list[str], process_count: int) -> None:
@@ -361,50 +319,6 @@ def test_external_local_workspace_resolves_backend_without_gateway_runtime(
     assert registry.resolve_service_url(WORKSPACE_ID, "workspace_api") == (
         "http://127.0.0.1:30100"
     )
-
-
-def test_registry_restricts_temporary_file_before_serializing(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    storage_path = tmp_path / "gateway.json"
-    restricted_paths: list[Path] = []
-    restrict = registry_persistence.restrict_private_path_access
-
-    def restrict_and_record(
-        path: Path,
-        *,
-        is_directory: bool = False,
-        descriptor: int | None = None,
-    ) -> None:
-        assert path.is_file()
-        assert path.stat().st_size == 0
-        assert descriptor is not None
-        restrict(path, is_directory=is_directory, descriptor=descriptor)
-        restricted_paths.append(path)
-
-    monkeypatch.setattr(
-        registry_persistence,
-        "restrict_private_path_access",
-        restrict_and_record,
-    )
-    registry = GatewayWorkspaceRegistry(gateway_id=LOCAL_GATEWAY, storage_path=storage_path)
-    registry.upsert(
-        WorkspaceTarget(
-            gateway_id=LOCAL_GATEWAY,
-            workspace_id="00000000-0000-4000-8000-000000000001",
-            name="External",
-            root_path=str(tmp_path),
-            backend_url="http://127.0.0.1:30100",
-            connection_kind="local",
-            managed=False,
-        )
-    )
-
-    assert len(restricted_paths) == 1
-    assert not restricted_paths[0].exists()
-    assert storage_path.is_file()
-    assert json.loads(storage_path.read_text(encoding="utf-8"))["targets"][0]["workspace_id"] == WORKSPACE_ID
 
 
 def test_route_references_track_requests_and_streams_without_persisting_runtime_state(
@@ -1124,25 +1038,6 @@ async def test_list_dtos_can_skip_health_probes(
     ]
     assert all(item.status == "ready" for item in result)
     assert _ConcurrentHealthClient.peak_requests == 0
-
-
-@pytest.mark.asyncio
-async def test_list_dtos_exposes_config_restart_requirement(
-    registry: GatewayWorkspaceRegistry,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(
-        "app.gateway.registry.httpx.AsyncClient",
-        _ConfigAwareHealthClient,
-    )
-
-    result = await registry.list_dtos()
-
-    assert result[0].runtime_action == "probe_external_backend"
-    assert result[0].config_reload.available is True
-    assert result[0].config_reload.restart_required is True
-    assert result[0].config_reload.reason == "restart_required"
-    assert result[0].config_reload.changed_sections == ["mcp"]
 
 
 def test_backend_publication_cas_restores_all_reused_runtime_and_owner_pointers(

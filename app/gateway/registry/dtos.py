@@ -10,7 +10,6 @@ import httpx
 
 from app.core.failures import failure_detail
 from app.gateway.runtime.local_workspace import validate_workspace_health_identity
-from app.schemas.gateway.config import GatewayConfigReloadStatusDTO
 from app.schemas.gateway.search import GatewaySearchWorkspaceOwnerDTO
 from app.schemas.gateway.workspaces import (
     GatewayRemoteConnectionSummaryDTO,
@@ -45,8 +44,6 @@ class RegistryDtosMixin:
             for owner, contract in backend_owners
             for workspace_id in contract.workspace_ids
         }
-        workspace_health_rejected: set[WorkspaceKey] = set()
-
         # 纯登记读取不创建 HTTP/TLS 客户端；健康检查的同步 TLS 初始化也不阻塞事件循环。
         async with (
             await asyncio.to_thread(httpx.AsyncClient, timeout=2, trust_env=False)
@@ -94,12 +91,11 @@ class RegistryDtosMixin:
                     status = "ready"
                     workspace_service_status = "unavailable"
                     workspace_service_error = "工作区有多个 Gateway 连接，请选择连接"
-                backend_url: str | None = None
+                connection_error = target.connection_error
                 if backend_owner is not None and backend_owner.sealed_member == target.workspace_id:
                     status = "offline"
                     workspace_service_status = "unavailable"
                     workspace_service_error = "工作区正在卸载，尚未结算"
-                    backend_url = None
                 if backend_owner is not None and (not check_health or backend_owner.editing_member is not None):
                     try:
                         backend_owner.assert_healthy()
@@ -110,6 +106,7 @@ class RegistryDtosMixin:
                             error, stage="backend_runtime_health",
                             label=f"Backend 运行检查失败: owner={backend_contract.owner_id}",
                         )
+                        connection_error = connection_error or workspace_service_error
                 if client is not None and not needs_route and (
                     backend_owner is None or (
                         backend_owner.editing_member is None and backend_owner.sealed_member != target.workspace_id
@@ -148,12 +145,12 @@ class RegistryDtosMixin:
                             workspace_service_error = None
                         else:
                             # 后端已经响应；工作区自己的检查失败不能使共享进程及其它路由退役。
-                            workspace_health_rejected.add(target.key)
                             status = "offline"
                             workspace_service_status = "offline"
                             workspace_service_error = (
                                 f"健康检查返回 HTTP {response.status_code}"
                             )
+                            connection_error = workspace_service_error
                     except httpx.TimeoutException as error:
                         # 单次探针超时不能撤销已发布的路由或写成进程生命周期故障。
                         workspace_service_status = "unavailable"
@@ -168,43 +165,7 @@ class RegistryDtosMixin:
                             error, stage="workspace_health",
                             label=f"工作区健康检查失败: workspace_id={target.workspace_id}",
                         )
-                config_reload = GatewayConfigReloadStatusDTO()
-                if client is not None and backend_url is not None and workspace_service_status == "ready":
-                    try:
-                        config_response = await client.get(
-                            f"{backend_url.rstrip('/')}/api/v1/config/reload-status",
-                            headers=registry.target_request_headers(target),
-                        )
-                        if config_response.status_code != 200:
-                            raise RuntimeError(
-                                "配置状态接口返回 HTTP "
-                                f"{config_response.status_code}"
-                            )
-                        config_payload = config_response.json()
-                        config_data = config_payload.get("data")
-                        if not isinstance(config_data, dict):
-                            raise ValueError("配置状态接口缺少 data 对象")  # noqa: TRY004 — 保留配置健康协议既有拒绝类型。
-                        config_reload = GatewayConfigReloadStatusDTO(
-                            available=True,
-                            healthy=config_data.get("healthy"),
-                            revision=config_data.get("revision"),
-                            restart_required=bool(
-                                config_data.get("restart_required", False)
-                            ),
-                            reason=config_data.get("reason"),
-                            changed_sections=list(
-                                config_data.get("changed_sections", [])
-                            ),
-                            last_error=config_data.get("last_error"),
-                        )
-                    except Exception as error:  # noqa: BLE001 — 列表逐项收集真实故障并返回明确错误状态。
-                        config_reload = GatewayConfigReloadStatusDTO(
-                            available=False,
-                            error=failure_detail(
-                                error, stage="config_status",
-                                label=f"工作区配置状态检查失败: workspace_id={target.workspace_id}",
-                            ),
-                        )
+                        connection_error = workspace_service_error
                 service_url = runtime_service_urls.get("workspace_api")
                 service_port = urlparse(service_url).port if service_url is not None else None
                 service_statuses: dict[str, GatewayServiceStatusDTO] = {
@@ -252,7 +213,6 @@ class RegistryDtosMixin:
                             else "probe_external_backend"
                         )
                     ),
-                    config_reload=config_reload,
                     remote_gateways=[
                         GatewayRemoteConnectionSummaryDTO(
                             gateway_connection_id=remote_connection.connection_id,
@@ -273,38 +233,9 @@ class RegistryDtosMixin:
                         for connection_id in target.remote_gateway_connection_ids
                         for remote_connection in (self.remote_gateway_connection(connection_id),)
                     ],
-                    connection_error=workspace_service_error if target.key in workspace_health_rejected else target.connection_error,
+                    connection_error=connection_error,
                     services=service_statuses,
                     checked_at=datetime.now(UTC).isoformat(),
                 )
 
-            items = list(await asyncio.gather(*(build_dto(target) for target in targets)))
-            by_id = {(item.gateway_id, item.workspace_id): item for item in items}
-            for owner, contract in backend_owners:
-                members = [
-                    by_id[key] for workspace_id in contract.workspace_ids
-                    if (key := (contract.gateway_id, workspace_id)) in by_id
-                ]
-                failed = [
-                    item for item in members
-                    if (item.gateway_id, item.workspace_id) not in workspace_health_rejected
-                    and item.services["workspace_api"].status == "offline"
-                ]
-                if failed:
-                    error = owner.error or "; ".join(
-                        f"{item.workspace_id}/{name}: {service.error}"
-                        for item in failed for name, service in item.services.items() if service.status == "offline"
-                    )
-                    # 切换期间的探针失败只作为本次响应事实；旧快照也不能污染新合同。
-                    if (
-                        owner.contract is contract and not owner.lock.locked()
-                        and owner.sealed_member is None and owner.unsettled_mount is None
-                        and owner.process is not None and owner.error != error
-                    ):
-                        self.mark_backend_error(owner, error)
-                    for item in members:
-                        item.status = "offline"
-                        item.connection_error = error
-                        item.services["workspace_api"].status = "offline"
-                        item.services["workspace_api"].error = error
-            return items
+            return list(await asyncio.gather(*(build_dto(target) for target in targets)))

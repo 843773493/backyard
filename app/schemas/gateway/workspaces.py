@@ -5,7 +5,6 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.schemas.canonical_params import CanonicalWorkspaceId
-from app.schemas.gateway.config import GatewayConfigReloadStatusDTO
 from app.schemas.gateway.search import GatewaySearchWorkspaceOwnerDTO
 from app.schemas.internal_v2.session_navigation.copy_scope import SessionCopyScope
 
@@ -86,9 +85,6 @@ class GatewayWorkspaceDTO(BaseModel):
     removable: bool = True
     system_default: bool = False
     runtime_action: GatewayRuntimeAction
-    config_reload: GatewayConfigReloadStatusDTO = Field(
-        default_factory=GatewayConfigReloadStatusDTO
-    )
     remote_gateways: list[GatewayRemoteConnectionSummaryDTO] = Field(default_factory=list)
     services: dict[str, GatewayServiceStatusDTO] = Field(default_factory=dict)
     connection_error: str | None = None

@@ -3737,11 +3737,6 @@ export declare type GatewayWorkspaceDTO = Message<"boxteam.gateway.v2.GatewayWor
   runtimeAction: string;
 
   /**
-   * @generated from field: optional boxteam.gateway.v2.GatewayConfigReloadStatusDTO config_reload = 13;
-   */
-  configReload?: GatewayConfigReloadStatusDTO | undefined;
-
-  /**
    * @generated from field: optional google.protobuf.Struct services = 15;
    */
   services?: JsonObject | undefined;

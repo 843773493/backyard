@@ -168,7 +168,7 @@ class RegistryRoutesMixin:
                         allow_starting and owner.starting_contract is not None
                     ):
                         raise LookupError("Backend 完整组正在切换管理路由")
-                    owner.assert_healthy()
+                    registry.assert_backend_route_healthy(owner)
                 # 启动合同已绑定新进程，旧连接错误需等健康验证后才清除；不能阻断认证配置交接。
                 starting = allow_starting and owner is not None and owner.starting_contract is not None
                 if not base_url or (not starting and any(member.connection_error is not None for member in selected_members)):
@@ -394,7 +394,7 @@ class RegistryRoutesMixin:
                 raise RuntimeError("managed target 缺少唯一完整 Backend owner")
             if owner.sealed_member == target.workspace_id or (owner.lock.locked() and owner.editing_member is None):
                 raise LookupError(f"Backend 完整组正在切换路由: workspace_id={workspace_id}")
-            owner.assert_healthy()
+            self.assert_backend_route_healthy(owner)
             if service == "workspace_api":
                 return owner.contract.backend_url
         service_url = runtime.service_urls.get(service)

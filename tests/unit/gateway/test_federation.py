@@ -1325,20 +1325,10 @@ async def test_workspace_dto_exposes_safe_remote_connection_summary(
             assert headers["X-BoxTeam-Workspace-Id"] == _WORKSPACE_ID
             assert headers["X-BoxTeam-Target-Gateway-Id"] == _REMOTE_GATEWAY_ID
             assert headers["X-BoxTeam-Federation-Token"]
-            payload: dict[str, object] = {
-                "workspace_id": health_workspace_id,
-            }
-            if url.endswith("/api/v1/config/reload-status"):
-                payload = {
-                    "data": {
-                        "healthy": True,
-                        "restart_required": False,
-                        "changed_sections": [],
-                    }
-                }
+            assert url.endswith("/api/v1/health")
             return httpx.Response(
                 200,
-                json=payload,
+                json={"workspace_id": health_workspace_id},
                 request=httpx.Request("GET", url),
             )
 

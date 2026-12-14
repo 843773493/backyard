@@ -864,7 +864,6 @@ export interface GatewayWorkspaceDTO {
   removable?: boolean | undefined;
   system_default?: boolean | undefined;
   runtime_action: string;
-  config_reload?: GatewayConfigReloadStatusDTO | undefined;
   services?: { [key: string]: any } | undefined;
   connection_error?: string | undefined;
   checked_at: string;
@@ -6721,7 +6720,6 @@ function createBaseGatewayWorkspaceDTO(): GatewayWorkspaceDTO {
     removable: undefined,
     system_default: undefined,
     runtime_action: "",
-    config_reload: undefined,
     services: undefined,
     connection_error: undefined,
     checked_at: "",
@@ -6747,9 +6745,6 @@ export const GatewayWorkspaceDTO: MessageFns<GatewayWorkspaceDTO> = {
       removable: isSet(object.removable) ? globalThis.Boolean(object.removable) : undefined,
       system_default: isSet(object.system_default) ? globalThis.Boolean(object.system_default) : undefined,
       runtime_action: isSet(object.runtime_action) ? globalThis.String(object.runtime_action) : "",
-      config_reload: isSet(object.config_reload)
-        ? GatewayConfigReloadStatusDTO.fromJSON(object.config_reload)
-        : undefined,
       services: isObject(object.services) ? object.services : undefined,
       connection_error: isSet(object.connection_error) ? globalThis.String(object.connection_error) : undefined,
       checked_at: isSet(object.checked_at) ? globalThis.String(object.checked_at) : "",
@@ -6800,9 +6795,6 @@ export const GatewayWorkspaceDTO: MessageFns<GatewayWorkspaceDTO> = {
     if (message.runtime_action !== "") {
       obj.runtime_action = message.runtime_action;
     }
-    if (message.config_reload !== undefined) {
-      obj.config_reload = GatewayConfigReloadStatusDTO.toJSON(message.config_reload);
-    }
     if (message.services !== undefined) {
       obj.services = message.services;
     }
@@ -6848,9 +6840,6 @@ export const GatewayWorkspaceDTO: MessageFns<GatewayWorkspaceDTO> = {
     message.removable = object.removable ?? undefined;
     message.system_default = object.system_default ?? undefined;
     message.runtime_action = object.runtime_action ?? "";
-    message.config_reload = (object.config_reload !== undefined && object.config_reload !== null)
-      ? GatewayConfigReloadStatusDTO.fromPartial(object.config_reload)
-      : undefined;
     message.services = object.services ?? undefined;
     message.connection_error = object.connection_error ?? undefined;
     message.checked_at = object.checked_at ?? "";

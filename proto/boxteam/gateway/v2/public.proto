@@ -865,8 +865,8 @@ message GatewayManagementDirectoryDTO {
 }
 
 message GatewayWorkspaceDTO {
-  reserved 2, 4, 14, 18;
-  reserved "root_path", "parent_workspace_id", "remote", "backend_workspace_id";
+  reserved 2, 4, 13, 14, 18;
+  reserved "root_path", "parent_workspace_id", "config_reload", "remote", "backend_workspace_id";
   string workspace_id = 1;
   string name = 3;
   string backend_url = 5;
@@ -877,7 +877,6 @@ message GatewayWorkspaceDTO {
   optional bool removable = 10;
   optional bool system_default = 11;
   string runtime_action = 12;
-  optional GatewayConfigReloadStatusDTO config_reload = 13;
   optional google.protobuf.Struct services = 15;
   optional string connection_error = 16;
   string checked_at = 17;

@@ -1439,7 +1439,7 @@ class GatewayManagementDirectoryDTO(_message.Message):
     def __init__(self, local_gateway_id: _Optional[str] = ..., items: _Optional[_Iterable[_Union[GatewayManagementTargetDTO, _Mapping]]] = ..., revision: _Optional[int] = ...) -> None: ...
 
 class GatewayWorkspaceDTO(_message.Message):
-    __slots__ = ("workspace_id", "name", "backend_url", "connection_kind", "status", "active", "managed", "removable", "system_default", "runtime_action", "config_reload", "services", "connection_error", "checked_at", "backend_generation", "affected_workspace_ids", "gateway_id", "parent_workspace", "remote_gateways", "backend_id")
+    __slots__ = ("workspace_id", "name", "backend_url", "connection_kind", "status", "active", "managed", "removable", "system_default", "runtime_action", "services", "connection_error", "checked_at", "backend_generation", "affected_workspace_ids", "gateway_id", "parent_workspace", "remote_gateways", "backend_id")
     WORKSPACE_ID_FIELD_NUMBER: _ClassVar[int]
     NAME_FIELD_NUMBER: _ClassVar[int]
     BACKEND_URL_FIELD_NUMBER: _ClassVar[int]
@@ -1450,7 +1450,6 @@ class GatewayWorkspaceDTO(_message.Message):
     REMOVABLE_FIELD_NUMBER: _ClassVar[int]
     SYSTEM_DEFAULT_FIELD_NUMBER: _ClassVar[int]
     RUNTIME_ACTION_FIELD_NUMBER: _ClassVar[int]
-    CONFIG_RELOAD_FIELD_NUMBER: _ClassVar[int]
     SERVICES_FIELD_NUMBER: _ClassVar[int]
     CONNECTION_ERROR_FIELD_NUMBER: _ClassVar[int]
     CHECKED_AT_FIELD_NUMBER: _ClassVar[int]
@@ -1470,7 +1469,6 @@ class GatewayWorkspaceDTO(_message.Message):
     removable: bool
     system_default: bool
     runtime_action: str
-    config_reload: GatewayConfigReloadStatusDTO
     services: _struct_pb2.Struct
     connection_error: str
     checked_at: str
@@ -1480,7 +1478,7 @@ class GatewayWorkspaceDTO(_message.Message):
     parent_workspace: GatewaySearchWorkspaceOwnerDTO
     remote_gateways: _containers.RepeatedCompositeFieldContainer[GatewayRemoteConnectionSummaryDTO]
     backend_id: str
-    def __init__(self, workspace_id: _Optional[str] = ..., name: _Optional[str] = ..., backend_url: _Optional[str] = ..., connection_kind: _Optional[str] = ..., status: _Optional[str] = ..., active: _Optional[bool] = ..., managed: _Optional[bool] = ..., removable: _Optional[bool] = ..., system_default: _Optional[bool] = ..., runtime_action: _Optional[str] = ..., config_reload: _Optional[_Union[GatewayConfigReloadStatusDTO, _Mapping]] = ..., services: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., connection_error: _Optional[str] = ..., checked_at: _Optional[str] = ..., backend_generation: _Optional[str] = ..., affected_workspace_ids: _Optional[_Iterable[str]] = ..., gateway_id: _Optional[str] = ..., parent_workspace: _Optional[_Union[GatewaySearchWorkspaceOwnerDTO, _Mapping]] = ..., remote_gateways: _Optional[_Iterable[_Union[GatewayRemoteConnectionSummaryDTO, _Mapping]]] = ..., backend_id: _Optional[str] = ...) -> None: ...
+    def __init__(self, workspace_id: _Optional[str] = ..., name: _Optional[str] = ..., backend_url: _Optional[str] = ..., connection_kind: _Optional[str] = ..., status: _Optional[str] = ..., active: _Optional[bool] = ..., managed: _Optional[bool] = ..., removable: _Optional[bool] = ..., system_default: _Optional[bool] = ..., runtime_action: _Optional[str] = ..., services: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., connection_error: _Optional[str] = ..., checked_at: _Optional[str] = ..., backend_generation: _Optional[str] = ..., affected_workspace_ids: _Optional[_Iterable[str]] = ..., gateway_id: _Optional[str] = ..., parent_workspace: _Optional[_Union[GatewaySearchWorkspaceOwnerDTO, _Mapping]] = ..., remote_gateways: _Optional[_Iterable[_Union[GatewayRemoteConnectionSummaryDTO, _Mapping]]] = ..., backend_id: _Optional[str] = ...) -> None: ...
 
 class GatewayWorkspaceListDTO(_message.Message):
     __slots__ = ("items", "active_workspace")

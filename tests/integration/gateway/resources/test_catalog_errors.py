@@ -19,7 +19,7 @@ from fastapi.responses import JSONResponse
 
 from app.schemas.internal_v2.communication import ContextQueryRequest
 from app.schemas.search_federation import GatewayContextSearchRequest
-from app.services.business.session_context_query.resources import (
+from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
     gateway_session_inventory_identity,
     gateway_session_inventory_uri,
     session_resource_identity,
@@ -147,6 +147,15 @@ def stub_context_search(request: Request, query: dict[str, object]) -> JSONRespo
             result["uri"] = control["native_path"]
         elif control["mode"] == "match_uri":
             result["matches"][0]["uri"] = control["native_path"]
+        elif control["mode"] == "scope_mismatch":
+            result["scope"] = "gateway"
+        elif control["mode"] == "wrong_identity":
+            result["matches"][0]["resource_identity"] = str(session_resource_identity(control["native_path"], SESSION_A))
+        elif control["mode"] == "wrong_owner":
+            result["matches"][0].update({
+                "uri": session_resource_uri(control["native_path"], SESSION_A),
+                "resource_identity": str(session_resource_identity(control["native_path"], SESSION_A)),
+            })
     return JSONResponse({"request_id": request_id, "data": {
         "provider_id": "session-context", "workspace_id": owner, "category": "context", "operation": "content",
         "contract_version": 1, "state": "complete", "context": result,
@@ -355,6 +364,7 @@ async def test_context_search_validation_errors_keep_healthy_results_and_recover
             faults = [(mode, path) for mode in ("validation", "search_uri", "match_uri") for path in (
                 "/private/context-marker/state.sqlite", r"C:\private\context-marker\state.sqlite", r"\\server\context-marker\state.sqlite",
             )]
+            faults.extend((mode, sibling_owner) for mode in ("scope_mismatch", "wrong_identity", "wrong_owner"))
             for index, (mode, native_path) in enumerate(faults):
                 state.update(mode=mode, native_path=native_path)
                 control.write_text(json.dumps(state))

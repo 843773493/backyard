@@ -38,12 +38,10 @@ from app.schemas.search_federation import (
     FederatedSearchRequest,
     GatewayContextSearchRequest,
 )
-from app.services.business.session_context_query.resources import (
+from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
     ParsedSessionContextResource,
-    gateway_session_inventory_identity,
     gateway_session_inventory_uri,
     parse_session_context_ref,
-    session_resource_identity,
 )
 from app.services.infrastructure.resource_platform.virtual_resources.values import (
     validate_resource_identity,
@@ -130,7 +128,7 @@ def _validate_target_identity(
         resource_identity=resource_identity, uri=uri, scope=scope,
     )
     if (
-        resource.resource_identity != session_resource_identity(backend_workspace_id, session_id)
+        not resource.identity_matches_uri()
         or resource.scope != "workspace"
         or resource.scope_id != backend_workspace_id
         or resource.session_id != session_id
@@ -200,11 +198,10 @@ def create_read_context_tool(context: CustomToolFactoryContext) -> BaseTool:
             )
         if resource.scope == "gateway":
             gateway_id = require_current_gateway_id("read_context")
-            expected_identity = gateway_session_inventory_identity(gateway_id)
             expected_uri = gateway_session_inventory_uri(gateway_id)
             if (
                 resource.kind != "workspace_sessions"
-                or resource.resource_identity != expected_identity
+                or not resource.identity_matches_uri()
                 or resource.uri != expected_uri
             ):
                 raise ToolException("Gateway inventory URI 必须绑定当前真实 gateway_id")
@@ -276,7 +273,7 @@ def create_search_context_tool(context: CustomToolFactoryContext) -> BaseTool:
         if resource.scope == "gateway":
             if cursor is not None or revision is not None:
                 raise ToolException("Gateway 搜索使用原冻结 search_scope 和各 owner continuations，不接受全局 cursor/revision")
-            if resource.kind != "workspace_sessions" or resource.resource_identity != gateway_session_inventory_identity(resource.scope_id):
+            if resource.kind != "workspace_sessions" or not resource.identity_matches_uri():
                 raise ToolException("Gateway inventory URI 必须绑定目标真实 gateway_id")
             gateway_id = require_current_gateway_id("search_context")
             target_gateway = resource.gateway_authority or gateway_id

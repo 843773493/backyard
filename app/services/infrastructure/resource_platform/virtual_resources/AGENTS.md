@@ -5,6 +5,7 @@
 # 可修改内容
 
 - 可以维护已登记资源 kind、operation、catalog 绑定和 resolve 闭合错误码；authority/path 的纯语法改动在 `app/core/resource_uri.py` 及其 owner 规范统一登记。
+- `session_context.py` 维护 Session、Workspace 集合及 Gateway inventory 的 URI 与稳定身份对应关系，由查询、搜索与联邦授权共用。各入口继续负责目标归属与权限。
 - 可以维护 `SemanticResourceDescriptor`、`ResolvedResourceHandle`、`ResourceProvenance`、`ResolutionContext` 和只读导航 shape/operation 的一致性校验与公共出口；`ObservedSourceDescriptor` 的唯一实现仍归 `sources/` 所有，这里只复用。
 
 # 不可修改内容

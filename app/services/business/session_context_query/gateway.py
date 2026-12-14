@@ -31,9 +31,8 @@ from app.services.business.session_context_query.pagination import (
     session_context_read_operation,
     set_exact_returned_chars,
 )
-from app.services.business.session_context_query.resources import (
+from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
     ParsedSessionContextResource,
-    gateway_session_inventory_identity,
     parse_session_context_ref,
     validate_session_context_read_view,
     workspace_session_inventory_identity,
@@ -266,7 +265,7 @@ def require_gateway_inventory(
         resource.scope != "gateway"
         or resource.scope_id != gateway_id
         or resource.kind != "workspace_sessions"
-        or resource.resource_identity != gateway_session_inventory_identity(gateway_id)
+        or not resource.identity_matches_uri()
         or resource.gateway_authority not in {None, gateway_id}
     ):
         raise WorkspaceSessionContextAccessError(

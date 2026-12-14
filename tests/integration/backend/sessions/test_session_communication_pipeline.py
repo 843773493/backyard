@@ -23,7 +23,7 @@ from app.domain.itemized.hashing import sha256_jcs
 from app.domain.itemized.identity.tool_call_identity import software_tool_operation_id
 from app.gateway.federation.ports import principal_ref_for_gateway
 from app.protocol.federation import FEDERATION_CAPABILITY_DENIED
-from app.services.business.session_context_query.resources import (
+from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
     session_resource_identity,
     session_resource_uri,
 )

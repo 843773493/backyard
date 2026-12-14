@@ -16,7 +16,7 @@ from app.services.business.session_context_query.projection import (
     SessionContextReadSnapshot,
     project_record_items,
 )
-from app.services.business.session_context_query.resources import (
+from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
     ParsedSessionContextResource,
     context_assembly_identity,
 )

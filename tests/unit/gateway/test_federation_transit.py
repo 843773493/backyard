@@ -50,7 +50,7 @@ from app.schemas.gateway.federation_targets import (
     GrantTarget,
     ResourceNavigationGrantTarget,
 )
-from app.services.business.session_context_query.resources import (
+from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
     gateway_session_inventory_identity,
     gateway_session_inventory_uri,
     session_resource_identity,

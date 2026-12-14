@@ -5,6 +5,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal, TypeAlias
 
+from app.services.infrastructure.resource_platform.virtual_resources.resolver import (
+    ResourceUriResolveError,
+)
+from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
+    parse_session_context_ref,
+)
+
 
 @dataclass(frozen=True, slots=True)
 class GrantTarget:
@@ -36,30 +43,22 @@ class ContextGrantTarget:
     scope: str
 
     def __post_init__(self) -> None:
-        from app.services.business.session_context_query.resources import (
-            gateway_session_inventory_identity,
-            parse_session_context_ref,
-            session_resource_identity,
-            workspace_session_inventory_identity,
-        )
-        resource = parse_session_context_ref(
-            resource_identity=self.resource_identity, uri=self.uri, scope=self.scope,
-            local_gateway_id=self.gateway_id,
-        )
+        try:
+            resource = parse_session_context_ref(
+                resource_identity=self.resource_identity, uri=self.uri, scope=self.scope,
+                local_gateway_id=self.gateway_id,
+            )
+        except ResourceUriResolveError as error:
+            raise ValueError(str(error)) from error
         if resource.gateway_authority is not None:
             raise ValueError("资源 URI authority 与 grant audience 不一致")
         if resource.scope == "workspace":
-            if resource.kind == "session" and resource.session_id is not None:
-                expected = session_resource_identity(resource.scope_id, resource.session_id)
-            elif resource.kind == "workspace_sessions":
-                expected = workspace_session_inventory_identity(resource.scope_id)
-            else:
+            if resource.kind == "other":
                 raise ValueError("read grant 只支持现有 Session 上下文资源")
-        elif resource.scope == "gateway" and resource.kind == "workspace_sessions" and resource.scope_id == self.gateway_id:
-            expected = gateway_session_inventory_identity(self.gateway_id)
-        else:
+        elif (resource.scope != "gateway" or resource.kind != "workspace_sessions"
+              or resource.scope_id != self.gateway_id):
             raise ValueError("read grant 资源 scope 与实际 Gateway 不一致")
-        if resource.resource_identity != expected:
+        if not resource.identity_matches_uri():
             raise ValueError("read grant ResourceIdentity 与 URI owner 不一致")
 
     def to_payload(self) -> dict[str, object]:

@@ -39,12 +39,12 @@ from app.schemas.gateway.federation_targets import (
 )
 from app.schemas.gateway.workspace_identity import GatewaySearchWorkspaceOwnerDTO
 from app.schemas.internal_v2.session_navigation import SessionCatalogNodeDTO
-from app.services.business.session_context_query.resources import (
-    workspace_session_inventory_identity,
-    workspace_session_inventory_uri,
-)
 from app.services.business.session_navigation.catalog_query import (
     catalog_projection_revision,
+)
+from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
+    workspace_session_inventory_identity,
+    workspace_session_inventory_uri,
 )
 
 WORKSPACE_ID = "00000000-0000-4000-8000-000000000001"

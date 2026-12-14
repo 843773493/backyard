@@ -26,16 +26,16 @@ from app.schemas.search_federation import GatewayContextSearchRequest
 from app.services.business.session_context_query.gateway import (
     GatewayContextQueryService,
 )
-from app.services.business.session_context_query.resources import (
+from app.services.infrastructure.gateway_session_context_client import (
+    GatewaySessionContextClient,
+)
+from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
     gateway_session_inventory_identity,
     gateway_session_inventory_uri,
     session_resource_identity,
     session_resource_uri,
     workspace_session_inventory_identity,
     workspace_session_inventory_uri,
-)
-from app.services.infrastructure.gateway_session_context_client import (
-    GatewaySessionContextClient,
 )
 from tests.support.ports import e2e_ports_for_file
 from tests.support.processes.gateway import (

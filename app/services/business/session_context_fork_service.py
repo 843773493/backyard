@@ -77,11 +77,6 @@ from app.schemas.internal_v2.workspace_resource import (
     WorkspaceResourceDTO,
 )
 from app.services.business.persistent_tasks.goal import normalize_objective
-from app.services.business.session_context_query.resources import (
-    parse_session_context_ref,
-    session_resource_identity,
-    workspace_session_inventory_uri,
-)
 from app.services.business.session_goal_service import SessionGoalService
 from app.services.business.session_navigation.copy_target import (
     WorkspaceSessionCopyOwner,
@@ -91,6 +86,10 @@ from app.services.business.workspace_resources.owner import (
     WorkspaceResourceOwner,
 )
 from app.services.business.workspace_resources.records import ThreadRef
+from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
+    parse_session_context_ref,
+    workspace_session_inventory_uri,
+)
 from app.services.infrastructure.rollout_context.checkpoint.fork_source import (
     RolloutForkResult,
 )
@@ -322,9 +321,7 @@ class SessionContextForkService:
                     or session_ref.session_id != reply.result.session.session_id
                 ):
                     raise RuntimeError("fork target owner 返回的 Session URI 与固定目标身份不一致")
-                if session_ref.resource_identity != session_resource_identity(
-                    target.scope_id, reply.result.session.session_id,
-                ):
+                if not session_ref.identity_matches_uri():
                     raise RuntimeError("fork target owner 返回的 Session resource_identity 与固定目标身份不一致")
                 expected_thread_uri = thread_resource_uri(
                     target.scope_id, reply.result.session.session_id, reply.result.thread_id, gateway_authority=audience,

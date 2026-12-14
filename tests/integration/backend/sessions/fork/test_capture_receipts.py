@@ -8,11 +8,11 @@ import json
 from app.core.resource_uri import parse_resource_uri, resource_display_uri
 from app.domain.itemized.serialization import normalize_wire_request
 from app.domain.session_catalog import ForkCapturedPoint
-from app.services.business.session_context_query.resources import (
-    workspace_session_inventory_uri,
-)
 from app.services.infrastructure.mcp.extension_catalog import (
     MCP_TOOL_CATALOG_RESOURCE_ID,
+)
+from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
+    workspace_session_inventory_uri,
 )
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,

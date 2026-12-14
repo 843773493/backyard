@@ -33,14 +33,14 @@ from app.schemas.internal_v2.session_fork_transfer import (
     ForkSourceCaptureDTO,
     SessionForkTransferRequest,
 )
-from app.services.business.session_context_query.resources import (
-    session_resource_identity,
-    session_resource_uri,
-    workspace_session_inventory_uri,
-)
 from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.gateway_session_context_client import (
     GatewaySessionContextClient,
+)
+from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
+    session_resource_identity,
+    session_resource_uri,
+    workspace_session_inventory_uri,
 )
 from app.services.infrastructure.rollout_context.fork.source_capture import (
     IncompleteForkSourceCaptureError,

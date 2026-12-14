@@ -55,12 +55,6 @@ from app.schemas.internal_v2.session import SessionCreateRequest
 from app.services.business.session_context_query.gateway import (
     GatewayContextQueryService,
 )
-from app.services.business.session_context_query.resources import (
-    gateway_session_inventory_identity,
-    gateway_session_inventory_uri,
-    session_resource_identity,
-    session_resource_uri,
-)
 from app.services.business.session_service import SessionService
 from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.gateway_communication_client import (
@@ -68,6 +62,12 @@ from app.services.infrastructure.gateway_communication_client import (
 )
 from app.services.infrastructure.gateway_session_context_client import (
     GatewaySessionContextClient,
+)
+from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
+    gateway_session_inventory_identity,
+    gateway_session_inventory_uri,
+    session_resource_identity,
+    session_resource_uri,
 )
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,

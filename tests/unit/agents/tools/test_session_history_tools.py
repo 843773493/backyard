@@ -42,7 +42,7 @@ from app.schemas.internal_v2.session_context import (
     SessionContextSearchResultDTO,
 )
 from app.schemas.search_federation import GatewayContextSearchResultDTO
-from app.services.business.session_context_query.resources import (
+from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
     gateway_session_inventory_identity,
     gateway_session_inventory_uri,
     session_resource_identity,

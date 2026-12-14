@@ -45,15 +45,15 @@ from app.services.business.session_context_query.pagination import (
     encode_session_context_cursor,
     session_context_read_operation,
 )
-from app.services.business.session_context_query.resources import (
+from app.services.business.session_context_query.workspace import (
+    SessionContextQueryService,
+)
+from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
     context_assembly_identity,
     session_resource_identity,
     session_resource_uri,
     workspace_session_inventory_identity,
     workspace_session_inventory_uri,
-)
-from app.services.business.session_context_query.workspace import (
-    SessionContextQueryService,
 )
 
 BACKEND_WORKSPACE_ID = "00000000-0000-4000-8000-000000000001"

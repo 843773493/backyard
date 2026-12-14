@@ -28,7 +28,7 @@ from app.domain.itemized.records import (
     TurnScope,
 )
 from app.runtime.model_stream import configure_model_stream_from_environment
-from app.services.business.session_context_query.resources import (
+from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
     context_assembly_identity,
 )
 from app.services.infrastructure.rollout_context.checkpoint.saver import (

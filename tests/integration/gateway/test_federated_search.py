@@ -10,7 +10,7 @@ import pytest
 from app.abstractions.session_context import SessionContextSearchBudgetError
 from app.core.session_catalog_store import SessionCatalogStore
 from app.schemas.search_federation import MAX_SEARCH_OUTPUT_BYTES
-from app.services.business.session_context_query.resources import (
+from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
     workspace_session_inventory_identity,
     workspace_session_inventory_uri,
 )

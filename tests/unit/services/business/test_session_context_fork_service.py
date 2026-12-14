@@ -26,12 +26,12 @@ from app.schemas.internal_v2.session_fork_transfer import (
     SessionForkTransferResultDTO,
 )
 from app.services.business.session_context_fork_service import SessionContextForkService
-from app.services.business.session_context_query.resources import (
+from app.services.business.session_service import SessionService
+from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
     session_resource_identity,
     session_resource_uri,
     workspace_session_inventory_uri,
 )
-from app.services.business.session_service import SessionService
 from app.services.infrastructure.rollout_context.checkpoint.fork_owner import (
     CheckpointForkOwner,
 )

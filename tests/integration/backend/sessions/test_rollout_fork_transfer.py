@@ -26,9 +26,6 @@ from app.core.resource_uri import (
 from app.domain.session_catalog import ForkCapturedPoint
 from app.schemas.internal_v2.session import SessionForkRequest
 from app.schemas.internal_v2.session_fork_transfer import FORK_TRANSFER_CHUNK_BYTES
-from app.services.business.session_context_query.resources import (
-    workspace_session_inventory_uri,
-)
 from app.services.infrastructure.attachment_blob_catalog.locator import (
     resolve_attachment_directory,
     resolve_captured_directory,
@@ -37,6 +34,9 @@ from app.services.infrastructure.attachment_blob_catalog.store import (
     AttachmentBlobStore,
 )
 from app.services.infrastructure.persistent_tasks.store import PersistentTaskStore
+from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
+    workspace_session_inventory_uri,
+)
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )

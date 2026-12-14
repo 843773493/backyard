@@ -57,13 +57,13 @@ from app.services.business.session_context_query.pagination import (
 from app.services.business.session_context_query.projection import (
     SessionContextReadSnapshot,
 )
-from app.services.business.session_context_query.resources import (
+from app.services.business.session_context_query.workspace import (
+    SessionContextQueryService,
+)
+from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
     parse_session_context_ref,
     session_resource_identity,
     session_resource_uri,
-)
-from app.services.business.session_context_query.workspace import (
-    SessionContextQueryService,
 )
 from app.services.orchestration.communication.observation_cursor import (
     _decode_observation_cursor,

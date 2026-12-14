@@ -20,12 +20,12 @@ from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.gateway.credentials import load_or_create_gateway_id
 from app.schemas.internal_v2.session_context import SessionContextReadResultDTO
 from app.services.business.session_context_fork_service import SessionContextForkService
-from app.services.business.session_context_query.resources import (
+from app.services.infrastructure.persistent_tasks.store import PersistentTaskStore
+from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
     session_resource_identity,
     workspace_session_inventory_identity,
     workspace_session_inventory_uri,
 )
-from app.services.infrastructure.persistent_tasks.store import PersistentTaskStore
 from tests.integration.backend.sessions.test_persistent_tasks import (
     ROOT,
     _configuration,

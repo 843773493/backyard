@@ -18,7 +18,6 @@
 │   ├── session_context_query/                  读取、搜索和冻结查询投影
 │   │   ├── workspace.py / gateway.py           工作区查询与 Gateway inventory 查询
 │   │   ├── assembly.py                         已封存 Assembly 读取
-│   │   ├── resources.py                        资源身份、URI 与视图准入
 │   │   └── projection.py / pagination.py       内容投影与统一游标、字符预算、分片
 │   ├── session_context_fork_service.py          Fork来源与转移
 │   ├── context_compaction_service.py            Thread 空闲准入下的手动压缩预览与请求登记

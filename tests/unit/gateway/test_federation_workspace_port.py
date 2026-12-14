@@ -36,16 +36,16 @@ from app.protocol.federation import (
     FederationError,
 )
 from app.services.business.communication.addresses import GlobalThreadAddress
-from app.services.business.session_context_query.resources import (
-    session_resource_identity,
-    session_resource_uri,
-)
 from app.services.infrastructure.gateway_communication_client import (
     GatewayCommunicationClient,
 )
 from app.services.infrastructure.resource_platform import navigation_contract
 from app.services.infrastructure.resource_platform.navigation_contract import (
     NAVIGATION_DEADLINE_HEADER,
+)
+from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
+    session_resource_identity,
+    session_resource_uri,
 )
 from tests.support.communication.probe import (
     SOURCE_SESSION,

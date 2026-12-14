@@ -1,3 +1,5 @@
+"""供工作区、搜索和联邦授权共享的会话上下文资源寻址。"""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -30,6 +32,17 @@ class ParsedSessionContextResource:
     session_id: str | None
     scope_id: str
     gateway_authority: str | None
+
+    def identity_matches_uri(self) -> bool:
+        """核对稳定身份与 URI，目标归属和访问权限由调用入口确认。"""
+        if self.scope == "workspace":
+            if self.session_id is not None:
+                return self.resource_identity == session_resource_identity(self.scope_id, self.session_id)
+            if self.kind == "workspace_sessions":
+                return self.resource_identity == workspace_session_inventory_identity(self.scope_id)
+        if self.scope == "gateway" and self.kind == "workspace_sessions":
+            return self.resource_identity == gateway_session_inventory_identity(self.scope_id)
+        return False
 
 
 def parse_session_context_ref(

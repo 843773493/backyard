@@ -23,7 +23,7 @@ from app.schemas.internal_v2.session_fork_transfer import (
     SessionForkTransferRequest,
     SessionForkTransferResultDTO,
 )
-from app.services.business.session_context_query.resources import (
+from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
     workspace_session_inventory_uri,
 )
 from tests.integration.backend.sessions.fork_execution_source import (

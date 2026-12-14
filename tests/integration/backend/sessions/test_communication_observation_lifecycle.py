@@ -41,10 +41,6 @@ from app.services.business.communication.addresses import (
 )
 from app.services.business.communication.admission import CommunicationPayload
 from app.services.business.communication.wait import WaitSelector, freeze_wait_deadline
-from app.services.business.session_context_query.resources import (
-    session_resource_identity,
-    session_resource_uri,
-)
 from app.services.business.session_context_query.workspace import (
     SessionContextQueryService,
 )
@@ -52,6 +48,10 @@ from app.services.business.session_service import SessionService
 from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.gateway_communication_client import (
     GatewayCommunicationClient,
+)
+from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
+    session_resource_identity,
+    session_resource_uri,
 )
 from app.services.infrastructure.session_trace.store import TraceEventStore
 from app.services.orchestration.communication.inbox_admission_worker import (

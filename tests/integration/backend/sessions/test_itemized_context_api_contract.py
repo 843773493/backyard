@@ -17,7 +17,7 @@ from app.domain.itemized.identity.refs import ContextRef, selection_ref_identity
 from app.domain.itemized.records import CanonicalItemRecord
 from app.schemas.internal_v2.session_context import SessionContextReadResultDTO
 from app.schemas.internal_v2.turn import TurnHistoryLoadRequest
-from app.services.business.session_context_query.resources import (
+from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
     context_assembly_identity,
     session_resource_uri,
 )

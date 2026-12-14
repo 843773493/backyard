@@ -21,7 +21,9 @@ from app.core.path_utils import get_session_path_resolver
 from app.core.text_diff import apply_source_unified_diff
 from app.domain.itemized.hashing import sha256_jcs
 from app.gateway.runtime.process_lifecycle import ManagedProcess
-from app.services.business.session_context_query.resources import session_resource_uri
+from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
+    session_resource_uri,
+)
 from app.testing.model_stream import load_model_stream_config
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import source_workbench_assets

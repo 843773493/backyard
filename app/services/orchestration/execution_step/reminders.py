@@ -13,7 +13,9 @@ from app.abstractions.internal_message import PreparedInternalMessage
 from app.agents.tool_identity import TOOL_DISCOVERY_NAME
 from app.prompting import PromptSection, internal_message_factory
 from app.services.business.communication.addresses import GlobalThreadAddress
-from app.services.business.session_context_query.resources import session_resource_uri
+from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
+    session_resource_uri,
+)
 from app.services.orchestration.event_stream.contracts import (
     SuccessfulToolCall,
 )

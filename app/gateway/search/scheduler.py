@@ -38,10 +38,11 @@ from app.schemas.search_federation import (
     FederatedSearchSourceDTO,
     FederatedSearchSummaryDTO,
 )
-from app.services.business.session_context_query.resources import (
+from app.services.infrastructure.resource_platform.virtual_resources.resolver import (
+    ResourceUriResolveError,
+)
+from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
     parse_session_context_ref,
-    session_resource_identity,
-    workspace_session_inventory_identity,
 )
 
 logger = logging.getLogger(__name__)
@@ -265,18 +266,16 @@ async def search_events(
                         context = page.context
                         references = [(context, "workspace_sessions"), *((match, "session") for match in context.matches)]
                         for reference, kind in references:
-                            resource = parse_session_context_ref(resource_identity=reference.resource_identity,
-                                uri=reference.uri, scope=reference.scope, local_gateway_id=job.key.owner.gateway_id)
+                            try:
+                                resource = parse_session_context_ref(resource_identity=reference.resource_identity,
+                                    uri=reference.uri, scope=reference.scope, local_gateway_id=job.key.owner.gateway_id)
+                            except (ValueError, ResourceUriResolveError) as error:
+                                raise SearchBranchError("invalid_response", "上下文搜索返回了无效的资源引用") from error
                             if resource.scope != "workspace" or resource.scope_id != job.key.owner.workspace_id or (
                                 resource.gateway_authority is not None or resource.kind != kind
                             ):
                                 raise SearchBranchError("invalid_response", "上下文搜索返回了其它资源或 owner 的身份")
-                            if kind == "workspace_sessions":
-                                expected_identity = workspace_session_inventory_identity(job.key.owner.workspace_id)
-                            else:
-                                assert resource.session_id is not None
-                                expected_identity = session_resource_identity(job.key.owner.workspace_id, resource.session_id)
-                            if resource.resource_identity != expected_identity:
+                            if not resource.identity_matches_uri():
                                 raise SearchBranchError("invalid_response", "上下文搜索的资源身份与规范 URI 不一致")
                     count = page.result_count
                     if (isinstance(page, WorkspaceSearchResultDTO) and isinstance(job.request, WorkspaceSearchRequest)

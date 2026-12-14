@@ -105,11 +105,11 @@ from app.schemas.internal_v2.workspace_file_transfers import (
     COPY_PARTY_URL_HEADER,
     UPLOAD_PUBLICATION_AUTH_PATH,
 )
-from app.services.business.session_context_query.resources import (
-    parse_session_context_ref,
-)
 from app.services.infrastructure.resource_platform.virtual_resources.resolver import (
     ResourceUriResolveError,
+)
+from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
+    parse_session_context_ref,
 )
 
 router = APIRouter()

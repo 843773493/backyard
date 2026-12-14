@@ -85,11 +85,11 @@ from app.schemas.internal_v2.session import (
 )
 from app.schemas.internal_v2.trace import TraceEventDTO
 from app.services.business.archive_stop import wait_for_archive_stop
-from app.services.business.session_context_query.resources import (
+from app.services.infrastructure.config_service import ConfigService
+from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
     session_resource_identity,
     session_resource_uri,
 )
-from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.session_trace.store import TraceEventStore
 from app.services.infrastructure.session_trace.trace_cursor import (
     bind_trace_cursor,

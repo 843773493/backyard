@@ -22,10 +22,6 @@ from app.core.session_control_thread_catalog.search import (
 from app.core.trace_middleware import TraceMiddleware
 from app.schemas.internal_v2.search import SearchProviderCapabilityDTO
 from app.services.business.search.service import WorkspaceSearchService
-from app.services.business.session_context_query.resources import (
-    workspace_session_inventory_identity,
-    workspace_session_inventory_uri,
-)
 from app.services.business.session_navigation.thread_search import (
     ThreadSearchCursorError,
 )
@@ -34,6 +30,10 @@ from app.services.business.session_turn_history.workspace_search import (
 )
 from app.services.infrastructure.resource_platform.navigation_contract import (
     ResourceFileOperationError,
+)
+from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
+    workspace_session_inventory_identity,
+    workspace_session_inventory_uri,
 )
 
 

@@ -11,7 +11,7 @@ import pytest
 from app.core.path_utils import get_session_path_resolver, workspace_context
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.core.session_control_store import SessionControlStore
-from app.services.business.session_context_query.resources import (
+from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
     gateway_session_inventory_identity,
     gateway_session_inventory_uri,
     session_resource_identity,
@@ -80,6 +80,27 @@ async def test_a04_remote_session_inventory_search_and_durable_read(communicatio
         )
         assert result["items"] and result["returned_chars"] <= 16384
         evidence.append({"read":request, "result":result})
+        if scope == "gateway":
+            # Gateway 集合搜索使用分支搜索合同，Workspace 精确查询继续使用原资源接口。
+            resource_target = {"gateway_id": target.gateway_id, **{key: request[key] for key in ("resource_identity", "uri", "scope")}}
+            for source_name in ("session_catalog", "session_information"):
+                found = await source.client.post("/api/gateway/federation/relay", json={
+                    "operation": "read", "resource_target": resource_target,
+                    "body": {"source_gateway_id": source.gateway_id, "resource_target": resource_target,
+                             "resource_search": {"scope": {"mode": "origin", "origin": {
+                                 "gateway_id": target.gateway_id, "workspace_id": target.workspace_id,
+                             }}, "queries": [{"category": "context", "operation": "content", "match_mode": "literal",
+                                               "query": "a04-uri-target", "context": {"sources": [source_name]}}]}},
+                })
+                assert found.status_code == 200, found.text
+                assert found.headers["X-Request-ID"] == found.json()["request_id"]
+                events = found.json()["data"]["events"]
+                page, = (event["page"] for event in events if event["type"] == "page")
+                matches = page["context"]["matches"]
+                assert matches and all(match["uri"] == session_uri for match in matches)
+                assert events[-1]["summary"]["state"] == "complete"
+                evidence.append({"gateway_search": source_name, "result": events})
+            continue
         search = {key:request[key] for key in ("resource_identity","uri","scope")}
         for source_name in ("session_catalog", "session_information"):
             search.update({"query":"a04-uri-target", "sources":[source_name]})

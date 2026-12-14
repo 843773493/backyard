@@ -132,10 +132,6 @@ from app.schemas.internal_v2.turn import TurnHistoryLoadRequest, TurnHistoryPage
 from app.services.business.job.service import JobService
 from app.services.business.message_service import MessageService
 from app.services.business.session_context_fork_service import SessionContextForkService
-from app.services.business.session_context_query.resources import (
-    session_resource_identity,
-    workspace_session_inventory_uri,
-)
 from app.services.business.session_service import SessionService
 from app.services.business.user_content_builder import UserContentBuilder
 from app.services.business.workspace_resources.owner import WorkspaceResourceOwner
@@ -151,6 +147,10 @@ from app.services.infrastructure.resource_platform.derivation.types import (
 )
 from app.services.infrastructure.resource_platform.registry.semantic_registry import (
     ResourceRegistry,
+)
+from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
+    session_resource_identity,
+    workspace_session_inventory_uri,
 )
 from app.services.infrastructure.rollout_context.activation.body import (
     ResourceActivationBodyStore,

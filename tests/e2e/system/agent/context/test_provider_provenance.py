@@ -35,7 +35,7 @@ from app.domain.itemized.hashing import (
 )
 from app.schemas.internal_v2.session_context import SessionContextReadResultDTO
 from app.services.business.resource_derivations.agents import WORKSPACE_AGENTS_SOURCE_ID
-from app.services.business.session_context_query.resources import (
+from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
     context_assembly_identity,
 )
 from app.services.infrastructure.rollout_context.assembly.content_store import (
@@ -54,7 +54,10 @@ from app.services.mapping.itemized.content_blocks import (
     reasoning_content_rows,
 )
 from tests.harness.python.run_context import TestRunContext
-from tests.support.api_helpers import patch_main_thread_selection, with_message_run_operation_id
+from tests.support.api_helpers import (
+    patch_main_thread_selection,
+    with_message_run_operation_id,
+)
 from tests.support.ports import e2e_ports_for_file
 from tests.support.processes.gateway import (
     LOCAL_TOKEN_HEADERS,

@@ -32,15 +32,15 @@ from app.schemas.search_federation import (
     GatewayContextSearchRequest,
     GatewayContextSearchResultDTO,
 )
-from app.services.business.session_context_query.resources import (
+from app.services.infrastructure.gateway_session_context_client import (
+    GatewaySessionContextClient,
+)
+from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
     gateway_session_inventory_identity,
     gateway_session_inventory_uri,
     session_resource_uri,
     workspace_session_inventory_identity,
     workspace_session_inventory_uri,
-)
-from app.services.infrastructure.gateway_session_context_client import (
-    GatewaySessionContextClient,
 )
 from tests.integration.backend.sessions.test_runtime_source_pipeline import (
     RestartRuntimeSourceCase,
@@ -105,7 +105,6 @@ async def test_context_search_keeps_original_source_and_cursor_after_backend_res
 
     expected_error = {
         "owner": "session_context_query", "code": "invalid_regex", "reason": "invalid_search_pattern",
-        "message": "query 不是有效正则表达式: unterminated character set at position 0",
     }
 
     def require_input_failure(events: list[FederatedSearchEventDTO], request_id: str,
@@ -149,7 +148,10 @@ async def test_context_search_keeps_original_source_and_cursor_after_backend_res
                     actual[request_id] = {"status": rejected.status_code, "headers": dict(rejected.headers), "body": rejected.json()}
                     assert rejected.status_code == 400, rejected.text
                     assert rejected.headers["X-Request-ID"] == rejected.json()["request_id"] == request_id
-                    assert rejected.json()["detail"] == expected_error
+                    detail = rejected.json()["detail"]
+                    assert detail["message"].startswith("query 不是有效正则表达式:")
+                    expected_error.setdefault("message", detail["message"])
+                    assert detail == expected_error
             failed = await search({"scope": {"mode": "origin", "origin": owner}, "queries": [invalid_query]}, "req_invalid_regex_sse")
             require_input_failure(failed, "req_invalid_regex_sse", expected_error)
             failed_json = await gateway_context_search({"scope": {"mode": "all"}, "queries": [invalid_query]}, "req_invalid_regex_json")

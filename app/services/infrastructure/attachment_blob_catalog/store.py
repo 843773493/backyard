@@ -21,10 +21,9 @@ import portalocker
 from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
 
 from app.abstractions.resource_file_content import ResourceFileContent
-from app.core.atomic_fs import fsync_directory
 from app.core.exceptions import ForbiddenError
 from app.core.execution_identity import get_current_gateway_id
-from app.core.file_permissions import restrict_private_path_access
+from app.core.filesystem import fsync_directory, restrict_private_path_access
 from app.core.path_utils import get_session_path_resolver
 from app.core.phase_observer import observe_phase, observe_phase_sync
 from app.core.resource_uri import (

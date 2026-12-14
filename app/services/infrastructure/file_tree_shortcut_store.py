@@ -1,14 +1,13 @@
 from __future__ import annotations
 
 import json
-import os
-import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
 from pydantic import ValidationError
 
+from app.core.filesystem import atomic_write
 from app.core.resource_uri import parse_resource_uri
 from app.core.session_catalog_resolver import SessionCatalogPathResolver
 from app.schemas.internal_v2.workspace import (
@@ -297,27 +296,7 @@ class FileTreeShortcutStore:
 
     def _write_payload(self, path: Path, payload: dict[str, object]) -> None:
         with self._access("write"):
-            path.parent.mkdir(parents=True, exist_ok=True)
-            temporary_path: str | None = None
-            try:
-                with tempfile.NamedTemporaryFile(
-                    mode="w",
-                    encoding="utf-8",
-                    dir=path.parent,
-                    prefix=f".{path.name}.",
-                    suffix=".tmp",
-                    delete=False,
-                ) as temporary:
-                    temporary_path = temporary.name
-                    json.dump(payload, temporary, ensure_ascii=False, indent=2)
-                    temporary.write("\n")
-                    temporary.flush()
-                    os.fsync(temporary.fileno())
-                os.replace(temporary_path, path)
-                temporary_path = None
-            finally:
-                if temporary_path is not None and os.path.exists(temporary_path):
-                    os.unlink(temporary_path)
+            atomic_write(path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n", sync_directory=False)
 
     def _exists(self, path: Path) -> bool:
         with self._access("stat"):

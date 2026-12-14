@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import urlencode
 
-from app.core.atomic_fs import native_io_path
+from app.core.filesystem import native_io_path
 from app.core.identifier import create_prefixed_id
 from app.core.session_catalog_resolver import SessionCatalogPathResolver
 from app.core.session_lifecycle_gate import (

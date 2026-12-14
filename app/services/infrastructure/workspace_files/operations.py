@@ -13,9 +13,9 @@ from collections.abc import Callable
 from pathlib import Path, PureWindowsPath
 from threading import RLock
 
-from app.core.atomic_fs import fsync_directory, native_io_path
 from app.core.exceptions import ForbiddenError
 from app.core.failures import failure_detail, mark_public_failure, report_failure
+from app.core.filesystem import fsync_directory, native_io_path
 from app.core.path_utils import is_resource_uri_input, safe_join
 from app.core.resource_uri import file_uri_child, file_uri_root, parse_resource_uri
 from app.core.session_lifecycle_gate import OperationHolderGate

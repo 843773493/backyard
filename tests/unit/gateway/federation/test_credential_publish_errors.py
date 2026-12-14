@@ -12,8 +12,8 @@ from typing import Self, TextIO, cast
 
 import pytest
 
-import app.gateway.credentials as credentials_module
-from app.core import atomic_fs
+from app.core.filesystem import _atomic as atomic_fs
+from app.core.filesystem import _permissions as file_permissions
 from app.gateway.credentials import FederationCredential, FederationCredentialStore
 
 
@@ -57,7 +57,7 @@ def inject_write_fault(publish_case: PublishCase) -> Callable[[pytest.MonkeyPatc
     case = publish_case
     mkdir, mkstemp = Path.mkdir, atomic_fs.tempfile.mkstemp
     fdopen, fsync, publish = os.fdopen, os.fsync, os.replace
-    restrict = credentials_module.restrict_private_path_access
+    restrict = file_permissions.restrict_private_path_access
 
     def install(patch: pytest.MonkeyPatch, stage: str, failure: BaseException | None = None) -> WriteFault:
         fault = WriteFault(failure if failure is not None else OSError(errno.EIO, f"private-write-marker {case.path}", str(case.path)))
@@ -123,6 +123,7 @@ def inject_write_fault(publish_case: PublishCase) -> Callable[[pytest.MonkeyPatc
         def permissions(path: Path, *, descriptor: int | None = None) -> None:
             assert path in fault.temporaries and descriptor is not None
             if stage == "permissions":
+                assert os.fstat(descriptor).st_size == 0
                 raise fault.error
             restrict(path, descriptor=descriptor)
 
@@ -139,7 +140,7 @@ def inject_write_fault(publish_case: PublishCase) -> Callable[[pytest.MonkeyPatc
 
         patch.setattr(atomic_fs.tempfile, "mkstemp", create_temp)
         patch.setattr(atomic_fs.os, "fdopen", open_stream)
-        patch.setattr(credentials_module, "restrict_private_path_access", permissions)
+        patch.setattr(file_permissions, "restrict_private_path_access", permissions)
         patch.setattr(atomic_fs.os, "fsync", sync)
         patch.setattr(atomic_fs.os, "replace", replace_file)
         return fault

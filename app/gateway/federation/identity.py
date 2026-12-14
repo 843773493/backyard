@@ -7,7 +7,6 @@ channel 握手用既有 federation token 认证对端，再把对端在 hello �
 
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -18,10 +17,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PublicKey,
 )
 
-from app.core.file_permissions import (
-    require_private_file_access,
-    restrict_private_path_access,
-)
+from app.core.filesystem import atomic_write_private, open_private_file
 from app.protocol.federation import (
     FEDERATION_CHANNEL_EPOCH_STALE,
     FEDERATION_GRANT_INVALID_SIGNATURE,
@@ -42,24 +38,25 @@ def load_or_create_signing_key(gateway_root: Path) -> Ed25519PrivateKey:
     """读取或原子创建 Ed25519 私钥，权限必须为 0600。"""
 
     path = signing_key_path(gateway_root)
-    if path.exists():
-        with path.open("rb") as file:
-            require_private_file_access(path, descriptor=file.fileno())
-            private_key = serialization.load_pem_private_key(file.read(), password=None)
-        if not isinstance(private_key, Ed25519PrivateKey):
-            raise ValueError(f"Gateway 联邦签名私钥类型非法: {path}")
-        return private_key
-    path.parent.mkdir(parents=True, exist_ok=True)
-    private_key = Ed25519PrivateKey.generate()
-    payload = private_key.private_bytes(
-        encoding=serialization.Encoding.PEM,
-        format=serialization.PrivateFormat.PKCS8,
-        encryption_algorithm=serialization.NoEncryption(),
-    )
-    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(descriptor, "wb") as file:
-        restrict_private_path_access(path, descriptor=file.fileno())
-        file.write(payload)
+    try:
+        stream = open_private_file(path)
+    except FileNotFoundError:
+        generated = Ed25519PrivateKey.generate()
+        payload = generated.private_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PrivateFormat.PKCS8,
+            encryption_algorithm=serialization.NoEncryption(),
+        )
+        try:
+            atomic_write_private(path, payload, exclusive=True)
+        except FileExistsError:
+            stream = open_private_file(path)
+        else:
+            return generated
+    with stream:
+        private_key = serialization.load_pem_private_key(stream.read(), password=None)
+    if not isinstance(private_key, Ed25519PrivateKey):
+        raise ValueError(f"Gateway 联邦签名私钥类型非法: {path}")  # noqa: TRY004 - 保留持久输入校验错误类型。
     return private_key
 
 

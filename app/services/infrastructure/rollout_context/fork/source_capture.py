@@ -11,7 +11,7 @@ from contextlib import closing
 from dataclasses import asdict
 from pathlib import Path
 
-from app.core.atomic_fs import fsync_directory, fsync_file, native_io_path
+from app.core.filesystem import fsync_directory, fsync_file, native_io_path
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.core.sqlite_state import load_sql, sqlite_file_uri
 from app.domain.itemized.hashing import canonical_json_bytes

@@ -21,10 +21,10 @@ from typing import TYPE_CHECKING, NamedTuple
 from wcmatch import glob as wcglob
 
 from app.abstractions.resource_file_content import ResourceFileReader
-from app.core.atomic_fs import native_io_path
 from app.core.distribution_identity import load_distribution_id
 from app.core.exceptions import ForbiddenError
 from app.core.failures import file_access, public_failure_message
+from app.core.filesystem import native_io_path
 from app.core.fuzzy import is_subsequence
 from app.core.path_utils import is_resource_uri_input
 from app.core.resource_uri import (

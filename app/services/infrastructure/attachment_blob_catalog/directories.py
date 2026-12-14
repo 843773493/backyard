@@ -9,8 +9,9 @@ import stat
 from pathlib import Path
 from typing import BinaryIO
 
-from app.core.atomic_fs import fsync_directory, native_io_path
-from app.core.file_permissions import (
+from app.core.filesystem import (
+    fsync_directory,
+    native_io_path,
     prepare_readonly_directory_removal,
     protect_readonly_file,
     restrict_private_path_access,

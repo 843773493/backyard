@@ -11,9 +11,11 @@ from dataclasses import dataclass
 from errno import EXDEV
 from pathlib import Path
 
-from app.core.atomic_fs import fsync_directory, fsync_file, native_io_path
 from app.core.failures import mark_public_failure
-from app.services.infrastructure.workspace_files.runtime import (
+from app.core.filesystem import (
+    fsync_directory,
+    fsync_file,
+    native_io_path,
     rename_entry_exclusive,
 )
 from app.services.infrastructure.workspace_files.store import canonical_json, digest

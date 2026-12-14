@@ -17,9 +17,9 @@ from uuid import uuid4
 
 import portalocker
 
-from app.core.atomic_fs import fsync_directory, fsync_file, native_io_path
 from app.core.config_migration_guard import require_settled_config_migration
 from app.core.failures import failure_detail
+from app.core.filesystem import fsync_directory, fsync_file, native_io_path
 
 SQLITE_BUSY_TIMEOUT_MS: Final = 5000
 

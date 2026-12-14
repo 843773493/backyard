@@ -10,7 +10,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from app.core.atomic_fs import fsync_directory, fsync_file, native_io_path
+from app.core.filesystem import fsync_directory, fsync_file, native_io_path
 from app.core.identifier import create_uuid_hex
 from app.core.resource_uri import parse_resource_uri
 from app.core.sqlite_state import sqlite_file_uri, utc_now_text

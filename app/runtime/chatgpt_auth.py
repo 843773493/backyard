@@ -3,7 +3,6 @@ from __future__ import annotations
 import base64
 import json
 import os
-import tempfile
 import time
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
@@ -15,7 +14,11 @@ from typing import Any
 import httpx
 
 from app.core.failures import failure_detail, mark_provider_failure, mark_public_failure
-from app.core.file_permissions import restrict_private_path_access
+from app.core.filesystem import (
+    atomic_write_private,
+    open_private_file,
+    restrict_private_path_access,
+)
 from app.core.path_utils import get_boxteam_home
 from app.runtime.network_proxy import ProxyRoutes
 
@@ -145,8 +148,11 @@ def _ready_chatgpt_credential(token_directory: Path, *, routes: ProxyRoutes | No
 
 
 def _read_auth_record(auth_file: Path) -> dict[str, Any]:
-    with _auth_file_access(auth_file, artifact="chatgpt_auth", stage="read"):
-        auth_data = json.loads(auth_file.read_text(encoding="utf-8"))
+    with (
+        _auth_file_access(auth_file, artifact="chatgpt_auth", stage="read"),
+        open_private_file(auth_file) as stream,
+    ):
+        auth_data = json.loads(stream.read().decode("utf-8"))
     if not isinstance(auth_data, dict):
         raise TypeError("ChatGPT OAuth 凭据必须为 JSON 对象")
     access_token = auth_data.get("access_token")
@@ -262,13 +268,18 @@ def _auth_file_access(source: Path, *, artifact: str, stage: str) -> Iterator[No
     try:
         yield
     except (OSError, RuntimeError) as error:
-        error.add_note(f"OAuth 凭据位置: {source}")
-        detail = failure_detail(
-            error, stage=stage, label=f"OAuth 凭据访问失败: artifact={artifact}", include_reason=False,
-        )
-        if isinstance(error, OSError):
-            raise mark_public_failure(type(error)(error.errno, detail, None, getattr(error, "winerror", None))) from error
-        raise mark_public_failure(RuntimeError(detail)) from error
+        raise _auth_file_error(source, artifact, stage, error) from error
+
+
+def _auth_file_error(source: Path, artifact: str, stage: str, error: OSError | RuntimeError) -> Exception:
+    error.add_note(f"OAuth 凭据位置: {source}")
+    detail = failure_detail(
+        error, stage=stage, label=f"OAuth 凭据访问失败: artifact={artifact}", include_reason=False,
+    )
+    projected = (type(error)(error.errno, detail, None, getattr(error, "winerror", None))
+                 if isinstance(error, OSError) else RuntimeError(detail))
+    projected.__cause__ = error
+    return mark_public_failure(projected)
 
 
 def _build_litellm_auth_record(source: Path) -> dict[str, Any]:
@@ -314,48 +325,26 @@ def _build_litellm_auth_record(source: Path) -> dict[str, Any]:
 def _publish_auth_record(target: Path, record: dict[str, Any], *, replace_existing: bool) -> None:
     with _auth_file_access(target, artifact="chatgpt_auth", stage="prepare"):
         target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with _auth_file_access(target, artifact="chatgpt_auth", stage="permissions"):
         restrict_private_path_access(target.parent, is_directory=True)
-        if replace_existing and target.exists():
-            restrict_private_path_access(target)
-    with _auth_file_access(target, artifact="chatgpt_auth", stage="create_temp"):
-        fd, temporary_name = tempfile.mkstemp(prefix=".auth.", suffix=".tmp", dir=target.parent)
-    temporary: Path | None = Path(temporary_name)
-    primary_error: BaseException | None = None
+
+    def project_error(stage: str, error: BaseException) -> BaseException:
+        if stage == "publish_exclusive" and isinstance(error, FileExistsError):
+            return error
+        if not isinstance(error, (OSError, RuntimeError)):
+            return error
+        return _auth_file_error(target, "chatgpt_auth", stage, error)
+
     try:
-        with (
-            _auth_file_access(temporary, artifact="chatgpt_auth", stage="write"),
-            os.fdopen(fd, "w", encoding="utf-8") as stream,
-        ):
-            # 先交给stream持有fd，权限设置失败也必须关闭本次描述符。
-            restrict_private_path_access(temporary, descriptor=fd)
-            json.dump(record, stream, ensure_ascii=False)
-            stream.write("\n")
-            stream.flush()
-            os.fsync(stream.fileno())
-        with _auth_file_access(target, artifact="chatgpt_auth", stage="publish"):
-            if replace_existing:
-                os.replace(temporary, target)
-                temporary = None
-            else:
-                try:
-                    os.link(temporary, target)
-                except FileExistsError:
-                    return
-    except BaseException as error:
-        primary_error = error
-        raise
-    finally:
-        if temporary is not None:
-            try:
-                with _auth_file_access(temporary, artifact="chatgpt_auth", stage="cleanup"):
-                    temporary.unlink(missing_ok=True)
-            except (OSError, RuntimeError) as cleanup_error:
-                if primary_error is not None:
-                    raise BaseExceptionGroup(
-                        "OAuth 凭据发布与临时清理均失败: artifact=chatgpt_auth, stage=cleanup",
-                        [primary_error, cleanup_error],
-                    ) from primary_error
-                raise
+        atomic_write_private(
+            target, json.dumps(record, ensure_ascii=False) + "\n",
+            inherit=True, exclusive=not replace_existing, sync_directory=False, project_error=project_error,
+        )
+    except FileExistsError:
+        if replace_existing:
+            raise
+        # 保持并发赢家；此处不使用未赢得发布的候选。
+        _read_auth_record(target)
 
 
 def _jwt_exp(token: str) -> int:

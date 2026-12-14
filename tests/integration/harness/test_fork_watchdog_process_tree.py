@@ -15,13 +15,13 @@ from pathlib import Path
 import psutil
 import pytest
 
-from app.core.atomic_fs import native_io_path
+from app.core.filesystem import native_io_path
 from tests.harness.python.run_context import TestRunContext
 
 PROBE = r"""
 import json, os, subprocess, sys, time
 from pathlib import Path
-from app.core.atomic_fs import native_io_path
+from app.core.filesystem import native_io_path
 from tests.support.fork_deadline import ForkDeadlineWatchdog
 root, artifacts, mode = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
 os.chdir(root)

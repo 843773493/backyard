@@ -39,7 +39,7 @@ async def test_creation_failure_keeps_native_location_in_diagnostics_only(
     catalog = service.path_resolver.catalog_store
     original_error = PermissionError(errno.EACCES, f"原生调用拒绝 {locator}", locator)
     parent = await service.create(SessionCreateRequest(title="创建错误测试父会话"))
-    write = session_creation._atomic_write_bytes
+    write = session_creation._atomic_write
     read = Path.read_bytes
     rename = session_creation.os.rename
     publish_rename = creation._rename_staging_to_target
@@ -67,7 +67,7 @@ async def test_creation_failure_keeps_native_location_in_diagnostics_only(
 
     with monkeypatch.context() as failure, caplog.at_level(logging.ERROR, logger="app.core.session_creation"):
         if stage == "prepare":
-            failure.setattr(session_creation, "_atomic_write_bytes", fail_write)
+            failure.setattr(session_creation, "_atomic_write", fail_write)
         elif stage == "verify":
             failure.setattr(Path, "read_bytes", fail_read)
         else:

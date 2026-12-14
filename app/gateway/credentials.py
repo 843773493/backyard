@@ -9,11 +9,7 @@ from pathlib import Path
 
 import portalocker
 
-from app.core.atomic_fs import atomic_write_text
-from app.core.file_permissions import (
-    require_private_file_access,
-    restrict_private_path_access,
-)
+from app.core.filesystem import atomic_write_private, open_private_file
 from app.core.gateway_credentials import credential_file_error
 from app.core.identifier import create_prefixed_id, validate_gateway_id
 
@@ -101,17 +97,18 @@ class FederationCredentialStore:
             self._save(credentials)
 
     def _load(self) -> dict[str, FederationCredential]:
-        stage = "open"
+        stream = open_private_file(
+            self._storage_path, missing_ok=True,
+            project_error=lambda stage, error: credential_file_error(
+                self._storage_path, "federation_credentials", "read", stage, error,
+            ),
+        )
+        if stream is None:
+            return {}
+        stage = "decode"
         try:
-            with self._storage_path.open("r", encoding="utf-8") as file:
-                # 校验与解析使用同一文件句柄，避免重复路径查询和替换竞态。
-                stage = "permissions"
-                require_private_file_access(
-                    self._storage_path,
-                    descriptor=file.fileno(),
-                )
-                stage = "decode"
-                payload = json.load(file)
+            with stream:
+                payload = json.loads(stream.read().decode("utf-8"))
                 stage = "close"
             stage = "validate"
             if not isinstance(payload, dict) or payload.get("schema_version") != 1:
@@ -127,9 +124,6 @@ class FederationCredentialStore:
                 result[credential.connection_id] = credential
             return result
         except (OSError, ValueError, TypeError, KeyError, RuntimeError) as error:
-            # 只有尚未打开的缺文件表示空库；权限核验等后续失败不能被当作未配置。
-            if stage == "open" and isinstance(error, FileNotFoundError):
-                return {}
             raise credential_file_error(self._storage_path, "federation_credentials", "read", stage, error) from error
 
     def _save(self, credentials: dict[str, FederationCredential]) -> None:
@@ -152,9 +146,8 @@ class FederationCredentialStore:
                 )
             return error
 
-        atomic_write_text(
+        atomic_write_private(
             self._storage_path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
-            prepare_file=lambda candidate, fd: restrict_private_path_access(candidate, descriptor=fd),
             sync_directory=False, project_error=project_error,
         )
 

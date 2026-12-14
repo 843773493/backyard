@@ -16,7 +16,6 @@ import jsonschema
 import portalocker
 import psutil
 
-from app.core.atomic_fs import fsync_directory
 from app.core.config_migration_guard import (
     config_migration_marker,
     require_settled_config_migration,
@@ -26,6 +25,7 @@ from app.core.config_sources import (
     config_revision,
     read_stable_config_file,
 )
+from app.core.filesystem import fsync_directory
 from app.core.sqlite_state import SQLiteProcessOwnership, sqlite_file_uri
 from app.core.workspace_identity import read_workspace_id
 from app.services.infrastructure.config.state import (

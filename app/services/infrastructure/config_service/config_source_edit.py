@@ -12,7 +12,6 @@ from uuid import uuid4
 import portalocker
 
 from app.agents.providers.request_parameters import REQUEST_PARAMETER_PROTOCOL_ALIASES
-from app.core.atomic_fs import atomic_write_bytes
 from app.core.config_migration_guard import require_settled_config_migration
 from app.core.config_sources import (
     StableConfigFile,
@@ -20,6 +19,7 @@ from app.core.config_sources import (
     read_stable_config_file,
     verify_stable_config_file,
 )
+from app.core.filesystem import atomic_write
 from app.core.workspace_identity import read_workspace_id
 from app.schemas.internal_v2.config import (
     ConfigDefinitionCopyDTO,
@@ -533,7 +533,7 @@ class ConfigSourceEditMixin:
                     service._prepare_candidate(service._require_snapshot(), candidate, idempotency_key=request.idempotency_key, source_edit=intent)
                 verify_stable_config_file(file)
                 if file.digest != intent["file_digest"]:
-                    atomic_write_bytes(file.path, text.encode("utf-8"))
+                    atomic_write(file.path, text.encode("utf-8"))
                 shared_key = service._shared_source_key(source_key)
                 if shared_key is not None and service._source_owner is not None:
                     service._source_owner.observe(uri=service._source_uri_for_path(file.path), presence="present",

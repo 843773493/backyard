@@ -3,8 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from app.core.atomic_fs import atomic_write_text
-from app.core.file_permissions import restrict_private_path_access
+from app.core.filesystem import atomic_write
 
 
 def read_json_object(path: Path, *, default: dict[str, object]) -> dict[str, object]:
@@ -18,8 +17,7 @@ def read_json_object(path: Path, *, default: dict[str, object]) -> dict[str, obj
 
 
 def atomic_write_json(path: Path, payload: dict[str, object]) -> None:
-    atomic_write_text(
+    atomic_write(
         path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
-        prepare_file=lambda candidate, fd: restrict_private_path_access(candidate, descriptor=fd),
         sync_directory=False,
     )

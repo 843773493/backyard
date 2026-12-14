@@ -14,8 +14,8 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
-from app.core.atomic_fs import native_io_path
 from app.core.failures import file_access, mark_public_failure
+from app.core.filesystem import native_io_path
 from app.core.hashing import sha256_hex
 from app.core.path_utils import (
     get_workspace_root,

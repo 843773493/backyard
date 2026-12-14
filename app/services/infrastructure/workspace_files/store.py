@@ -16,7 +16,7 @@ from typing import Annotated, Literal
 
 from pydantic import ValidationError
 
-from app.core.atomic_fs import native_io_path
+from app.core.filesystem import native_io_path
 from app.core.hashing import sha256_hex
 from app.core.sqlite_state import load_sql, sqlite_file_uri, validate_sqlite_path_budget
 from app.domain.file_transfer import UPLOAD_LONG_REQUEST_SECONDS, upload_chunk_size

@@ -11,8 +11,8 @@ from stat import S_ISREG
 from typing import Never
 from uuid import UUID, uuid4
 
-from app.core.atomic_fs import fsync_directory, native_io_path
 from app.core.failures import report_failure
+from app.core.filesystem import fsync_directory, native_io_path
 from app.core.identifier import create_uuid_hex
 
 WORKSPACE_IDENTITY_FILE_NAME = "workspace-identity.json"

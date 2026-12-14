@@ -11,7 +11,7 @@ import commentjson
 import httpx
 import pytest
 
-from app.core.atomic_fs import native_io_path
+from app.core.filesystem import native_io_path
 from app.core.path_utils import get_session_path_resolver
 from app.services.infrastructure.node_debug.session.session_store import (
     NodeDebugSessionStore,

@@ -5,7 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from app.core import atomic_fs, file_permissions
+from app.core.filesystem import _atomic as atomic_fs
+from app.core.filesystem import _permissions as file_permissions
 from app.gateway.control import storage
 
 
@@ -42,30 +43,25 @@ def test_read_json_object_returns_a_copy_of_default_for_missing_file(
     assert first is not second
 
 
-def test_atomic_write_json_sets_private_windows_acl(
+def test_atomic_write_json_uses_directory_permissions(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    calls: list[Path] = []
-
-    def set_acl(path: Path, *, is_directory: bool) -> None:
-        calls.append(path)
+    def reject_acl_call(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("普通 JSON 不应查询或重设私有权限")
 
     monkeypatch.setattr(file_permissions, "_is_windows", lambda: True)
     monkeypatch.setattr(
-        file_permissions.windows_fs,
+        file_permissions._windows,
         "private_acl_is_current",
-        lambda *_args, **_kwargs: False,
+        reject_acl_call,
     )
-    monkeypatch.setattr(file_permissions.windows_fs, "set_private_acl", set_acl)
+    monkeypatch.setattr(file_permissions._windows, "set_private_acl", reject_acl_call)
     target = tmp_path / "gateway.json"
 
     storage.atomic_write_json(target, {"value": "serializable"})
 
     assert target.is_file()
-    assert len(calls) == 1
-    assert calls[0].parent == file_permissions.native_io_path(tmp_path)
-    assert calls[0] != file_permissions.native_io_path(target)
 
 
 def test_write_error_remains_primary_when_temporary_cleanup_fails(

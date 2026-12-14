@@ -4,15 +4,13 @@ from __future__ import annotations
 
 import os
 import stat
-import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from app.core.atomic_fs import native_io_path
 from app.core.failures import file_access, mark_public_failure, public_failure_message
+from app.core.filesystem import atomic_write, native_io_path
 from app.core.hashing import sha256_hex
-from app.services.infrastructure.workspace_files.runtime import rename_entry_exclusive
 
 
 class WorkspaceFileConflictError(RuntimeError):
@@ -87,29 +85,11 @@ def write_file_content(path: Path, content: bytes, *, reference: str,
                        before_replace: Callable[[], None] | None = None) -> None:
     """只发布已准备的字节，不重读文件。创建时由原子操作保证不覆盖。"""
     with file_access(reference, "publish"):
-        physical = native_io_path(path)
-        temporary_path: Path | None = None
-        try:
-            physical.parent.mkdir(parents=True, exist_ok=True)
-            descriptor, temporary_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=physical.parent)
-            temporary_path = Path(temporary_name)
-            with os.fdopen(descriptor, "wb") as stream:
-                stream.write(content)
-                stream.flush()
-                os.fsync(stream.fileno())
-            # TODO：Windows 使用继承 ACL；不要把 POSIX mode bits 当作安全边界。
-            if os.name != "nt" and mode is not None:
-                os.chmod(temporary_path, mode)
-            if before_replace is not None:
-                before_replace()
-            if exclusive:
-                rename_entry_exclusive(temporary_path, physical)
-            else:
-                os.replace(temporary_path, physical)
-            temporary_path = None
-        finally:
-            if temporary_path is not None:
-                temporary_path.unlink(missing_ok=True)
+        # Windows 正文遵循目录继承；POSIX 保留现有文件 mode。
+        atomic_write(
+            path, content, mode=mode if os.name != "nt" else None, before_publish=before_replace,
+            exclusive=exclusive, sync_directory=False,
+        )
 
 
 def publish_file_content(path: Path, content: bytes, *, before: FilePreimage, reference: str) -> FilePreimage:

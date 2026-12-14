@@ -31,8 +31,8 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Annotated
 
-from app.core.atomic_fs import native_io_path
 from app.core.failures import failure_detail
+from app.core.filesystem import native_io_path
 from app.core.session_catalog_store._schema import (
     _CATALOG_METADATA_SEED,
     _CATALOG_METADATA_TABLE_DDL,

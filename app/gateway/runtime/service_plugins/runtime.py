@@ -34,7 +34,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue
 from app.core.config_sources import config_revision
 from app.core.env import get_project_root
 from app.core.failures import report_failure
-from app.core.file_permissions import restrict_private_path_access
+from app.core.filesystem import atomic_write_private, open_private_file
 from app.core.shielded_cleanup import run_sync_shielded
 from app.gateway.federation.policy import Capability
 from app.gateway.plugins.dependencies import validate_gateway_runtime_target
@@ -53,7 +53,7 @@ from app.gateway.runtime.workspace_process import (
     _local_child_environment,
     resolve_python_executable,
 )
-from app.runtime.windows_fs import native_process_path
+from app.runtime.windows_process import native_process_path
 from app.schemas.gateway.diagnostics import PluginRuntimeObservationDTO
 from app.schemas.gateway.plugin_commands import (
     PluginCommandPublication,
@@ -598,22 +598,17 @@ class GatewayPluginRuntime:
     def _persist_record(self, key: Slot, slot: PluginSlot) -> None:
         if slot.receipt is None or slot.base_url is None or slot.token is None:
             raise RuntimeError("插件实例缺少持久接管身份")
-        record_path = self._record(key)
-        record_path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = record_path.with_suffix(".tmp")
-        with temporary.open("w", encoding="utf-8") as stream:
-            restrict_private_path_access(temporary, descriptor=stream.fileno())
-            stream.write(_ProcessRecord(
-                binding=slot.binding,
-                revision=slot.revision,
-                parameters_revision=slot.parameters_revision,
-                process_id=slot.receipt.process_id,
-                created_at=psutil.Process(slot.receipt.process_id).create_time(),
-                instance_id=slot.receipt.instance_id,
-                base_url=slot.base_url,
-                token=slot.token,
-            ).model_dump_json())
-        temporary.replace(record_path)
+        record = _ProcessRecord(
+            binding=slot.binding,
+            revision=slot.revision,
+            parameters_revision=slot.parameters_revision,
+            process_id=slot.receipt.process_id,
+            created_at=psutil.Process(slot.receipt.process_id).create_time(),
+            instance_id=slot.receipt.instance_id,
+            base_url=slot.base_url,
+            token=slot.token,
+        )
+        atomic_write_private(self._record(key), record.model_dump_json(), sync_file=False, sync_directory=False)
 
     def _check_receipt(self, slot: PluginSlot, receipt: PluginInstanceStatus, instance_id: str) -> None:
         assert slot.declaration is not None
@@ -812,7 +807,8 @@ class GatewayPluginRuntime:
         adopted: dict[Slot, PluginSlot] = {}
         try:
             for path in self.directory.glob("*.json"):
-                record = _ProcessRecord.model_validate_json(path.read_text(encoding="utf-8"))
+                with open_private_file(path) as stream:
+                    record = _ProcessRecord.model_validate_json(stream.read())
                 key = self.key(record.binding)
                 if path != self._record(key):
                     raise ValueError("插件进程发现记录与原槽位不符")

@@ -8,7 +8,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from app.core.atomic_fs import native_io_path
+from app.core.filesystem import native_io_path
 from app.testing.model_stream import (
     ModelCallIdentity,
     ModelStreamHTTPTransport,

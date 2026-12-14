@@ -12,8 +12,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.core.atomic_fs import atomic_write_bytes, native_io_path
 from app.core.exceptions import NotFoundError
+from app.core.filesystem import atomic_write, native_io_path
 from app.core.path_utils import get_session_path_resolver
 from app.core.session_catalog_resolver import SessionCatalogPathResolver
 from app.schemas.internal_v2.llm_request_log import (
@@ -87,7 +87,7 @@ def update_request_log_index(directory: Path, *, model_call_ids: set[str], threa
     match = reference.model_dump(mode="json")
     for model_call_id in model_call_ids:
         index[_request_log_index_key(thread_id, model_call_id)] = match
-    atomic_write_bytes(path, json.dumps(index, ensure_ascii=False, separators=(",", ":")).encode())
+    atomic_write(path, json.dumps(index, ensure_ascii=False, separators=(",", ":")).encode())
 
 
 def _read_request_log_index(path: Path) -> dict[str, Any]:

@@ -11,7 +11,7 @@ import portalocker
 import pytest
 
 from app.core import sqlite_state
-from app.core.atomic_fs import native_io_path
+from app.core.filesystem import native_io_path
 from tests.unit.core.storage.test_sqlite_errors import (
     diagnostic_sink as diagnostic_sink,  # noqa: PLC0414
 )

@@ -19,10 +19,10 @@ from boxteam_plugin_sdk.request_context import get_current_request_id
 from pydantic import ValidationError
 
 from app.core import resource_uri
-from app.core.atomic_fs import native_io_path
 from app.core.exceptions import ForbiddenError
 from app.core.execution_identity import get_current_gateway_id
 from app.core.failures import failure_detail, file_access
+from app.core.filesystem import native_io_path
 from app.core.path_utils import (
     is_resource_uri_input,
     resolve_native_file_path,
@@ -189,7 +189,7 @@ class WorkspaceFilePaths:
         """目标 owner 只归一现存逻辑路径段；未创建后缀保留请求拼写。"""
         if os.name != "nt" or parsed.kind != "files":
             return parsed.display_uri
-        from app.runtime.windows_fs import entry_name
+        from app.core.filesystem import entry_name
 
         parts: list[str] = []
         current = root

@@ -30,7 +30,7 @@ from pydantic import JsonValue, TypeAdapter
 from app.gateway.runtime.ssh_process import start_ssh_tunnel_process
 from app.gateway.service_types import LocalForwardSpec
 from app.gateway.ssh_command import build_ssh_command
-from app.runtime.windows_fs import native_process_path
+from app.runtime.windows_process import native_process_path
 from app.schemas.gateway.plugin_installation import (
     PluginInstallOperationDTO,
     PluginSourceArtifact,

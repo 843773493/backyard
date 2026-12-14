@@ -24,7 +24,6 @@ from app.agents.upstream_request_trace import (
     end_upstream_capture,
     record_upstream_error,
 )
-from app.core.atomic_fs import atomic_write_bytes
 from app.core.bounded_json import bound_json_value
 from app.core.execution_admission_context import require_current_execution_admission
 from app.core.failures import (
@@ -33,6 +32,7 @@ from app.core.failures import (
     failure_message,
     report_failure,
 )
+from app.core.filesystem import atomic_write
 from app.core.job_context import get_current_model_plan_binding
 from app.core.path_utils import get_session_path_resolver, get_sessions_dir
 from app.core.shielded_cleanup import run_sync_shielded
@@ -238,7 +238,7 @@ class LLMLoggingMiddleware(AgentMiddleware[StateT, Any, Any]):
                               if isinstance((value := message.response_metadata.get("model_call_id")), str) and value)
         # 序列化可并发，写入和轮转共用锁，避免另一 writer 删掉正在统计的文件。
         with _LOG_WRITE_LOCK:
-            atomic_write_bytes(log_file, serialized_log)
+            atomic_write(log_file, serialized_log)
             removed = self._prune_session_logs(log_file.parent)
             if model_call_ids or removed:
                 match = LLMRequestLogMatchDTO(

@@ -396,7 +396,7 @@ async def test_source_intent_survives_file_boundary_failure_and_reopens_in_same_
 
     with monkeypatch.context() as fault:
         if phase == "before_replace":
-            fault.setattr(source_edit_module, "atomic_write_bytes", fail_before_replace)
+            fault.setattr(source_edit_module, "atomic_write", fail_before_replace)
         else:
             fault.setattr(case.service._snapshot_store, "_candidate_builder", fail_after_replace)
         response = await client.put(_SOURCE_URL, json=request)
@@ -459,7 +459,7 @@ async def test_source_interrupted_intent_rejects_changed_original_cas(source_edi
         raise OSError(5, "原子替换前故障", str(path))
 
     with monkeypatch.context() as fault:
-        fault.setattr(source_edit_module, "atomic_write_bytes", fail_before_replace)
+        fault.setattr(source_edit_module, "atomic_write", fail_before_replace)
         assert (await client.put(_SOURCE_URL, json=request)).status_code == 500
     source.write_text(source.read_text().replace("原来源注释", "外部已变更的来源注释"))
     if mutation in {"layer", "active"}:

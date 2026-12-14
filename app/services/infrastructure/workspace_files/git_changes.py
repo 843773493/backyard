@@ -14,8 +14,8 @@ from uuid import uuid4
 
 from boxteam_plugin_sdk.failures import redact_failure_text
 
-from app.core.atomic_fs import native_io_path
 from app.core.exceptions import ForbiddenError
+from app.core.filesystem import native_io_path
 from app.core.hashing import sha256_hex
 from app.core.resource_uri import file_uri_child
 from app.schemas.internal_v2.workspace import (

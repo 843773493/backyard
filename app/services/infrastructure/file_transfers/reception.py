@@ -8,8 +8,11 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from app.core.atomic_fs import fsync_directory, native_io_path
-from app.core.file_permissions import restrict_private_path_access
+from app.core.filesystem import (
+    fsync_directory,
+    native_io_path,
+    restrict_private_path_access,
+)
 from app.domain.file_transfer import UPLOAD_LONG_REQUEST_SECONDS
 from app.services.infrastructure.file_transfers.up2k import UploadPart
 

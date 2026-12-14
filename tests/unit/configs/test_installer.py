@@ -13,7 +13,7 @@ import commentjson
 import jsonschema
 import pytest
 
-from app.core import atomic_fs
+from app.core.filesystem import _atomic as atomic_fs
 from configs import installer
 from configs.boxteam import (
     SSH_BLOCK_BEGIN,

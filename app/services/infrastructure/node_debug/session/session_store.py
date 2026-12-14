@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 import re
 import stat
 from datetime import UTC, datetime
@@ -9,7 +8,7 @@ from typing import TypeVar
 
 from pydantic import BaseModel, ValidationError
 
-from app.core.atomic_fs import native_io_path
+from app.core.filesystem import atomic_write, native_io_path
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.core.session_control_store import SessionControlStore
 from app.schemas.internal_v2.node_debug import (
@@ -317,11 +316,7 @@ class NodeDebugSessionStore:
     @staticmethod
     def _atomic_write(path: Path, model: BaseModel, reference: str) -> None:
         try:
-            path = native_io_path(path)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-            temporary.write_text(model.model_dump_json(indent=2), encoding="utf-8")
-            os.replace(temporary, path)
+            atomic_write(path, model.model_dump_json(indent=2), sync_file=False, sync_directory=False)
         except OSError as error:
             raise type(error)(
                 error.errno,

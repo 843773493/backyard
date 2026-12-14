@@ -8,7 +8,7 @@ from stat import S_IRUSR, S_ISDIR, S_ISLNK, S_IWUSR, S_IXUSR
 
 import commentjson
 
-from app.core.atomic_fs import native_io_path
+from app.core.filesystem import native_io_path
 from configs import WORKSPACE_CONFIG_VERSION
 from tests.harness.python.run_context import observe_test_path
 

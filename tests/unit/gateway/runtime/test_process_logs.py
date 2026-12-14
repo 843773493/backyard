@@ -12,11 +12,13 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from boxteam_plugin_sdk.logging_contract import load_runtime_log_contract
 
-from app.core import file_permissions
+from app.core.filesystem import _permissions as file_permissions
+from app.gateway.runtime import process_lifecycle, process_logs
 from app.gateway.runtime.process_lifecycle import (
     AdoptedManagedProcess,
     LoggedProcessCleanupError,
@@ -93,33 +95,44 @@ def test_prune_inactive_counts_archives_and_keeps_active_and_newer_instances(tmp
     assert paths[0].with_name(paths[0].name + ".owner.lock").exists()
 
 
-def test_process_log_store_uses_private_windows_acl(
+def test_process_log_store_uses_directory_acl_and_checks_existing_files(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
     calls: list[Path] = []
+    checked: list[Path] = []
 
     def set_acl(path: Path, *, is_directory: bool) -> None:
         calls.append(path)
 
+    def query_acl(path: Path, *, is_directory: bool, descriptor: int | None = None) -> bool:
+        if is_directory:
+            return bool(calls)
+        assert descriptor is not None
+        checked.append(path)
+        return True
+
     monkeypatch.setattr(file_permissions, "_is_windows", lambda: True)
     monkeypatch.setattr(
-        file_permissions.windows_fs,
+        file_permissions._windows,
         "private_acl_is_current",
-        lambda *_args, **_kwargs: False,
+        query_acl,
     )
-    monkeypatch.setattr(file_permissions.windows_fs, "set_private_acl", set_acl)
+    monkeypatch.setattr(file_permissions._windows, "set_private_acl", set_acl)
+    monkeypatch.setattr(file_permissions._windows, "open_file_for_security_read", lambda path: path.open("rb"))
+    monkeypatch.setattr(
+        file_permissions._windows, "open_existing_append_for_security",
+        lambda path: os.open(path, os.O_WRONLY | os.O_APPEND),
+    )
 
-    with ProcessLogStore(tmp_path / "logs").open("gateway") as stream:
+    store = ProcessLogStore(tmp_path / "logs")
+    with store.open("gateway") as stream:
         stream.write("private log\n")
-
-    assert calls[:3] == [
-        file_permissions.native_io_path(tmp_path / "logs/gateway"),
-        file_permissions.native_io_path(tmp_path / "logs/gateway/gateway.log.owner.lock"),
-        file_permissions.native_io_path(tmp_path / "logs/gateway/gateway.log"),
-    ]
-    assert calls[3].parent == calls[0] and calls[3].name.startswith("gateway.log.owner.json.")
-    assert calls[4:] == calls[1:2]
+    log_path = file_permissions.native_io_path(store.path_for("gateway"))
+    assert log_path not in checked
+    with store.open("gateway"):
+        assert log_path in checked
+    assert calls == [log_path.parent]
 
 
 def test_process_log_store_rotates_an_oversized_previous_log(tmp_path: Path) -> None:
@@ -179,32 +192,34 @@ def test_process_log_store_rejects_symbolic_link(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(os.name != "posix", reason="Windows 不使用 fchmod")
-def test_process_log_store_closes_descriptor_when_permission_update_fails(
+def test_process_log_store_closes_existing_descriptor_when_permission_check_fails(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     real_open = os.open
     opened_descriptors: list[int] = []
 
-    def tracked_open(path: Path, flags: int, mode: int) -> int:
+    store = ProcessLogStore(tmp_path / "logs")
+    with store.open("gateway"):
+        pass
+    log_path = store.path_for("gateway")
+    log_path.chmod(0o644)
+
+    def tracked_open(path: Path, flags: int, mode: int = 0o777) -> int:
         descriptor = real_open(path, flags, mode)
-        opened_descriptors.append(descriptor)
+        if path == log_path:
+            opened_descriptors.append(descriptor)
         return descriptor
 
-    def fail_fchmod(_: int, __: int) -> None:
-        if len(opened_descriptors) == 2:
-            raise PermissionError(errno.EACCES, "测试权限更新失败", str(tmp_path / "logs/gateway.log"))
-
     monkeypatch.setattr(os, "open", tracked_open)
-    monkeypatch.setattr(os, "fchmod", fail_fchmod)
 
     with pytest.raises(PermissionError, match="stage=file_permissions") as failure:
-        ProcessLogStore(tmp_path / "logs").open("gateway")
+        store.open("gateway")
     assert failure.value.errno == errno.EACCES
     assert str(tmp_path) not in str(failure.value)
-    assert "测试权限更新失败" in str(failure.value.__cause__)
+    assert str(log_path) in str(failure.value.__cause__)
 
-    assert len(opened_descriptors) == 2
+    assert len(opened_descriptors) == 1
     for descriptor in opened_descriptors:
         with pytest.raises(OSError):
             os.fstat(descriptor)
@@ -319,7 +334,7 @@ def test_log_close_failure_does_not_replace_startup_failure(
 async def test_long_working_directory_starts_in_the_original_directory(
     tmp_path: Path, asynchronous: bool, directory_units: int,
 ) -> None:
-    from app.core.atomic_fs import native_io_path
+    from app.core.filesystem import native_io_path
     from app.runtime.windows_process import open_windows_process
 
     directory = tmp_path / "插件工作目录 🚀 with spaces"
@@ -377,11 +392,11 @@ def windows_service_log(tmp_path, monkeypatch, managed_process_stub_factory, win
     store = ProcessLogStore(tmp_path / "logs")
     stream = store.open("backend", 12345)
     process = managed_process_stub_factory(timeout_once=False)
-    if os.name != "nt":
-        # 只模拟进程平台；日志仍使用宿主文件权限，不加载 Windows ACL。
-        monkeypatch.setattr(file_permissions, "_is_windows", lambda: False)
-        monkeypatch.setattr(file_permissions, "native_io_path", lambda path: path)
-    monkeypatch.setattr(os, "name", "nt")
+    # 只模拟进程平台，文件系统仍走实际宿主。
+    windows_os = SimpleNamespace(**vars(os))
+    windows_os.name = "nt"
+    monkeypatch.setattr(process_lifecycle, "os", windows_os)
+    monkeypatch.setattr(process_logs, "os", windows_os)
     stream.begin_spawn()
     stream.ownership.bind_process(root.pid)
     managed = ManagedProcess(process, stream)

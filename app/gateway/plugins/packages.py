@@ -21,7 +21,7 @@ import portalocker
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
 
-from app.core.atomic_fs import fsync_directory
+from app.core.filesystem import fsync_directory
 from app.gateway.federation.policy import CAPABILITIES
 from app.gateway.plugins.dependencies import (
     compatible_package_target,

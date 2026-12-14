@@ -31,7 +31,7 @@ app/core/
 │   ├── thread_residency_contracts.py
 │   └── update_units.py（升级单元声明与只读状态注册表）
 ├── 文件系统与持久化原语
-│   ├── atomic_fs.py / file_permissions.py / sqlite_state.py
+│   ├── filesystem/ / sqlite_state.py
 └── 会话创建、定位与专用持久化基础
     ├── session_control_primitives.py
     ├── session_catalog_resolver.py / session_catalog_components.py
@@ -60,10 +60,7 @@ app/core/
 - `failures.py`：产品公开错误与诊断的共享出口，复用 Python SDK 的纯提取、校验问题、脱敏与预算原语；Provider 标记、文件 I/O／SQLite 分类及原控制语义保持。普通、Provider 与校验异常保留有界脱敏原因，校验仅提供字段段、code 与原因，不输出 input/context。公共 Error 沿 code/message/details 合同构造；公开 JSON≤16 KiB、message≤8 KiB，诊断正文≤64 KiB、帧合计≤64，原因后代≤8、深度≤4，原更严格预算优先。诊断在构造时限量，不采集 locals，不再传 raw exc_info 或完整校验输入；原日志 sink 失败以安全诊断附在原异常上，保持主失败结算。身份／路径 owner 的独立公开事实合同保持原归属。
 - `sqlite_state.py` 的运行时拒绝复用 `failure_detail`；路径、VFS、进程锁与 schema 规则的原原因保留位置及日志次错，普通错误保留逻辑 artifact、阶段、SQLite 版本与系统码。`sqlite_transaction()` 结算单连接的提交和回滚，连接锁、回滚失败后的隔离、业务版本及提交后通知由存储 owner 管理。不得为日志故障改变锁、连接或迁移顺序，也不补建损坏账本声明的表。
 - `resource_uri.py`：资源 URI 的唯一纯 grammar、值对象与构造器，供 domain、Gateway 和 infrastructure 直接消费。只校验逻辑地址，不访问 catalog、正文、文件系统或网络；资源绑定、revision、能力和联邦策略仍归各自 owner。旧 `resource_platform/virtual_resources/grammar.py` 下线，不增加重导出 shim 或第二解析器。
-- `atomic_fs.py`：文件级 durability 原语（`fsync_directory`/`fsync_file`/
-  `atomic_write_bytes`）。会话创建、child thread 创建与子树删除共用同一套
-  tempfile + fsync + os.replace + 目录 fsync 语义，单点承载。
-- `file_permissions.py`：私有文件与目录权限、只读保护和指定只读目录的清理原语。POSIX 使用 `0600/0700`；Windows ACL 查询与写入统一调用 runtime 的 pywin32 边界，只授予所有者、SYSTEM 与本机管理员，不启动外部权限命令。清理只恢复指定目录及其直接普通文件的写位，不递归提权或跟随链接；不承载凭据格式或附件业务策略。
+- `filesystem/` 提供原生路径、同步、同目录原子发布和显式私有访问。普通发布遵循目录权限，私有读取校验实际句柄，数据 owner 决定何时使用私有权限及只读保护。
 - `search_deadline.py`：Gateway 与各领域查询共用端到端期限，区分传输中的 UTC 时间和实际执行的单调时钟。
 - `in_flight_read.py`：按 owner 提供的等价键获取或启动任务，任务完成时释放引用。授权、范围、等待者取消和关闭仍由调用方结算。
 - `time_schedule.py`：interval/cron、时区及skip/run_latest/catch_up的纯计划点计算，Gateway旧生成器与工作区持久任务共用；不保存游标、不调度执行。

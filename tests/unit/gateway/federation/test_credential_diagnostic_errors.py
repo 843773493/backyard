@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 import app.core.gateway_credentials as credential_diagnostics
-from app.core import atomic_fs
+from app.core.filesystem import _atomic as atomic_fs
 from app.gateway.credentials import FederationCredentialStore, load_or_create_gateway_id
 
 

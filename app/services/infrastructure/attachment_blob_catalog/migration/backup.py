@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
-from app.core.atomic_fs import atomic_write_bytes, fsync_directory, fsync_file
+from app.core.filesystem import atomic_write, fsync_directory, fsync_file
 from app.core.sqlite_state import SQLiteProcessOwnership, sqlite_file_uri
 from app.services.infrastructure.attachment_blob_catalog.maintenance import (
     AttachmentMaintenanceLock,
@@ -143,7 +143,7 @@ def prepare_backup(workspace: Path, directory: Path | None = None) -> dict[str, 
         directory.mkdir(parents=True, mode=0o700)
         journal = {"format_version": 1, "backup_id": uuid4().hex, "workspace_id": workspace_id,
                    "state": "preparing", "created_at": datetime.now(UTC).isoformat()}
-        atomic_write_bytes(directory / "journal.json", _json(journal))
+        atomic_write(directory / "journal.json", _json(journal))
         files = [_copy(source, checked_path(directory / "data", source.locator)) for source in sources]
         # 长复制窗口结束后再核对全部输入，不能把早期复制的旧文件与后期的新状态混合。
         for source in sources:
@@ -151,13 +151,13 @@ def prepare_backup(workspace: Path, directory: Path | None = None) -> dict[str, 
         manifest = {"format_version": 1, "backup_id": journal["backup_id"], "workspace_id": workspace_id,
                     "source_attachment_schema": SOURCE_ATTACHMENT_SCHEMA, "catalog_generation": generation,
                     "created_at": journal["created_at"], "files": files}
-        atomic_write_bytes(directory / "manifest.json", _json(manifest))
+        atomic_write(directory / "manifest.json", _json(manifest))
         _verify_files(directory, manifest)
         # 所有目录项与内容 durable 后，唯一 journal 发布备份完成。
         for path in sorted((path for path in directory.rglob("*") if path.is_dir()), key=lambda path: len(path.parts), reverse=True):
             fsync_directory(path)
         journal.update(state="prepared", manifest_sha256=file_digest(directory / "manifest.json"))
-        atomic_write_bytes(directory / "journal.json", _json(journal))
+        atomic_write(directory / "journal.json", _json(journal))
         fsync_directory(directory.parent)
         # 后续转换和安装显式消费此备份；prepared 本身不改变线上 locator。
         return verify_backup(directory)

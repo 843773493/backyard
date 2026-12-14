@@ -10,13 +10,13 @@ from typing import TYPE_CHECKING, cast
 
 import portalocker
 
-from app.core.atomic_fs import atomic_write_bytes
 from app.core.config_sources import (
     StableConfigFile,
     config_revision,
     read_stable_config_file,
     verify_stable_config_file,
 )
+from app.core.filesystem import atomic_write
 from app.schemas.gateway.config import (
     GatewayConfigReloadStatusDTO,
     GatewayConfigSourceDocumentDTO,
@@ -370,7 +370,7 @@ class GatewaySourceEditMixin:
                     if before_write is not None:
                         before_write()
                     self._verify_source_dependencies(candidate)
-                    atomic_write_bytes(file.path, text.encode())
+                    atomic_write(file.path, text.encode())
                 if has_private_inputs and remove_released_inputs is not None:
                     remove_released_inputs(previous_source)
                 return True

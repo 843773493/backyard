@@ -9,7 +9,9 @@ from pathlib import Path
 import pytest
 
 import app.core.gateway_credentials as credentials_module
-from app.core import file_permissions
+from app.core.filesystem import _atomic as atomic_fs
+from app.core.filesystem import _permissions as file_permissions
+from app.core.filesystem import atomic_write_private
 from app.core.gateway_credentials import get_gateway_local_token
 from app.gateway.credentials import FederationCredentialStore
 from app.gateway.federation.identity import load_or_create_signing_key, public_key_pem
@@ -24,11 +26,12 @@ def windows_acl_calls(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
 
     monkeypatch.setattr(file_permissions, "_is_windows", lambda: True)
     monkeypatch.setattr(
-        file_permissions.windows_fs,
+        file_permissions._windows,
         "private_acl_is_current",
-        lambda *_args, **_kwargs: False,
+        lambda _path, *, is_directory, descriptor=None: descriptor is not None,
     )
-    monkeypatch.setattr(file_permissions.windows_fs, "set_private_acl", set_acl)
+    monkeypatch.setattr(file_permissions._windows, "set_private_acl", set_acl)
+    monkeypatch.setattr(file_permissions._windows, "open_file_for_security_read", lambda path: path.open("rb"))
     return calls
 
 
@@ -45,7 +48,9 @@ def test_gateway_local_token_sets_and_checks_private_acl(
 
     credential_path = gateway_root / "credentials" / "local-token"
     assert first_token == second_token
-    assert windows_acl_calls == [file_permissions.native_io_path(credential_path)] * 2
+    assert len(windows_acl_calls) == 1
+    assert windows_acl_calls[0].parent == file_permissions.native_io_path(credential_path.parent)
+    assert windows_acl_calls[0].name.startswith(".local-token.")
 
 
 def test_federation_credential_store_secures_written_and_read_tokens(
@@ -62,12 +67,11 @@ def test_federation_credential_store_secures_written_and_read_tokens(
     loaded = store.get("rgw_test")
 
     assert loaded.token == issued.token
-    assert len(windows_acl_calls) == 2
+    assert len(windows_acl_calls) == 1
     temporary_path = windows_acl_calls[0]
     physical = file_permissions.native_io_path(credential_path)
     assert temporary_path.parent == physical.parent
     assert temporary_path != physical
-    assert windows_acl_calls[1] == physical
 
 
 def test_federation_signing_key_secures_written_and_read_private_key(
@@ -78,7 +82,9 @@ def test_federation_signing_key_secures_written_and_read_private_key(
     second_key = load_or_create_signing_key(tmp_path)
 
     assert public_key_pem(first_key) == public_key_pem(second_key)
-    assert windows_acl_calls == [file_permissions.native_io_path(tmp_path / "identity-signing-key.pem")] * 2
+    assert len(windows_acl_calls) == 1
+    assert windows_acl_calls[0].parent == file_permissions.native_io_path(tmp_path)
+    assert windows_acl_calls[0].name.startswith(".identity-signing-key.pem.")
 
 
 @pytest.mark.skipif(os.name != "nt", reason="需要真实 Windows DACL")
@@ -96,14 +102,14 @@ def test_windows_private_path_acl_uses_real_dacl_and_fast_path(
 
     file_permissions.restrict_private_path_access(path, is_directory=is_directory)
 
-    assert file_permissions.windows_fs.private_acl_is_current(
+    assert file_permissions._windows.private_acl_is_current(
         file_permissions.native_io_path(path), is_directory=is_directory,
     )
 
     def reject_acl_rewrite(*_: object, **__: object) -> None:
         raise AssertionError("已符合预期 DACL 时不得再次写入")
 
-    monkeypatch.setattr(file_permissions.windows_fs, "set_private_acl", reject_acl_rewrite)
+    monkeypatch.setattr(file_permissions._windows, "set_private_acl", reject_acl_rewrite)
     file_permissions.restrict_private_path_access(path, is_directory=is_directory)
 
 
@@ -174,7 +180,7 @@ def test_local_token_read_errors_preserve_credentials_and_explicit_retry(
 
     with monkeypatch.context() as patch:
         if damage == "permission-missing":
-            patch.setattr(credentials_module, "require_private_file_access", fail_permission)
+            patch.setattr(file_permissions, "require_private_file_access", fail_permission)
         with pytest.raises(expected) as caught:
             get_gateway_local_token()
     error = caught.value
@@ -205,12 +211,11 @@ def test_local_token_read_errors_preserve_credentials_and_explicit_retry(
         path.rmdir()
     else:
         assert path.read_bytes() == damaged
-    path.write_bytes(original)
-    path.chmod(0o600)
+    atomic_write_private(path, original, sync_directory=False)
     assert get_gateway_local_token() == token and path.read_bytes() == original
 
 
-@pytest.mark.parametrize("failure", ["fdopen", "permissions", "cancel"])
+@pytest.mark.parametrize("failure", ["fdopen", "permissions", "fsync", "cancel"])
 def test_local_token_create_failure_releases_original_descriptor_without_rotating(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
     local_token_diagnostics: LocalTokenDiagnostics, failure: str,
@@ -220,22 +225,24 @@ def test_local_token_create_failure_releases_original_descriptor_without_rotatin
     path = root / "credentials/local-token"
     descriptors: list[int] = []
     primary = KeyboardInterrupt() if failure == "cancel" else OSError(errno.EIO, "凭据创建失败", str(path))
-    original_open = os.open
+    mkstemp = atomic_fs.tempfile.mkstemp
 
-    def track_open(path: Path, flags: int, mode: int) -> int:
-        descriptor = original_open(path, flags, mode)
+    def track_open(**kwargs) -> tuple[int, str]:
+        descriptor, name = mkstemp(**kwargs)
         descriptors.append(descriptor)
-        return descriptor
+        return descriptor, name
 
     def fail(*_args: object, **_kwargs: object) -> None:
         raise primary
 
     with monkeypatch.context() as patch:
-        patch.setattr(credentials_module.os, "open", track_open)
+        patch.setattr(atomic_fs.tempfile, "mkstemp", track_open)
         if failure == "permissions":
-            patch.setattr(credentials_module, "restrict_private_path_access", fail)
+            patch.setattr(file_permissions, "restrict_private_path_access", fail)
+        elif failure == "fsync":
+            patch.setattr(atomic_fs.os, "fsync", fail)
         else:
-            patch.setattr(credentials_module.os, "fdopen", fail)
+            patch.setattr(atomic_fs.os, "fdopen", fail)
         with pytest.raises(type(primary)) as caught:
             get_gateway_local_token()
     if failure == "cancel":
@@ -244,19 +251,16 @@ def test_local_token_create_failure_releases_original_descriptor_without_rotatin
         assert isinstance(caught.value, OSError)
         assert caught.value.__cause__ is primary and caught.value.errno == errno.EIO
         assert "artifact=local_token" in str(caught.value)
-        assert f"stage={'permissions' if failure == 'permissions' else 'open_stream'}" in str(caught.value)
+        expected_stage = "open_stream" if failure == "fdopen" else failure
+        assert f"stage={expected_stage}" in str(caught.value)
         assert str(path) not in str(caught.value)
         assert len(local_token_diagnostics.records) == 1
     assert len(descriptors) == 1
     with pytest.raises(OSError) as closed:
         os.fstat(descriptors[0])
     assert closed.value.errno == errno.EBADF
-    assert path.read_bytes() == b""
-    # 失败文件由原 owner 保留供显式处理；下次不能悄悄覆盖或轮换 token。
-    with pytest.raises(ValueError, match="本地凭据文件为空"):
-        get_gateway_local_token()
-    assert path.read_bytes() == b""
-    path.unlink()
+    assert not path.exists()
+    assert not list(path.parent.iterdir())
     token = get_gateway_local_token()
     assert token and get_gateway_local_token() == token
 
@@ -276,12 +280,14 @@ def test_local_token_create_and_descriptor_close_failures_keep_all_causes(
 
     def fail_close(descriptor: int) -> None:
         assert descriptor == descriptors[0]
+        original_close(descriptor)
+        descriptors.clear()
         raise cleanup
 
     try:
         with monkeypatch.context() as patch:
-            patch.setattr(credentials_module.os, "fdopen", fail_open)
-            patch.setattr(credentials_module.os, "close", fail_close)
+            patch.setattr(atomic_fs.os, "fdopen", fail_open)
+            patch.setattr(atomic_fs.os, "close", fail_close)
             with pytest.raises(ExceptionGroup) as caught:
                 get_gateway_local_token()
         failures = caught.value.exceptions
@@ -305,18 +311,16 @@ def test_local_token_creation_race_never_replaces_the_winning_credential(
     monkeypatch.setenv("BOXTEAM_GATEWAY_ROOT", str(root))
     path = root / "credentials/local-token"
     winner = b"credential-from-winning-creator\n"
-    original_open = os.open
+    rename = atomic_fs.rename_entry_exclusive
 
-    def concurrent_create(path: Path, flags: int, mode: int) -> int:
-        path.write_bytes(winner)
-        path.chmod(0o600)
-        return original_open(path, flags, mode)
+    def concurrent_create(source: Path, target: Path) -> None:
+        with monkeypatch.context() as patch:
+            patch.setattr(atomic_fs, "rename_entry_exclusive", rename)
+            atomic_write_private(path, winner, exclusive=True, sync_directory=False)
+        rename(source, target)
 
     with monkeypatch.context() as patch:
-        patch.setattr(credentials_module.os, "open", concurrent_create)
-        with pytest.raises(FileExistsError) as caught:
-            get_gateway_local_token()
-    assert caught.value.errno == errno.EEXIST and isinstance(caught.value.__cause__, FileExistsError)
-    assert "artifact=local_token" in str(caught.value) and "stage=create" in str(caught.value)
-    assert str(path) not in str(caught.value) and winner.decode().strip() not in str(caught.value)
+        patch.setattr(atomic_fs, "rename_entry_exclusive", concurrent_create)
+        assert get_gateway_local_token() == winner.decode().strip()
+    assert not local_token_diagnostics.records
     assert path.read_bytes() == winner and get_gateway_local_token() == winner.decode().strip()

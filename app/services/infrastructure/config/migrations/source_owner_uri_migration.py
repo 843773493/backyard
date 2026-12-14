@@ -9,7 +9,7 @@ from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from app.core.atomic_fs import fsync_directory, fsync_file
+from app.core.filesystem import fsync_directory, fsync_file
 from app.core.sqlite_state import _execute_migration_sql, load_sql, sqlite_file_uri
 
 _ASSETS = "app.services.infrastructure.config"

@@ -13,7 +13,7 @@ from weakref import WeakValueDictionary
 
 import httpx
 
-from app.core.file_permissions import restrict_private_path_access
+from app.core.filesystem import atomic_write_private, restrict_private_path_access
 from app.core.logging_layout import get_runtime_log_root
 from app.core.shielded_cleanup import run_sync_shielded
 from app.core.workspace_upload_paths import upload_staging_root
@@ -75,8 +75,7 @@ class WorkspaceUploadProcesses:
         restrict_private_path_access(state, is_directory=True)
         password = secrets.token_urlsafe(36)
         config = state / "service.conf"
-        config.write_text(f"[accounts]\n  boxteam: {password}\n", encoding="utf-8")
-        restrict_private_path_access(config)
+        atomic_write_private(config, f"[accounts]\n  boxteam: {password}\n", inherit=True, sync_file=False, sync_directory=False)
         port = allocate_local_port()
         log = ProcessLogStore(get_runtime_log_root()).open("workspace-up2k", port)
         command = [

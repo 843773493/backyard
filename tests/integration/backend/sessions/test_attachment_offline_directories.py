@@ -223,7 +223,7 @@ from pathlib import Path
 from app.services.infrastructure.attachment_blob_catalog.migration import directories
 
 directory, window = Path(sys.argv[1]), sys.argv[2]
-write, replace = directories.atomic_write_bytes, directories.os.replace
+write, replace = directories.atomic_write, directories.os.replace
 
 def interrupted_write(path, payload):
     if path.name == "manifest.json" and window == "before_manifest":
@@ -245,7 +245,7 @@ def interrupted_replace(source, target):
         os._exit(86)
     return result
 
-directories.atomic_write_bytes = interrupted_write
+directories.atomic_write = interrupted_write
 directories.os.replace = interrupted_replace
 directories.convert_backup(directory)
 '''

@@ -11,7 +11,7 @@ from uuid import UUID
 import pytest
 from pydantic import JsonValue, Secret
 
-from app.core import file_permissions
+from app.core.filesystem import _permissions as file_permissions
 from app.services.infrastructure.config.plugin_private_inputs import (
     PluginPrivateInputStore,
     private_input_references,

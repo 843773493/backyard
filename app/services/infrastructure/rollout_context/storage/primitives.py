@@ -22,8 +22,8 @@ from weakref import WeakValueDictionary
 
 import portalocker
 
-from app.core.atomic_fs import native_io_path
 from app.core.failures import report_failure
+from app.core.filesystem import native_io_path
 from app.core.sqlite_state import sqlite_file_uri, validate_sqlite_path_budget
 from app.domain.itemized.identity.item_projection import ToolExecutionEvidence
 from app.domain.itemized.records import CanonicalItemRecord

@@ -18,8 +18,8 @@ from app.abstractions.workspace_resources import (
     ResourceSnapshot,
     RetentionScope,
 )
-from app.core.atomic_fs import native_io_path
 from app.core.exceptions import ForbiddenError
+from app.core.filesystem import native_io_path
 from app.schemas.internal_v2.workspace_resource import BrowserCapturePageDTO
 from app.services.business.browser_resources.captures import (
     list_browser_captures,

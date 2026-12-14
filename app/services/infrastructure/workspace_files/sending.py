@@ -17,8 +17,8 @@ from typing import TYPE_CHECKING, BinaryIO
 import httpx
 from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
 
-from app.core.atomic_fs import native_io_path
 from app.core.exceptions import ForbiddenError
+from app.core.filesystem import native_io_path
 from app.core.resource_uri import file_uri_child, parse_resource_uri
 from app.core.shielded_cleanup import run_sync_shielded
 from app.domain.file_transfer import UPLOAD_LONG_REQUEST_SECONDS, upload_chunk_size

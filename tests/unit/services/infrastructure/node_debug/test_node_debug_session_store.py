@@ -13,7 +13,7 @@ from typing import Literal
 
 import pytest
 
-from app.core.atomic_fs import native_io_path
+from app.core.filesystem import _atomic, native_io_path
 from app.schemas.internal_v2.node_debug import (
     NodeDebugConfigurationDTO,
     NodeDebugLaunchClaimDTO,
@@ -288,11 +288,11 @@ def test_file_disappearing_during_read_preserves_missing_error_without_native_lo
 
 
 @pytest.mark.parametrize("kind", _READERS)
-@pytest.mark.parametrize("stage", ["mkdir", "write", "replace"])
+@pytest.mark.parametrize("stage", ["mkdir", "open_stream", "replace"])
 def test_write_io_failure_preserves_error_type_and_original_without_native_location(
     debug_store: DebugStore, kind: ReaderKind, stage: str, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    path, _read = debug_store.reader(kind)
+    path, read = debug_store.reader(kind)
     original = path.read_bytes()
     owner = (debug_store.session_id, debug_store.thread_id)
     if kind == "manifest":
@@ -311,15 +311,20 @@ def test_write_io_failure_preserves_error_type_and_original_without_native_locat
         raise PermissionError(errno.EACCES, "denied", str(path))
 
     with monkeypatch.context() as context:
-        if stage == "replace":
-            context.setattr(os, "replace", denied)
+        if stage == "mkdir":
+            context.setattr(Path, "mkdir", denied)
+        elif stage == "open_stream":
+            context.setattr(_atomic.os, "fdopen", denied)
         else:
-            context.setattr(Path, "mkdir" if stage == "mkdir" else "write_text", denied)
+            context.setattr(os, "replace", denied)
         with pytest.raises(PermissionError) as caught:
             write()
     _assert_private_failure(caught.value, debug_store, original, path)
     assert "write" in str(caught.value) and "errno=13" in str(caught.value)
     assert isinstance(caught.value.__cause__, PermissionError)
+    assert not list(path.parent.glob(f".{path.name}.*"))
+    write()
+    assert read()
 
 
 def test_delete_io_failure_preserves_error_type_and_original_without_native_location(

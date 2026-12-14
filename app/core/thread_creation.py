@@ -83,13 +83,13 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from app.abstractions.state_conflict import SessionArchiveConflictError
-from app.core.atomic_fs import (
-    atomic_write_bytes as _atomic_write_bytes,
+from app.core.filesystem import (
+    atomic_write as _atomic_write,
 )
-from app.core.atomic_fs import (
+from app.core.filesystem import (
     fsync_directory as _fsync_directory,
 )
-from app.core.atomic_fs import native_io_path
+from app.core.filesystem import native_io_path
 from app.core.identifier import uuid7_datetime_from_hex
 from app.core.key_lock_pool import KeyLockPool
 from app.core.phase_observer import observe_phase
@@ -1259,8 +1259,8 @@ class ThreadCreationService:
             for dir_name in _EXPECTED_NODE_DIRS:
                 (staging_dir / dir_name).mkdir(exist_ok=False)
             for rel_path, payload in expected_files.items():
-                _atomic_write_bytes(staging_dir / rel_path, payload)
-            _atomic_write_bytes(
+                _atomic_write(staging_dir / rel_path, payload)
+            _atomic_write(
                 staging_dir / _ARTIFACT_MANIFEST_NAME,
                 serialize_artifact_manifest_bytes(inventory),
             )

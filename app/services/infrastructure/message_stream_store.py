@@ -29,9 +29,9 @@ from app.abstractions.turn_terminal_status import (
     ToolResultCompletion,
     TurnTerminalStatusWriter,
 )
-from app.core.atomic_fs import atomic_write_bytes, native_io_path
 from app.core.bounded_json import bound_json_value
 from app.core.failures import report_failure
+from app.core.filesystem import atomic_write, native_io_path
 from app.core.identifier import create_prefixed_id, validate_thread_id
 from app.core.session_catalog_resolver import SessionCatalogPathResolver
 from app.core.shielded_cleanup import run_sync_shielded
@@ -560,7 +560,7 @@ class MessageStreamStore:
         entries: Mapping[str, Mapping[str, Any]],
     ) -> None:
         path = self._applied_event_ids_path(session_id, turn_stream_id)
-        atomic_write_bytes(path, json.dumps(
+        atomic_write(path, json.dumps(
             dict(entries), ensure_ascii=False, separators=(",", ":"),
         ).encode("utf-8"))
 

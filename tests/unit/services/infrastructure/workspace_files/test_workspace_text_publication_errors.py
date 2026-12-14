@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from app.core import failures
-from app.core.atomic_fs import native_io_path
+from app.core.filesystem import _atomic, native_io_path
 from app.core.resource_uri import resource_display_uri
 from app.services.infrastructure.workspace_files import text_publication
 
@@ -118,7 +118,7 @@ def test_publication_failures_leave_original_and_remove_temporary(source, monkey
         if stage == "mkdir":
             patch.setattr(Path, "mkdir", fail_path(Path.mkdir))
         elif stage == "temporary":
-            patch.setattr(text_publication.tempfile, "mkstemp", fail)
+            patch.setattr(_atomic.tempfile, "mkstemp", fail)
         elif stage == "fsync":
             patch.setattr(text_publication.os, "fsync", fail)
         elif stage == "replace":
@@ -138,7 +138,7 @@ def test_publication_failures_leave_original_and_remove_temporary(source, monkey
     assert uri in detail and f"errno={number}" in detail
     assert f"stage={'delete' if stage == 'delete' else 'publish'}" in detail and str(error) in detail
     assert target.read_bytes() == before.content
-    assert list(target.parent.glob(".notes.txt.*.tmp")) == []
+    assert list(target.parent.glob(".notes.txt.*")) == []
     if diagnostic_sink is not None:
         assert "diagnostic_sink_error=NotADirectoryError" in detail
         assert any(str(diagnostic_sink) in note for note in original.__notes__)
@@ -174,7 +174,7 @@ def test_postpublication_read_failure_keeps_unknown_effect(source, monkeypatch, 
     detail = failures.file_access_error_detail(error)
     assert str(error) in detail and str(original) in detail and "stage=read" in detail
     assert target.read_bytes() == b"published"
-    assert list(target.parent.glob(".notes.txt.*.tmp")) == []
+    assert list(target.parent.glob(".notes.txt.*")) == []
     if diagnostic_sink is not None:
         assert any(str(diagnostic_sink) in note for note in original.__notes__)
 

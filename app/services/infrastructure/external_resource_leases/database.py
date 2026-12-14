@@ -8,8 +8,8 @@ from pathlib import Path
 
 from pydantic_core import to_json
 
-from app.core.atomic_fs import atomic_write_bytes, fsync_directory, native_io_path
 from app.core.failures import failure_detail
+from app.core.filesystem import atomic_write, fsync_directory, native_io_path
 from app.core.sqlite_state import (
     SQLiteProcessOwnership,
     SQLiteStateDatabase,
@@ -40,7 +40,7 @@ def retire_empty_legacy_ledger(workspace_root: Path, *, preview: bool = False) -
         if preview:
             return True
         if not backup.exists():
-            atomic_write_bytes(backup, original)
+            atomic_write(backup, original)
         path.unlink()
         fsync_directory(root)
         return True

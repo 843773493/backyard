@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from app.core.atomic_fs import native_io_path
+from app.core.filesystem import native_io_path
 from app.core.sqlite_state import sqlite_file_uri, validate_sqlite_path_budget
 from app.services.infrastructure.rollout_context.storage.primitives import (
     _storage_failure,

@@ -11,7 +11,7 @@ from pydantic import ValidationError
 from app.agents.tools.apply_patch import (
     create_apply_patch_tool,
 )
-from app.core.atomic_fs import native_io_path
+from app.core.filesystem import _atomic, native_io_path
 from app.core.model_delta_context import (
     AgentRunLifecycleCallbackHandler,
     model_tool_invocation_scope,
@@ -20,7 +20,7 @@ from app.core.path_utils import get_workspace_root
 from app.core.resource_uri import parse_resource_uri
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.schemas.internal_v2.text_mutation import CreateText, EditText, PatchText
-from app.services.infrastructure.workspace_files import text_mutation, text_publication
+from app.services.infrastructure.workspace_files import text_mutation
 from app.services.infrastructure.workspace_files.paths import WorkspaceFilePaths
 from app.services.infrastructure.workspace_files.text_owner import (
     WorkspaceTextMutationOwner,
@@ -360,7 +360,7 @@ def test_apply_patch_invalid_later_file_leaves_all_files_unchanged(
 
 def test_apply_patch_stops_after_partial_publication_without_rollback(empty_workspace_scope, monkeypatch) -> None:
     root = empty_workspace_scope[1]
-    original = text_publication.rename_entry_exclusive
+    original = _atomic.rename_entry_exclusive
     calls = []
 
     def fail_second(source, target):
@@ -369,7 +369,7 @@ def test_apply_patch_stops_after_partial_publication_without_rollback(empty_work
             raise OSError("simulated publish failure")
         original(source, target)
 
-    monkeypatch.setattr(text_publication, "rename_entry_exclusive", fail_second)
+    monkeypatch.setattr(_atomic, "rename_entry_exclusive", fail_second)
     result = _apply("""*** Begin Patch
 *** Add File: first-created.txt
 +first
@@ -671,18 +671,18 @@ def test_move_source_delete_failure_preserves_published_destination(empty_worksp
 @pytest.mark.parametrize("external", [b"external creator\n", b"draft"])
 def test_exclusive_create_does_not_replace_or_claim_external_file(empty_workspace_scope, monkeypatch, external):
     root = empty_workspace_scope[1]
-    original = text_publication.rename_entry_exclusive
+    original = _atomic.rename_entry_exclusive
 
     def race(source, destination):
         destination.write_bytes(external)
         original(source, destination)
 
-    monkeypatch.setattr(text_publication, "rename_entry_exclusive", race)
+    monkeypatch.setattr(_atomic, "rename_entry_exclusive", race)
     result = _apply("*** Begin Patch\n*** Add File: race.txt\n+draft\n*** End Patch")
     assert result["status"] == "error" and result["effect"] == "not_executed"
     assert result["files"][0]["state"] == "not_published" and result["retryable"] is False
     assert (root / "race.txt").read_bytes() == external
-    assert not list(root.glob(".race.txt.*.tmp"))
+    assert not list(root.glob(".race.txt.*"))
 
 
 @pytest.mark.parametrize("input_form", ["relative", "absolute", "uri"])

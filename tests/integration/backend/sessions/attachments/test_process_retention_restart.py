@@ -14,7 +14,7 @@ from textwrap import dedent
 import psutil
 import pytest
 
-from app.core.atomic_fs import native_io_path
+from app.core.filesystem import native_io_path
 from app.core.resource_uri import file_uri_child, parse_resource_uri
 from tests.integration.backend.sessions.attachments.process_lifecycle import (
     directory_snapshot,

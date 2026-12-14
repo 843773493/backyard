@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Literal, cast
 from uuid import uuid4
 
-from app.core.atomic_fs import fsync_directory
+from app.core.filesystem import fsync_directory
 from app.core.identifier import validate_thread_id
 from app.core.session_catalog_store import SessionCatalogStore
 from app.core.session_catalog_store.migrations.v11_sqlite_to_v12_sqlite import (

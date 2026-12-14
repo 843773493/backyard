@@ -18,7 +18,7 @@ import commentjson
 import httpx
 import pytest
 
-from app.runtime.windows_fs import native_process_path
+from app.runtime.windows_process import native_process_path
 from app.testing.model_stream import build_cassette, chat_completion_frames
 from tests.harness.python.run_context import TestRunContext
 from tests.support.model_stream.config import prepare_e2e_model_stream_config

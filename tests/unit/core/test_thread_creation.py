@@ -27,7 +27,7 @@ from app.agents.graph_binding import (
     DEEP_AGENT_GRAPH_BINDING,
     compute_capability_profile_hash,
 )
-from app.core.atomic_fs import native_io_path
+from app.core.filesystem import native_io_path
 from app.core.identifier import create_uuid_hex
 from app.core.session_catalog_store import (
     SessionCatalogStore,
@@ -715,7 +715,7 @@ async def test_create_rejects_artifact_path_budget_exceeded(
 ) -> None:
     """artifact 单组件超 255 bytes → 准入前明确拒绝，不留裸 OSError。
 
-    修复前：超限路径在 ``_atomic_write_bytes`` 抛裸 ``OSError``（Errno 36），
+    修复前：超限路径在 ``_atomic_write`` 抛裸 ``OSError``（Errno 36），
     同时留下半成品 staging，重入永久 fail closed。
     """
     too_long = {"a" * 300 + "/f.txt": "x"}

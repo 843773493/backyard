@@ -7,8 +7,8 @@ from heapq import nlargest
 from os import scandir
 from pathlib import Path
 
-from app.core.atomic_fs import native_io_path
 from app.core.exceptions import ForbiddenError
+from app.core.filesystem import native_io_path
 from app.core.resource_uri import (
     BROWSER_CAPTURE_ID,
     parse_resource_uri,

@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from app.core.atomic_fs import native_io_path
+from app.core.filesystem import native_io_path
 from app.domain.itemized.epoch.source_protocol import parse_source_blocks
 from app.schemas.internal_v2.message import MessageReplayAccepted
 from app.schemas.internal_v2.session import (

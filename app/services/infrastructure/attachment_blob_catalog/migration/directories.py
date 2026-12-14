@@ -10,7 +10,7 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-from app.core.atomic_fs import atomic_write_bytes, fsync_directory
+from app.core.filesystem import atomic_write, fsync_directory
 from app.services.infrastructure.attachment_blob_catalog.directories import (
     save_file_version,
 )
@@ -228,8 +228,8 @@ def convert_backup(directory: Path) -> dict[str, object]:
                     raise RuntimeError("附件转换初始化位置不是普通目录，拒绝覆盖")
                 shutil.rmtree(preparing)
             preparing.mkdir(mode=0o700)
-            atomic_write_bytes(preparing / "manifest.json", payload)
-            atomic_write_bytes(preparing / "journal.json", _json({"format_version": 1, "state": "preparing"}))
+            atomic_write(preparing / "manifest.json", payload)
+            atomic_write(preparing / "journal.json", _json({"format_version": 1, "state": "preparing"}))
             fsync_directory(preparing)
             os.replace(preparing, root)
             fsync_directory(directory)
@@ -248,6 +248,6 @@ def convert_backup(directory: Path) -> dict[str, object]:
         _verify_contents(root, plan)
         for path in sorted((path for path in root.rglob("*") if path.is_dir()), key=lambda path: len(path.parts), reverse=True):
             fsync_directory(path)
-        atomic_write_bytes(root / "journal.json", _json({"format_version": 1, "state": "directories_prepared", "plan_sha256": file_digest(root / "manifest.json")}))
+        atomic_write(root / "journal.json", _json({"format_version": 1, "state": "directories_prepared", "plan_sha256": file_digest(root / "manifest.json")}))
         fsync_directory(directory)
         return _verify(root, plan)

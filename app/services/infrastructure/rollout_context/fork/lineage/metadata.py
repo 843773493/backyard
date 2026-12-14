@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from app.core.atomic_fs import native_io_path
+from app.core.filesystem import native_io_path
 from app.core.identifier import create_uuid_hex
 from app.core.session_catalog_store import (
     ForkRetentionClaim,

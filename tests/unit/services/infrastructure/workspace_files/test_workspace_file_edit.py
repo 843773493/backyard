@@ -15,6 +15,7 @@ from uuid import UUID, uuid4
 import pytest
 
 from app.core.exceptions import ForbiddenError
+from app.core.filesystem import _atomic as workspace_file_runtime
 from app.core.resource_uri import parse_resource_uri, resource_display_uri
 from app.gateway.control.gateway_state import GatewayStateStore
 from app.schemas.internal_v2.workspace_file_operations import (
@@ -22,9 +23,6 @@ from app.schemas.internal_v2.workspace_file_operations import (
 )
 from app.services.infrastructure import workspace_service as workspace_service_module
 from app.services.infrastructure.config_service import ConfigService
-from app.services.infrastructure.workspace_files import (
-    runtime as workspace_file_runtime,
-)
 from app.services.infrastructure.workspace_files import text_publication
 from app.services.infrastructure.workspace_service import (
     WorkspaceFileConflictError,
@@ -113,7 +111,7 @@ async def test_update_file_content_saves_atomically_and_preserves_mode(
     assert saved.size == len(b"after\nsecond line\n")
     if os.name != "nt":
         assert target.stat().st_mode & 0o777 == 0o640
-    assert list(tmp_path.glob(".notes.txt.*.tmp")) == []
+    assert list(tmp_path.glob(".notes.txt.*")) == []
 
 
 @pytest.mark.asyncio
@@ -205,7 +203,7 @@ async def test_external_change_before_replace_is_preserved(workspace_service, tm
     with pytest.raises(WorkspaceFileConflictError, match="保存期间发生变化"):
         await workspace_service.update_file_content(path="notes.txt", content="draft\n", expected_revision=opened.revision)
     assert target.read_text() == "external\n"
-    assert not list(tmp_path.glob(".notes.txt.*.tmp"))
+    assert not list(tmp_path.glob(".notes.txt.*"))
 
 
 @pytest.mark.asyncio
@@ -225,7 +223,7 @@ async def test_external_change_after_publish_is_reported_without_rollback(worksp
     assert failure.value.expected_hash == "sha256:" + workspace_service_module.sha256_hex(b"saved\n")
     assert failure.value.observed_hash == "sha256:" + workspace_service_module.sha256_hex(b"other\n")
     assert target.read_text() == "other\n"
-    assert not list(tmp_path.glob(".notes.txt.*.tmp"))
+    assert not list(tmp_path.glob(".notes.txt.*"))
 
 
 @pytest.mark.asyncio

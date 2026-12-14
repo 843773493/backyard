@@ -18,6 +18,7 @@ from starlette.requests import HTTPConnection
 
 from app.core.exceptions import ForbiddenError
 from app.core.failures import failure_detail, mark_public_failure
+from app.core.filesystem import logical_drive_roots
 from app.core.path_utils import (
     get_gateway_root,
     is_resource_uri_input,
@@ -37,7 +38,6 @@ from app.gateway.proxy_upstream import parse_target_gateway_id
 from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceKey
 from app.gateway.runtime.controller import GatewayWorkspaceRuntimeController
 from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
-from app.runtime.windows_fs import logical_drive_roots
 from app.schemas.gateway.directory import (
     GatewayDirectoryEntryDTO,
     GatewayDirectoryListDTO,

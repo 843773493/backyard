@@ -23,7 +23,7 @@ from app.gateway.runtime.process_groups import (
     _wait_until_closed,
 )
 from app.gateway.runtime.process_logs import ProcessLogFile, ProcessLogOwnership
-from app.runtime.windows_fs import process_working_directory
+from app.runtime.windows_process import process_working_directory
 
 logger = logging.getLogger(__name__)
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
-from app.core.atomic_fs import native_io_path
+from app.core.filesystem import native_io_path
 from app.core.phase_observer import observe_phase
 from app.core.session_catalog_store import SessionCatalogStore
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME

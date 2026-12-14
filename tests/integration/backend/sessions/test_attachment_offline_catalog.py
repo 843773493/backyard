@@ -195,13 +195,13 @@ async def test_interrupted_preparation_resumes_without_rewriting_published_catal
                 raise OSError("受控写库中断")
             failure.setattr(catalog, "_write_catalog", interrupt_write)
         else:
-            write = catalog.atomic_write_bytes
+            write = catalog.atomic_write
 
             def interrupt_publish(target: Path, payload: bytes) -> None:
                 if json.loads(payload).get("state") == "catalog_prepared":
                     raise OSError("受控发布中断")
                 write(target, payload)
-            failure.setattr(catalog, "atomic_write_bytes", interrupt_publish)
+            failure.setattr(catalog, "atomic_write", interrupt_publish)
         with pytest.raises(OSError, match="受控"):
             catalog.prepare_converted_catalog(case.output)
     assert json.loads((path.parent / "catalog-journal.json").read_bytes())["state"] == "preparing"

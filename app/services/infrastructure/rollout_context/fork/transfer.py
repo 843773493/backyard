@@ -26,13 +26,13 @@ from app.abstractions.session_context import (
     SessionForkTransportProtocol,
     WorkspaceSessionContextAccessError,
 )
-from app.core.atomic_fs import fsync_directory, native_io_path
 from app.core.execution_identity import (
     require_current_gateway_id,
     reset_current_gateway_id,
     set_current_gateway_id,
 )
 from app.core.failures import failure_detail
+from app.core.filesystem import fsync_directory, native_io_path
 from app.core.phase_observer import observe_phase
 from app.core.resource_uri import parse_resource_uri
 from app.core.session_catalog_store import SessionCatalogStore

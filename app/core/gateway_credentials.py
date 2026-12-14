@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import secrets
 from pathlib import Path
 from traceback import format_exception
@@ -12,10 +11,7 @@ from typing import Literal
 
 from boxteam_plugin_sdk.request_context import get_current_request_id
 
-from app.core.file_permissions import (
-    require_private_file_access,
-    restrict_private_path_access,
-)
+from app.core.filesystem import atomic_write_private, open_private_file
 from app.core.path_utils import get_gateway_root
 
 logger = logging.getLogger(__name__)
@@ -23,63 +19,40 @@ logger = logging.getLogger(__name__)
 
 def get_gateway_local_token() -> str:
     credential_path = get_gateway_root() / "credentials" / "local-token"
-    descriptor: int | None = None
-    primary_error: BaseException | None = None
-    operation: Literal["read", "write"] = "read"
-    stage = "open"
-    try:
-        try:
-            file = credential_path.open("r", encoding="utf-8")
-        except FileNotFoundError:
-            file = None
-        if file is not None:
-            with file:
-                stage = "permissions"
-                require_private_file_access(credential_path, descriptor=file.fileno())
-                stage = "decode"
-                token = file.read().strip()
-                stage = "close"
-            stage = "validate"
-            if not token:
-                raise ValueError("Gateway 本地凭据文件为空")
-            return token
-        operation, stage = "write", "prepare"
-        credential_path.parent.mkdir(parents=True, exist_ok=True)
+
+    def read_error(stage: str, error: OSError) -> BaseException:
+        return credential_file_error(credential_path, "local_token", "read", stage, error)
+
+    stream = open_private_file(credential_path, missing_ok=True, project_error=read_error)
+    if stream is None:
         token = secrets.token_urlsafe(48)
-        stage = "create"
-        descriptor = os.open(
-            credential_path,
-            os.O_WRONLY | os.O_CREAT | os.O_EXCL,
-            0o600,
-        )
-        stage = "open_stream"
-        file = os.fdopen(descriptor, "w", encoding="utf-8")
-        descriptor = None  # stream 创建成功才转交关闭责任；失败文件留给显式处理。
-        with file:
-            stage = "permissions"
-            restrict_private_path_access(credential_path, descriptor=file.fileno())
-            stage = "write"
-            file.write(f"{token}\n")
+
+        def write_error(stage: str, error: BaseException) -> BaseException:
+            if stage == "publish_exclusive" and isinstance(error, FileExistsError):
+                return error
+            if isinstance(error, (OSError, ValueError, RuntimeError)):
+                return credential_file_error(credential_path, "local_token", "write", stage, error)
+            return error
+
+        try:
+            atomic_write_private(credential_path, f"{token}\n", exclusive=True,
+                                 sync_directory=False, project_error=write_error)
+        except FileExistsError:
+            stream = open_private_file(credential_path, project_error=read_error)
+        else:
+            return token
+
+    stage = "decode"
+    try:
+        with stream:
+            token = stream.read().decode("utf-8").strip()
             stage = "close"
+        stage = "validate"
+        if not token:
+            raise ValueError("Gateway 本地凭据文件为空")
         return token
     except (OSError, ValueError, RuntimeError) as error:
-        primary_error = credential_file_error(credential_path, "local_token", operation, stage, error)
-        raise primary_error from error
-    except BaseException as error:
-        primary_error = error
-        raise
-    finally:
-        if descriptor is not None:
-            try:
-                os.close(descriptor)
-            except OSError as error:
-                cleanup_error = credential_file_error(credential_path, "local_token", "write", "close_descriptor", error)
-                if primary_error is not None:
-                    raise BaseExceptionGroup(
-                        "Gateway 本地凭据创建与收尾均失败: artifact=local_token, stage=close_descriptor",
-                        [primary_error, cleanup_error],
-                    ) from primary_error
-                raise cleanup_error from error
+        raise credential_file_error(credential_path, "local_token", "read", stage, error) from error
 
 
 def credential_file_error(

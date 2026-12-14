@@ -11,8 +11,8 @@ from collections.abc import Iterator
 from contextlib import closing, contextmanager, nullcontext
 from pathlib import Path
 
-from app.core.atomic_fs import native_io_path
 from app.core.failures import report_failure
+from app.core.filesystem import native_io_path
 from app.core.session_catalog_resolver import SessionCatalogPathResolver
 from app.core.session_catalog_store import SessionCreationRecord
 from app.core.sqlite_state import sqlite_file_uri

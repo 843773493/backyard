@@ -12,8 +12,11 @@ from pathlib import Path
 
 import portalocker
 
-from app.core.atomic_fs import fsync_directory, native_io_path
-from app.core.file_permissions import restrict_private_path_access
+from app.core.filesystem import (
+    fsync_directory,
+    native_io_path,
+    restrict_private_path_access,
+)
 from app.core.session_lifecycle_gate import OperationHolderGate, _CrossProcessFileLock
 from app.services.infrastructure.attachment_blob_catalog.catalog import (
     AttachmentBlobCatalog,

@@ -10,7 +10,7 @@ from collections.abc import Iterator
 from contextlib import closing
 from pathlib import Path
 
-from app.core.atomic_fs import atomic_write_bytes, fsync_directory, native_io_path
+from app.core.filesystem import atomic_write, fsync_directory, native_io_path
 from app.core.session_catalog_components import build_session_catalog_components
 from app.core.session_catalog_resolver import (
     SessionCatalogPathResolver,
@@ -79,7 +79,7 @@ def import_legacy_goals(store: PersistentTaskStore) -> int:
     for goal, path, payload, creation in candidates:
         archive = path.with_name("goal.json.migrated.bak")
         if not archive.exists():
-            atomic_write_bytes(archive, payload)
+            atomic_write(archive, payload)
         store.goal_import(goal, hashlib.sha256(payload).hexdigest(), creation=creation)
         # SQL 事实和指纹先提交；删除失败可重试，不能重新覆盖已编辑/清除的 Goal。
         if path.is_symlink() or path.read_bytes() != payload:

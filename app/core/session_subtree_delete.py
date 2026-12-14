@@ -74,7 +74,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from app.abstractions.state_conflict import SessionArchiveConflictError
-from app.core.atomic_fs import (
+from app.core.filesystem import (
     fsync_directory as _fsync_directory,
 )
 from app.core.identifier import validate_session_id

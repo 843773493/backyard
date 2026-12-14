@@ -17,7 +17,10 @@ from app.agents.graph_binding import (
 )
 from app.container import AppContainer
 from app.core import thread_creation
-from app.core.job_context import reset_current_model_plan_binding, set_current_model_plan_binding
+from app.core.job_context import (
+    reset_current_model_plan_binding,
+    set_current_model_plan_binding,
+)
 from app.core.session_control_store import SessionControlStore
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
 from app.core.thread_creation import ThreadCreationService
@@ -55,7 +58,7 @@ async def test_child_physical_failure_is_safe_and_resumes_original_record(
 ) -> None:
     session_id, service, create = child_creation
     original_error = PermissionError(errno.EACCES, f"原生操作拒绝 {locator}", locator)
-    write, read, rename, rmtree = thread_creation._atomic_write_bytes, Path.read_bytes, thread_creation.os.rename, thread_creation.shutil.rmtree
+    write, read, rename, rmtree = thread_creation._atomic_write, Path.read_bytes, thread_creation.os.rename, thread_creation.shutil.rmtree
     walk = thread_creation.os.walk
     directory = startup_container.session_service.path_resolver.resolve_session_node(session_id)
 
@@ -91,7 +94,7 @@ async def test_child_physical_failure_is_safe_and_resumes_original_record(
 
     with monkeypatch.context() as failure, caplog.at_level(logging.ERROR, logger="app.core.thread_creation"):
         if stage == "prepare":
-            failure.setattr(thread_creation, "_atomic_write_bytes", fail_write)
+            failure.setattr(thread_creation, "_atomic_write", fail_write)
         elif stage == "verify":
             failure.setattr(Path, "read_bytes", fail_read)
         elif stage == "walk":
@@ -205,14 +208,14 @@ async def test_child_physical_failure_preserves_recovery_window(
     directory = startup_container.session_service.path_resolver.resolve_session_node(session_id)
     original_error = OSError(errno.EIO, "存储失败 /private/thread", r"C:\private\thread")
     rename = ThreadCreationService._rename_staging_to_final
-    rmtree, fsync, write = thread_creation.shutil.rmtree, thread_creation._fsync_directory, thread_creation._atomic_write_bytes
+    rmtree, fsync, write = thread_creation.shutil.rmtree, thread_creation._fsync_directory, thread_creation._atomic_write
     if stage == "rebuild":
         def interrupt_write(path, payload):
             if path.name == "thread.json":
                 raise original_error
             return write(path, payload)
         with monkeypatch.context() as failure:
-            failure.setattr(thread_creation, "_atomic_write_bytes", interrupt_write)
+            failure.setattr(thread_creation, "_atomic_write", interrupt_write)
             with pytest.raises(OSError):
                 await create()
 

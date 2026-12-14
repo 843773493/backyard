@@ -15,8 +15,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from app.core.atomic_fs import native_io_path
 from app.core.execution_identity import get_current_gateway_id
+from app.core.filesystem import native_io_path
 from app.core.path_utils import get_workspace_root
 from app.core.resource_uri import (
     parse_resource_uri,

@@ -72,8 +72,8 @@ async def test_precise_thread_filter_and_unload_remove_detached_temporary_browse
     await browser_owner.command(main["resource_id"], action="detach", expected_revision=1, thread=ThreadRef(SESSION_A, THREAD_A))
     assert [item["resource_id"] for item in await browser_owner.owner.list_resources(thread_id=THREAD_A)] == [main["resource_id"]]
     assert [item["resource_id"] for item in await browser_owner.owner.list_resources(session_id=SESSION_A, thread_id=CHILD_THREAD_A)] == [child["resource_id"]]
-    await browser_owner.owner.release_thread(SESSION_A, THREAD_A, 1)
-    await browser_owner.owner.release_thread(SESSION_A, THREAD_A, 1)
+    await browser_owner.owner.cleanup_resources_for_thread_unload(SESSION_A, THREAD_A, 1)
+    await browser_owner.owner.cleanup_resources_for_thread_unload(SESSION_A, THREAD_A, 1)
     assert browser_owner.transport.deleted == [main["resource_id"]]
 
 
@@ -255,11 +255,11 @@ async def test_promotion_and_unload_race_at_real_owner_revision_barrier(
     first_task = asyncio.create_task(
         browser_owner.command(rid, action="promote", expected_revision=1)
         if first == "promote"
-        else owner.release_thread(SESSION_A, THREAD_A, 1)
+        else owner.cleanup_resources_for_thread_unload(SESSION_A, THREAD_A, 1)
     )
     await asyncio.wait_for(entered.wait(), 5)
     second_task = asyncio.create_task(
-        owner.release_thread(SESSION_A, THREAD_A, 1)
+        owner.cleanup_resources_for_thread_unload(SESSION_A, THREAD_A, 1)
         if first == "promote"
         else browser_owner.command(rid, action="promote", expected_revision=1)
     )

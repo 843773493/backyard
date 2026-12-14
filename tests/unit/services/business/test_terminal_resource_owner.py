@@ -167,8 +167,8 @@ async def test_thread_unload_immediately_deletes_detached_temporary_resource(ter
     resource = await terminal_owner.create()
     rid = str(resource["resource_id"])
     await terminal_owner.command(rid, action="detach", expected_revision=1, thread=ThreadRef(SESSION_A, THREAD_A))
-    await terminal_owner.owner.release_thread(SESSION_A, THREAD_A, 1)
-    await terminal_owner.owner.release_thread(SESSION_A, THREAD_A, 1)
+    await terminal_owner.owner.cleanup_resources_for_thread_unload(SESSION_A, THREAD_A, 1)
+    await terminal_owner.owner.cleanup_resources_for_thread_unload(SESSION_A, THREAD_A, 1)
     assert terminal_owner.transport.deleted == [rid]
     assert await terminal_owner.owner.list_resources() == []
 
@@ -420,10 +420,10 @@ async def test_stale_release_generation_is_rejected_without_touching_new_runtime
     rid = str(resource["resource_id"])
     terminal_owner.sessions.unloading_generation = 2
     with pytest.raises(ResourceConflict, match="generation"):
-        await terminal_owner.owner.release_thread(SESSION_A, THREAD_A, 1)
+        await terminal_owner.owner.cleanup_resources_for_thread_unload(SESSION_A, THREAD_A, 1)
     assert not terminal_owner.transport.deleted
     assert (await terminal_owner.owner.get_resource(rid))["thread_associations"] == resource["thread_associations"]
-    await terminal_owner.owner.release_thread(SESSION_A, THREAD_A, 2)
+    await terminal_owner.owner.cleanup_resources_for_thread_unload(SESSION_A, THREAD_A, 2)
     assert terminal_owner.transport.deleted == [rid]
 
 
@@ -666,11 +666,11 @@ async def test_same_generation_cleanup_recovers_lost_delete_receipt_without_repl
         raise ConnectionError("已删除但回执丢失")
     monkeypatch.setattr(terminal_owner.transport, "delete_resource", lose_receipt)
     with pytest.raises(ConnectionError):
-        await terminal_owner.owner.release_thread(SESSION_A, THREAD_A, 1)
+        await terminal_owner.owner.cleanup_resources_for_thread_unload(SESSION_A, THREAD_A, 1)
     listed = await terminal_owner.owner.list_resources()
     assert len(listed) == 1 and listed[0]["reconciliation_status"] == "unknown"
     assert terminal_owner.transport.deleted == [rid]
-    await terminal_owner.owner.release_thread(SESSION_A, THREAD_A, 1)
+    await terminal_owner.owner.cleanup_resources_for_thread_unload(SESSION_A, THREAD_A, 1)
     assert terminal_owner.transport.deleted == [rid]
     assert await terminal_owner.owner.list_resources() == []
 
@@ -686,13 +686,13 @@ async def test_cleanup_new_management_attempt_preserves_unknown_or_stale_delete(
         raise ConnectionError("删除结果不可核实")
     monkeypatch.setattr(terminal_owner.transport, "delete_resource", lose_receipt)
     with pytest.raises(ConnectionError):
-        await terminal_owner.owner.release_thread(SESSION_A, THREAD_A, 1)
+        await terminal_owner.owner.cleanup_resources_for_thread_unload(SESSION_A, THREAD_A, 1)
     runtime = terminal_owner.transport.records[rid]
     runtime.update(status=status, reconciliation_status=reconciliation)
     runtime["transport_owner_revision"] += revision_delta
     prior, = terminal_owner.leases.leases_for_resource(rid)
     with pytest.raises(ResourceConflict if revision_delta else ConnectionError):
-        await terminal_owner.owner.release_thread(SESSION_A, THREAD_A, 1)
+        await terminal_owner.owner.cleanup_resources_for_thread_unload(SESSION_A, THREAD_A, 1)
     assert calls == [rid] * (1 if revision_delta else 2)
     assert terminal_owner.leases.get_lease(prior.lease_id).status == "reconcile_required"
     if not revision_delta:
@@ -737,11 +737,11 @@ async def test_promotion_and_unload_race_at_real_owner_revision_barrier(
     first_task = asyncio.create_task(
         terminal_owner.command(rid, action="promote", expected_revision=1)
         if first == "promote"
-        else owner.release_thread(SESSION_A, THREAD_A, 1)
+        else owner.cleanup_resources_for_thread_unload(SESSION_A, THREAD_A, 1)
     )
     await asyncio.wait_for(entered.wait(), 5)
     second_task = asyncio.create_task(
-        owner.release_thread(SESSION_A, THREAD_A, 1)
+        owner.cleanup_resources_for_thread_unload(SESSION_A, THREAD_A, 1)
         if first == "promote"
         else terminal_owner.command(rid, action="promote", expected_revision=1)
     )

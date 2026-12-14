@@ -970,8 +970,8 @@ def _build_app_container(
     # ResidencyBlockerSource 拉取磁盘 durable claim 兜底（重启恢复），不建第二套
     # dispose/LifetimeScope 抽象；tracker 直接持有真实 thread generation scope。
     thread_residency_tracker.add_unload_listener(summarization_compactor.release_thread)
-    thread_residency_tracker.add_unload_listener(terminal_resource_owner.release_thread)
-    thread_residency_tracker.add_unload_listener(browser_resource_owner.release_thread)
+    thread_residency_tracker.add_unload_listener(terminal_resource_owner.cleanup_resources_for_thread_unload)
+    thread_residency_tracker.add_unload_listener(browser_resource_owner.cleanup_resources_for_thread_unload)
     thread_residency_tracker.add_acquire_listener(attachment_blob_store.bind_thread_runtime)
 
     async def release_attachment_runtime(session_id: str, thread_id: str, generation: int) -> None:

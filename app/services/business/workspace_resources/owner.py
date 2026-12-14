@@ -757,7 +757,7 @@ class WorkspaceResourceOwner:
                     await self._leases.settle(pending.lease_id)
             return resource_projection(record, runtime, self.kind)
 
-    async def release_thread(
+    async def cleanup_resources_for_thread_unload(
         self, session_id: str, thread_id: str, generation: int
     ) -> None:
         """Runtime lease 排空后的同代通知；临时孤儿也按不可变来源立即清理。"""
@@ -768,7 +768,7 @@ class WorkspaceResourceOwner:
             )
         if not self._store.ids():
             return
-        await self._release_refs(
+        await self._apply_resource_cleanup(
             lambda item: item == ref,
             holder_id=f"thread-unload:{session_id}/{thread_id}:{generation}",
             operation_id=f"unload:{generation}",
@@ -782,14 +782,14 @@ class WorkspaceResourceOwner:
         """准入关闭后按策略停止或释放资源，不重入调用方的 Session gate。"""
         if not self._store.ids():
             return 0
-        return await self._release_refs(
+        return await self._apply_resource_cleanup(
             lambda ref: ref.session_id == session_id and (thread_id is None or ref.thread_id == thread_id),
             holder_id=f"session-{action}:{session_id}",
             operation_id=f"{action}:{session_id}:{thread_id or 'all'}",
             action=action,
         )
 
-    async def _release_refs(
+    async def _apply_resource_cleanup(
         self,
         matches: Callable[[ThreadRef], bool],
         *,

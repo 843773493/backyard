@@ -70,7 +70,7 @@ async def test_pending_stop_does_not_block_another_resource_or_thread_cleanup(
                 await asyncio.wait_for(operation.write_terminal(terminal_id=other, data="independent"), 5)
             else:
                 await asyncio.wait_for(operation.perform(other, "navigate", {"url": "https://independent.test"}), 5)
-        await asyncio.wait_for(owner.release_thread(SESSION_A, CHILD_THREAD_A, 1), 5)
+        await asyncio.wait_for(owner.cleanup_resources_for_thread_unload(SESSION_A, CHILD_THREAD_A, 1), 5)
         assert set(bundle.transport.deleted) == {other, third["resource_id"]}
         assert calls == [rid] and not stopping.done() and not queued.done()
         assert owner._store.get(rid).status == "stopping"
@@ -379,7 +379,7 @@ async def test_pending_cold_recovery_does_not_block_healthy_resource_entrypoints
                 await asyncio.wait_for(operation.write_terminal(terminal_id=healthy, data="cold-independent"), 2)
             else:
                 await asyncio.wait_for(operation.perform(healthy, "navigate", {"url": "https://cold.test"}), 2)
-        await asyncio.wait_for(owner.release_thread(SESSION_A, CHILD_THREAD_A, 1), 2)
+        await asyncio.wait_for(owner.cleanup_resources_for_thread_unload(SESSION_A, CHILD_THREAD_A, 1), 2)
         assert set(bundle.transport.deleted) == {healthy, created["resource_id"]}
         assert not recovering.done() and calls.count((rid, 2)) == calls.count((healthy, 2)) == 1
         assert owner._store.get(rid).thread_associations == [ThreadRef(SESSION_A, THREAD_A)]

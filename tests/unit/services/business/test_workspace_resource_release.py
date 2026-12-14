@@ -21,7 +21,7 @@ from tests.unit.services.business.test_workspace_resource_locking import (
 def releasing(request: pytest.FixtureRequest, bundle: TerminalOwnerFixture | BrowserOwnerFixture) -> Callable[[], Awaitable[int | None]]:
     async def run() -> int | None:
         if request.param == "thread":
-            return await bundle.owner.release_thread(SESSION_A, THREAD_A, 1)
+            return await bundle.owner.cleanup_resources_for_thread_unload(SESSION_A, THREAD_A, 1)
         return await bundle.owner.cleanup_session(SESSION_A)
     return run
 
@@ -348,7 +348,7 @@ async def test_external_cancellation_keeps_original_lease_and_single_transport_t
 
     monkeypatch.setattr(bundle.transport, "delete_resource", timed_out)
     with pytest.raises(TimeoutError) as caught:
-        await bundle.owner.release_thread(SESSION_A, bundle.sessions.thread_ids_by_session[SESSION_A][1], 1)
+        await bundle.owner.cleanup_resources_for_thread_unload(SESSION_A, bundle.sessions.thread_ids_by_session[SESSION_A][1], 1)
     assert caught.value is error
     assert bundle.owner._store.get(peer).reconciliation_status == "unknown"
 

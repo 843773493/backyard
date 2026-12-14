@@ -80,6 +80,10 @@
 
 不新增全局 system prompt、额外注入消息、独立提示状态机或为补齐提示而发后台请求。不要暴露其他资源的进程输出和诊断正文；已知原因和可安全执行的下一步足够，没有可执行回收对象时说明阻断，不以模糊成功替代。
 
+### Thread 卸载回调与资源清理的命名
+
+资源 owner 的 `release_thread()` 是驻留模块在原代排空后触发的资源清理回调，可用 `cleanup_resources_for_thread_unload()` 标明触发点和对象。内部 `_release_refs()` 会按策略解除工作区资源关联、停止资源或删除 Thread 范围资源，可用 `_apply_resource_cleanup()`。继续通过原 `add_unload_listener()` 注册，沿用已有 Session 清理接口、资源管理动作和回执。[资源清理](../../../app/services/business/workspace_resources/owner.py#L760) · [卸载回调注册](../../../app/container.py#L971)
+
 ## Risks / Trade-offs
 
 - **保留、软保活和真实运行状态被当作一个布尔值** → 分别显示归属、策略和运行状态，操作分离；验证来源 Thread 卸载、所有查看端断开和严重压力三个边界。

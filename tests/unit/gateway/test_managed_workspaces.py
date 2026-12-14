@@ -55,7 +55,7 @@ def creation_boundary(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     backend_id = "00000000-0000-4000-8000-000000000001"
     monkeypatch.setattr("app.gateway.registry.runtime.resolve_backend_workspace_id", lambda *_, **__: backend_id)
 
-    async def validate(*_):
+    async def validate(*_, **__):
         if boundary.fail_validation and boundary.error is not None:
             raise boundary.error
 
@@ -76,9 +76,10 @@ def creation_boundary(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
     original_start = GatewayWorkspaceRuntimeController.start_managed_backend
 
-    async def record_request(controller, workspace_id, *, request_id, group_request=None):
+    async def record_request(controller, workspace_id, **options):
+        request_id = options["request_id"]
         boundary.request_ids.append(request_id)
-        return await original_start(controller, workspace_id, request_id=request_id, group_request=group_request)
+        return await original_start(controller, workspace_id, **options)
 
     monkeypatch.setattr("app.gateway.runtime.group_actions.validate_managed_backend_bindings", validate)
     monkeypatch.setattr("app.gateway.runtime.group_actions.start_managed_backend_runtime", start)
@@ -489,7 +490,7 @@ async def test_create_and_remove_direct_managed_workspace_preserves_directory(
         return contract, {member.workspace_id: runtime}
     async def listed(**_):
         return []
-    async def bindings_valid(*_):
+    async def bindings_valid(*_, **__):
         return None
     monkeypatch.setattr("app.gateway.runtime.group_actions.validate_managed_backend_bindings", bindings_valid)
     monkeypatch.setattr("app.gateway.runtime.group_actions.start_managed_backend_runtime", start_runtime)

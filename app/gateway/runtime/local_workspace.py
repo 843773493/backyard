@@ -4,7 +4,6 @@ import asyncio
 import hashlib
 import json
 import logging
-import os
 from collections.abc import Sequence
 from dataclasses import replace
 from functools import partial
@@ -39,7 +38,7 @@ from app.gateway.runtime.process_ports import (
 from app.gateway.runtime.workspace import WorkspaceRuntime
 from app.gateway.runtime.workspace_process import (
     GATEWAY_PROCESS_READY_TIMEOUT_SECONDS,
-    resolve_backend_workspace_id,
+    resolve_backend_workspace_ids,
     start_local_backend_process,
 )
 from app.schemas.runtime_control import RuntimeShutdownRequest
@@ -67,33 +66,6 @@ def validate_workspace_health_identity(
             f"Workspace 健康响应 backend UUID 不匹配: expected={workspace_id}"
         )
     return payload
-
-
-def validate_workspace_root_access(workspace_root: Path) -> None:
-    """在启动任何工作区子服务前确认业务目录具备写入权限。"""
-
-    if not workspace_root.is_dir():
-        logger.error("工作区目录不存在: %s", workspace_root)
-        raise FileNotFoundError("工作区目录不存在")
-    if not os.access(workspace_root, os.W_OK | os.X_OK):
-        logger.error("工作区目录不可写: %s", workspace_root)
-        raise PermissionError(
-            "工作区目录不可写，无法创建 .boxteam 运行时数据: "
-            "请将目录所有者或写权限授予当前用户"
-        )
-    metadata_root = workspace_root / ".boxteam"
-    if metadata_root.exists() and not metadata_root.is_dir():
-        logger.error("工作区运行时目录不是目录: %s", metadata_root)
-        raise NotADirectoryError("工作区运行时目录不是目录")
-    if metadata_root.is_dir() and not os.access(
-        metadata_root,
-        os.W_OK | os.X_OK,
-    ):
-        logger.error("工作区运行时目录不可写: %s", metadata_root)
-        raise PermissionError(
-            "工作区运行时目录不可写，无法保存会话和服务状态: "
-            "请将目录所有者或写权限授予当前用户"
-        )
 
 
 async def wait_for_workspace_config_proof(
@@ -385,11 +357,15 @@ async def _adopt_workspace_backend(
     return process
 
 
-async def validate_managed_backend_bindings(mounts: tuple[MountedWorkspace, ...], project_root: Path) -> None:
-    """完整组先只读核验；不得启动一个成员后才发现 sibling 根丢失。"""
-    for mount in mounts:
-        validate_workspace_root_access(mount.workspace_root)
-        actual_id = await asyncio.to_thread(resolve_backend_workspace_id, project_root, mount.workspace_root, initialize=False)
+async def validate_managed_backend_bindings(
+    mounts: tuple[MountedWorkspace, ...], project_root: Path, *, check_mount_access: bool = False,
+) -> None:
+    """从 Workspace 原入口核验完整登记集合。"""
+    actual_ids = await asyncio.to_thread(
+        resolve_backend_workspace_ids, project_root, tuple(mount.workspace_root for mount in mounts),
+        initialize=False, check_mount_access=check_mount_access,
+    )
+    for mount, actual_id in zip(mounts, actual_ids, strict=True):
         if actual_id != mount.workspace_id:
             raise RuntimeError(f"mount 根的 Backend UUID 不匹配: expected={mount.workspace_id}, actual={actual_id}")
 
@@ -425,7 +401,10 @@ async def start_managed_backend_runtime(
     if previous.gateway_id != registry.gateway_id:
         raise RuntimeError("managed Backend 完整组不属于当前 Gateway")
     mounts = registry.resolve_backend_mounts(previous)
-    await validate_managed_backend_bindings(mounts, project_root)
+    await validate_managed_backend_bindings(
+        mounts, project_root,
+        check_mount_access=not (adopt_existing_backend and owner.contract.backend_url),
+    )
     if owner.process is not None or owner.unpublished_runtimes:
         raise ValueError("managed Backend 仍持有句柄；先完成唯一 owner 的回收")
     if preferred_backend_port is not None and (
@@ -526,7 +505,6 @@ async def rebuild_managed_backend_runtime(
 ) -> tuple[ManagedBackendContract, dict[str, WorkspaceRuntime]]:
     """关闭旧进程后在同一 owner 上启动候选；完整恢复由组控制器统一执行。"""
     desired_contract = replace(owner.contract, members=desired_members, backend_url="")
-    await validate_managed_backend_bindings(registry.resolve_backend_mounts(desired_contract), project_root)
     await run_sync_shielded(owner.close)
     return await start_managed_backend_runtime(
         owner=owner, registry=registry, mount_contract=desired_contract,

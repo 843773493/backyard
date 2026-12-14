@@ -49,6 +49,28 @@ from tests.support.rollout.execution import (
 
 
 @pytest.mark.asyncio
+async def test_cold_mount_reports_invalid_business_directory(
+    mounted_case: MountedCase, caplog: pytest.LogCaptureFixture,
+) -> None:
+    first, second = mounted_case.roots.values()
+    metadata = second / ".boxteam"
+    original = second / ".boxteam-original"
+    metadata.rename(original)
+    try:
+        metadata.write_bytes(b"preserve")
+        with pytest.raises(NotADirectoryError, match="工作区运行时目录不是目录"):
+            async with main.lifespan(main.app):
+                pytest.fail("业务目录错误时不能开始接收请求")
+        assert str(metadata) in caplog.text
+        assert not mounted_case.containers
+        assert (first / ".boxteam").is_dir()
+        assert metadata.read_bytes() == b"preserve"
+    finally:
+        metadata.unlink(missing_ok=True)
+        original.rename(metadata)
+
+
+@pytest.mark.asyncio
 async def test_real_double_mount_requests_compilation_and_reverse_cleanup(
     mounted_case: MountedCase, inprocess_model_replay,
 ):

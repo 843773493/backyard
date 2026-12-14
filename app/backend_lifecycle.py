@@ -118,7 +118,7 @@ class BackendLifespan:
             if self._close_owner is not None or self.registry is None:
                 raise RuntimeError("Backend 正在关闭，不能挂载工作区")
             try:
-                mount = await run_sync_shielded(MountedWorkspaceRegistry.normalize, mount, initialize=False)
+                mount = await run_sync_shielded(MountedWorkspaceRegistry.normalize, mount, require_identity=True)
             except (OSError, ValueError, RuntimeError) as error:
                 raise WorkspaceMembershipRejected(str(error)) from error
             mounted = self.registry.mounted_workspaces

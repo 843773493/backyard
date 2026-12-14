@@ -298,4 +298,4 @@ def test_local_child_process_does_not_inherit_gateway_pending_contract(
     assert json.loads(environment["BOXTEAM_MOUNTED_WORKSPACES"]) == [mount.to_payload() for mount in mounts]
     assert environment["BOXTEAM_BACKEND_GENERATION"] == "test-backend-generation"
     for mount in mounts:
-        assert json.loads((mount.workspace_root / ".boxteam/workspace-identity.json").read_text()) == {"workspace_id": mount.workspace_id}
+        assert not (mount.workspace_root / ".boxteam").exists()

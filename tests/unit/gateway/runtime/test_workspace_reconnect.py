@@ -173,7 +173,13 @@ class WorkspaceRuntimeControllerCase:
 @pytest.fixture
 def process_boundary(monkeypatch: pytest.MonkeyPatch) -> ProcessBoundary:
     boundary = ProcessBoundary(backend_id=load_or_create_backend_id(get_boxteam_home()))
-    monkeypatch.setattr(local_workspace, "resolve_backend_workspace_id", lambda _project, root, **_: boundary.identities[root.resolve()])
+    def workspace_identities(_project, roots, **_):
+        try:
+            return tuple(boundary.identities[root.resolve()] for root in roots)
+        except KeyError as error:
+            raise FileNotFoundError("工作区目录不存在") from error
+
+    monkeypatch.setattr(local_workspace, "resolve_backend_workspace_ids", workspace_identities)
     monkeypatch.setattr(local_workspace, "allocate_local_port", boundary.allocate)
     monkeypatch.setattr(local_workspace, "is_local_port_available", lambda _port: True)
     monkeypatch.setattr(local_workspace, "start_local_backend_process", boundary.start_backend)

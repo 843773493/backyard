@@ -66,6 +66,7 @@ def resolve_backend_workspace_ids(
     workspace_roots: tuple[Path, ...],
     *,
     initialize: bool = True,
+    check_mount_access: bool = False,
 ) -> tuple[str, ...]:
     """通过一次 Workspace CLI 调用取得多份 UUID；恢复必须只读。"""
 
@@ -95,6 +96,8 @@ def resolve_backend_workspace_ids(
         cli_input = json.dumps([str(root) for root in resolved_workspace_roots])
     if not initialize:
         command.append("--read-only")
+    if check_mount_access:
+        command.append("--check-mount-access")
 
     try:
         result = subprocess.run(
@@ -118,10 +121,8 @@ def resolve_backend_workspace_ids(
         raise subprocess.TimeoutExpired("Workspace backend UUID CLI", error.timeout) from error
     try:
         if result.returncode != 0:
-            raise RuntimeError(
-                "Workspace backend UUID CLI 执行失败: "
-                f"exit={result.returncode}"
-            )
+            operation = "Workspace 新挂载预检" if check_mount_access else "Workspace backend UUID CLI 执行"
+            raise RuntimeError(f"{operation}失败: exit={result.returncode}")
         if result.stderr:
             raise RuntimeError(
                 "Workspace backend UUID CLI 成功时 stderr 必须为空: "
@@ -222,15 +223,16 @@ def start_local_backend_process(
         WORKSPACE_BACKEND_CONNECTION_DRAIN_TIMEOUT_SECONDS
     ),
 ) -> ManagedProcess:
-    mounted = MountedWorkspaceRegistry(list(mounts))
+    if not mounts:
+        raise ValueError("启动 Backend 必须提供工作区挂载集合")
     if not backend_generation.strip():
         raise ValueError("启动 Backend 必须提供 generation")
     python_executable = resolve_python_executable()
     env = _local_child_environment()
     env["BOXTEAM_PROJECT_ROOT"] = str(project_root)
     env["BOXTEAM_BACKEND_GENERATION"] = backend_generation
-    env["BOXTEAM_MOUNTED_WORKSPACES"] = json.dumps(
-        [mount.to_payload() for mount in mounted.mounts], separators=(",", ":"),
+    env[MountedWorkspaceRegistry.ENVIRONMENT_VARIABLE] = json.dumps(
+        [mount.to_payload() for mount in mounts], separators=(",", ":"),
     )
     env["PYTHONUNBUFFERED"] = "1"
     if extra_env:
@@ -276,7 +278,7 @@ def start_local_backend_process(
         "启动工作区后端: pid=%s port=%s workspace=%s log=%s",
         process.pid,
         port,
-        ",".join(mounted.workspace_ids),
+        ",".join(mount.workspace_id for mount in mounts),
         log_path,
     )
     return ManagedProcess(process=process, log_file=log_file)

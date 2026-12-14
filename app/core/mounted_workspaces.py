@@ -11,6 +11,7 @@ from typing import ClassVar
 
 from app.core.workspace_identity import (
     bind_workspace_id,
+    check_workspace_mount_access,
     read_workspace_id,
     validate_workspace_id,
 )
@@ -59,18 +60,17 @@ class MountedWorkspaceRegistry:
         self._roots: dict[Path, str] = {}
         for mount in mounts:
             self.add(self.normalize(mount))
+        for mount in self.mounts:
+            bind_workspace_id(mount.workspace_root, mount.workspace_id)
 
     @staticmethod
-    def normalize(mount: MountedWorkspace, *, initialize: bool = True) -> MountedWorkspace:
+    def normalize(mount: MountedWorkspace, *, require_identity: bool = False) -> MountedWorkspace:
         if not isinstance(mount, MountedWorkspace):
             raise TypeError(f"mount 必须是 MountedWorkspace: {mount!r}")
         workspace_id = validate_workspace_id(mount.workspace_id)
         workspace_root = mount.workspace_root.expanduser().resolve(strict=True)
-        if not workspace_root.is_dir():
-            raise NotADirectoryError(f"挂载工作区根不是目录: {workspace_root}")
-        if initialize:
-            bind_workspace_id(workspace_root, workspace_id)
-        elif read_workspace_id(workspace_root) != workspace_id:
+        check_workspace_mount_access(workspace_root)
+        if require_identity and read_workspace_id(workspace_root) != workspace_id:
             raise ValueError(f"工作区根与登记身份不匹配: {workspace_id}")
         return MountedWorkspace(
             workspace_id, workspace_root,

@@ -8,7 +8,6 @@
 runtime/
 ├── consumer / local workspace
 │   ├── test_consumer_protocol.py       消费端协议边界
-│   ├── test_local_workspace_access.py  本机工作区访问权限
 │   ├── test_workspace_health_errors.py 健康响应与身份错误
 │   └── test_workspace_process.py       工作区后端进程生命周期
 ├── process operations

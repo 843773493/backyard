@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import time
 from pathlib import Path
+from stat import S_IMODE
 
 import httpx
 import pytest
@@ -111,8 +113,25 @@ async def test_local_member_lifecycle_keeps_sibling_stream_and_process(
                 }))
                 assert (await navigation(subscription_id=2))["workspace_id"] == b
                 await socket.send(json.dumps({"type": "unsubscribe", "subscription_id": 2}))
-                stopped = await client.post(f"/api/gateway/workspaces/{b}/runtime/stop")
-                assert stopped.status_code == 200, stopped.text
+                metadata = member_root / ".boxteam"
+                previous_mode = S_IMODE(metadata.stat().st_mode)
+                try:
+                    if os.name == "posix":
+                        metadata.chmod(previous_mode & ~0o222)
+                    stopped = await client.post(f"/api/gateway/workspaces/{b}/runtime/stop")
+                    assert stopped.status_code == 200, stopped.text
+                    if os.name == "posix" and not os.access(metadata, os.W_OK):
+                        # 关闭已结算；同一目录此时仍不满足新挂载的写入条件。
+                        denied = await client.post(f"/api/gateway/workspaces/{b}/runtime/start")
+                        assert denied.status_code == 502, denied.text
+                        assert "工作区运行时目录不可写" in denied.json()["detail"]
+                        listing = await client.get("/api/gateway/workspaces", params={"check_health": "false"})
+                        member = next(item for item in listing.json()["data"]["items"] if item["workspace_id"] == b)
+                        assert "工作区运行时目录不可写" in member["connection_error"]
+                        assert (await health(a))["backend_generation"] == initial["backend_generation"]
+                finally:
+                    if os.name == "posix":
+                        metadata.chmod(previous_mode)
                 assert stopped.json()["data"]["affected_workspace_ids"] == [b]
                 assert stopped.json()["data"]["workspaces"]["active_workspace"]["workspace_id"] == a
                 assert (await client.get("/api/v1/health", headers=b_headers)).status_code != 200
@@ -131,7 +150,7 @@ async def test_local_member_lifecycle_keeps_sibling_stream_and_process(
 
                 with AttachmentMaintenanceLock(member_root / ".boxteam/attachments", exclusive=True):
                     failed = await client.post("/api/gateway/workspaces/local", json={"root_path": str(member_root)})
-                    assert failed.status_code == 502, failed.text
+                    assert failed.status_code == 500, failed.text
                     assert (await health(a))["process_id"] == initial["process_id"]
                 failed_listing = await client.get("/api/gateway/workspaces", params={"check_health": "false"})
                 failed_member = next(item for item in failed_listing.json()["data"]["items"] if item["workspace_id"] == b)

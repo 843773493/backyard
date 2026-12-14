@@ -206,11 +206,6 @@ class ManagedBackendGroupActions(ManagedWorkspaceMemberActions):
                             start_error.add_note(f"记录Backend启动失败状态出错: {record_error}")
                         raise
                     return await self._group_result(workspace_id, "started", owner, list(contract.workspace_ids))
-                if members:
-                    # 完整身份集合在排空前校验；空目标只表达退出，不构造空运行合同。
-                    desired_contract = replace(owner.contract, members=tuple(members))
-                    await validate_managed_backend_bindings(self._registry.resolve_backend_mounts(desired_contract), self._project_root)
-                await validate_managed_backend_bindings(self._registry.resolve_backend_mounts(owner.contract), self._project_root)
                 for member in owner.contract.members if not exiting_member else ():
                     member_id = member.workspace_id
                     member_target = self._registry.resolve(member_id)
@@ -224,6 +219,10 @@ class ManagedBackendGroupActions(ManagedWorkspaceMemberActions):
                 if owner.process is None:
                     if not exiting_member:
                         raise ValueError("Backend 完整组尚未启动；使用完整组 start 恢复")
+                    if remove_target:
+                        await validate_managed_backend_bindings(
+                            self._registry.resolve_backend_mounts(owner.contract), self._project_root,
+                        )
                     blockers = [blocker for member_id in affected for blocker in self._route_reference_blockers(member_id)]
                     if blockers and not forced:
                         return await self._group_result(workspace_id, "blocked", owner, affected, restart=remove_target, blockers=blockers)
@@ -253,6 +252,13 @@ class ManagedBackendGroupActions(ManagedWorkspaceMemberActions):
                         raise
                     return await self._group_result(
                         workspace_id, "stopped", owner, affected, restart=remove_target, forced=forced, blockers=blockers if forced else None,
+                    )
+                if restart and desired_ids:
+                    # 换代前请 Workspace 检查新挂载，纯停止沿原进程与成员合同排空。
+                    desired_contract = replace(owner.contract, members=members)
+                    await validate_managed_backend_bindings(
+                        self._registry.resolve_backend_mounts(desired_contract), self._project_root,
+                        check_mount_access=True,
                     )
                 startup_contract = await self._pending_startup_contract(
                     target, request_id=request_id,

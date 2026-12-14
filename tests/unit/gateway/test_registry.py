@@ -1036,12 +1036,12 @@ async def test_registry_persists_managed_runtime_intent_until_explicit_stop(
         return {}
     async def status(*_, **__):
         return {"lifecycle_state": "ready", "accepting_jobs": True, "blockers": []}
-    async def listed():
+    async def listed(*, check_health: bool):
+        assert not check_health
         return []
     monkeypatch.setattr(controller, "_runtime_action", action)
     monkeypatch.setattr(controller, "_runtime_status", status)
     monkeypatch.setattr(registry, "list_dtos", listed)
-    monkeypatch.setattr("app.gateway.runtime.local_workspace.resolve_backend_workspace_id", lambda *_, **__: target.workspace_id)
     await controller.stop_managed_backend(target.workspace_id, request_id="stop")
 
     assert registry.resolve(target.workspace_id).desired_running is False

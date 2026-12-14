@@ -75,31 +75,18 @@ class FakeJobService:
     def __init__(
         self,
         job: JobDTO,
-        execution_binding: InternalExecutionIntent | TurnExecutionIdentity | None = None,
+        admission: ExecutionAdmission | None = None,
         control_status: JobStatus = JobStatus.cancelling,
     ) -> None:
         self.job = job
         self.control_status = control_status
-        self.execution_binding = execution_binding or TurnExecutionIdentity(
-            job_id=job.job_id,
-            turn_id=f"turn:{job.job_id}",
-            admission_idempotency_key=f"admission:{job.job_id}",
-        )
+        self.admission = admission
         self.control_requests: list[JobControlRequest] = []
         self.user_interrupt = JobInterrupt()
 
-    async def list(self, session_id: str | None = None) -> list[JobDTO]:
-        if session_id is None or self.job.session_id == session_id:
-            return [self.job]
-        return []
-
-    def get_execution_binding(
-        self,
-        job_id: str,
-    ) -> InternalExecutionIntent | TurnExecutionIdentity:
-        if job_id != self.job.job_id:
-            raise KeyError(job_id)
-        return self.execution_binding
+    def interruptible_execution(self, session_id: str, thread_id: str) -> ExecutionAdmission | None:
+        assert (session_id, thread_id) == (self.job.session_id, self.job.thread_id)
+        return self.admission
 
     def accept_user_interrupt(self, admission: ExecutionAdmission, request_id: str) -> JobInterrupt:
         assert admission.job_id == self.job.job_id
@@ -136,16 +123,16 @@ async def test_reminder_failure_still_cancels_frozen_job_and_registered_scope(re
         mode=RunMode.single_agent, status=JobStatus.running, entry_agent="default",
         created_at=datetime.now(UTC), updated_at=datetime.now(UTC),
     )
-    jobs = FakeJobService(job, execution_binding=binding)
+    admission = ExecutionAdmission(
+        session_id=session_id, thread_id=thread_id, job_id=binding.job_id,
+        admission_idempotency_key=binding.admission_idempotency_key,
+        execution_id="execution_cancel", turn_id=binding.turn_id, execution_origin="turn",
+    )
+    jobs = FakeJobService(job, admission)
     failure = RuntimeError("reminder 写入失败")
     messages = SimpleNamespace(
         execution_queue_record=Mock(return_value=SimpleNamespace(
-            cursor=SimpleNamespace(admission=ExecutionAdmission(
-                session_id=session_id, thread_id=thread_id, job_id=binding.job_id,
-                admission_idempotency_key=binding.admission_idempotency_key,
-                execution_id="execution_cancel", turn_id=binding.turn_id, execution_origin="turn",
-            )),
-            input=SimpleNamespace(execution_binding=binding), turn_started_at=None,
+            cursor=SimpleNamespace(admission=admission), turn_started_at=None,
         )),
         submit_system_reminder=Mock(side_effect=failure),
     )
@@ -357,7 +344,7 @@ async def test_user_interrupt_injects_system_reminder_before_task_cancel(
     session_bundle_factory(tmp_path, session_id)
     saver = RolloutCheckpointSaver(sessions_dir=tmp_path)
     binding = _thread_binding(tmp_path, session_id)
-    execution_binding, admission, user_message = _accept_user_execution(
+    _execution_binding, admission, user_message = _accept_user_execution(
         saver,
         binding,
         job_id=job_id,
@@ -387,7 +374,7 @@ async def test_user_interrupt_injects_system_reminder_before_task_cancel(
         created_at=datetime.now(UTC),
         updated_at=datetime.now(UTC),
     )
-    job_service = FakeJobService(job, execution_binding=execution_binding)
+    job_service = FakeJobService(job, admission)
     event_bus = FakeJobEventBus()
     service = SessionInterruptService(
         session_service=interrupt_sessions,
@@ -519,7 +506,7 @@ async def test_user_interrupt_submits_reminder_without_existing_checkpoint(
         created_at=datetime.now(UTC),
         updated_at=datetime.now(UTC),
     )
-    job_service = FakeJobService(job, execution_binding=execution_binding)
+    job_service = FakeJobService(job, admission)
     service = SessionInterruptService(
         session_service=interrupt_sessions,
         job_service=job_service,
@@ -610,7 +597,7 @@ async def internal_interrupt_case(tmp_path, session_bundle_factory, interrupt_se
     session_bundle_factory(tmp_path, session_id)
     saver = RolloutCheckpointSaver(sessions_dir=tmp_path)
     binding = _thread_binding(tmp_path, session_id)
-    execution_binding, admission, internal_message = _admit_internal_execution(
+    _execution_binding, admission, internal_message = _admit_internal_execution(
         saver,
         binding,
         job_id=job_id,
@@ -637,7 +624,7 @@ async def internal_interrupt_case(tmp_path, session_bundle_factory, interrupt_se
     )
     job_service = FakeJobService(
         job,
-        execution_binding=execution_binding,
+        admission=admission,
         control_status=JobStatus.cancelling,
     )
     event_bus = FakeJobEventBus()

@@ -83,6 +83,7 @@ from app.services.business.job.control_service import (
 from app.services.business.job.input_admission import ThreadInputAdmission
 from app.services.business.job.lifecycle import (
     HEARTBEAT_TRACKED_JOB_STATUSES,
+    PAUSABLE_JOB_STATUSES,
     TERMINAL_JOB_STATUSES,
     transition_job_status,
 )
@@ -611,11 +612,18 @@ class JobService:
             ended_at=job.ended_at
         )
 
-    def get_execution_binding(self, job_id: str) -> ExecutionBinding:
-        job = self._jobs.get(job_id)
-        if job is None:
-            raise KeyError(f"Job execution binding 不存在: {job_id}")
-        return job.execution_binding
+    def interruptible_execution(self, session_id: str, thread_id: str) -> ExecutionAdmission | None:
+        """从精确 Thread 的活动槽冻结本次打断目标。"""
+        job_id = self._thread_current_job.get((session_id, thread_id))
+        if job_id is None:
+            return None
+        job = self._jobs[job_id]
+        if job.internal_reservation or job.status not in PAUSABLE_JOB_STATUSES:
+            return None
+        record = job.queue_record
+        if record is None or record.input.execution_binding != job.execution_binding:
+            raise RuntimeError(f"活动 Job 与原准入绑定不一致: {job_id}")
+        return record.cursor.admission
 
     def execution_control_blocker(self, job_id: str) -> str | None:
         """只查看原驻留 Job；不恢复队列，不扫描所有执行。"""

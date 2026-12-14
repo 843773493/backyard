@@ -1,4 +1,4 @@
-"""通道交接只使用 Workspace 原消息与操作查询入口。"""
+"""通道经 Workspace 核对绑定目标、提交消息和查询交接结果。"""
 
 from __future__ import annotations
 
@@ -26,7 +26,6 @@ from app.schemas.internal_v2.message import (
     MessageSubmissionResultDTO,
 )
 from app.schemas.internal_v2.session import SessionMainThreadDTO
-from app.schemas.internal_v2.turn import TurnHistoryPageDTO
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,15 +78,13 @@ class ChannelWorkspaceBridge:
                     raise ValueError("Workspace main Thread 回执归属错误")
                 return target.persisted(result.data.thread_id)
             resolved = target.persisted(target.thread_id)
-            # 精确历史入口负责真实 Thread 的访问和存在性；不复制 Backend 准入规则。
-            response = await self._client.post(
-                url + self._thread_path(resolved) + "/history", headers=headers,
-                json={"turns": 1, "include": []}, timeout=UPSTREAM_RESPONSE_HEADERS_TIMEOUT_SECONDS,
+            response = await self._client.head(
+                url + self._thread_path(resolved), headers=headers,
+                timeout=UPSTREAM_RESPONSE_HEADERS_TIMEOUT_SECONDS,
             )
             response.raise_for_status()
-            result = APIResponse[TurnHistoryPageDTO].model_validate(response.json())
-            if result.data is None or result.data.thread_id != resolved.thread_id:
-                raise ValueError("Workspace Thread 回执归属错误")
+            if response.status_code != 204:
+                raise ValueError("Workspace 未确认精确 Thread 归属")
             return resolved
 
     @staticmethod

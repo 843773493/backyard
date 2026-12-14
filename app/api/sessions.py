@@ -6,7 +6,7 @@ from contextlib import aclosing
 from typing import Annotated, Literal
 
 from boxteam_plugin_sdk.http import get_request_id
-from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query, Response
 from fastapi.responses import StreamingResponse
 from pydantic import ValidationError
 
@@ -426,6 +426,28 @@ async def get_thread_selection(
     except SessionDeletionPendingError as error:
         raise state_conflict_http_error(error) from error
     return APIResponse(data=result, request_id=request_id)
+
+
+@router.head(
+    "/{session_id}/threads/{thread_id}",
+    status_code=204,
+    include_in_schema=False,
+    summary="确认精确 Thread 归属及读取准入",
+)
+async def check_session_thread(
+    session_id: CanonicalSessionId,
+    thread_id: CanonicalThreadId,
+    _: Annotated[str, Depends(verify_local_token)],
+    service: Annotated[SessionService, Depends(get_session_service)],
+) -> Response:
+    try:
+        async with service.session_read_admission(session_id):
+            await service.resolve_thread(session_id, thread_id)
+    except NotFoundError as error:
+        raise not_found_http_error(error) from error
+    except (RuntimeError, TimeoutError) as error:
+        raise state_conflict_http_error(error) from error
+    return Response(status_code=204)
 
 
 @router.get("/{session_id}/thread-directory", response_model=APIResponse[SessionThreadDirectoryDTO])

@@ -10,6 +10,7 @@ from typing import cast
 import httpx
 import pytest
 
+from app.core.identifier import create_prefixed_id
 from tests.support.api_helpers import patch_main_thread_selection
 from tests.support.channel_gateway import (
     _ALTERNATE_PACKAGE_ID,
@@ -213,23 +214,63 @@ async def test_multiple_plugins_and_account_lifecycle_share_one_channel_owner(
         )
         assert len(call_ids) == 2
 
-        bound = await case.client.post(
-            "/api/gateway/channels/bindings",
-            json={
-                "target": {"gateway_id": case.gateway_id},
-                "action": "bind",
-                "chat": alternate_chat["identity"],
-                "binding_target": {
-                    "gateway_id": case.gateway_id,
-                    "workspace_id": case.workspace_id,
-                    "session_id": session["session_id"],
-                    "thread_id": thread["thread_id"],
-                },
-                "expected_revision": 0,
-            },
+        other = await case.client.post(
+            "/api/v1/sessions",
+            json={"title": "Unrelated channel target", "agent_id": "default"},
         )
+        other.raise_for_status()
+        binding_path = "/api/gateway/channels/bindings"
+        target = {
+            "gateway_id": case.gateway_id,
+            "workspace_id": case.workspace_id,
+            "session_id": other.json()["data"]["session_id"],
+            "thread_id": thread["thread_id"],
+        }
+        binding_request = {
+            "target": {"gateway_id": case.gateway_id},
+            "action": "bind",
+            "chat": alternate_chat["identity"],
+            "binding_target": target,
+            "expected_revision": 0,
+        }
+        denied = await case.client.post(
+            binding_path, json=binding_request, headers={"X-Local-Token": "invalid"},
+        )
+        assert denied.status_code == 401
+        wrong_session = await case.client.post(binding_path, json=binding_request)
+        assert wrong_session.status_code == 409
+        assert "404" in wrong_session.json()["detail"]
+
+        target["session_id"] = session["session_id"]
+        bound = await case.client.post(binding_path, json=binding_request)
         bound.raise_for_status()
         snapshot = cast(dict[str, object], bound.json()["data"])
+        binding = next(
+            row for row in cast(list[dict[str, object]], snapshot["bindings"])
+            if row["chat"] == alternate_chat["identity"]
+        )
+        assert binding["target"] == target
+        thread_path = f"/api/v1/sessions/{session['session_id']}/threads/{thread['thread_id']}"
+        assert _backend_log_contains(case.boxteam_home, f"HEAD {thread_path}")
+        assert not _backend_log_contains(case.boxteam_home, f"{thread_path}/history")
+
+        default_request = {
+            **binding_request,
+            "binding_target": {
+                "gateway_id": case.gateway_id,
+                "workspace_id": case.workspace_id,
+                "session_id": session["session_id"],
+                "thread_id": "",
+            },
+            "expected_revision": binding["revision"],
+        }
+        rebound = await case.client.post(binding_path, json=default_request)
+        rebound.raise_for_status()
+        snapshot = cast(dict[str, object], rebound.json()["data"])
+        assert any(
+            row["chat"] == alternate_chat["identity"] and row["target"] == target
+            for row in cast(list[dict[str, object]], snapshot["bindings"])
+        )
 
         execution_source = f"alternate-execution-{time.monotonic_ns()}"
         await _emit_fixture_message(
@@ -289,6 +330,35 @@ async def test_multiple_plugins_and_account_lifecycle_share_one_channel_owner(
             case, snapshot, cast(str, second["account_id"]), "stop",
         )
         assert (await control.get("/test/channels/connections")).json()["active"] == 0
+
+        binding = next(
+            row for row in cast(list[dict[str, object]], snapshot["bindings"])
+            if row["chat"] == alternate_chat["identity"]
+        )
+        catalog = await case.client.get("/api/v1/session-catalog/snapshot")
+        catalog.raise_for_status()
+        operation_id = create_prefixed_id("op")
+        deletion = await case.client.post("/api/v1/session-catalog/operations:enqueue", json={
+            "intents": [{
+                "client_operation_id": operation_id, "client_sequence": 1,
+                "kind": "delete_session", "target_node_id": session["session_id"],
+                "base_catalog_revision": catalog.json()["data"]["catalog_revision"],
+            }],
+        })
+        assert deletion.status_code == 202, deletion.text
+        async with asyncio.timeout(15):
+            while (await case.client.head(thread_path)).status_code != 404:
+                await asyncio.sleep(0.05)
+        unbound = await case.client.post(binding_path, json={
+            "target": {"gateway_id": case.gateway_id},
+            "action": "unbind", "chat": alternate_chat["identity"],
+            "expected_revision": binding["revision"],
+        })
+        unbound.raise_for_status()
+        assert all(
+            row["chat"] != alternate_chat["identity"]
+            for row in cast(list[dict[str, object]], unbound.json()["data"]["bindings"])
+        )
 
     await _set_channel_plugin_enabled(
         case.client,

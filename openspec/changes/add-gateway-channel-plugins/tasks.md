@@ -94,3 +94,12 @@
 - [x] 8.3 迁齐中英文及真实 Workbench 驱动，完成类型检查、构建、双客户端绑定执行闭环和普通／窄布局明暗截图，复审最小充分实现。
 
   界面重设计验收（2026-11-26）：真实 Gateway／Workspace／双独立 BrowserContext 闭环通过，1 passed，72.08s；覆盖扫码直接开始、过期原位重开及取消、密码不回填、显式保存／启动、聊天合并与搜索筛选、选择冻结后的 CAS 冲突及显式重新选择、原执行／回复、单端关闭与重连、原生账号菜单和打开原 Thread。20 个未筛选暖样本的 UI p95=97.11ms、max=121.79ms，HTTP p95=32.27ms、max=40.04ms，首次可操作 UI=1350.70ms，页面异常为空。证据与普通／窄布局明暗主题截图：`out/tests/integration/clients/web/test_gateway_channels/runs/run-ebaa611a8f4c/nodes/node-2d90b5a0c1cd/artifacts/`。7 项定向组件测试、Web／Workbench 真实类型检查及完整 Web 构建通过；记录位于 `out/tests/temp/2026/11/26/channel_ui_redesign/artifacts/`。此次使用测试插件验证交互，不作为真实平台私聊实测证据。
+
+## 9. 通道绑定精确定位
+
+- [x] 9.1 绑定及改绑复用 Workspace 原 Thread 定位及准入，删除用 `/history` 验证目标的调用，保留原 main Thread、解绑和绑定 revision 合同。
+- [x] 9.2 真实 Gateway 验证无历史 Thread 可绑定且无历史请求，拒绝错误归属和无权限操作，普通会话落到原 main Thread，删除旧目标后仍能解绑。通道定向回归 39 通过。
+
+## 10. 入站接收结果
+
+- [ ] 10.1 通道桥直接使用 Workspace 明确的接收或未接收结果。已发出但无明确结果时只查原 operation，删除仅凭 `4xx` 判定未接收的分支。复用原接收入口验证未发出、明确拒绝、已提交但返回错误及仍无法确认，核对普通成功无额外请求且异常路径无第二次提交。

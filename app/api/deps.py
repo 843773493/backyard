@@ -47,6 +47,9 @@ from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.file_tree_shortcut_store import (
     FileTreeShortcutStore,
 )
+from app.services.infrastructure.gateway_session_context_client import (
+    GatewaySessionContextClient,
+)
 from app.services.infrastructure.html_snapshot_store import HtmlSnapshotStore
 from app.services.infrastructure.llm_request_log_reader import LLMRequestLogReader
 from app.services.infrastructure.mcp import McpCatalogOwner
@@ -380,6 +383,12 @@ def get_session_service(request: Request) -> SessionService:
 
 def get_session_title_service(request: Request) -> SessionTitleService:
     return _require_service(request, "session_title_service", SessionTitleService, "SessionTitleService 尚未在应用启动阶段初始化")
+
+
+def get_workspace_copy_source(request: Request) -> GatewaySessionContextClient:
+    return _require_service(
+        request, "workspace_session_context_transport", GatewaySessionContextClient, "Gateway 会话传输尚未初始化",
+    )
 
 
 def get_session_context_fork_service(request: Request) -> SessionContextForkService:

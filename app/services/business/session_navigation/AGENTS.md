@@ -9,6 +9,8 @@ session_navigation/
 ├── __init__.py                 无业务导入的包标识；Service 显式从 service 导入
 ├── service.py                  mutation、生命周期与读服务装配
 ├── read_service.py             catalog 快照、投影与树读取
+├── copy_source.py              单会话全部 Thread 与已提交历史的捕获坐标
+├── copy_target.py              导入批次推进、目录发布与回执结算
 ├── catalog_query.py            在线与 Gateway 镜像共用的匹配、分页、breadcrumb 与原 cursor
 ├── thread_search.py            原 SessionThread owner 名称查询、扫描预算与显式续查
 ├── executor.py                 mutation operation 执行与提交
@@ -20,6 +22,8 @@ session_navigation/
 ```
 
 `SessionCatalogService` 继承 `SessionCatalogReadService`，统一暴露目录读 API；mutation 与生命周期仍由 `service.py` 协调。读模型只构造 catalog 投影，不扫描或重建物理目录。
+
+会话复制预览由源目录读服务提供摘要，目标复制 owner 在确认后冻结范围并按原 catalog 账本与发布回执推进。捕获、传输和提交使用 Gateway 核定的原路由绑定，回执读取由目标目录独立完成。
 
 ## 读快照索引树
 

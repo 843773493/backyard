@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+import os
 from contextlib import aclosing
 from datetime import UTC, datetime
-from typing import Annotated, Literal
+from typing import Annotated
 
 from boxteam_plugin_sdk.http import (
     get_request_id,
@@ -14,13 +15,18 @@ from fastapi.responses import StreamingResponse
 from pydantic import FiniteFloat, ValidationError
 
 from app.abstractions.job_service import JobServiceProtocol
-from app.abstractions.session_context import WorkspaceSessionContextAccessError
+from app.abstractions.session_context import (
+    WorkspaceCopySourceProtocol,
+    WorkspaceCopyTransportError,
+    WorkspaceSessionContextAccessError,
+)
 from app.api.deps import (
     get_job_service,
     get_rollout_checkpoint_saver,
     get_session_catalog_service,
     get_session_context_fork_service,
     get_session_service,
+    get_workspace_copy_source,
     get_workspace_search_service,
     verify_local_token,
 )
@@ -48,7 +54,8 @@ from app.protocol.event_stream import (
     encode_event,
     stream_events_with_heartbeat,
 )
-from app.schemas.canonical_params import CanonicalSessionId
+from app.schemas.canonical_params import CanonicalSessionId, CanonicalWorkspaceId
+from app.schemas.gateway.workspaces import RunWorkspaceCopy
 from app.schemas.internal_v2.common import APIResponse
 from app.schemas.internal_v2.search import WorkspaceSearchRequest
 from app.schemas.internal_v2.session_navigation import (
@@ -60,16 +67,13 @@ from app.schemas.internal_v2.session_navigation import (
     SessionCatalogVersionDTO,
 )
 from app.schemas.internal_v2.session_navigation.copy_scope import (
-    BeginWorkspaceCopy,
     SessionCopyCapturePlan,
     SessionCopyScope,
+    SessionCopySummary,
     WorkspaceCopyCapture,
-    WorkspaceCopyContinuation,
     WorkspaceCopyFailure,
-    WorkspaceCopyNodeRequest,
     WorkspaceCopyProgress,
     WorkspaceCopyStatus,
-    WorkspaceCopyStep,
 )
 from app.schemas.internal_v2.session_navigation.operations import (
     NavigationEventsPageDTO,
@@ -275,11 +279,19 @@ workspace_copy_router = APIRouter(
 )
 
 
+@workspace_copy_router.get("/session-catalog/copy-preview", response_model=APIResponse[SessionCopySummary])
+async def preview_session_copy_scope(
+    request_id: Annotated[str, Depends(get_request_id)],
+    service: Annotated[SessionCatalogService, Depends(get_session_catalog_service)],
+) -> APIResponse[SessionCopySummary]:
+    return APIResponse(data=await service.preview_copy_scope(), request_id=request_id)
+
+
 @workspace_copy_router.get("/session-catalog/copy-scope", response_model=APIResponse[SessionCopyScope])
 async def read_session_copy_scope(
     request_id: Annotated[str, Depends(get_request_id)],
     service: Annotated[SessionCatalogService, Depends(get_session_catalog_service)],
-    expected_catalog_revision: Annotated[int | None, Query(ge=0)] = None,
+    expected_catalog_revision: Annotated[int, Query(ge=0)],
 ) -> APIResponse[SessionCopyScope]:
     try:
         scope = await service.freeze_copy_scope(expected_catalog_revision=expected_catalog_revision)
@@ -312,69 +324,57 @@ CopyService = Annotated[SessionContextForkService, Depends(get_session_context_f
 CopyTraceId = Annotated[str, Depends(get_request_id)]
 
 
-@workspace_copy_router.put("/session-catalog/copies/{operation_id}", response_model=APIResponse[WorkspaceCopyContinuation])
-async def begin_workspace_copy(operation_id: str, payload: BeginWorkspaceCopy, service: CopyService, request_id: CopyTraceId):
-    try:
-        status = await service.workspace_copy.begin(operation_id, payload)
-    except (ValueError, RuntimeError) as error:
-        raise state_conflict_http_error(error) from error
-    return APIResponse(data=status, request_id=request_id)
-
-
-@workspace_copy_router.get("/session-catalog/copies/{operation_id}/continuation", response_model=APIResponse[WorkspaceCopyContinuation])
-async def read_workspace_copy_continuation(operation_id: str, service: CopyService, request_id: CopyTraceId):
-    try:
-        continuation = await service.workspace_copy.continuation(operation_id)
-    except KeyError as error:
-        raise not_found_http_error(error) from error
-    return APIResponse(data=continuation, request_id=request_id)
-
-
-@workspace_copy_router.get("/session-catalog/copies/{operation_id}", response_model=APIResponse[WorkspaceCopyStatus])
-async def get_workspace_copy(operation_id: str, service: CopyService, request_id: CopyTraceId):
-    try:
-        status = await service.workspace_copy.status(operation_id)
-    except KeyError as error:
-        raise not_found_http_error(error) from error
-    return APIResponse(data=status, request_id=request_id)
-
-
-@workspace_copy_router.delete("/session-catalog/copies/{operation_id}", response_model=APIResponse[WorkspaceCopyStatus])
-async def cancel_workspace_copy(operation_id: str, service: CopyService, request_id: CopyTraceId):
-    try:
-        status = await service.workspace_copy.cancel(operation_id)
-    except KeyError as error:
-        raise not_found_http_error(error) from error
-    return APIResponse(data=status, request_id=request_id)
-
-
-@workspace_copy_router.post("/session-catalog/copies/{operation_id}/failure", response_model=APIResponse[bool])
-async def report_workspace_copy_failure(operation_id: str, payload: WorkspaceCopyFailure, service: CopyService, request_id: CopyTraceId):
-    await service.workspace_copy.record_failure(operation_id, payload)
-    return APIResponse(data=True, request_id=request_id)
-
-
-@workspace_copy_router.post("/session-catalog/copies/{operation_id}/step/{step}", response_model=APIResponse[WorkspaceCopyStep])
-async def advance_workspace_copy(
-    operation_id: str, step: Literal["advance", "publish"],
-    payload: WorkspaceCopyNodeRequest, service: CopyService, request_id: CopyTraceId,
+@workspace_copy_router.put("/session-catalog/copies/{operation_id}", response_model=APIResponse[WorkspaceCopyStatus])
+async def run_workspace_copy(
+    workspace_id: CanonicalWorkspaceId, operation_id: str, payload: RunWorkspaceCopy, service: CopyService,
+    source: Annotated[WorkspaceCopySourceProtocol, Depends(get_workspace_copy_source)], request_id: CopyTraceId,
 ):
+    if (payload.target.workspace_id != workspace_id
+            or payload.target.generation != os.environ.get("BOXTEAM_BACKEND_GENERATION")):
+        raise HTTPException(409, detail="目标 Backend 与迁移命令绑定不一致")
     try:
-        outcome = await service.workspace_copy.advance(
-            operation_id, payload.source_node_id, payload.plan, publish=step == "publish", delivery_request_id=request_id,
-        )
+        status = await service.workspace_copy.run(operation_id, payload, source, delivery_request_id=request_id)
     except (KeyError, NotFoundError) as error:
         raise not_found_http_error(error) from error
     except WorkspaceCopyConflict as error:
         raise HTTPException(409, detail={"code": error.code, "message": str(error)}) from error
+    except WorkspaceCopyTransportError as error:
+        raise HTTPException(error.status_code, detail=error.detail) from error
     except WorkspaceSessionContextAccessError as error:
-        # 传输结果未知时保留原捕获身份；只有 owner 明确拒绝才记单项失败。
+        # 传输结果未知时保留原捕获身份，避免重抓变化后的历史。
         if not error.owner_rejected:
             raise HTTPException(502, detail=str(error)) from error
         raise state_conflict_http_error(error) from error
     except ValueError as error:
         raise state_conflict_http_error(error) from error
-    return APIResponse(data=outcome, request_id=request_id)
+    return APIResponse(data=status, request_id=request_id)
+
+
+@workspace_copy_router.get("/session-catalog/copies/{operation_id}", response_model=APIResponse[WorkspaceCopyStatus])
+async def get_workspace_copy(operation_id: str, source_workspace_id: CanonicalWorkspaceId, service: CopyService, request_id: CopyTraceId):
+    try:
+        status = await service.workspace_copy.status(operation_id, source_workspace_id=source_workspace_id)
+    except KeyError as error:
+        raise not_found_http_error(error) from error
+    except WorkspaceCopyConflict as error:
+        raise state_conflict_http_error(error) from error
+    return APIResponse(data=status, request_id=request_id)
+
+
+@workspace_copy_router.delete("/session-catalog/copies/{operation_id}", response_model=APIResponse[WorkspaceCopyStatus])
+async def cancel_workspace_copy(
+    operation_id: str, source_workspace_id: CanonicalWorkspaceId, expected_backend_generation: str,
+    service: CopyService, request_id: CopyTraceId,
+):
+    if expected_backend_generation != os.environ.get("BOXTEAM_BACKEND_GENERATION"):
+        raise HTTPException(409, detail="目标 Backend 与取消请求绑定不一致")
+    try:
+        status = await service.workspace_copy.cancel(operation_id, source_workspace_id=source_workspace_id)
+    except KeyError as error:
+        raise not_found_http_error(error) from error
+    except WorkspaceCopyConflict as error:
+        raise state_conflict_http_error(error) from error
+    return APIResponse(data=status, request_id=request_id)
 
 
 @router.get("/session-catalog/version", response_model=APIResponse[SessionCatalogVersionDTO])

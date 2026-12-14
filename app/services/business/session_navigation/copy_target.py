@@ -30,15 +30,12 @@ from app.schemas.internal_v2.session import (
     SessionForkResourceChoice,
 )
 from app.schemas.internal_v2.session_navigation.copy_scope import (
-    BeginWorkspaceCopy,
     SessionCopyCapturePlan,
     SessionCopyScope,
-    WorkspaceCopyContinuation,
     WorkspaceCopyFailure,
     WorkspaceCopyProgress,
     WorkspaceCopyReceipt,
     WorkspaceCopyStatus,
-    WorkspaceCopyStep,
 )
 from app.services.business.session_context_query.resources import (
     workspace_session_inventory_uri,
@@ -52,12 +49,17 @@ from app.services.infrastructure.rollout_context.fork.transfer import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
     from pathlib import Path
 
-    from app.abstractions.session_context import SessionForkTransportProtocol
+    from app.abstractions.session_context import (
+        SessionForkTransportProtocol,
+        WorkspaceCopySourceProtocol,
+    )
     from app.core.session_catalog_store import SessionCreationRecord
     from app.core.session_catalog_store.workspace_copy import CopyCatalogEntry
     from app.domain.session_catalog import ForkSourceCaptureRecord
+    from app.schemas.gateway.workspaces import RunWorkspaceCopy, WorkspaceCopyRoutes
     from app.services.business.session_service import SessionService
     from app.services.infrastructure.rollout_context.checkpoint.fork_owner import (
         CheckpointForkOwner,
@@ -103,17 +105,54 @@ class WorkspaceSessionCopyOwner:
         self._catalog = self._resolver.catalog_store
         self._locks = KeyLockPool()
 
-    async def begin(self, operation_id: str, payload: BeginWorkspaceCopy) -> WorkspaceCopyContinuation:
-        await run_sync_shielded(
-            self._catalog.begin_workspace_copy, operation_id=operation_id,
-            workspace_id=self._sessions.workspace_id, source_workspace_id=payload.source.workspace_id,
-            source_catalog_revision=payload.source.catalog_revision, source_scope_json=payload.source.model_dump_json(),
-            folder_name=payload.folder_name, nodes=tuple(
-                CopyDirectoryNode(node.node_id, node.parent_node_id, node.name, node.revision, node.main_thread_id, node.archived_at)
-                for node in payload.source.nodes
-            ),
-        )
-        return await self.continuation(operation_id)
+    async def run(
+        self, operation_id: str, command: RunWorkspaceCopy, source: WorkspaceCopySourceProtocol, *, delivery_request_id: str,
+    ) -> WorkspaceCopyStatus:
+        source_id = command.source_workspace_id
+        async with self._locks.lock_for(operation_id):
+            try:
+                status = await self.status(operation_id, source_workspace_id=source_id)
+            except KeyError:
+                status = None
+            if status is None:
+                if command.confirmation is None:
+                    raise WorkspaceCopyConflict("首次迁移前需要确认来源范围")
+                binding = await source.bind_workspace_copy(command)
+                scope = binding.scope
+                if scope is None:
+                    raise RuntimeError("来源工作区未返回已确认的冻结目录")
+                await run_sync_shielded(
+                    self._catalog.begin_workspace_copy, operation_id=operation_id,
+                    workspace_id=self._sessions.workspace_id, source_workspace_id=scope.workspace_id,
+                    source_catalog_revision=scope.catalog_revision, source_scope_json=scope.model_dump_json(),
+                    folder_name=f"{binding.source_name[:480]} · 导入的会话", nodes=tuple(
+                        CopyDirectoryNode(node.node_id, node.parent_node_id, node.name, node.revision, node.main_thread_id, node.archived_at)
+                        for node in scope.nodes
+                    ),
+                )
+                status = await self.status(operation_id, source_workspace_id=source_id)
+                routes = binding.routes
+            else:
+                if (command.confirmation is not None
+                        and status.source_catalog_revision != command.confirmation.source_catalog_revision):
+                    raise WorkspaceCopyConflict("同一迁移批次不能改变已确认的来源范围")
+                routes = None
+            pending = [row.source_node_id for row in (status.root, *status.entries)
+                       if not status.cancelled and row.status in {"pending", "retryable"}]
+        if not pending:
+            return status
+        if routes is None:
+            binding = await source.bind_workspace_copy(command.model_copy(update={"confirmation": None}))
+            routes = binding.routes
+        artifacts = source.workspace_copy_artifacts(routes)
+        for node_id in pending:
+            try:
+                await self._copy_node(operation_id, node_id, source, routes, artifacts, delivery_request_id)
+            except WorkspaceCopyConflict as error:
+                if error.code != "workspace_copy_cancelled":
+                    raise
+                break
+        return await self.status(operation_id, source_workspace_id=source_id)
 
     async def progress(
         self, operation_id: str, *, after_revision: int | None, previous: WorkspaceCopyProgress | None,
@@ -131,11 +170,13 @@ class WorkspaceSessionCopyOwner:
             published_sessions=(previous.published_sessions if previous is not None else 0) + delta,
         )
 
-    async def status(self, operation_id: str) -> WorkspaceCopyStatus:
+    async def status(self, operation_id: str, *, source_workspace_id: str) -> WorkspaceCopyStatus:
         raw, cancelled, results = await run_sync_shielded(
             self._catalog.workspace_copy_results, operation_id, workspace_id=self._sessions.workspace_id,
         )
         scope = SessionCopyScope.model_validate_json(raw)
+        if scope.workspace_id != source_workspace_id:
+            raise WorkspaceCopyConflict("迁移批次与来源工作区不匹配")
 
         def receipt(entry: CopyCatalogEntry, present: bool, captured_at: str | None) -> WorkspaceCopyReceipt:
             status = (
@@ -158,63 +199,65 @@ class WorkspaceSessionCopyOwner:
             root=by_source[""], entries=[by_source[node.node_id] for node in scope.nodes], cancelled=cancelled,
         )
 
-    async def publish_folder(self, operation_id: str, source_node_id: str) -> None:
-        entry = await run_sync_shielded(self._catalog.workspace_copy_entry, operation_id, source_node_id)
-        await run_sync_shielded(
-            self._catalog.publish_workspace_copy_folder, entry.target_node_id, workspace_id=self._sessions.workspace_id,
-        )
-
-    async def continuation(self, operation_id: str) -> WorkspaceCopyContinuation:
-        status = await self.status(operation_id)
-        return WorkspaceCopyContinuation(
-            status=status, pending_nodes=tuple(
-                row.source_node_id for row in (status.root, *status.entries)
-                if not status.cancelled and row.status in {"pending", "retryable"}
-            ),
-        )
-
-    async def advance(
-        self, operation_id: str, source_node_id: str | None, plan: SessionCopyCapturePlan | None,
-        *, publish: bool, delivery_request_id: str,
-    ) -> WorkspaceCopyStep:
-        entry = await run_sync_shielded(self._catalog.workspace_copy_entry, operation_id, source_node_id or "")
-        if entry.catalog_revision is not None or (entry.error is not None and not entry.retryable):
-            return WorkspaceCopyStep(action="done")
-        try:
-            if entry.source_main_thread_id is None:
-                await self.publish_folder(operation_id, entry.source_node_id)
-            elif publish:
-                await self.finish(operation_id, entry.source_node_id)
-            else:
-                capture_revision = await self.prepare(
-                    operation_id, entry.source_node_id, plan, delivery_request_id=delivery_request_id,
-                )
-                if capture_revision is not None:
-                    return WorkspaceCopyStep(action="capture", source_revision=capture_revision)
-                return WorkspaceCopyStep(action="publish")
-        except (KeyError, NotFoundError, WorkspaceCopyConflict, WorkspaceSessionContextAccessError, ValueError) as error:
-            if isinstance(error, WorkspaceCopyConflict) and error.code == "workspace_copy_cancelled":
-                return WorkspaceCopyStep(action="cancelled")
-            if source_node_id is None or (isinstance(error, WorkspaceSessionContextAccessError) and not error.owner_rejected):
-                raise
-            await self.record_failure(operation_id, WorkspaceCopyFailure(
-                source_node_id=source_node_id, message=(str(error) or "无法复制此节点")[:2000],
-                retryable=isinstance(error, WorkspaceCopyConflict) and error.code == "workspace_copy_parent_pending",
-            ))
-        return WorkspaceCopyStep(action="done")
-
-    async def record_failure(self, operation_id: str, failure: WorkspaceCopyFailure) -> None:
+    async def _copy_node(
+        self, operation_id: str, source_node_id: str | None, source: WorkspaceCopySourceProtocol,
+        routes: WorkspaceCopyRoutes, artifacts: SessionForkTransportProtocol, delivery_request_id: str,
+    ) -> None:
         async with self._locks.lock_for(operation_id):
-            entry = await run_sync_shielded(self._catalog.workspace_copy_entry, operation_id, failure.source_node_id)
-            if entry.catalog_revision is not None:
+            entry = await run_sync_shielded(self._catalog.workspace_copy_entry, operation_id, source_node_id or "")
+            if entry.catalog_revision is not None or (entry.error is not None and not entry.retryable):
                 return
-            if entry.error is not None and not entry.retryable:
-                return
-            await run_sync_shielded(
-                self._catalog.record_workspace_copy_error, entry.target_node_id, message=failure.message, retryable=failure.retryable,
-            )
-            if not failure.retryable:
-                await self._abort_preparing(entry.target_node_id, failure.message)
+            try:
+                if entry.source_main_thread_id is None:
+                    await source.check_workspace_copy(routes)
+                    await run_sync_shielded(
+                        self._catalog.publish_workspace_copy_folder, entry.target_node_id, workspace_id=self._sessions.workspace_id,
+                    )
+                    return
+                await run_sync_shielded(
+                    self._catalog.check_workspace_copy_publication, entry.target_node_id, workspace_id=self._sessions.workspace_id,
+                )
+                try:
+                    record = await run_sync_shielded(self._catalog.get_creation_record, entry.target_node_id)
+                except KeyError:
+                    assert entry.source_revision is not None and source_node_id is not None
+                    outcome = (await source.capture_workspace_copy(routes, source_node_id, entry.source_revision)).result
+                    if isinstance(outcome, WorkspaceCopyFailure):
+                        if outcome.source_node_id != source_node_id:
+                            raise RuntimeError("来源会话失败回执归属不一致")
+                        await self._record_failure(entry, outcome.message, retryable=outcome.retryable)
+                        return
+                    if ((outcome.workspace_id, outcome.session_id, outcome.node_revision)
+                            != (routes.source.workspace_id, source_node_id, entry.source_revision)
+                            or [thread.thread_id for thread in outcome.threads if thread.kind == "main"] != [entry.source_main_thread_id]):
+                        raise RuntimeError("来源 Thread 计划与本批冻结目录不一致")
+                    record = await self._sessions.prepare_workspace_copy_session(entry, request_intent={
+                        "plan": outcome.model_dump(mode="json"), "target_gateway_id": require_current_gateway_id("workspace copy target"),
+                        "delivery_request_id": delivery_request_id,
+                    })
+                else:
+                    if record.state != "preparing" or record.purpose != "workspace_copy":
+                        raise WorkspaceCopyConflict("原导入会话已经终结，不能换绑或重新采集")
+                    record = await self._sessions.resume_prepared_context_creation(record)
+                plan = SessionCopyCapturePlan.model_validate(json.loads(record.request_intent_json)["plan"])
+                await self._materialize(record, plan, artifacts)
+                await self._finish(record, plan, operation_id, lambda: source.check_workspace_copy(routes))
+            except (KeyError, NotFoundError, WorkspaceCopyConflict, WorkspaceSessionContextAccessError, ValueError) as error:
+                if (source_node_id is None
+                        or isinstance(error, WorkspaceCopyConflict) and error.code == "workspace_copy_cancelled"
+                        or isinstance(error, WorkspaceSessionContextAccessError) and not error.owner_rejected):
+                    raise
+                await self._record_failure(
+                    entry, (str(error) or "无法复制此节点")[:2000],
+                    retryable=isinstance(error, WorkspaceCopyConflict) and error.code == "workspace_copy_parent_pending",
+                )
+
+    async def _record_failure(self, entry: CopyCatalogEntry, message: str, *, retryable: bool) -> None:
+        await run_sync_shielded(
+            self._catalog.record_workspace_copy_error, entry.target_node_id, message=message, retryable=retryable,
+        )
+        if not retryable:
+            await self._abort_preparing(entry.target_node_id, message)
 
     async def collect_abandoned(self) -> None:
         before = (datetime.now(UTC) - timedelta(days=1)).isoformat()
@@ -230,11 +273,16 @@ class WorkspaceSessionCopyOwner:
                 )
                 await self._abort_preparing(entry.target_node_id, reason)
 
-    async def cancel(self, operation_id: str) -> WorkspaceCopyStatus:
+    async def cancel(self, operation_id: str, *, source_workspace_id: str) -> WorkspaceCopyStatus:
+        source = await run_sync_shielded(
+            self._catalog.workspace_copy_source_workspace, operation_id, workspace_id=self._sessions.workspace_id,
+        )
+        if source != source_workspace_id:
+            raise WorkspaceCopyConflict("迁移批次与来源工作区不匹配")
         await run_sync_shielded(self._catalog.cancel_workspace_copy, operation_id, workspace_id=self._sessions.workspace_id)
         # 不等读传输完成才登记取消；释放单会话的物化 holder 后再按原回执清理。
         async with self._locks.lock_for(operation_id):
-            result = await self.status(operation_id)
+            result = await self.status(operation_id, source_workspace_id=source_workspace_id)
             for entry in result.entries:
                 if entry.catalog_revision is None and entry.has_plan:
                     await self._abort_preparing(entry.target_node_id, "会话导入已取消")
@@ -262,46 +310,9 @@ class WorkspaceSessionCopyOwner:
         for capture in captures:
             await self.settle_export(aborted, capture)
 
-    async def prepare(
-        self, operation_id: str, source_node_id: str, plan: SessionCopyCapturePlan | None, *, delivery_request_id: str,
-    ) -> int | None:
-        """仅在私有目标中物化，等待 Gateway 复核路由后单独提交。"""
-        async with self._locks.lock_for(operation_id):
-            entry = await run_sync_shielded(self._catalog.workspace_copy_entry, operation_id, source_node_id)
-            if entry.catalog_revision is not None:
-                return None
-            if entry.error is not None and not entry.retryable:
-                raise WorkspaceCopyConflict(entry.error)
-            source_workspace_id = await run_sync_shielded(
-                self._catalog.workspace_copy_source_workspace, operation_id, workspace_id=self._sessions.workspace_id,
-            )
-            if entry.source_main_thread_id is None:
-                raise ValueError("仅可物化本批已冻结的来源会话")
-            await run_sync_shielded(self._catalog.check_workspace_copy_publication, entry.target_node_id, workspace_id=self._sessions.workspace_id)
-            try:
-                record = await run_sync_shielded(self._catalog.get_creation_record, entry.target_node_id)
-            except KeyError:
-                if plan is None:
-                    assert entry.source_revision is not None
-                    return entry.source_revision
-                if ((plan.workspace_id, plan.session_id, plan.node_revision)
-                    != (source_workspace_id, source_node_id, entry.source_revision)
-                    or [thread.thread_id for thread in plan.threads if thread.kind == "main"] != [entry.source_main_thread_id]):
-                    raise ValueError("来源 Thread 计划与本批冻结目录不一致")
-                record = await self._sessions.prepare_workspace_copy_session(entry, request_intent={
-                    "plan": plan.model_dump(mode="json"), "target_gateway_id": require_current_gateway_id("workspace copy target"),
-                    "delivery_request_id": delivery_request_id,
-                })
-            else:
-                if record.state != "preparing" or record.purpose != "workspace_copy":
-                    raise WorkspaceCopyConflict("原导入会话已经终结，不能换绑或重新采集")
-                record = await self._sessions.resume_prepared_context_creation(record)
-            frozen = json.loads(record.request_intent_json)
-            plan = SessionCopyCapturePlan.model_validate(frozen["plan"])
-            await self._materialize(record, plan)
-            return None
-
-    async def _materialize(self, record: SessionCreationRecord, plan: SessionCopyCapturePlan) -> None:
+    async def _materialize(
+        self, record: SessionCreationRecord, plan: SessionCopyCapturePlan, transport: SessionForkTransportProtocol,
+    ) -> None:
         metadata = json.loads(record.session_metadata_json)
         selection = ThreadSelection(metadata["current_agent_id"], metadata["current_model_plan_id"])
         gateway_id = require_current_gateway_id("workspace copy history")
@@ -325,8 +336,6 @@ class WorkspaceSessionCopyOwner:
                     target_thread_id = result.child_thread_id
                 if source.rollout is None:
                     continue
-                if self._transport is None:
-                    raise RuntimeError("导入缺少 Gateway 历史传输入口")
                 operation, key = artifact_key(record.session_id, source.thread_id)
                 request = SessionForkRequest(
                     idempotency_key=operation, source_uri=thread_resource_uri(
@@ -341,39 +350,35 @@ class WorkspaceSessionCopyOwner:
                 await self._forks.install_workspace_copy_history(
                     creation=record, target_thread_id=target_thread_id, source_workspace_id=plan.workspace_id,
                     source_owner=MutationIntentOwner(session_id=plan.session_id, thread_id=source.thread_id),
-                    point=source.rollout, capture_key=key, request=request, transport=self._transport,
+                    point=source.rollout, capture_key=key, request=request, transport=transport,
                 )
 
-    async def finish(self, operation_id: str, source_node_id: str) -> None:
-        async with self._locks.lock_for(operation_id):
-            entry = await run_sync_shielded(self._catalog.workspace_copy_entry, operation_id, source_node_id)
-            if entry.catalog_revision is not None:
-                return
-            if entry.error is not None and not entry.retryable:
-                raise WorkspaceCopyConflict(entry.error)
-            record = await run_sync_shielded(self._catalog.get_creation_record, entry.target_node_id)
-            captures = await run_sync_shielded(
-                self._catalog.list_workspace_copy_captures, record.session_creation_idempotency_key,
-            )
-            plan = SessionCopyCapturePlan.model_validate(json.loads(record.request_intent_json)["plan"])
-            await observe_phase(operation_id, "workspace.copy.before_publish", details={"session_id": record.session_id})
+    async def _finish(
+        self, record: SessionCreationRecord, plan: SessionCopyCapturePlan, operation_id: str,
+        check_routes: Callable[[], Awaitable[None]],
+    ) -> None:
+        captures = await run_sync_shielded(
+            self._catalog.list_workspace_copy_captures, record.session_creation_idempotency_key,
+        )
+        await observe_phase(operation_id, "workspace.copy.before_publish", details={"session_id": record.session_id})
 
-            async def mark_published(current: SessionCreationRecord) -> None:
-                if self._forks.source.attachment_store is not None:
-                    for capture in captures:
-                        await run_sync_shielded(
-                            self._forks.source.attachment_store.mark_copy_published, capture,
-                            publication_preimage_hash=current.preimage_hash,
-                        )
+        async def mark_published(current: SessionCreationRecord) -> None:
+            if self._forks.source.attachment_store is not None:
+                for capture in captures:
+                    await run_sync_shielded(
+                        self._forks.source.attachment_store.mark_copy_published, capture,
+                        publication_preimage_hash=current.preimage_hash,
+                    )
 
-            await self._sessions.publish_workspace_copy_session(
-                record, verify=lambda directory: self._verify_prepared(directory, record, plan, captures),
-                on_published=mark_published,
-            )
-            await observe_phase(operation_id, "workspace.copy.published", details={"session_id": record.session_id})
-            published = await run_sync_shielded(self._catalog.get_creation_record, entry.target_node_id)
-            for capture in captures:
-                await self.settle_published(published, capture)
+        await check_routes()
+        await self._sessions.publish_workspace_copy_session(
+            record, verify=lambda directory: self._verify_prepared(directory, record, plan, captures),
+            on_published=mark_published,
+        )
+        await observe_phase(operation_id, "workspace.copy.published", details={"session_id": record.session_id})
+        published = await run_sync_shielded(self._catalog.get_creation_record, record.session_id)
+        for capture in captures:
+            await self.settle_published(published, capture)
 
     def _verify_prepared(
         self, directory: Path, record: SessionCreationRecord, plan: SessionCopyCapturePlan,

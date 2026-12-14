@@ -1,18 +1,20 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
+from functools import partial
 from typing import TypeVar
 
 import httpx
 from boxteam_plugin_sdk.request_context import require_current_request_id
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from app.abstractions.session_context import (
     ForkTargetAgentUnavailableError,
     SessionContextCursorError,
     SessionContextSearchBudgetError,
     SessionContextSearchPatternError,
+    WorkspaceCopyTransportError,
     WorkspaceSessionContextAccessError,
 )
 from app.core.execution_identity import require_current_gateway_id
@@ -20,8 +22,18 @@ from app.protocol.federation import (
     FEDERATION_ERROR_CODES,
     FEDERATION_TARGET_OWNER_REJECTED,
 )
+from app.protocol.gateway_http import (
+    WORKSPACE_COPY_ROUTES_HEADER,
+    WORKSPACE_COPY_SOURCE_PATH,
+)
 from app.schemas.gateway.federation_targets import ContextGrantTarget
-from app.schemas.gateway.workspaces import GatewayWorkspaceListDTO
+from app.schemas.gateway.workspaces import (
+    GatewayWorkspaceListDTO,
+    RunWorkspaceCopy,
+    WorkspaceCopyRoutes,
+    WorkspaceCopySourceBinding,
+)
+from app.schemas.internal_v2.common import APIResponse
 from app.schemas.internal_v2.communication import ContextQueryRequest
 from app.schemas.internal_v2.session_context import (
     SessionContextReadRequest,
@@ -35,6 +47,7 @@ from app.schemas.internal_v2.session_fork_transfer import (
     SessionForkTransferRequest,
     SessionForkTransferResultDTO,
 )
+from app.schemas.internal_v2.session_navigation.copy_scope import WorkspaceCopyCapture
 from app.schemas.search_federation import (
     GatewayContextSearchRequest,
     GatewayContextSearchResultDTO,
@@ -62,6 +75,7 @@ from app.services.infrastructure.rollout_context.fork.transfer import (
 )
 
 ResponseDTO = TypeVar("ResponseDTO", bound=BaseModel)
+T = TypeVar("T")
 logger = logging.getLogger(__name__)
 
 
@@ -150,7 +164,9 @@ class GatewaySessionContextClient:
             json_body={"operation":"read", "resource_target":target.to_payload(), "body":query.model_dump(mode="json")},
         )
 
-    async def fork_transfer(self, request: SessionForkTransferRequest) -> SessionForkTransferResultDTO:
+    async def fork_transfer(
+        self, request: SessionForkTransferRequest, *, copy_routes: WorkspaceCopyRoutes | None = None,
+    ) -> SessionForkTransferResultDTO:
         """只传一个有界 artifact 分块；正文冻结及目标发布归两端 owner。"""
         if request.source_gateway_id != require_current_gateway_id("fork relay"):
             raise ValueError("fork transport origin 与当前 Gateway 不一致")
@@ -160,6 +176,7 @@ class GatewaySessionContextClient:
             json_body={"operation": "fork_" + request.fork_target.fork_role,
                        "fork_target": request.fork_target.to_payload(), "body": request.model_dump(mode="json")},
             read_timeout=FORK_OWNER_RESPONSE_TIMEOUT_SECONDS if request.waits_for_owner else None,
+            copy_routes=copy_routes,
         )
         if not response.is_success:
             self._raise_incomplete_capture(response, request=request, request_id=request_id)
@@ -178,6 +195,48 @@ class GatewaySessionContextClient:
             )
             logger.error("%s；完整诊断见异常链", detail, exc_info=error)
             raise RuntimeError(detail) from error
+
+    async def bind_workspace_copy(self, payload: RunWorkspaceCopy) -> WorkspaceCopySourceBinding:
+        return await self._workspace_copy_request("bind", payload, WorkspaceCopySourceBinding)
+
+    async def check_workspace_copy(self, routes: WorkspaceCopyRoutes) -> None:
+        await self._workspace_copy_request("check", routes, bool)
+
+    async def capture_workspace_copy(
+        self, routes: WorkspaceCopyRoutes, session_id: str, revision: int,
+    ) -> WorkspaceCopyCapture:
+        return await self._workspace_copy_request(
+            f"capture/{session_id}?expected_node_revision={revision}", routes, WorkspaceCopyCapture,
+        )
+
+    def workspace_copy_artifacts(self, routes: WorkspaceCopyRoutes) -> _WorkspaceCopyArtifacts:
+        return _WorkspaceCopyArtifacts(partial(self.fork_transfer, copy_routes=routes))
+
+    async def _workspace_copy_request(
+        self, action: str, payload: BaseModel, result_type: type[T],
+    ) -> T:
+        try:
+            response, request_id = await self._send_request(
+                "POST", f"{WORKSPACE_COPY_SOURCE_PATH}/{action}", json_body=payload.model_dump(mode="json"),
+            )
+        except WorkspaceSessionContextAccessError as error:
+            raise WorkspaceCopyTransportError(502, str(error)) from error
+        if request_id != response.headers.get("X-Request-ID"):
+            raise WorkspaceCopyTransportError(502, "会话复制路由回执 request_id 不一致")
+        if not response.is_success:
+            try:
+                error_body = response.json()
+            except ValueError:
+                error_body = None
+            detail = error_body.get("detail") if isinstance(error_body, dict) else None
+            raise WorkspaceCopyTransportError(response.status_code, detail or "会话复制路由请求失败")
+        try:
+            result = APIResponse[result_type].model_validate_json(response.content)
+        except ValidationError as error:
+            raise WorkspaceCopyTransportError(502, "会话复制路由响应不符合协议") from error
+        if result.request_id != request_id or result.data is None:
+            raise WorkspaceCopyTransportError(502, "会话复制路由回执缺少本次请求的数据")
+        return result.data
 
     async def _request(
         self,
@@ -240,12 +299,15 @@ class GatewaySessionContextClient:
         self, method: str, path: str, *,
         json_body: dict[str, object] | None = None,
         read_timeout: float | None = None,
+        copy_routes: WorkspaceCopyRoutes | None = None,
     ) -> tuple[httpx.Response, str | None]:
         headers = {"X-Local-Token": self._local_token_supplier()}
         request_id = None
-        if path == "/api/gateway/federation/relay":
+        if path == "/api/gateway/federation/relay" or path.startswith(WORKSPACE_COPY_SOURCE_PATH + "/"):
             request_id = require_current_request_id("上下文资源 relay")
             headers["X-Request-ID"] = request_id
+        if copy_routes is not None:
+            headers[WORKSPACE_COPY_ROUTES_HEADER] = copy_routes.model_dump_json()
         try:
             timeout = self._connection.resolve_timeout_seconds()
             response = await self._http_client.request(
@@ -353,3 +415,8 @@ class GatewaySessionContextClient:
         if request_id is not None and (payload.get("request_id") != request_id or response.headers.get("X-Request-ID") != request_id):
             raise RuntimeError("上下文资源 relay 响应 request_id 漂移")
         return response_type.model_validate(payload["data"])
+
+
+class _WorkspaceCopyArtifacts:
+    def __init__(self, fork_transfer: Callable[[SessionForkTransferRequest], Awaitable[SessionForkTransferResultDTO]]) -> None:
+        self.fork_transfer = fork_transfer

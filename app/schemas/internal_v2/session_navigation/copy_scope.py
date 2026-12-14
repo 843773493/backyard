@@ -12,6 +12,17 @@ from app.schemas.canonical_params import (
 )
 
 
+class SessionCopySummary(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    workspace_id: CanonicalWorkspaceId
+    catalog_revision: int = Field(ge=0)
+    session_count: int = Field(ge=0)
+    archived_session_count: int = Field(ge=0)
+    unavailable_session_count: int = Field(ge=0)
+    folder_count: int = Field(ge=0)
+
+
 class SessionCopyNode(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -69,13 +80,6 @@ class SessionCopyCapturePlan(BaseModel):
     threads: tuple[SessionCopyThread, ...]
 
 
-class BeginWorkspaceCopy(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    source: SessionCopyScope
-    folder_name: str = Field(min_length=1, max_length=512)
-
-
 class WorkspaceCopyReceipt(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -109,23 +113,6 @@ class WorkspaceCopyProgress(BaseModel):
     total_sessions: int = Field(ge=0)
     published_sessions: int = Field(ge=0)
     cancelled: bool
-
-
-class WorkspaceCopyNodeRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    source_node_id: CanonicalSessionId | None = None
-    plan: SessionCopyCapturePlan | None = None
-
-
-class WorkspaceCopyContinuation(BaseModel):
-    status: WorkspaceCopyStatus
-    pending_nodes: tuple[CanonicalSessionId | None, ...]
-
-
-class WorkspaceCopyStep(BaseModel):
-    action: Literal["capture", "publish", "done", "cancelled"]
-    source_revision: int | None = None
 
 
 class WorkspaceCopyFailure(BaseModel):

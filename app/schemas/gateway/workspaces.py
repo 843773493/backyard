@@ -4,8 +4,10 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.schemas.canonical_params import CanonicalWorkspaceId
 from app.schemas.gateway.config import GatewayConfigReloadStatusDTO
 from app.schemas.gateway.search import GatewaySearchWorkspaceOwnerDTO
+from app.schemas.internal_v2.session_navigation.copy_scope import SessionCopyScope
 
 GatewayConnectionKind = Literal["local", "remote_gateway"]
 
@@ -147,6 +149,37 @@ class GatewayWorkspaceCopyPreviewDTO(GatewayWorkspaceCopyConfirmation):
     archived_session_count: int
     unavailable_session_count: int
     folder_count: int
+
+
+class WorkspaceCopyRoute(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    workspace_id: CanonicalWorkspaceId
+    generation: str = Field(min_length=1)
+    revision: int = Field(ge=0)
+
+
+class RunWorkspaceCopy(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    source_workspace_id: CanonicalWorkspaceId
+    target: WorkspaceCopyRoute
+    confirmation: GatewayWorkspaceCopyConfirmation | None
+
+
+class WorkspaceCopyRoutes(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    source: WorkspaceCopyRoute
+    target: WorkspaceCopyRoute
+
+
+class WorkspaceCopySourceBinding(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    routes: WorkspaceCopyRoutes
+    source_name: str
+    scope: SessionCopyScope | None = None
 
 
 class GatewayWorkspaceListDTO(BaseModel):

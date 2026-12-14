@@ -246,6 +246,11 @@ async def test_workspace_copy_keeps_archived_history_and_attachments_after_sourc
     assert internal.status_code == 404, internal.text
 
     source_base = f"{original['backend_url']}/api/internal/workspaces/{original['workspace_id']}/session-catalog"
+    summary = await case.data("GET", source_base + "/copy-preview")
+    assert summary == {
+        "workspace_id": original["workspace_id"], "catalog_revision": before_source["catalog_revision"],
+        "session_count": 3, "archived_session_count": 3, "unavailable_session_count": 0, "folder_count": 1,
+    }
     scope = await case.data("GET", source_base + "/copy-scope", params={"expected_catalog_revision": before_source["catalog_revision"]})
     source_nodes = {node["node_id"]: node for node in scope["nodes"]}
     assert set(source_nodes) == {parent["session_id"], folder["created_node_id"], child["session_id"], pinned["session_id"]}
@@ -395,6 +400,24 @@ async def test_workspace_copy_reconciles_both_sides_of_publish_and_preserves_par
     )}
     key = f"copy_{uuid4().hex}"
     url = f"{base}/migrations/{key}"
+    source_scope_url = (
+        f"{source['backend_url']}/api/internal/workspaces/{source['workspace_id']}/session-catalog/copy-scope"
+    )
+    rejected_read = await case.client.get(source_scope_url, params={"expected_catalog_revision": initial["source_catalog_revision"]},
+                                          headers={"X-Local-Token": "invalid"})
+    assert rejected_read.status_code == 401, rejected_read.text
+    wrong_connection = await case.client.put(
+        url, params=params, json=confirmation, headers={"X-BoxTeam-Gateway-Connection-Id": "remote"},
+    )
+    assert wrong_connection.status_code == 400, wrong_connection.text
+    target_command_url = f"{target['backend_url']}/api/internal/workspaces/{target['workspace_id']}/session-catalog/copies/{key}"
+    rejected_write = await case.client.put(target_command_url, headers={"X-Local-Token": "invalid"}, json={
+        "source_workspace_id": source["workspace_id"],
+        "target": {"workspace_id": target["workspace_id"], "generation": target["backend_generation"], "revision": 0},
+        "confirmation": confirmation,
+    })
+    assert rejected_write.status_code == 401, rejected_write.text
+    assert (await case.client.get(url, params=params)).status_code == 404
     control = case.replay.control
     expected_node = None
     for phase in ("workspace.copy.before_publish", "workspace.copy.published"):
@@ -422,7 +445,16 @@ async def test_workspace_copy_reconciles_both_sides_of_publish_and_preserves_par
             if not run.done():
                 run.cancel()
                 await asyncio.gather(run, return_exceptions=True)
-    finished = await case.data("PUT", url, params=params)
+    new_preview = await case.data("GET", base + "/migration-preview", params=params)
+    assert new_preview["source_backend_generation"] != confirmation["source_backend_generation"]
+    stale_url = f"{base}/migrations/copy_{uuid4().hex}"
+    stale = await case.client.put(stale_url, params=params, json=confirmation)
+    assert stale.status_code == 409, stale.text
+    assert (await case.client.get(stale_url, params=params)).status_code == 404
+    finished, replay = await asyncio.gather(
+        case.data("PUT", url, params=params), case.data("PUT", url, params=params),
+    )
+    assert finished == replay
     assert [entry["status"] for entry in finished["entries"]] == ["published", "published"]
     assert finished["entries"][0]["target_node_id"] == expected_node
     history = await case.data("POST", f"/api/v1/sessions/{expected_node}/history", headers=target_headers,

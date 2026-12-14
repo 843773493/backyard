@@ -15,6 +15,14 @@ if TYPE_CHECKING:
 
     from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
     from app.domain.itemized.resource_activation import ResourceActivationSnapshotRef
+    from app.schemas.gateway.workspaces import (
+        RunWorkspaceCopy,
+        WorkspaceCopyRoutes,
+        WorkspaceCopySourceBinding,
+    )
+    from app.schemas.internal_v2.session_navigation.copy_scope import (
+        WorkspaceCopyCapture,
+    )
 
 from app.schemas.gateway.workspaces import GatewayWorkspaceListDTO
 from app.schemas.internal_v2.session import (
@@ -34,6 +42,25 @@ from app.schemas.search_federation import (
 
 class SessionForkTransportProtocol(Protocol):
     async def fork_transfer(self, request: SessionForkTransferRequest) -> SessionForkTransferResultDTO: ...
+
+
+class WorkspaceCopySourceProtocol(Protocol):
+    async def bind_workspace_copy(self, payload: RunWorkspaceCopy) -> WorkspaceCopySourceBinding: ...
+
+    async def check_workspace_copy(self, routes: WorkspaceCopyRoutes) -> None: ...
+
+    async def capture_workspace_copy(
+        self, routes: WorkspaceCopyRoutes, session_id: str, revision: int,
+    ) -> WorkspaceCopyCapture: ...
+
+    def workspace_copy_artifacts(self, routes: WorkspaceCopyRoutes) -> SessionForkTransportProtocol: ...
+
+
+class WorkspaceCopyTransportError(RuntimeError):
+    def __init__(self, status_code: int, detail: str | dict) -> None:
+        super().__init__(detail)
+        self.status_code = status_code
+        self.detail = detail
 
 
 class WorkspaceSessionContextAccessError(RuntimeError):

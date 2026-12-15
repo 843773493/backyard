@@ -65,6 +65,7 @@ from app.gateway.runtime.external_http import GatewayExternalHTTPTransport
 from app.gateway.runtime.skill_sources import GatewaySkillSourceOwner
 from app.gateway.secrets.vault import SecretVault
 from app.prompting import PromptSection, internal_message_factory
+from app.protocol.gateway_http import GATEWAY_ID_HEADER
 from app.runtime.model_stream import configure_model_stream_from_environment
 from app.services.business.message_display import project_message_for_display
 from app.services.business.runtime_reminder import (
@@ -2958,7 +2959,7 @@ class RestartRuntimeSourceCase(ModelReplayCase):
                     ).fetchall(),
                     "wakeups": connection.execute(
                         "SELECT source_id,source_item_id,execution_id,job_id,admission_idempotency_key,state,"
-                        "dispatch_receipt_json FROM runtime_execution_wakeups ORDER BY message_created_at",
+                        "dispatch_receipt_json,dispatch_generation FROM runtime_execution_wakeups ORDER BY message_created_at",
                     ).fetchall(),
                     "assemblies": connection.execute(
                         "SELECT assembly_id,status,outcome FROM context_assemblies ORDER BY created_at",
@@ -2990,6 +2991,18 @@ async def restart_source_case(
             context.artifacts_dir, runtime_root=runtime_root,
             business_assertion="runtime-source-real-backend-restart-and-owner-recovery",
         ))
+        headers = {"X-Local-Token": "local-dev-token"}
+        if params.get("managed_gateway"):
+            home = workspace.parent / "boxteam-home"
+            monkeypatch.setenv("BOXTEAM_HOME", str(home))
+            monkeypatch.delenv("BOXTEAM_GATEWAY_ROOT", raising=False)
+            gateway_port = ports.port(11)
+            gateway_id, _ = await services.enter_async_context(_managed_gateway_skill_source(
+                workspace=workspace, workspace_id=load_or_create_workspace_id(workspace), boxteam_home=home,
+                port=gateway_port, artifacts_dir=artifacts_dir, backend_url=f"http://127.0.0.1:{ports.port(0)}",
+            ))
+            monkeypatch.setenv("BOXTEAM_GATEWAY_URL", f"http://127.0.0.1:{gateway_port}")
+            headers[GATEWAY_ID_HEADER] = gateway_id
         backend = await asyncio.to_thread(
             start_backend_process, workspace_root=str(workspace), port=ports.port(0),
             log_name="runtime-source-restart-0",
@@ -2998,7 +3011,7 @@ async def restart_source_case(
         )
         backends = [backend]
         case: RestartRuntimeSourceCase | None = None
-        headers = {"X-Local-Token": "local-dev-token", "X-BoxTeam-Workspace-Id": backend.workspace_id}
+        headers["X-BoxTeam-Workspace-Id"] = backend.workspace_id
         try:
             async with httpx.AsyncClient(
                 base_url=f"http://127.0.0.1:{backend.port}",

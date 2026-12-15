@@ -30,8 +30,8 @@ ROLLOUT_SCHEMA_VERSION: Annotated[
     "boxteam.contract-files:migrations/execution/execution_queue_current.sql",
     "boxteam.contract-files:migrations/views/bounded_view_text.sql",
     "boxteam.contract-files:migrations/execution/first_human_text_index.sql",
-    "boxteam.contract-files:migrations/v41_sqlite_to_v42_sqlite.sql",
-] = 42
+    "boxteam.contract-files:migrations/assembly/plan_registry.sql",
+] = 43
 THREAD_NOTICE_SCHEMA_SQL = load_sql(__package__, "migrations/v41_sqlite_to_v42_sqlite.sql")
 BOUNDED_VIEW_TEXT_SQL = load_sql(__package__, "migrations/views/bounded_view_text.sql")
 FIRST_HUMAN_TEXT_INDEX_SQL = load_sql(__package__, "migrations/execution/first_human_text_index.sql")

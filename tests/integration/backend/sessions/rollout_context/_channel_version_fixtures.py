@@ -82,6 +82,15 @@ def restore_schema22(connection: sqlite3.Connection) -> None:
     restore_schema24(connection)
     rows = connection.execute("SELECT * FROM context_view_items").fetchall()
     connection.executescript("""
+        DROP TRIGGER IF EXISTS context_block_text_insert;
+        DROP TRIGGER IF EXISTS context_view_text_insert;
+        DROP TRIGGER IF EXISTS context_view_text_update;
+        DROP TRIGGER IF EXISTS context_view_text_delete;
+        DROP TRIGGER IF EXISTS context_view_text_final;
+        DROP TABLE IF EXISTS context_view_text_bounds;
+        DROP TABLE IF EXISTS context_block_text_bounds;
+        DROP VIEW IF EXISTS context_text_members;
+        DROP TABLE IF EXISTS context_view_block_bounds;
         DROP VIEW context_view_items;
         CREATE TABLE context_view_items (
             view_id TEXT NOT NULL, item_id TEXT NOT NULL, logical_item_ordinal INTEGER NOT NULL,

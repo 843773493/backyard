@@ -48,7 +48,7 @@ export function ThreadDebugSummary({ owner, commands }: { owner: ThreadOwner; co
       {location ? <code>{state?.paused_line ? `${location}:${state.paused_line}` : location}</code> : null}
     </div>
     {error || state?.error_message ? <div className="panel-feedback" role="alert">{error || state?.error_message}</div> : null}
-    <button type="button" className="child-thread-team-control button-with-icon" onClick={() => void open()}>
+    <button type="button" className="button-with-icon panel-action" onClick={() => void open()}>
       <span className="codicon codicon-run-view-icon" aria-hidden="true" />
       {t('workbench.debug.openNative')}
     </button>

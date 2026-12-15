@@ -566,8 +566,19 @@ message ChildThreadListDTO {
   string parent_session_id = 1;
   repeated ChildThreadSummaryDTO items = 2;
   int64 total = 3;
-  reserved 4;
-  repeated TeamBoardSummaryDTO teams = 5;
+  reserved 4, 5;
+  reserved "teams";
+}
+
+message SessionTeamDirectoryDTO {
+  string session_id = 1;
+  repeated TeamBoardSummaryDTO items = 2;
+  repeated TeamThreadDTO threads = 3;
+}
+
+message TeamThreadDTO {
+  string thread_id = 1;
+  optional string title = 2;
 }
 
 message TeamMemberSummaryDTO {

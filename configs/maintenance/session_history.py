@@ -176,6 +176,12 @@ from app.services.infrastructure.rollout_context.storage.migrations.v41_sqlite_t
     # boxteam.source:_THREAD_NOTICES_SOURCE
     upgrade_rollout_v41,
 )
+from app.services.infrastructure.rollout_context.storage.migrations.v42_sqlite_to_v43_sqlite import (
+    # boxteam.migrations:rollout.schema:42:43
+    # boxteam.plan:rollout-manifests
+    # boxteam.source:_ROLLOUT_MANIFESTS_SOURCE
+    upgrade_rollout_v42,
+)
 from app.services.infrastructure.rollout_context.storage.schema import (
     ROLLOUT_FORMAT_VERSION,
     ROLLOUT_SCHEMA_VERSION,
@@ -220,6 +226,8 @@ TURNLESS_EXECUTION_INDEX_JOURNAL = ".session-turnless-execution-index-migration.
 _SESSION_NAMING_SOURCE = "3626846bf8caa858521ef31a11377c2ac6985169"
 _THREAD_NOTICES_SOURCE = "8736e8ac971c08435132fe277ed5b8fd553a00f3"
 THREAD_NOTICES_JOURNAL = ".thread-notices-history-migration.json"
+_ROLLOUT_MANIFESTS_SOURCE = "1fc779962ab5c42223cb4572e068a35924602632"
+ROLLOUT_MANIFESTS_JOURNAL = ".rollout-manifests-history-migration.json"
 SESSION_NAMING_JOURNAL = ".session-naming-history-migration.json"
 _THREAD_REASONING_EFFORT_SOURCE = "9f4d0f0d3a2b4c5d6e7f8091a2b3c4d5e6f70819"
 THREAD_REASONING_EFFORT_JOURNAL = ".session-thread-reasoning-effort-migration.json"
@@ -422,7 +430,7 @@ def _preview_rollout_indexes(
     for session_id, thread_id, path in _registered_rollout_indexes(workspace):
         jsonl = path.with_name("rollout.jsonl")
         with closing(_readonly(path)) as source:
-            if _rollout_index_version(source, path, session_id, thread_id) == ROLLOUT_SCHEMA_VERSION:
+            if _rollout_index_version(source, path, session_id, thread_id) in {42, ROLLOUT_SCHEMA_VERSION}:
                 continue
             if needs_index(source, jsonl, session_id=session_id, thread_id=thread_id):
                 databases.append((path, partial(
@@ -456,7 +464,7 @@ def preview_session_naming(workspace: Path) -> SessionHistoryPlan | None:
             jsonl = path.with_name("rollout.jsonl")
             with closing(_readonly(path)) as source:
                 version = _rollout_index_version(source, path, session_id, thread_id)
-                if version in {41, ROLLOUT_SCHEMA_VERSION}:
+                if version in {41, 42, ROLLOUT_SCHEMA_VERSION}:
                     continue
                 if version != 40:
                     raise UnsupportedHistorySchemaError(f"会话命名升级不支持 rollout v{version}，保留原件: {path}")
@@ -465,16 +473,33 @@ def preview_session_naming(workspace: Path) -> SessionHistoryPlan | None:
     return SessionHistoryPlan(workspace, tuple(databases), (), _SESSION_NAMING_SOURCE) if databases else None
 
 
-def preview_thread_notices(workspace: Path) -> SessionHistoryPlan | None:
-    databases = []
+def preview_rollout_schema_upgrades(
+    workspace: Path,
+) -> tuple[SessionHistoryPlan | None, SessionHistoryPlan | None]:
+    notices = []
+    manifests = []
     for session_id, thread_id, path in _registered_rollout_indexes(workspace):
         with closing(_readonly(path)) as source:
             version = _rollout_index_version(source, path, session_id, thread_id)
+        jsonl = path.with_name("rollout.jsonl")
         if version == 41:
-            databases.append((path, partial(upgrade_rollout_v41, jsonl=path.with_name("rollout.jsonl"))))
+            notices.append((path, partial(upgrade_rollout_v41, jsonl=jsonl)))
+        elif version == 42:
+            manifests.append((path, partial(upgrade_rollout_v42, jsonl=jsonl)))
         elif version not in {40, ROLLOUT_SCHEMA_VERSION}:
-            raise UnsupportedHistorySchemaError(f"提示确认升级不支持 rollout v{version}，保留原件: {path}")
-    return SessionHistoryPlan(workspace, tuple(databases), (), _THREAD_NOTICES_SOURCE) if databases else None
+            raise UnsupportedHistorySchemaError(f"会话历史升级不支持 rollout v{version}，保留原件: {path}")
+    return (
+        SessionHistoryPlan(workspace, tuple(notices), (), _THREAD_NOTICES_SOURCE) if notices else None,
+        SessionHistoryPlan(workspace, tuple(manifests), (), _ROLLOUT_MANIFESTS_SOURCE) if manifests else None,
+    )
+
+
+def preview_thread_notices(workspace: Path) -> SessionHistoryPlan | None:
+    return preview_rollout_schema_upgrades(workspace)[0]
+
+
+def preview_rollout_manifests(workspace: Path) -> SessionHistoryPlan | None:
+    return preview_rollout_schema_upgrades(workspace)[1]
 
 
 def preview_thread_reasoning_effort(workspace: Path) -> SessionHistoryPlan | None:
@@ -765,6 +790,7 @@ def _prepare(plan: SessionHistoryPlan, journal_name: str) -> SessionHistoryJourn
     format_notice = {
         _SESSION_NAMING_SOURCE: "备份 control v27 与 rollout v40，增加命名字段、Thread 思考强度列和派生索引；不改 canonical JSONL。",
         _THREAD_NOTICES_SOURCE: "备份 rollout v41，增加提示确认表；不改 canonical JSONL。",
+        _ROLLOUT_MANIFESTS_SOURCE: "备份 rollout v42，合并相同的上下文清单并移除重复的引用索引；不改 canonical JSONL。",
         _THREAD_REASONING_EFFORT_SOURCE: "备份 control v28，仅增加 Thread 思考强度列；消息、检查点与 canonical JSONL 不改写。",
         _TASK_TURNS_SOURCE: "完整原始 SQLite 和 JSONL 保存在 backup_root；只改写 canonical envelope 版本，保留正文与偏移。",
         _THREAD_COLLABORATION_SOURCE: "保留原通信 ID、载荷摘要、租约和回执；不改写消息正文。",
@@ -867,6 +893,7 @@ def migrate_session_history(
     replay_header_index: bool = False, turnless_execution_index: bool = False, thread_collaboration: bool = False,
     workspace_copy: bool = False, session_naming: bool = False, thread_reasoning_effort: bool = False,
     pending_delete_control: bool = False, thread_notices: bool = False, thread_deletion: bool = False,
+    rollout_manifests: bool = False,
 ) -> dict[str, object] | None:
     workspace = workspace.expanduser().resolve()
     journal_name = ".session-history-migration.json"
@@ -916,6 +943,9 @@ def migrate_session_history(
     if thread_notices:
         journal_name = THREAD_NOTICES_JOURNAL
         plan_builder = preview_thread_notices
+    if rollout_manifests:
+        journal_name = ROLLOUT_MANIFESTS_JOURNAL
+        plan_builder = preview_rollout_manifests
     journal_path = workspace / ".boxteam" / journal_name
     with ExitStack() as stack:
         # 与真实 Workspace 启动共用同一进程 ownership；未停写时不创建备份或候选。
@@ -969,10 +999,13 @@ if __name__ == "__main__":
     source.add_argument("--thread-deletion", action="store_true", help="预检或恢复子 Thread 删除的控制库 v29→v30 升级")
     source.add_argument("--pending-delete-control", action="store_true", help="预检或恢复待收尾删除的旧会话控制库升级")
     source.add_argument("--thread-notices", action="store_true", help="预检或恢复 rollout v41→v42 提示确认升级")
+    source.add_argument("--rollout-manifests", action="store_true", help="预检或恢复 rollout v42→v43 上下文清单升级")
     args = parser.parse_args()
     if args.preview:
         workspace = args.workspace.expanduser().resolve(strict=True)
-        if args.thread_notices:
+        if args.rollout_manifests:
+            plan = preview_rollout_manifests(workspace)
+        elif args.thread_notices:
             plan = preview_thread_notices(workspace)
         elif args.pending_delete_control:
             plan = preview_pending_delete_controls(workspace)
@@ -1016,5 +1049,6 @@ if __name__ == "__main__":
                                          turnless_execution_index=args.turnless_execution_index,
                                          workspace_copy=args.workspace_copy, session_naming=args.session_naming,
                                          thread_reasoning_effort=args.thread_reasoning_effort, thread_deletion=args.thread_deletion,
-                                         pending_delete_control=args.pending_delete_control, thread_notices=args.thread_notices)
+                                         pending_delete_control=args.pending_delete_control, thread_notices=args.thread_notices,
+                                         rollout_manifests=args.rollout_manifests)
     print(json.dumps(result, ensure_ascii=False))

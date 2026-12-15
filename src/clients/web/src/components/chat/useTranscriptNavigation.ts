@@ -12,6 +12,9 @@ import type { TurnToolResultDTO, TurnMessageLocationDTO, TurnMessageReferenceDTO
 import { nodeKey, encodeNode, contextAnchorReference, readingAnchorAt, type ReadingAnchor, type DisclosureOverrides, type TranscriptNodeKey } from "../../state/timeline/transcriptNodes";
 
 export interface TranscriptViewportPosition { reading_anchor: ReadingAnchor | null; follow_latest: boolean; disclosures?: DisclosureOverrides }
+export function transcriptNodePosition(node_key: TranscriptNodeKey): TranscriptViewportPosition {
+  return { follow_latest: false, reading_anchor: { node_key, content_position: { block: 0, offset_px: 0 }, viewport_offset_px: 0 } };
+}
 export type TranscriptViewportChangeReason = "scroll" | "navigation" | "layout" | "disclosure";
 interface Navigation { scopeKey: string; turnId: string; phase: "loading" | "positioning" | "located" | "unavailable" | "error"; message: string; cause?: unknown }
 interface AnchorTask {

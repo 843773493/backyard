@@ -461,7 +461,6 @@ class RolloutMaintenanceOwner(
                         owner_tables = (
                             "context_assemblies",
                             "context_plans",
-                            "context_plan_refs",
                             "context_plan_contributions",
                             "context_plan_seal_failures",
                             "context_plan_details",
@@ -508,7 +507,6 @@ class RolloutMaintenanceOwner(
                                 "context_views",
                                 "checkpoints",
                                 "context_plans",
-                                "context_plan_refs",
                                 "context_plan_contributions",
                                 "context_plan_seal_failures",
                                 "tool_set_snapshots",

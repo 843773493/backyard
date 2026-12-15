@@ -190,7 +190,7 @@ class RolloutCheckpointSaver(
             storage=self._storage,
         )
         self.user_questions = UserQuestionStore(self._storage.storage)
-        self.thread_notices = ThreadNoticeStore(self._storage.storage)
+        self.thread_notices = ThreadNoticeStore(self._storage.storage, self._storage.executions)
         self._context_reader = context_reader or RolloutContextReader(self._storage)
         # 历史 DTO 读取器属于 Saver 内部实现，业务层只依赖本类。
         if history_reader is None:

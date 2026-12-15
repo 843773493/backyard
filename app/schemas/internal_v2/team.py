@@ -138,6 +138,17 @@ class TeamBoardSummaryDTO(BaseModel):
     paused_count: int = 0
 
 
+class TeamThreadDTO(BaseModel):
+    thread_id: str
+    title: str | None = None
+
+
+class SessionTeamDirectoryDTO(BaseModel):
+    session_id: str
+    items: list[TeamBoardSummaryDTO]
+    threads: list[TeamThreadDTO] = Field(default_factory=list)
+
+
 class TeamMemberOperationDTO(BaseModel):
     board: TeamBoardDTO
     member: TeamMemberDTO

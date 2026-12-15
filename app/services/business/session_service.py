@@ -813,7 +813,7 @@ class SessionService:
             limit=limit,
         )
 
-    async def child_thread_changes(self, session_id: str):
+    async def session_control_changes(self, session_id: str):
         # 所有写入者共用原控制库的提交边界；不因窗口增加启动扫描任务。
         path = self._path_resolver.resolve_session_node(session_id) / "session-control.sqlite"
         async for _ in SessionControlStore.changes(path):
@@ -825,7 +825,7 @@ class SessionService:
         数据来自 owner ``session-control.sqlite```：thread_catalog 的
         child row 是唯一可见性提交点产物，collaboration ledger/member 提供
         delegation 语义，initial execution intent 提供 admission 状态。
-        调用方持有 session_read_admission，覆盖控制库读取及后续团队/运行态投影；
+        调用方持有 session_read_admission，覆盖控制库读取及后续运行态投影；
         本方法不再取得第二次准入，避免持 Session guard 时反向等待 topology。
         旧 delegated child Session 链路已下线，不再读 manifest。
         """

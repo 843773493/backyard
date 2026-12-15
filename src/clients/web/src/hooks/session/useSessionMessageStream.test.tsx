@@ -12,6 +12,7 @@ import type { AppState } from "../../types/frontend";
 import type { MessageStreamEvent, MessageStreamState } from "../../state/messageStream/index";
 import { sessionScopeKey } from "../../state/session/sessionScope";
 import { applySessionListConvergence } from "../../state/session/sessions";
+import { useSessionControl } from "./useSessionDirectory";
 import { useChildThreadLoader } from "./useChildThreadLoader";
 import { useRequestLogLoader } from "../runtime/useRequestLogLoader";
 import type { ChildThreadList } from "../../types/backend";
@@ -442,10 +443,10 @@ describe("useSessionMessageStream 有界重连", () => {
     const requests: WorkspaceOwner[] = [];
     let resolveSecond!: (response: Response) => void;
     installGatewayFetch(({ path, init }) => {
-      if (path.endsWith("/child-threads/events")) {
+      if (path.endsWith("/control/events")) {
         return new Response(new ReadableStream({
           start(controller) {
-            controller.enqueue(new TextEncoder().encode('{"type":"event","event":"children_changed","id":null,"data":{"resource_ids":null}}\n'));
+            controller.enqueue(new TextEncoder().encode('{"type":"event","event":"session_changed","id":null,"data":{"resource_ids":null}}\n'));
           },
         }));
       }
@@ -454,14 +455,14 @@ describe("useSessionMessageStream 有界重连", () => {
       const owner = { gatewayId: headers.get("X-BoxTeam-Target-Gateway-Id")!, workspaceId: headers.get("X-BoxTeam-Workspace-Id")! };
       expect([OWNER, REMOTE_OWNER]).toContainEqual(owner);
       requests.push(owner);
-      const result: ChildThreadList = { parent_session_id: sessionId, teams: [], total: 1,
+      const result: ChildThreadList = { parent_session_id: sessionId, total: 1,
         items: [{ thread_id: "thr_child_a", archive_operation: undefined, created_at: "2026-10-14T00:00:00Z", status: "idle" }] };
       return owner.gatewayId === OWNER.gatewayId ? Response.json({ data: result, request_id: "req_child_a" })
         : new Promise((resolve) => { resolveSecond = resolve; });
     });
     const renders: Array<{ owner: string; threads: string[] }> = [];
     function Harness({ owner }: { owner: string }): React.ReactNode {
-      const snapshot = useChildThreadLoader({ apiPort: 49_761, workspaceId: owner, sessionId, enabled: true });
+      const snapshot = useChildThreadLoader(useSessionControl(49_761, owner, sessionId, true));
       renders.push({ owner, threads: snapshot.threads.map((thread) => thread.thread_id) });
       return null;
     }
@@ -472,7 +473,7 @@ describe("useSessionMessageStream 有界重连", () => {
     await act(async () => { renderer.update(<Harness owner={REMOTE_WORKSPACE_KEY} />); await Promise.resolve(); });
     expect(renders.filter((render) => render.owner === REMOTE_WORKSPACE_KEY).every((render) => render.threads.length === 0)).toBe(true);
     expect(requests).toEqual([OWNER, REMOTE_OWNER]);
-    resolveSecond(Response.json({ data: { parent_session_id: sessionId, items: [], teams: [], total: 0 }, request_id: "req_child_b" }));
+    resolveSecond(Response.json({ data: { parent_session_id: sessionId, items: [], total: 0 }, request_id: "req_child_b" }));
     await act(async () => { await Promise.resolve(); renderer.unmount(); });
   });
 

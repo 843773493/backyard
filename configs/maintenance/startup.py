@@ -39,6 +39,7 @@ from configs.maintenance.session_history import (
     PENDING_DELETE_CONTROL_JOURNAL,
     REPLAY_HEADER_INDEX_JOURNAL,
     REQUEST_BUDGET_INDEX_JOURNAL,
+    ROLLOUT_MANIFESTS_JOURNAL,
     SESSION_ARCHIVE_JOURNAL,
     SESSION_NAMING_JOURNAL,
     THREAD_COLLABORATION_JOURNAL,
@@ -50,6 +51,8 @@ from configs.maintenance.session_history import (
     UnsupportedHistorySchemaError,
     migrate_session_history,
     preview_pending_delete_controls,
+    preview_rollout_manifests,
+    preview_rollout_schema_upgrades,
     preview_session_archive,
     preview_session_naming,
     preview_thread_deletion,
@@ -156,6 +159,7 @@ def prepare_startup_migrations(
         "workspace_copy": WORKSPACE_COPY_JOURNAL,
         "session_naming": SESSION_NAMING_JOURNAL,
         "thread_notices": THREAD_NOTICES_JOURNAL,
+        "rollout_manifests": ROLLOUT_MANIFESTS_JOURNAL,
         "thread_reasoning_effort": THREAD_REASONING_EFFORT_JOURNAL,
         "thread_deletion": THREAD_DELETION_JOURNAL,
         "pending_delete_control": PENDING_DELETE_CONTROL_JOURNAL,
@@ -165,7 +169,7 @@ def prepare_startup_migrations(
     }
     current_history_upgrades: dict[str, list[Path]] = {
         "workspace_copy": [], "session_naming": [], "thread_reasoning_effort": [], "thread_deletion": [],
-        "pending_delete_control": [], "thread_notices": [],
+        "pending_delete_control": [], "thread_notices": [], "rollout_manifests": [],
     }
     index_recoveries: dict[str, list[Path]] = {key: [] for key in history_journals}
     compatible_roots: list[Path] = []
@@ -200,12 +204,17 @@ def prepare_startup_migrations(
                 index_states["thread_reasoning_effort"] in {None, "completed"}
                 and preview_thread_deletion(root) is not None
             )
+            notice_plan, manifest_plan = (
+                preview_rollout_schema_upgrades(root)
+                if not archive_upgrade and not copy_upgrade
+                and all(value in {None, "completed"} for value in index_states.values())
+                else (None, None)
+            )
             notice_upgrade = index_states["thread_notices"] in {None, "completed"} and (
-                naming_upgrade or (
-                    not archive_upgrade and not copy_upgrade
-                    and all(value in {None, "completed"} for value in index_states.values())
-                    and preview_thread_notices(root) is not None
-                )
+                naming_upgrade or notice_plan is not None
+            )
+            manifest_upgrade = index_states["rollout_manifests"] in {None, "completed"} and (
+                notice_upgrade or manifest_plan is not None
             )
             delete_control_upgrade = (
                 index_states["pending_delete_control"] in {None, "completed"}
@@ -235,7 +244,8 @@ def prepare_startup_migrations(
                   or (key == "thread_reasoning_effort" and reasoning_upgrade)
                   or (key == "thread_deletion" and thread_deletion_upgrade)
                   or (key == "pending_delete_control" and delete_control_upgrade)
-                  or (key == "thread_notices" and notice_upgrade)):
+                  or (key == "thread_notices" and notice_upgrade)
+                  or (key == "rollout_manifests" and manifest_upgrade)):
                 if index_state == "completed":
                     raise ValueError(f"已完成 {key} 升级的会话目录又变回旧版，须核对原备份: {root}")
                 current_history_upgrades[key].append(root)
@@ -387,11 +397,13 @@ def prepare_startup_migrations(
             "fork_indexes", "replay_header_index", "turnless_execution_index",
         )))
         # 前序阶段刚发布新目录时，同次启动补齐当前结构。
+        recovered_rollout_roots = [root for root in dict.fromkeys(recovering) if root not in legacy_index_roots]
         for key, plan, candidates in (
             ("thread_reasoning_effort", preview_thread_reasoning_effort, roots),
             ("thread_deletion", preview_thread_deletion, roots),
             ("pending_delete_control", preview_pending_delete_controls, roots),
-            ("thread_notices", preview_thread_notices, [root for root in dict.fromkeys(recovering) if root not in legacy_index_roots]),
+            ("thread_notices", preview_thread_notices, recovered_rollout_roots),
+            ("rollout_manifests", preview_rollout_manifests, recovered_rollout_roots),
         ):
             for root in candidates:
                 journal = root / ".boxteam" / history_journals[key]

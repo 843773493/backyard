@@ -419,10 +419,10 @@ def test_restore_validates_source_integrity_before_writing_target(
             destination.execute("UPDATE context_plans SET revision=-1")
         else:
             destination.execute(
-                "INSERT INTO context_plan_refs "
-                "(session_id, thread_id, plan_id, ref_thread_id, ref_type, ref_id, ref_json) "
-                "VALUES (?, ?, 'missing-plan', ?, 'request_only', 'orphan', '{}')",
-                (case.session, case.thread, case.thread),
+                "INSERT INTO context_plan_contributions "
+                "(session_id, thread_id, plan_id, contribution_id, manifest_json) "
+                "VALUES (?, ?, 'missing-plan', 'orphan', '{}')",
+                (case.session, case.thread),
             )
         destination.commit()
         destination.execute("PRAGMA ignore_check_constraints=OFF")
@@ -433,7 +433,7 @@ def test_restore_validates_source_integrity_before_writing_target(
         else:
             assert destination.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
             assert destination.execute("PRAGMA foreign_key_check").fetchall() == [
-                ("context_plan_refs", 1, "context_plans", 0)
+                ("context_plan_contributions", 1, "context_plans", 0)
             ]
     broken_before = broken.read_bytes()
     target_before = case.index.read_bytes()

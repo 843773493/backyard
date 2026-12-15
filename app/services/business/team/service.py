@@ -24,6 +24,7 @@ from app.domain.itemized.runtime_wakeup import RuntimeExecutionWakeup
 from app.schemas.internal_v2.execution_control import ThreadExecutionControlRequest
 from app.schemas.internal_v2.message import MessageRunAccepted
 from app.schemas.internal_v2.team import (
+    SessionTeamDirectoryDTO,
     TeamBoardDTO,
     TeamBoardSummaryDTO,
     TeamEventDTO,
@@ -36,6 +37,7 @@ from app.schemas.internal_v2.team import (
     TeamTaskOperationDTO,
     TeamTaskPhase,
     TeamTaskStatus,
+    TeamThreadDTO,
     TeamWorkMode,
 )
 
@@ -87,15 +89,22 @@ class TeamCoordinationService:
         return self._boards.list_for_member(requester_session_id, requester_thread_id)
 
     async def list_summaries(
-        self, *, requester_session_id: str, requester_thread_id: str, include_details: bool = True,
-        visible_threads: frozenset[str] | None = None,
+        self, *, requester_session_id: str, requester_thread_id: str,
     ) -> list[TeamBoardSummaryDTO]:
-        return await run_sync_shielded(self._list_summaries, requester_session_id, requester_thread_id, include_details, visible_threads)
+        directory = await run_sync_shielded(self._directory, requester_session_id, requester_thread_id, include_details=True, include_candidates=False)
+        return directory.items
 
-    def _list_summaries(self, session_id: str, thread_id: str, include_details: bool,
-                        visible_threads: frozenset[str] | None) -> list[TeamBoardSummaryDTO]:
+    async def list_directory(self, session_id: str, *, include_details: bool) -> SessionTeamDirectoryDTO:
+        main = (await self._sessions.get(session_id)).thread_id
+        return await run_sync_shielded(self._directory, session_id, main, include_details=include_details, include_candidates=include_details)
+
+    def _directory(self, session_id: str, thread_id: str, *, include_details: bool,
+                   include_candidates: bool) -> SessionTeamDirectoryDTO:
         self._factory.validate_owner_thread(session_id, thread_id)
         with self._factory.for_owner_session(session_id, read_only=True) as owner, owner.control_store.read_transaction():
+            # 成员显示名和可加入的线程同团队快照一起读取，无需装载 Thread 运行态与报告。
+            threads = [TeamThreadDTO(thread_id=row.thread_id, title=row.title)
+                       for row in owner.control_store.list_child_thread_rows(include_archived=False)] if include_candidates else []
             boards = {}
             for raw in owner.control_store.collaboration_board_summaries(include_tasks=include_details):
                 board = TeamBoardSummaryDTO.model_validate_json(raw)
@@ -111,6 +120,7 @@ class TeamCoordinationService:
                         raise RuntimeError("团队成员的冻结协调线程不一致")
                     board.members.append(TeamMemberSummaryDTO(thread_id=member["child_thread_id"], role=member["role"], work_mode=member["work_mode"]))
         visible = [board for board in boards.values() if any(member.thread_id == thread_id for member in board.members)]
+        visible_threads = {thread_id, *(row.thread_id for row in threads)} if include_candidates else None
         by_thread = defaultdict(set)
         for board in visible:
             for task in board.tasks:
@@ -136,7 +146,7 @@ class TeamCoordinationService:
             if not include_details:
                 board.tasks = []
                 board.members = [member for member in board.members if member.thread_id == board.coordinator_thread_id]
-        return visible
+        return SessionTeamDirectoryDTO(session_id=session_id, items=visible, threads=threads)
 
     @staticmethod
     def _execution_state(state: TurnExecutionState) -> TeamTaskExecutionState:

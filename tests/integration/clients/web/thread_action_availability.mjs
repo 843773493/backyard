@@ -82,7 +82,8 @@ export async function verifyThreadActionAvailability({ page, first, owner, api, 
   const connectionCount = wire.connections();
   const killed = await testControl({ action: "process", name: "b", operation: "kill" });
   assert(killed.before_pid);
-  await expect(unavailable).toContainText("仍可编辑草稿", { timeout: 25_000 });
+  await expect(unavailable).toHaveText("会话状态", { timeout: 25_000 });
+  await expect(availabilityDetails.locator("p")).toContainText("仍可编辑草稿");
   await expect(lock).toHaveCount(0);
   await expect(composer).toBeEditable();
   await expect(composer).toHaveValue("停机前的独立草稿");
@@ -138,11 +139,12 @@ export async function verifyThreadActionAvailability({ page, first, owner, api, 
     ]);
     assert.equal(response.status(), 200, await response.text());
     assert.equal((await response.json()).data.operation.state, "running");
-    await expect(lock).toContainText("正在停止并归档");
+    await expect(lock).toHaveText("会话状态");
+    await expect(availabilityDetails.locator("p")).toContainText("正在停止并归档");
     await expect(composer).toBeHidden();
     await expect.poll(wire.count).toBeGreaterThan(0);
   } finally { wire.release(); }
-  await expect(lock).toContainText("Thread 已归档");
+  await expect(availabilityDetails.locator("p")).toContainText("Thread 已归档");
   await expect(composer).toBeHidden();
   if (await lock.getAttribute("aria-expanded") === "false") await lock.click();
   await availabilityDetails.getByRole("button", { name: "恢复 Thread", exact: true }).click();
@@ -171,7 +173,12 @@ export async function verifyThreadActionAvailability({ page, first, owner, api, 
     await page.evaluate(resource => globalThis.workbench.commands.executeCommand("_workbench.open", resource),
       `boxteam://${local.gatewayId}/workspace/${local.workspaceId}/resources/session/${localSession}/threads/${localThread}`);
     await expect.poll(() => heldLocal).toBe(true);
-    await expect(localPane.locator('[data-status-section="availability"]')).toHaveText("正在恢复会话…");
+    const status = localPane.locator('[data-status-section="availability"]');
+    await expect(status).toHaveText("会话状态");
+    await status.click();
+    const details = localPane.locator('[data-status-panel="availability"]');
+    await expect(details).toBeVisible();
+    await expect(details).toHaveText("正在恢复会话…");
     await expect(localPane.getByTestId("composer-input")).toHaveCount(0);
   } finally {
     localRead.resolve();

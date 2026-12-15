@@ -37,22 +37,6 @@ def write_registry(
 ) -> None:
     """调用方已完整验证 draft 并持有事务；修订必须先显式移除旧索引。"""
     connection.executemany(
-        "INSERT INTO context_plan_refs(session_id, thread_id, plan_id, ref_thread_id, ref_type, ref_id, ref_json) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?)",
-        [
-            (
-                plan.session_id,
-                plan.thread_id,
-                plan.plan_id,
-                ref.thread_id,
-                ref.ref_type,
-                ref.ref_id,
-                json_text(ref.to_dict()),
-            )
-            for ref in plan.refs
-        ],
-    )
-    connection.executemany(
         "INSERT INTO context_plan_contributions(session_id, thread_id, plan_id, contribution_id, manifest_json) "
         "VALUES (?, ?, ?, ?, ?)",
         [
@@ -82,15 +66,6 @@ def validate_registry(
 ) -> None:
     """比对本次已完整解析的 draft 索引，不为贡献字段重建整份 plan。"""
     identity = (plan.session_id, plan.thread_id, plan.plan_id)
-    refs = connection.execute(
-        "SELECT ref_thread_id, ref_type, ref_id, ref_json FROM context_plan_refs WHERE session_id = ? AND thread_id = ? AND plan_id = ?",
-        identity,
-    ).fetchall()
-    if set(refs) != {
-        (ref.thread_id, ref.ref_type, ref.ref_id, json_text(ref.to_dict()))
-        for ref in plan.refs
-    }:
-        raise ValueError("source-mismatch: plan ContextRef registry 不一致")
     contributions = connection.execute(
         "SELECT contribution_id, manifest_json FROM context_plan_contributions "
         "WHERE session_id = ? AND thread_id = ? AND plan_id = ?",
@@ -114,10 +89,10 @@ def delete_unsealed_registry(
 ) -> None:
     """只清理经 header 验证的可修订 draft 索引，不触碰任何 sealed manifest。"""
     identity = (plan.session_id, plan.thread_id, plan.plan_id)
-    for table in ("context_plan_refs", "context_plan_contributions"):
-        connection.execute(
-            f"DELETE FROM {table} WHERE session_id = ? AND thread_id = ? AND plan_id = ?", identity
-        )
+    connection.execute(
+        "DELETE FROM context_plan_contributions WHERE session_id = ? AND thread_id = ? AND plan_id = ?",
+        identity,
+    )
     connection.execute(
         "DELETE FROM tool_set_snapshots WHERE session_id = ? AND thread_id = ? AND plan_id = ? AND assembly_id IS NULL",
         identity,

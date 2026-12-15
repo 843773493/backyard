@@ -23,7 +23,7 @@ export function useComposerSlashCommands({
   getLatestAssistantContent,
   setInput,
   clearAttachments,
-  setAttachmentError,
+  setComposerError,
   setComposerNotice,
   setAgentMenuOpen,
   setViewMenuOpen,
@@ -41,7 +41,7 @@ export function useComposerSlashCommands({
   getLatestAssistantContent: () => string | null;
   setInput: Dispatch<SetStateAction<string>>;
   clearAttachments: () => void;
-  setAttachmentError: Dispatch<SetStateAction<string>>;
+  setComposerError: (message: string) => void;
   setComposerNotice: (message: string, kind?: "feedback" | "compaction") => void;
   setAgentMenuOpen: Dispatch<SetStateAction<boolean>>;
   setViewMenuOpen: Dispatch<SetStateAction<boolean>>;
@@ -64,17 +64,17 @@ export function useComposerSlashCommands({
   const runSlashCommand = useCallback(
     (command: SlashCommandOption, args = "") => {
       setInput("");
-      setAttachmentError("");
+      setComposerError("");
       setComposerNotice("");
       switch (command.id) {
         case "quit":
           setStatus(t("slash.running"));
-          setAttachmentError(t("slash.closePage"));
+          setComposerError(t("slash.closePage"));
           break;
         case "new":
           clearAttachments();
           void createSession(args.trim() || undefined).catch((error: unknown) => {
-            setAttachmentError(
+            setComposerError(
               t("slash.createFailed", errorMessage(error)),
             );
           });
@@ -83,7 +83,7 @@ export function useComposerSlashCommands({
           renameCurrentSession(args);
           break;
         case "init":
-          setAttachmentError(t("slash.unavailable", "/init"));
+          setComposerError(t("slash.unavailable", "/init"));
           break;
         case "clear":
           clearAttachments();
@@ -93,7 +93,7 @@ export function useComposerSlashCommands({
         case "copy": {
           const latestAssistantContent = getLatestAssistantContent();
           if (!latestAssistantContent) {
-            setAttachmentError(t("slash.noReply"));
+            setComposerError(t("slash.noReply"));
             break;
           }
           // 剪贴板写入只走 utils/clipboard 的唯一实现：Clipboard API 与兼容复制的
@@ -104,7 +104,7 @@ export function useComposerSlashCommands({
               setComposerNotice(t("slash.replyCopied"));
             })
             .catch((error: unknown) => {
-              setAttachmentError(
+              setComposerError(
                 t("slash.copyFailed", errorMessage(error)),
               );
             });
@@ -122,7 +122,7 @@ export function useComposerSlashCommands({
           setAgentMenuOpen(true);
           break;
         case "theme":
-          setAttachmentError(t("slash.unavailable", "/theme"));
+          setComposerError(t("slash.unavailable", "/theme"));
           break;
         case "view":
           setViewMenuOpen(true);
@@ -174,7 +174,7 @@ export function useComposerSlashCommands({
       runGoalCommand,
       runSkillUntrackCommand,
       setAgentMenuOpen,
-      setAttachmentError,
+      setComposerError,
       clearAttachments,
       setComposerNotice,
       setInput,
@@ -191,12 +191,12 @@ export function useComposerSlashCommands({
     () => {
       if (!slashInput) return false;
       const { token, command, args } = slashInput;
-      if (!command) setAttachmentError(t("slash.unknown", token.slice(1)));
-      else if (command.disabled) setAttachmentError(t("slash.unavailable", command.command));
+      if (!command) setComposerError(t("slash.unknown", token.slice(1)));
+      else if (command.disabled) setComposerError(t("slash.unavailable", command.command));
       else runSlashCommand(command, args);
       return true;
     },
-    [runSlashCommand, setAttachmentError, slashInput],
+    [runSlashCommand, setComposerError, slashInput],
   );
 
   return {

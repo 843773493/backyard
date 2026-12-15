@@ -23,7 +23,7 @@ export function threadOpenOptions(connectionId: string | undefined, options: Thr
   return connectionId ? { ...options, boxteamConnectionId: connectionId, forceReload: true } : options;
 }
 
-export type ThreadResourceTab = 'files' | 'tasks' | 'connections' | 'threads' | 'debug';
+export type ThreadResourceTab = 'files' | 'tasks' | 'connections' | 'threads' | 'teams' | 'debug';
 interface ThreadViewState {
   resourcesVisible: boolean;
   resourceTab: ThreadResourceTab;
@@ -202,7 +202,7 @@ export class ThreadInput extends EditorInput {
     const state = viewState as Partial<ThreadViewState> | undefined;
     this.resourcesVisible = state?.resourcesVisible ?? false;
     const tab = state?.resourceTab;
-    this.resourceTab = tab && (['files', 'tasks', 'connections', 'threads', 'debug'] as const).includes(tab) ? tab : 'files';
+    this.resourceTab = tab && (['files', 'tasks', 'connections', 'threads', 'teams', 'debug'] as const).includes(tab) ? tab : 'files';
     this.selectedAttachment = state?.selectedAttachment;
     this.resourceRatio = state?.resourceRatio ?? 0.42;
     this.filePreviewLayout = state?.filePreviewLayout ?? {};

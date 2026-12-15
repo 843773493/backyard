@@ -17,7 +17,7 @@ import { WORKBENCH_LIFECYCLE_MARKER, classifyNativeShutdownLogs, observeNativeSh
   runNativeShutdownClassifierSelfTest } from "./native_shutdown.mjs";
 import { canonicalizeJcsJson, digestJcsJson } from "../../../../fixtures/itemized/verify_hash_vectors.mjs";
 import { isTaggedContextSources, parseTaggedContextSources } from "../../../../support/context_sources.mjs";
-import { openSessionThreads } from "../../../../support/workbench/session-navigation.mjs";
+import { openSessionThreads, openSessionTeams } from "../../../../support/workbench/session-navigation.mjs";
 
 function requiredEnvironment(name) {
   const value = process.env[name];
@@ -9020,6 +9020,9 @@ async function runChildFifoAndResidency(surface) {
     // 主／子 Thread 共用 Composer 队列；accepted root 在执行前不重复进入正文。
     await assertTranscriptDom(child, { ...pending, items: [pending.items[0]] }, stage);
     const thread = threadSurface(child);
+    const queueTrigger = thread.locator('[data-status-section="queue"]');
+    await expect(queueTrigger).toBeVisible();
+    if (await queueTrigger.getAttribute("aria-expanded") === "false") await queueTrigger.click();
     const queue = thread.locator(".chat-pending-composer-bar");
     await expect(queue).toHaveAttribute("data-queue-size", "1");
     const queued = queue.locator(`[role="listitem"][data-message-id="${second.accepted.message_id}"][data-turn-id="${second.turnId}"]`);
@@ -10039,8 +10042,10 @@ async function runWeeklyReport(surfaces) {
 async function teamBoard(owner, teamId) {
   const reply = (await ownerApi(owner, `/api/v1/sessions/${owner.sessionId}/child-threads`)).data;
   assert.equal(reply.parent_session_id, owner.sessionId);
-  const board = reply.teams.find((entry) => entry.team_id === teamId);
-  assert.ok(board, "ChildThreadList 必须包含当前 Session 的团队");
+  assert.ok(!("teams" in reply));
+  const directory = (await ownerApi(owner, `/api/v1/sessions/${owner.sessionId}/teams?include_details=true`)).data;
+  const board = directory.items.find((entry) => entry.team_id === teamId);
+  assert.ok(board, "团队目录必须包含当前 Session 的团队");
   assert.equal(board.session_id, owner.sessionId);
   assert.equal(board.coordinator_thread_id, owner.threadId);
   return { board, children: reply.items };
@@ -10048,18 +10053,30 @@ async function teamBoard(owner, teamId) {
 
 async function assertTeamDom(owner, board) {
   await openOwner(owner);
-  const element = (await openOwnerThreads(owner)).locator(`[data-team-id="${board.team_id}"]`);
+  await activateOwnerTab(owner);
+  const teams = await openSessionTeams(owner.page, owner);
+  await teams.getByRole("combobox", { name: "选择团队" }).selectOption(board.team_id);
+  const element = teams.locator(`[data-team-id="${board.team_id}"]`);
   await waitUntil(async () => await element.getAttribute("data-team-version") === String(board.version), "右侧侧边栏更新团队版本");
   const text = await element.innerText();
-  assert.ok(text.includes(board.name) && text.includes(board.coordinator_thread_id));
+  await expect(teams.locator("option:checked")).toHaveText(board.name);
+  assert.ok(!text.includes(board.coordinator_thread_id) && !text.includes("团队版本"));
   assert.equal(await element.locator("[data-team-member-thread-id]").count(), board.members.length);
-  for (const member of board.members) assert.ok((await element.locator(`[data-team-member-thread-id="${member.thread_id}"]`).innerText()).includes(member.role));
+  for (const member of board.members) {
+    const row = element.locator(`[data-team-member-thread-id="${member.thread_id}"]`);
+    await expect(row).toBeVisible();
+    if (member.role !== "member" && !board.tasks.some(task => task.assignee_thread_id === member.thread_id && task.execution_state && task.execution_state !== "finished")) await expect(row).toContainText(member.thread_id === board.coordinator_thread_id ? "协调者" : member.role);
+  }
   assert.equal(await element.locator("[data-team-task-id]").count(), board.tasks.length);
   for (const task of board.tasks) {
     const row = element.locator(`[data-team-task-id="${task.task_id}"]`);
     assert.equal(await row.getAttribute("data-team-task-status"), task.status);
     const value = await row.innerText();
-    assert.ok(value.includes(task.title) && value.includes(task.assignee_thread_id));
+    assert.ok(value.includes(task.title) && !value.includes(task.assignee_thread_id));
+    await expect(row.locator(".team-detail")).toBeHidden();
+    await row.locator("summary > .codicon-chevron-right").click();
+    await expect(row.locator(".team-detail")).toBeVisible();
+    await row.locator("summary > .codicon-chevron-right").click();
   }
 }
 
@@ -10162,15 +10179,25 @@ async function runTeamMemberMessage(surface) {
   await expect(composer).toBeEditable();
   const openToComposerMs = performance.now() - openStarted;
   const teamPath = `/api/v1/sessions/${owner.sessionId}/teams`;
-  const { team_id: teamId } = (await ownerApi(owner, teamPath, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "成员消息验收" }),
-  }, 201)).data;
+  const initialTeams = await openSessionTeams(owner.page, owner);
+  await initialTeams.getByRole("button", { name: "新建团队", exact: true }).click();
+  await initialTeams.getByRole("textbox", { name: "团队名称" }).fill("成员消息验收");
+  const created = owner.page.waitForResponse(response => response.request().method() === "POST"
+    && new URL(response.url()).pathname === teamPath);
+  await initialTeams.getByRole("button", { name: "新建团队", exact: true }).click();
+  const { team_id: teamId } = (await (await created).json()).data;
+  await expect(initialTeams.getByRole("combobox", { name: "选择团队" })).toHaveValue(teamId);
   const request = await freezeForkRequest(owner, { creationKind: "new_child_thread" });
   const fork = await requestForkResponse(owner, request);
   assert.equal(fork.backendState, "completed");
   assert.equal(fork.body.data.session.session_id, owner.sessionId);
   const member = { ...owner, threadId: fork.body.data.thread_id, child: true };
-  const joined = (await ownerApi(owner, `${teamPath}/${teamId}/members/${member.threadId}/join`, { method: "POST" })).data;
+  await initialTeams.getByRole("button", { name: "添加成员", exact: true }).click();
+  await initialTeams.getByRole("combobox", { name: "选择子 Thread" }).selectOption(member.threadId);
+  const joining = owner.page.waitForResponse(response => response.request().method() === "POST"
+    && new URL(response.url()).pathname === `${teamPath}/${teamId}/members/${member.threadId}/join`);
+  await initialTeams.getByRole("button", { name: "添加成员", exact: true }).click();
+  const joined = (await (await joining).json()).data;
   assert.ok(joined.members.some(entry => entry.thread_id === member.threadId));
   assert.deepEqual(joined.tasks, []);
 
@@ -10182,17 +10209,19 @@ async function runTeamMemberMessage(surface) {
   const phase = "canonical.tool_result.before_commit";
   await testControl({ action: "arm", operation_id, phase });
   try {
-    const threads = await openOwnerThreads(owner);
-    await threads.locator(`.child-thread-item[data-thread-id="${member.threadId}"] .child-thread-main`).click();
-    const prompt = await sendOwnerPrompt(member, "读一下 README。");
-    await testControl({ action: "acknowledged", operation_id, phase });
-    const memberMessage = "请在这个工具批次完成后复核结果";
-    const teamCard = (await openOwnerThreads(owner)).locator(`[data-team-id="${teamId}"]`);
+    const teamCard = initialTeams.locator(`[data-team-id="${teamId}"]`);
     const memberRow = teamCard.locator(`[data-team-member-thread-id="${member.threadId}"]`);
-    await memberRow.getByRole("button", { name: "发消息", exact: true }).click();
-    await expect(teamCard.getByRole("combobox", { name: "投递方式", exact: true })).toHaveValue("queue");
-    await teamCard.getByRole("textbox", { name: /^发给 / }).fill(memberMessage);
-    await teamCard.getByRole("combobox", { name: "投递方式", exact: true }).selectOption("steer");
+    await expect(memberRow).toBeVisible();
+    await expect(teamCard.getByRole("button", { name: "发消息" })).toHaveCount(0);
+    await expect(teamCard.locator("textarea")).toHaveCount(0);
+    const summary = (await ownerApi(owner, teamPath)).data;
+    assert.equal(summary.items.find(item => item.team_id === teamId).name, "成员消息验收");
+    assert.deepEqual(summary.threads, []);
+    assert.ok(!("teams" in (await ownerApi(owner, `/api/v1/sessions/${owner.sessionId}/child-threads`)).data));
+    await owner.page.screenshot({ path: join(dirname(resultPath), "teams.png") });
+    await initialTeams.getByRole("button", { name: "团队更多操作" }).click();
+    await owner.page.getByText("近期加入与退出", { exact: true }).filter({ visible: true }).click({ delay: 120 });
+    await expect(teamCard.locator(".team-history li").first()).toContainText("加入团队");
     if (teamContrastPort) {
       await owner.page.waitForFunction(() => performance.getEntriesByName("code/didHandleExtensionPoint/themes", "mark").length > 0);
       for (const [theme, scheme] of [["Light Modern", "vs"], ["Dark Modern", "vs-dark"]]) {
@@ -10203,41 +10232,64 @@ async function runTeamMemberMessage(surface) {
         await expect(owner.page.locator(".monaco-workbench")).toHaveClass(new RegExp(`(?:^| )${scheme}(?: |$)`));
         const { stdout, stderr } = await promisify(execFile)("bun", ["run", "check:theme-contrast", "--", owner.page.url(),
           "--cdp", `http://127.0.0.1:${teamContrastPort}`,
-          "--selector", `.boxteam-react-surface >> [data-team-id="${teamId}"]`],
+          "--selector", ".boxteam-react-surface >> .session-team-panel"],
         { timeout: 45_000, encoding: "utf8" });
         await writeFile(join(dirname(resultPath), `team-message-contrast-${scheme}.log`), `${stdout}${stderr}`);
         await owner.page.screenshot({ path: join(dirname(resultPath), `team-message-${scheme}.png`) });
       }
     }
-    const posted = owner.page.waitForResponse(response => response.request().method() === "POST"
-      && new URL(response.url()).pathname === `/api/v1/sessions/${owner.sessionId}/teams/${teamId}/messages`);
-    await teamCard.getByRole("button", { name: "发送", exact: true }).click();
-    const sent = await posted;
+    const sash = threadSurface(owner).getByRole("separator", { name: "调整会话资源宽度" });
+    await sash.press("End");
+    await expect(memberRow).toBeVisible();
+    await owner.page.screenshot({ path: join(dirname(resultPath), "teams-narrow.png") });
+    assert.ok(await initialTeams.evaluate(panel => panel.scrollWidth <= panel.clientWidth + 1));
+    await sash.dblclick();
+    await teamCard.getByRole("button", { name: "关闭成员记录" }).click();
+    await memberRow.locator(".team-open").click();
+    const memberSurface = threadSurface(member);
+    await expect(memberSurface.getByTestId("composer-input")).toBeEditable();
+    const prompt = await sendOwnerPrompt(member, "读一下 README。");
+    await testControl({ action: "acknowledged", operation_id, phase });
+    const memberMessage = "请在这个工具批次完成后复核结果";
+    await memberSurface.getByTestId("composer-input").fill(memberMessage);
+    await memberSurface.getByTestId("composer-send").click({ button: "right" });
+    const [sent] = await Promise.all([
+      owner.page.waitForResponse(response => response.request().method() === "POST"
+        && new URL(response.url()).pathname === `/api/v1/sessions/${owner.sessionId}/threads/${member.threadId}/messages`),
+      owner.page.getByRole("menuitem", { name: "补充执行", exact: true }).click({ delay: 120 }),
+    ]);
     assert.equal(sent.status(), 200, await sent.text());
     const messagePayload = sent.request().postDataJSON();
-    assert.deepEqual(Object.keys(messagePayload).sort(), ["content", "delivery", "operation_id", "target_thread_id"]);
-    assert.equal(messagePayload.target_thread_id, member.threadId);
+    assert.equal(messagePayload.run.queue_dispatch_policy, "supplement");
+    assert.equal(messagePayload.message.content, memberMessage);
     const messageReceipt = (await sent.json()).data;
-    assert.equal(messageReceipt.steer.status, "pending");
-    assert.equal(messageReceipt.steer.turn_id, prompt.turnId);
-    await expect(teamCard.getByText(memberMessage, { exact: true })).toBeVisible();
+    assert.equal(messageReceipt.operation_id, messagePayload.operation_id);
+    assert.equal(messageReceipt.thread_id, member.threadId);
+    assert.equal(messageReceipt.delivery, "supplement");
     await testControl({ action: "release", operation_id, phase });
     await waitForJobStatus(member, prompt.jobId);
-    await expect(teamCard.getByText(memberMessage, { exact: true })).toHaveCount(0);
+    await expect(memberSurface.getByText(memberMessage, { exact: true }).first()).toBeVisible();
     assert.ok(!JSON.stringify((await modelRequest(calls[0])).request.messages).includes(memberMessage));
     assert.ok(JSON.stringify((await modelRequest(calls[1])).request.messages).includes(memberMessage));
     const history = await loadThreadHistory(member);
+    assert.ok(history.items.some(turn => turn.turn_id === prompt.turnId &&
+      turn.user_messages.some(message => message.message_id === messageReceipt.message_id)));
     const sealed = await mcpAssemblies(member, calls);
-    const row = threads.locator(`.child-thread-item[data-thread-id="${member.threadId}"] .child-thread-main`);
-    await row.click({ button: "right" });
+    await activateOwnerTab(owner);
+    await openSessionTeams(owner.page, owner);
     const left = owner.page.waitForResponse(response => response.request().method() === "POST"
       && new URL(response.url()).pathname === `${teamPath}/${teamId}/members/${member.threadId}/leave`);
-    await owner.page.getByRole("menuitem", { name: "退出团队「成员消息验收」", exact: true }).click({ delay: 120 });
+    await memberRow.getByRole("button", { name: "退出团队「成员消息验收」", exact: true }).click({ delay: 120 });
     const leftResponse = await left;
     const leftBody = await leftResponse.json();
     assert.equal(leftResponse.status(), 200, JSON.stringify(leftBody));
     assert.ok(!leftBody.data.members.some(entry => entry.thread_id === member.threadId));
     await expect(memberRow).toHaveCount(0);
+    const threads = await openOwnerThreads(owner);
+    const row = threads.locator(`.child-thread-item[data-thread-id="${member.threadId}"] .child-thread-main`);
+    await expect(threads.locator("[data-team-id]")).toHaveCount(0);
+    await expect(row).toBeVisible();
+    await owner.page.screenshot({ path: join(dirname(resultPath), "threads.png") });
     await row.click();
     await expect(threadSurface(member).getByText("已看到插话并完成复核。", { exact: true })).toBeVisible();
     assert.deepEqual(await loadThreadHistory(member), history);
@@ -10247,13 +10299,13 @@ async function runTeamMemberMessage(surface) {
     const samples = [];
     for (let i = 0; i < 20; i++) {
       const timing = {};
-      const reply = await ownerApi(owner, `/api/v1/sessions/${owner.sessionId}/child-threads`, {}, 200, timing);
-      assert.equal(reply.data.parent_session_id, owner.sessionId);
-      const team = reply.data.teams.find(entry => entry.team_id === teamId);
+      const reply = await ownerApi(owner, `${teamPath}?include_details=true`, {}, 200, timing);
+      assert.equal(reply.data.session_id, owner.sessionId);
+      const team = reply.data.items.find(entry => entry.team_id === teamId);
       assert.equal(team.version, leftBody.data.version);
       assert.deepEqual(team.members, expectedMembers);
-      samples.push({ ...timing, requestId: reply.request_id, threads: reply.data.items.length,
-        teams: reply.data.teams.length, members: leftBody.data.members.length });
+      samples.push({ ...timing, requestId: reply.request_id, threads: reply.data.threads.length,
+        teams: reply.data.items.length, members: leftBody.data.members.length });
     }
     const sortedMs = samples.map(sample => sample.requestToBodyParseMs).sort((a, b) => a - b);
     const latency = { samples, p50Ms: sortedMs[9], p95Ms: sortedMs[18], maxMs: sortedMs.at(-1), openToComposerMs };
@@ -10311,18 +10363,15 @@ async function runTeamActivation(surface, boundary, foreign) {
   const status = editor.getByTestId("thread-status");
   await status.locator("button[data-status-section=teams]").click();
   await status.getByRole("button", { name: initial.board.name, exact: true }).click();
-  const threads = editor.getByRole("tabpanel", { name: "Thread", exact: true }).locator(".child-thread-panel");
-  const filter = threads.getByRole("combobox", { name: "按团队筛选 Thread", exact: true });
-  const row = threadId => threads.locator(`[data-thread-id="${threadId}"]`);
-  await expect(filter).toHaveValue(teamId);
-  await expect(row(reviewer.threadId)).toContainText(initial.board.name);
-  await expect(row(unassigned.threadId)).toHaveCount(0);
-  await filter.selectOption({ label: "未加入团队" });
-  await expect(row(unassigned.threadId)).toBeVisible();
-  await expect(row(reviewer.threadId)).toHaveCount(0);
-  await expect(row(owner.threadId)).toBeVisible();
-  await filter.selectOption({ label: "全部 Thread" });
-  await expect(row(reviewer.threadId)).toBeVisible();
+  const teams = editor.getByRole("tabpanel", { name: "团队", exact: true });
+  await expect(teams.getByRole("combobox", { name: "选择团队" })).toHaveValue(teamId);
+  await expect(teams.locator(`[data-team-member-thread-id="${reviewer.threadId}"]`)).toBeVisible();
+  await expect(teams.locator(`[data-team-member-thread-id="${unassigned.threadId}"]`)).toHaveCount(0);
+  const threads = await openOwnerThreads(owner);
+  for (const id of [owner.threadId, reviewer.threadId, unassigned.threadId]) {
+    await expect(threads.locator(`[data-thread-id="${id}"]`)).toBeVisible();
+  }
+  await expect(threads.locator("[data-team-id]")).toHaveCount(0);
   await assertTeamDom(owner, initial.board);
   const residencyEvidence = { boundary, sessionId: owner.sessionId, threadId: tester.threadId };
   (result.teamResidencySnapshots ??= []).push(residencyEvidence);
@@ -11550,7 +11599,7 @@ function classifyConsoleErrors(input = {}) {
         nodeId = owners[0].sessionId;
         jobOwnerRequestId = owners[0].requestId;
       } else if (typeof nodeId !== "string" || !detail.includes(nodeId)) return null;
-      if (status === 409 && (catalogNodeRead || !detail.startsWith("session_deletion_pending:"))) return null;
+      if (status === 409 && catalogNodeRead) return null;
       const lifecycleProofIndex = deletionProofs.findIndex((proof) => proof.pageId === refusal.pageId
         && proof.documentId === refusal.documentId && proof.origin === new URL(refusal.url).origin
         && (proof.workspaceHeader === refusal.workspaceHeader && proof.targetGatewayHeader === refusal.targetGatewayHeader) && proof.terminalRequestId

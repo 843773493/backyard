@@ -12,7 +12,7 @@ from contextvars import copy_context
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from app.core.execution_identity import (
     reset_current_gateway_id,
@@ -100,6 +100,23 @@ class RolloutForkResult:
     journal_state: str | None = None
     source_snapshot_sha256: str | None = None
     anchor_mode: str = "inclusive"
+
+
+class ForkSourceBoundaryConflict(ToolProtocolBoundaryConflict):
+    """预检拒绝原切点，并携带同一视图内可显式选择的安全 Item。"""
+
+    def __init__(
+        self, error: ToolProtocolBoundaryConflict, *, source_view_id: str,
+        anchor_item_id: str, anchor_kind: str, anchor_preview: str,
+    ) -> None:
+        super().__init__(str(error), safe_anchors=error.safe_anchors)
+        self.safe_anchor = {
+            "source_view_id": source_view_id,
+            "anchor_item_id": anchor_item_id,
+            "anchor_mode": "before",
+            "anchor_kind": anchor_kind,
+            "anchor_preview": anchor_preview,
+        }
 
 
 class CheckpointForkSource:
@@ -499,7 +516,7 @@ class CheckpointForkSource:
                         source_view_revision=source_view_revision if mode != "view_prefix_fork" else None,
                         anchor_item_id=item_id if mode == "view_prefix_fork" else None,
                         anchor_mode=anchor_mode, checkpoint_ns="", read_connection=connection,
-                        retreat_to_safe_boundary=quick,
+                        boundary_conflict="retreat" if quick else "suggest",
                     )
                     resources = self._project_display_resources(
                         connection, source_owner=source_owner, point=point, mode=mode,
@@ -631,7 +648,8 @@ class CheckpointForkSource:
         self, *, source_session_id: str, source_thread_id: str, mode: str,
         source_view_id: str | None, source_view_revision: int | None,
         anchor_item_id: str | None, anchor_mode: str, checkpoint_ns: str,
-        retreat_to_safe_boundary: bool = False, read_connection: sqlite3.Connection | None = None,
+        boundary_conflict: Literal["reject", "suggest", "retreat"] = "reject",
+        read_connection: sqlite3.Connection | None = None,
     ) -> RolloutForkResult:
         """三种公开 mode 共用同一冻结索引解析入口。"""
         if mode not in {"last_completed_turn_fork", "view_prefix_fork", "full_rollout_copy"}:
@@ -723,6 +741,7 @@ class CheckpointForkSource:
             ).fetchone() is None:
                 raise ValueError("source-mismatch: 点击 item 不属于冻结 source view 的有效上下文")
             if mode != "full_rollout_copy" and anchor_item_id is not None:
+                prefix = (anchor_item_id, source_view_id, int(anchor_mode == "before"))
                 visible_sequences = [row[0] for row in connection.execute(
                     f"WITH prefix AS ({EFFECTIVE_PREFIX_SQL}) "
                     "SELECT message.message_sequence FROM prefix member "
@@ -730,25 +749,32 @@ class CheckpointForkSource:
                     "JOIN messages message ON message.jsonl_offset=item.jsonl_offset "
                     "AND message.jsonl_length=item.jsonl_length "
                     "GROUP BY message.message_sequence ORDER BY MIN(member.context_ordinal)",
-                    (anchor_item_id, source_view_id, 1 if anchor_mode == "before" else 0),
+                    prefix,
                 )]
                 try:
                     ToolProtocolBoundary(connection, visible_sequences).validate(len(visible_sequences))
                 except ToolProtocolBoundaryConflict as error:
-                    if not retreat_to_safe_boundary:
+                    if mode != "view_prefix_fork" or boundary_conflict == "reject":
                         raise
                     # 在首个被排除的消息之前结束；空前缀也能用真实 Item 表达。
                     safe = next(anchor for anchor in error.safe_anchors if anchor.cutoff_index < len(visible_sequences))
                     first_excluded = visible_sequences[safe.cutoff_index]
-                    anchor_item_id = connection.execute(
+                    safe_item_id = connection.execute(
                         f"WITH prefix AS ({EFFECTIVE_PREFIX_SQL}) "
                         "SELECT member.item_id FROM prefix member "
                         "JOIN item_catalog item USING(item_id) "
                         "JOIN messages message ON message.jsonl_offset=item.jsonl_offset "
                         "AND message.jsonl_length=item.jsonl_length "
                         "WHERE message.message_sequence=? ORDER BY member.context_ordinal LIMIT 1",
-                        (anchor_item_id, source_view_id, 0, first_excluded),
+                        (*prefix, first_excluded),
                     ).fetchone()[0]
+                    if boundary_conflict == "suggest":
+                        kind, preview = self._describe_anchor(connection, safe_item_id)
+                        raise ForkSourceBoundaryConflict(
+                            error, source_view_id=source_view_id, anchor_item_id=safe_item_id,
+                            anchor_kind=kind, anchor_preview=preview,
+                        ) from error
+                    anchor_item_id = safe_item_id
                     anchor_mode = "before"
                 selected_checkpoint = connection.execute(
                     "WITH RECURSIVE lineage(view_id) AS (SELECT ? UNION "

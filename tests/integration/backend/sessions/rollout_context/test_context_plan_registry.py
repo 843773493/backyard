@@ -117,9 +117,12 @@ def test_registry_roundtrip_has_no_early_binding_or_body(registry_db, draft, mon
     assert registered.draft.contributions[0].body is None
     assert registered.draft.contributions[0].contribution_ordinal is None
     assert registered.draft.tool_set_refs[0].assembly_id is None
-    assert registered.draft_json == connection.execute(
-        "SELECT draft_json FROM context_plans"
-    ).fetchone()[0]
+    assert connection.execute("SELECT creation_json, draft_json FROM context_plans").fetchone() == (
+        "", registered.draft_json,
+    )
+    assert connection.execute(
+        "SELECT 1 FROM sqlite_schema WHERE name='context_plan_refs'"
+    ).fetchone() is None
     assert connection.execute(
         "SELECT assembly_id FROM tool_set_snapshots"
     ).fetchall() == [(None,)]
@@ -215,7 +218,7 @@ def test_registry_requires_owner_and_explicit_transaction(registry_db, draft):
 
 
 @pytest.mark.parametrize(
-    "table", ["context_plan_refs", "context_plan_contributions", "tool_set_snapshots"]
+    "table", ["context_plan_contributions", "tool_set_snapshots"]
 )
 def test_recovery_rejects_missing_registry_without_repair(registry_db, draft, table):
     _saver, session, connection, _accepted = registry_db
@@ -250,6 +253,20 @@ def test_draft_revision_is_cas_and_keeps_initial_creation_identity(registry_db, 
     ).fetchone()
     assert raw == canonical_json_bytes(revised.draft.to_dict()).decode("utf-8")
     assert digest == sha256_jcs(json.loads(raw))
+    second_input = replace(changed, history_view_revision=2)
+    with connection:
+        connection.execute("BEGIN IMMEDIATE")
+        second = revise_registration(connection, second_input, expected_revision=1)
+    assert connection.execute("SELECT creation_json FROM context_plans").fetchone() == (first.draft_json,)
+    assert _create(connection, draft) == second
+    with pytest.raises(ValueError, match="plan-idempotency-conflict"):
+        _create(connection, changed)
+    with connection:
+        connection.execute("BEGIN IMMEDIATE")
+        restored = revise_registration(connection, draft, expected_revision=2)
+    assert connection.execute("SELECT creation_json FROM context_plans").fetchone() == ("",)
+    assert restored.revision == 3
+    assert _create(connection, draft) == restored
 
 
 @pytest.mark.parametrize("failure", ["noncanonical", "digest", "typed"])
@@ -285,9 +302,7 @@ def test_revised_plan_still_authenticates_initial_creation_preimage(
 ):
     saver, session, connection, _accepted = registry_db
     initial = saver.create_context_plan(session, draft)
-    initial_json = connection.execute(
-        "SELECT creation_json FROM context_plans"
-    ).fetchone()[0]
+    initial_json = initial.draft_json
     revised_input = replace(draft, history_view_revision=7)
     revised = saver.revise_context_plan(session, revised_input, expected_revision=0)
     assert revised.revision == 1
@@ -320,7 +335,6 @@ def test_failed_registry_write_rolls_back_header_and_all_indices(registry_db, dr
         _create(connection, draft)
     for table in (
         "context_plans",
-        "context_plan_refs",
         "context_plan_contributions",
         "tool_set_snapshots",
     ):

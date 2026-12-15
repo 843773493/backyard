@@ -6,7 +6,7 @@ import type { TranscriptNodeKey } from "./timeline/transcriptNodes";
 export interface ThreadSystemNotice {
   id: string;
   sharedId?: string;
-  kind: "submission" | "execution" | "execution-control" | "navigation" | "feedback" | "compaction" | "activity" | "history-sync" | "execution-sync";
+  kind: "submission" | "execution" | "execution-control" | "navigation" | "feedback" | "compaction" | "activity" | "history-sync" | "execution-sync" | "composer-operation";
   message: string;
   diagnostic?: string;
   jobId?: string;

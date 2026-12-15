@@ -132,14 +132,24 @@ try {
     await Promise.all([a, b].map(page => expect(summary(page)).toHaveText(`提示 ${count}`, { timeout: 30_000 })));
   };
   if (process.env.BOXTEAM_MESSAGE_STREAM_RETIREMENT_TEST !== '1') {
-    result.phase = 'single';
-    await fail('single-notice', 1);
+    result.phase = 'local-composer-feedback';
+    const command = '/unknown-command 参数';
+    const reason = '未知指令：/unknown-command';
+    await composer(a).fill(command);
+    await expect(surface(a).getByTestId('composer-send')).toBeEnabled();
+    await expect(surface(a).locator('[data-status-section="availability"]')).toHaveCount(0);
+    await composer(a).press('Enter');
+    await expect(summary(a)).toHaveText('提示 1');
+    await expect(summary(a)).toHaveAttribute('aria-expanded', 'false');
+    await expect(composer(a)).toBeFocused();
+    await expect(surface(a).getByText(reason, { exact: true })).not.toBeVisible();
+    await expect(summary(b)).toHaveCount(0);
     await summary(a).press('Enter');
-    await expect(details(a).getByText('子 Agent 执行 · 处理失败')).toBeVisible();
+    await expect(details(a).getByText(reason, { exact: true })).toBeVisible();
     await mkdir(artifacts, { recursive: true });
-    await a.screenshot({ path: join(artifacts, 'status-notice.png') });
-    await expect(surface(a).locator('.thread-status-announcement')).toHaveText('提示 1');
     if (process.env.BOXTEAM_COMPOSER_STATUS_CONTRAST === '1') {
+      // 对比度脚本按完整 URL 选页。另一端打开同一地址，但不会看到本地错误。
+      await a.evaluate(() => history.replaceState(history.state, '', '#composer-status-contrast'));
       const [debugPort] = (await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).split('\n');
       await a.waitForFunction(() => performance.getEntriesByName('code/didHandleExtensionPoint/themes', 'mark').length > 0);
       for (const [name, scheme] of [['Dark Modern', 'vs-dark'], ['Light Modern', 'vs']]) {
@@ -162,6 +172,16 @@ try {
         await a.screenshot({ path: join(artifacts, `status-${scheme}.png`) });
       }
     }
+    await details(a).getByRole('button', { name: '关闭提示' }).click();
+    await expect(summary(a)).toHaveCount(0);
+    await expect(composer(a)).toHaveValue(command);
+
+    result.phase = 'single';
+    await fail('single-notice', 1);
+    await summary(a).press('Enter');
+    await expect(details(a).getByText('子 Agent 执行 · 处理失败')).toBeVisible();
+    await a.screenshot({ path: join(artifacts, 'status-notice.png') });
+    await expect(surface(a).locator('.thread-status-announcement')).toHaveText('提示 1');
 
     // 写入真实 Workspace，丢弃回执，让客户端通过同一观察和精确补读收敛。
     const lost = a.waitForEvent('requestfailed', request => request.method() === 'PUT' && request.url().endsWith('/status-notices/acknowledged'));

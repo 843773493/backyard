@@ -595,7 +595,8 @@ try {
       const mountedComposer = await composer.elementHandle();
       const killed = await testControl({ action: "process", name: "b", operation: "kill" });
       const status = first.locator('[data-status-section="availability"]:not(:has(.codicon-lock))');
-      await expect(status).toContainText("仍可编辑草稿", { timeout: 20_000 });
+      await expect(status).toHaveText("会话状态", { timeout: 20_000 });
+      await expect(first.locator('[data-status-panel="availability"] p')).toContainText("仍可编辑草稿");
       await expect(first.locator('[data-status-section="availability"]:has(.codicon-lock)')).toHaveCount(0);
       await expect(composer).toBeEditable();
       await expect(composer).toHaveValue("停机前草稿");
@@ -1252,6 +1253,7 @@ try {
       for (const pane of [first, second]) await expect(queue(pane).last()).toContainText(message);
     }
     for (const pane of [first, second]) await expect(queue(pane)).toHaveCount(3);
+    for (const pane of [first, second]) await pane.locator('[data-status-section="queue"]').click();
     const order = pane => queue(pane).locator('.chat-pending-composer-item-content').allTextContents();
     const lostReorder = async route => {
       const request = route.request(), pathname = new URL(request.url()).pathname;

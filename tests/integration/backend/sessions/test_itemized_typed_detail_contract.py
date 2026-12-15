@@ -444,7 +444,7 @@ def test_seal_failure_keeps_prepared_details_out_of_durable_storage(frozen_provi
                 tuple(connection.execute(
                     f"SELECT * FROM {table} WHERE plan_id IN ({plan_placeholders}) ORDER BY rowid", plan_ids,
                 ).fetchall() for table in (
-                    "context_plans", "context_plan_refs", "context_plan_contributions", "tool_set_snapshots",
+                    "context_plans", "context_plan_contributions", "tool_set_snapshots",
                 )),
                 tuple((key, tuple(item["assembly_id"] for item in queue))
                       for key, queue in sorted(saver._pending_sealed_dispatches.items())),

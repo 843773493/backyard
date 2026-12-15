@@ -27,25 +27,29 @@ from tests.support.paths import chromium_temporary_environment
 from tests.support.processes.gateway import LOCAL_TOKEN_HEADERS
 
 
-def _source_interaction(workspace: Path) -> dict[str, object]:
+def _source_interactions(workspace: Path) -> list[dict[str, object]]:
     config = commentjson.loads((workspace / ".boxteam/workspace.jsonc").read_text(encoding="utf-8"))
     primary = config["settings"]["workspace"]["llm"]["providers"]["primary"]
     model = primary["models"]["default"]["model"]
     endpoint = config["profiles"]["provider.primary"]["settings"]["model_options"]["endpoint"]
-    cassette = build_cassette(
-        asset_id="session-fork-actions",
-        model=model,
-        url=f"{endpoint.rstrip('/')}/chat/completions",
-        frames=chat_completion_frames(
-            response_id="session-fork-actions",
-            model=model,
-            deltas=[{"role": "assistant", "content": "用于分支验收的来源消息。\n\n```python\nprint('branch')\n```"}],
-            finish_reason="stop",
-        ),
-    )
-    interactions = cassette.raw["interactions"]
-    assert len(interactions) == 1
-    return interactions[0]
+    parallel_calls = [{
+        "index": index, "id": f"call_fork_boundary_{index}", "type": "function",
+        "function": {"name": "search_tools", "arguments": json.dumps({"query": query, "limit": 1})},
+    } for index, query in enumerate(("file", "terminal"))]
+    return [
+        build_cassette(
+            asset_id=f"session-fork-actions-{finish.replace('_', '-')}",
+            model=model, url=f"{endpoint.rstrip('/')}/chat/completions",
+            frames=chat_completion_frames(
+                response_id=f"session-fork-actions-{finish}", model=model,
+                deltas=[{"role": "assistant", **response}], finish_reason=finish,
+            ),
+        ).raw["interactions"][0]
+        for finish, response in (
+            ("tool_calls", {"tool_calls": parallel_calls}),
+            ("stop", {"content": "用于分支验收的来源消息。\n\n```python\nprint('branch')\n```"}),
+        )
+    ]
 
 
 async def _configure_gateway_url(
@@ -135,7 +139,7 @@ async def test_session_and_thread_fork_actions_keep_the_exact_source(
                     "BOXTEAM_BROWSER_RESULT_PATH": str(result_path),
                     "BOXTEAM_BROWSER_SCREENSHOT_PATH": str(screenshot_path),
                     "BOXTEAM_THREAD_FORK_INTERACTIONS": json.dumps(
-                        [_source_interaction(workspace)], ensure_ascii=False,
+                        _source_interactions(workspace), ensure_ascii=False,
                     ),
                     "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": browser_binary,
                 },
@@ -170,7 +174,8 @@ async def test_session_and_thread_fork_actions_keep_the_exact_source(
     assert result["fullRolloutCopy"] is True
     assert result["persistentTaskCopy"] is True
     assert result["childThreadF1UsesExactSource"] is True
-    assert len(result["forkWrites"]) == 5
+    assert len(result["forkWrites"]) == 6
+    assert result["safeBoundaryFork"] is True
     assert result["quickChildSessionId"] != result["betaSessionId"]
     assert result["forkWrites"][0]["body"] == result["forkWrites"][1]["body"]
     assert result["forkWrites"][0]["body"]["mode"] == "full_rollout_copy"
@@ -182,10 +187,12 @@ async def test_session_and_thread_fork_actions_keep_the_exact_source(
     assert len(result["messageWrites"]) == 1
     assert result["messageWrites"][0]["phase"] == "create-history"
     assert result["sourcePointReceipts"]
-    assert all(item["receipt"]["status"] == 200
+    assert all(item["receipt"]["status"] == (
+        409 if (item["receipt"].get("detail") or {}).get("code") == "tool-protocol-boundary-conflict" else 200
+    )
                and item["receipt"]["requestId"] == item["receipt"]["header"]
                for item in result["sourcePointReceipts"])
     with replay.control._condition:
         model_calls = sum(count for key, count in replay.control._counters.items()
                           if key.startswith("model_call/"))
-    assert model_calls == 1, "只有准备 fork 来源消息时可以调用一次模型"
+    assert model_calls == 2, "只有准备 fork 来源历史的并行工具轮次可以调用模型"

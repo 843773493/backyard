@@ -91,7 +91,7 @@ function baseActions(overrides: Partial<Actions> = {}): Actions {
   } as unknown as Actions;
 }
 
-function mountComposer(state: AppState, actions: Actions): ReactTestRenderer {
+function mountComposer(state: AppState, actions: Actions, props?: React.ComponentProps<typeof Composer>): ReactTestRenderer {
   let renderer: ReactTestRenderer | undefined;
   function Boundary({ children }: { children: React.ReactNode }) {
     const ref = useRef<ComposerStateSnapshot | null>(null);
@@ -110,7 +110,7 @@ function mountComposer(state: AppState, actions: Actions): ReactTestRenderer {
     renderer = create(
       <WarmConfirmProvider>
         <Boundary>
-          <Composer />
+          <Composer {...props} />
         </Boundary>
       </WarmConfirmProvider>,
     );
@@ -366,10 +366,43 @@ test("Composer 在发送前区分选择指令、执行指令和未知指令", as
     pressEnter();
     expect(input().props.value).toBe("/unknown-command 参数");
     expect(sent).toEqual([]);
+    const notice = renderer.root.findByProps({ "data-status-section": "system" });
+    expect(notice.props["aria-label"]).toBe("提示 1");
+    expect(notice.props["aria-expanded"]).toBe(false);
+    expect(renderer.root.findAllByProps({ className: "composer-attachment-error bt-error-notice" })).toHaveLength(0);
+    act(() => notice.props.onClick());
+    const details = renderer.root.findByProps({ "data-status-panel": "system" });
+    expect(details.props.hidden).toBe(false);
+    expect(details.findByType("p").children).toEqual(["未知指令：/unknown-command"]);
+    act(() => details.findByProps({ "aria-label": "关闭提示" }).props.onClick());
+    expect(renderer.root.findAllByProps({ "data-status-section": "system" })).toHaveLength(0);
+    expect(input().props.value).toBe("/unknown-command 参数");
+    pressEnter();
+    expect(renderer.root.findByProps({ "data-status-section": "system" }).props["aria-expanded"]).toBe(false);
 
     typeInput(renderer, "普通聊天");
     expect(hint()).toBeUndefined();
     expect(send().props["aria-label"]).toBe("发送消息");
+  } finally {
+    act(() => renderer.unmount());
+  }
+});
+
+test("缓存历史期间本地草稿保存失败仍有折叠提示", async () => {
+  installComposerEnvironment();
+  const renderer = mountComposer(appState(), baseActions(), { status: {
+    conversations: [], timeline: null, active: true,
+    historySync: { error: null, cached: true, onRetry() {} },
+  } });
+  try {
+    const input = "草稿".repeat(50_001);
+    await act(async () => typeInput(renderer, input));
+    const notice = renderer.root.findByProps({ "data-status-section": "system" });
+    expect(notice.props["aria-expanded"]).toBe(false);
+    expect(renderer.root.findByType("textarea").props.value).toBe(input);
+    act(() => notice.props.onClick());
+    const detail = renderer.root.findByProps({ "data-status-panel": "system" });
+    expect(detail.findByType("p").children.join("")).toContain("100000");
   } finally {
     act(() => renderer.unmount());
   }

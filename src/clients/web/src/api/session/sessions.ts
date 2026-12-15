@@ -31,7 +31,7 @@ import {
 
 import type { GatewayWorkspaceRequestTarget } from "../workspaceIdentity";
 
-import type { SessionThreadDirectoryDTO, ThreadArchiveRequest, ThreadArchiveResultDTO, ThreadDeleteRequest, ThreadDeleteResultDTO, SessionCreateRequest, SessionCreatedDTO, TeamBoardDTO, TeamCreateRequest, TeamEventDTO } from "../../types/protocol_generated/boxteam/workspace/v2/public";
+import type { SessionThreadDirectoryDTO, ThreadArchiveRequest, ThreadArchiveResultDTO, ThreadDeleteRequest, ThreadDeleteResultDTO, SessionCreateRequest, SessionCreatedDTO } from "../../types/protocol_generated/boxteam/workspace/v2/public";
 
 export type CreatedSession = Session & { initial_thread_selection: ThreadSelectionDTO };
 export type SessionCreationOptions = Pick<SessionCreateRequest, "agent_id" | "operation_id">;
@@ -54,15 +54,13 @@ function parseChildThreadList(value: unknown): ChildThreadList {
     parent_session_id?: unknown;
     items?: unknown;
     total?: unknown;
-    teams?: unknown;
   };
   if (
     typeof record.parent_session_id !== "string"
     || !Array.isArray(record.items)
     || typeof record.total !== "number"
-    || !Array.isArray(record.teams)
   ) {
-    throw new Error("child thread 协议响应缺少 parent_session_id、items、total 或 teams");
+    throw new Error("child thread 协议响应缺少 parent_session_id、items 或 total");
   }
   const items = record.items.map((item, index): ChildThreadSummary => {
     if (!item || typeof item !== "object") {
@@ -74,29 +72,10 @@ function parseChildThreadList(value: unknown): ChildThreadList {
       status: parseChildThreadStatus(child.status),
     } as ChildThreadSummary;
   });
-  const teams = record.teams.map((value, index) => {
-    if (!value || typeof value !== "object") {
-      throw new Error(`团队协议项 ${index} 必须是对象`);
-    }
-    const board = value as Record<string, unknown>;
-    if (
-      typeof board.team_id !== "string"
-      || typeof board.name !== "string"
-      || board.session_id !== record.parent_session_id
-      || typeof board.coordinator_thread_id !== "string"
-      || !Number.isInteger(board.version)
-      || !Array.isArray(board.members)
-      || !Array.isArray(board.tasks)
-    ) {
-      throw new Error(`团队协议项 ${index} 缺少权威面板字段或会话不匹配`);
-    }
-    return board as unknown as ChildThreadList["teams"][number];
-  });
   return {
     parent_session_id: record.parent_session_id,
     items,
     total: record.total,
-    teams,
   };
 }
 
@@ -170,73 +149,21 @@ export async function listChildThreads(
   port: number,
   sessionId: string,
   workspaceId?: string | null,
-  teamsOnly = false,
   reportThreadId?: string,
+  signal?: AbortSignal,
 ): Promise<ChildThreadList> {
   const params = new URLSearchParams();
-  if (teamsOnly) params.set("teams_only", "true");
-  if (teamsOnly && reportThreadId) params.set("report_thread_id", reportThreadId);
+  if (reportThreadId) params.set("report_thread_id", reportThreadId);
   const query = params.size ? `?${params}` : "";
   return parseChildThreadList(
     unwrapApiData(
       await requestJson<APIResponse<unknown>>(
         port,
         `/api/v1/sessions/${encodeURIComponent(sessionId)}/child-threads${query}`,
-        { headers: workspaceHeader(workspaceId) },
+        { headers: workspaceHeader(workspaceId), signal },
       ),
     ),
   );
-}
-
-export async function createSessionTeam(
-  port: number, workspaceId: string, sessionId: string, payload: TeamCreateRequest,
-): Promise<TeamBoardDTO> {
-  return unwrapApiData(await requestJson<APIResponse<TeamBoardDTO>>(
-    port,
-    `/api/v1/sessions/${encodeURIComponent(sessionId)}/teams`,
-    { method: "POST", headers: workspaceHeader(workspaceId), body: JSON.stringify(payload) },
-  ));
-}
-
-export async function changeChildThreadMembership(
-  port: number, workspaceId: string, sessionId: string, threadId: string,
-  teamId: string, action: "join" | "leave",
-): Promise<void> {
-  await requestJson<APIResponse<unknown>>(
-    port,
-    `/api/v1/sessions/${encodeURIComponent(sessionId)}/teams/${encodeURIComponent(teamId)}/members/${encodeURIComponent(threadId)}/${action}`,
-    { method: "POST", headers: workspaceHeader(workspaceId) },
-  );
-}
-
-export type TeamTaskControlAction = "pause" | "resume" | "interrupt" | "cancel";
-
-export async function controlTeamTask(
-  port: number, workspaceId: string, sessionId: string, teamId: string,
-  taskId: string, action: TeamTaskControlAction, executionId: string | null,
-): Promise<void> {
-  await requestJson<APIResponse<unknown>>(
-    port,
-    `/api/v1/sessions/${encodeURIComponent(sessionId)}/teams/${encodeURIComponent(teamId)}/tasks/${encodeURIComponent(taskId)}/control/${action}`,
-    { method: "POST", headers: workspaceHeader(workspaceId), body: JSON.stringify({ expected_execution_id: executionId }) },
-  );
-}
-
-export async function listTeamMembershipChanges(
-  port: number, workspaceId: string, sessionId: string, teamId: string, signal: AbortSignal,
-) {
-  const events = unwrapApiData(await requestJson<APIResponse<TeamEventDTO[]>>(
-    port, `/api/v1/sessions/${encodeURIComponent(sessionId)}/teams/${encodeURIComponent(teamId)}/membership-events`,
-    { headers: workspaceHeader(workspaceId), signal },
-  ));
-  return events.slice().reverse().map(event => {
-    const threadId: unknown = event.payload?.thread_id;
-    if (event.session_id !== sessionId || event.team_id !== teamId || typeof threadId !== "string"
-      || !event.created_at || (event.type !== "member.joined" && event.type !== "member.left")) {
-      throw new Error("团队成员变更响应缺少事件身份或归属不匹配");
-    }
-    return { id: event.event_id, threadId, joined: event.type === "member.joined", at: event.created_at };
-  });
 }
 
 export async function createSession(
@@ -403,7 +330,7 @@ export async function readThreadDeletion(port: number, workspaceId: string, sess
 export function observeThreadSelection(port: number, workspaceId: string, sessionId: string, threadId: string,
   signal: AbortSignal, apply: (selection: ThreadSelectionDTO) => void, onDisconnected?: () => void) {
   return consumeRealtimeSubscription(port, () => ({
-    path: `/api/v1/sessions/${encodeURIComponent(sessionId)}/child-threads/events?${new URLSearchParams({ thread_id: threadId })}`,
+    path: `/api/v1/sessions/${encodeURIComponent(sessionId)}/control/events?${new URLSearchParams({ thread_id: threadId })}`,
     headers: workspaceHeader(workspaceId),
   }), { signal, onDisconnected, events: { thread_selection: defineRealtimeEvent(
     data => parseThreadSelection(data, sessionId, threadId),
@@ -427,14 +354,14 @@ export async function compactSessionContext(
   );
 }
 
-/** 子 Thread 的观察只订阅控制库提交；清单继续沿原查询读取。 */
-export async function observeChildThreads(port: number, workspaceId: string | null, sessionId: string,
+/** 只观察会话控制库提交，具体清单由各业务模块读取。 */
+export async function observeSessionControl(port: number, workspaceId: string | null, sessionId: string,
   signal: AbortSignal, changed: () => void): Promise<void> {
-  await consumeRealtimeSubscription(port, () => ({ path: `/api/v1/sessions/${encodeURIComponent(sessionId)}/child-threads/events`,
+  await consumeRealtimeSubscription(port, () => ({ path: `/api/v1/sessions/${encodeURIComponent(sessionId)}/control/events`,
     headers: workspaceHeader(workspaceId) }), { signal, events: {
-      children_changed: defineRealtimeEvent((data, frame) => {
+      session_changed: defineRealtimeEvent((data, frame) => {
         const value = data;
-        if (!validateWorkspaceResourceChangesDTO(value)) throw new RealtimeProtocolError('子 Thread 通知格式无效');
+        if (!validateWorkspaceResourceChangesDTO(value)) throw new RealtimeProtocolError('会话控制通知格式无效');
       }, changed),
     } });
 }

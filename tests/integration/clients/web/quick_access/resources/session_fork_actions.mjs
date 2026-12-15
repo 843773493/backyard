@@ -1,6 +1,9 @@
 // Integration：真实 Gateway／Backend、正式 Workbench、目录 Provider 和 fork writer。
-import { writeFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { promisify } from 'node:util';
 import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { TestRunContext } from '../../../../../harness/js/run-context.mjs';
@@ -18,15 +21,20 @@ const run = TestRunContext.fromTestFile('tests/integration/clients/web/quick_acc
 const result = { classification: 'Integration', phase: 'initialize', pageErrors: [], requests: [], sourcePointReceipts: [],
   forkWrites: [], messageWrites: [], threadCandidateCancel: false, sessionCandidateCancel: false, navigationCancel: false,
   fullRolloutCopy: false, childThreadF1UsesExactSource: false,
-  boundary: '真实 Gateway／Backend／Workbench 和目录 writer；搜索候选、Session 与 child Thread 通过产品入口发现；仅由 model_stream 回放一次创建来源历史，不执行其它模型调用' };
+  boundary: '真实 Gateway／Backend／Workbench 和目录 writer；仅由 model_stream 回放准备包含并行工具的来源历史' };
 const pendingReceipts = [], receiptErrors = [], requestRecords = new WeakMap();
 let page, browser, failure;
 
 try {
-  browser = await chromium.launch({ executablePath: required('PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH'), headless: true,
-    args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+  const contrast = process.env.BOXTEAM_FORK_CONTRAST === '1';
+  const profile = await mkdtemp(join(tmpdir(), 'session-fork-'));
+  browser = await chromium.launchPersistentContext(profile, {
+    executablePath: required('PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH'), headless: true,
+    viewport: { width: 1700, height: 1080 },
+    args: ['--no-sandbox', '--disable-dev-shm-usage', ...(contrast ? ['--remote-debugging-port=0'] : [])],
+  });
   run.addCleanup('Session 分支 Chromium', () => browser.close());
-  page = await browser.newPage({ viewport: { width: 1700, height: 1080 } });
+  page = browser.pages()[0];
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
   page.setDefaultTimeout(20_000);
   page.on('pageerror', cause => result.pageErrors.push(String(cause)));
@@ -48,7 +56,7 @@ try {
     pendingReceipts.push((async () => {
       const response = await request.response(), body = await response.json();
       record.receipt = { status: response.status(), requestId: body.request_id,
-        header: response.headers()['x-request-id'], data: body.data, finishedAtMs: performance.now(),
+        header: response.headers()['x-request-id'], data: body.data, detail: body.detail, finishedAtMs: performance.now(),
         elapsedMs: request.timing().responseEnd };
       if (/\/fork-source-point$/.test(record.path)) result.sourcePointReceipts.push(record);
     })().catch(cause => receiptErrors.push(String(cause))));
@@ -302,8 +310,10 @@ try {
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("print('branch')\n");
 
   const sourceMessage = '为 Session fork 验收创建真实来源消息。';
+  const sourceBubble = sourcePane.locator('.chat-turn[data-root-logical-item-ordinal] .chat-user-bubble')
+    .filter({ hasText: sourceMessage });
   result.phase = 'quick-child-thread';
-  await sourcePane.locator('.chat-user-bubble').filter({ hasText: sourceMessage }).click({ button: 'right' });
+  await sourceBubble.click({ button: 'right' });
   await page.getByRole('menuitem', { name: '分支到子线程', exact: true }).click({ delay: 120 });
   await expect.poll(() => forkWrites()[0]?.receipt?.status, { timeout: 60_000 }).toBe(200);
   const quickChild = forkWrites()[0].receipt.data;
@@ -318,7 +328,7 @@ try {
   await expect(sourcePane.getByTestId('composer-input')).toBeEditable();
 
   result.phase = 'quick-child-session';
-  await sourcePane.locator('.chat-user-bubble').filter({ hasText: sourceMessage }).click({ button: 'right' });
+  await sourceBubble.click({ button: 'right' });
   const confirmedAt = performance.now();
   await page.getByRole('menuitem', { name: '分支到子会话', exact: true }).click({ delay: 120 });
   await expect.poll(() => forkWrites()[0]?.receipt?.status, { timeout: 60_000 }).toBe(200);
@@ -358,11 +368,82 @@ try {
   await expect(targetTitle).toHaveValue('Quick Session Beta-2');
   await cancelDialog();
 
+  result.phase = 'nearest-safe-item';
+  await command('_workbench.open', publicThreadUri(beta.session_id, betaMain.thread_id));
+  const activity = sourcePane.locator('.chat-thinking').last();
+  const toggle = activity.locator(':scope > .chat-process-header > .chat-thinking-toggle');
+  await expect(toggle).toBeVisible();
+  if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
+  for (const group of await activity.locator('.chat-activity-group > button[aria-expanded="false"]').all()) {
+    await group.click();
+  }
+  const tools = activity.locator('.chat-tool-row.is-complete').filter({ hasText: 'search_tools' });
+  await expect(tools).toHaveCount(2);
+  const ordinals = await tools.evaluateAll(rows => rows.map(row =>
+    JSON.parse(row.dataset.responseSources).at(-1).source.logical_item_ordinal));
+  expect(ordinals.every(Number.isInteger)).toBe(true);
+  const firstResult = tools.nth(ordinals[0] < ordinals[1] ? 0 : 1);
+  const create = dialog.getByRole('button', { name: '创建分支', exact: true });
+  const safeChoice = dialog.getByRole('button', { name: /^改为在「.+」之前截止$/ });
+  const openUnsafeFork = async () => {
+    await firstResult.click({ button: 'right' });
+    await page.getByRole('menuitem', { name: '分支选项…', exact: true }).click({ delay: 120 });
+    await expect(safeChoice).toBeVisible();
+  };
+  if (contrast) {
+    const [port] = (await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).split('\n');
+    await page.waitForFunction(() => performance.getEntriesByName('code/didHandleExtensionPoint/themes', 'mark').length > 0);
+    for (const [themeName, themeClass] of [['Dark Modern', 'vs-dark'], ['Light Modern', 'vs']]) {
+      result.phase = `contrast-${themeClass}`;
+      const selectTheme = command('workbench.action.selectTheme');
+      await expect(input).toBeVisible();
+      await input.fill(themeName);
+      await quick.locator('.monaco-list-row').filter({ hasText: themeName }).first().click();
+      await selectTheme;
+      await expect(page.locator('.monaco-workbench').first()).toHaveClass(new RegExp(`(?:^| )${themeClass}(?: |$)`));
+      await openUnsafeFork();
+      await page.mouse.move(0, 0);
+      const { stdout, stderr } = await promisify(execFile)('bun', ['run', 'check:theme-contrast', '--', page.url(),
+        '--cdp', `http://127.0.0.1:${port}`, '--selector', '.monaco-workbench'],
+      { timeout: 25_000 });
+      await writeFile(join(dirname(output), `contrast-${themeClass}.log`), stdout + stderr);
+      await dialog.screenshot({ path: join(dirname(output), `safe-fork-${themeClass}.png`) });
+      await cancelDialog();
+    }
+  }
+  result.phase = 'nearest-safe-item';
+  await openUnsafeFork();
+  await expect(create).toBeDisabled();
+  await expect.poll(() => forkReads()[0]?.receipt?.status).toBe(409);
+  const original = new URLSearchParams(forkReads()[0].query);
+  const safeAnchor = forkReads()[0].receipt.detail.safe_anchor;
+  expect(safeAnchor.source_view_id).toBe(original.get('source_view_id'));
+  expect(safeAnchor.anchor_item_id).not.toBe(original.get('item_id'));
+  await safeChoice.click();
+  await expect(create).toBeEnabled();
+  await expect.poll(() => forkReads()[1]?.receipt?.status).toBe(200);
+  expect(Object.fromEntries(new URLSearchParams(forkReads()[1].query))).toMatchObject({
+    source_view_id: safeAnchor.source_view_id, item_id: safeAnchor.anchor_item_id, anchor_mode: 'before',
+    thread_id: betaMain.thread_id, mode: 'view_prefix_fork',
+  });
+  expect(forkWrites()).toHaveLength(0);
+  await create.click();
+  await expect.poll(() => forkWrites()[0]?.receipt?.status, { timeout: 60_000 }).toBe(200);
+  expect(forkWrites()[0].body).toMatchObject({
+    source_view_id: safeAnchor.source_view_id, anchor_item_id: safeAnchor.anchor_item_id, anchor_mode: 'before',
+  });
+  const safeChild = page.locator(`section.boxteam-thread[data-thread-id="${forkWrites()[0].receipt.data.thread_id}"]`);
+  await expect(safeChild.getByTestId('composer-input')).toBeEditable();
+  await expect(safeChild).toContainText(sourceMessage);
+  await expect(safeChild).not.toContainText('用于分支验收的来源消息。');
+  result.safeBoundaryFork = true;
+
   await Promise.all(pendingReceipts);
   expect(receiptErrors).toEqual([]);
-  expect(result.sourcePointReceipts.every(item => item.receipt?.status === 200
+  expect(result.sourcePointReceipts.every(item => item.receipt?.status ===
+    (item === forkReads()[0] || item.phase.startsWith('contrast-') ? 409 : 200)
     && item.receipt.requestId === item.receipt.header)).toBe(true);
-  expect(result.forkWrites).toHaveLength(5);
+  expect(result.forkWrites).toHaveLength(6);
   expect(result.messageWrites).toHaveLength(1);
   expect(result.messageWrites[0].phase).toBe('create-history');
   expect(result.pageErrors).toEqual([]);

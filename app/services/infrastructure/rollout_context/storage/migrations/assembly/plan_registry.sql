@@ -5,7 +5,7 @@ CREATE TABLE IF NOT EXISTS context_plans (
     plan_id TEXT NOT NULL,
     plan_creation_idempotency_key TEXT NOT NULL CHECK(length(plan_creation_idempotency_key) > 0),
     creation_hash TEXT NOT NULL CHECK(length(creation_hash) > 0),
-    creation_json TEXT NOT NULL,
+    creation_json TEXT NOT NULL, -- 空串表示与 draft_json 共用清单。
     draft_json TEXT NOT NULL,
     draft_hash TEXT NOT NULL,
     revision INTEGER NOT NULL CHECK(revision >= 0),
@@ -31,18 +31,6 @@ CREATE TABLE IF NOT EXISTS context_plans (
             AND seal_idempotency_key IS NOT NULL AND length(seal_idempotency_key) > 0
             AND seal_hash IS NOT NULL AND length(seal_hash) > 0)
     )
-);
-CREATE TABLE IF NOT EXISTS context_plan_refs (
-    session_id TEXT NOT NULL,
-    thread_id TEXT NOT NULL,
-    plan_id TEXT NOT NULL,
-    ref_thread_id TEXT NOT NULL,
-    ref_type TEXT NOT NULL CHECK(ref_type IN ('canonical_item', 'request_only')),
-    ref_id TEXT NOT NULL,
-    ref_json TEXT NOT NULL,
-    PRIMARY KEY(session_id, thread_id, plan_id, ref_type, ref_id, ref_thread_id),
-    FOREIGN KEY(session_id, thread_id, plan_id)
-        REFERENCES context_plans(session_id, thread_id, plan_id)
 );
 CREATE TABLE IF NOT EXISTS context_plan_contributions (
     session_id TEXT NOT NULL,

@@ -41,12 +41,16 @@ from app.services.infrastructure.rollout_context.storage.checkpoint_lineage impo
 from app.services.infrastructure.rollout_context.storage.checkpoint_state_values import (
     require_checkpoint_state_values,
 )
+from app.services.infrastructure.rollout_context.storage.migrations.v42_sqlite_to_v43_sqlite import (
+    upgrade_rollout_v42,
+)
 from app.services.infrastructure.rollout_context.storage.primitives import (
     _storage_failure,
     _storage_io,
 )
 from app.services.infrastructure.rollout_context.storage.schema import (
     HISTORY_NAMESPACE_SCHEMA_SQL,
+    ROLLOUT_SCHEMA_VERSION,
     ensure_fork_indexes,
 )
 from app.services.infrastructure.rollout_context.storage.transaction import (
@@ -172,6 +176,15 @@ def prepare_target_snapshot(
         raise ValueError("source-mismatch: namespace binding 必须使用精确来源 Thread URI")
     with closing(sqlite3.connect(sqlite_file_uri(stage / "index.sqlite"), uri=True)) as connection:
         connection.execute("PRAGMA journal_mode=DELETE")
+        if current_scope(connection) != (snapshot.source_session_id, snapshot.source_thread_id):
+            raise ValueError("source-mismatch: captured SQLite 与精确 source Thread 不一致")
+        version = connection.execute("SELECT schema_version FROM database_meta WHERE singleton_id=1").fetchone()[0]
+        # TODO: 0.0.77 的冻结制品移出支持窗口后，删除此处的 v42 转换。
+        # 只转换已按冻结 hash 验证的目标私有副本，保留来源制品原字节。
+        if version == 42:
+            upgrade_rollout_v42(connection, jsonl=stage / "rollout.jsonl")
+        elif version != ROLLOUT_SCHEMA_VERSION:
+            raise ValueError(f"source-mismatch: captured SQLite schema v{version} 不受支持")
         connection.execute(HISTORY_NAMESPACE_SCHEMA_SQL)
         connection.execute("BEGIN IMMEDIATE")
         ensure_fork_indexes(connection)
@@ -182,8 +195,6 @@ def prepare_target_snapshot(
         connection.execute("DELETE FROM composer_input_payloads")
         connection.execute("DELETE FROM execution_queue")
         connection.execute("UPDATE execution_queue_revision SET revision=0 WHERE singleton_id=1")
-        if current_scope(connection) != (snapshot.source_session_id, snapshot.source_thread_id):
-            raise ValueError("source-mismatch: captured SQLite 与精确 source Thread 不一致")
         source_rollout_id = connection.execute(
             "SELECT rollout_id FROM database_meta WHERE singleton_id = 1",
         ).fetchone()[0]

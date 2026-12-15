@@ -57,6 +57,7 @@ from configs.runtime import read_jsonc_object
 from tests.support.canonical_id_at import session_id_at, thread_id_at
 from tests.support.catalog_session_bundle import seed_catalog_session_bundle
 from tests.support.graph_binding import TEST_THREAD_GRAPH_BINDING
+from tests.support.rollout.context_registry import restore_v42_plan_storage
 from tests.unit.configs.conftest import LegacyGateway
 
 
@@ -391,6 +392,7 @@ def test_initialize_upgrades_supported_session_naming_history_and_retains_backup
         connection.execute("ALTER TABLE thread_catalog DROP COLUMN display_title")
         connection.execute("PRAGMA user_version=27")
     with closing(sqlite3.connect(index)) as connection, connection:
+        restore_v42_plan_storage(connection)
         for trigger in ("context_block_text_insert", "context_view_text_insert",
                         "context_view_text_update", "context_view_text_delete", "context_view_text_final"):
             connection.execute(f"DROP TRIGGER {trigger}")
@@ -419,6 +421,7 @@ def test_initialize_upgrades_supported_session_naming_history_and_retains_backup
     upgrades = json.loads(capsys.readouterr().out)["upgrades"]
     assert upgrades["session_naming"]["state"] == "completed"
     assert upgrades["thread_notices"]["state"] == "completed"
+    assert upgrades["rollout_manifests"]["state"] == "completed"
     notices_journal = json.loads((workspace / ".boxteam" / THREAD_NOTICES_JOURNAL).read_bytes())
     with closing(sqlite3.connect(notices_journal["assets"][0]["before"])) as original:
         assert original.execute("SELECT schema_version FROM database_meta").fetchone() == (41,)
@@ -428,7 +431,7 @@ def test_initialize_upgrades_supported_session_naming_history_and_retains_backup
             for entry in completed["assets"]} == {control: before[control], index: before[index]}
     with closing(SessionControlStore(control, read_only=True)) as opened, storage.read_connection(session_id, thread_id) as rollout:
         assert opened.get_main_thread()["thread_id"] == thread_id
-        assert rollout.execute("SELECT schema_version FROM database_meta").fetchone() == (42,)
+        assert rollout.execute("SELECT schema_version FROM database_meta").fetchone() == (ROLLOUT_SCHEMA_VERSION,)
         assert rollout.execute("SELECT COUNT(*) FROM thread_notice_acknowledgements").fetchone() == (0,)
     assert jsonl.read_bytes() == before[jsonl]
     main()

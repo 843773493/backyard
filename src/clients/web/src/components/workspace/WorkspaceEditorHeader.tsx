@@ -50,6 +50,12 @@ const WORKSPACE_COMPONENT_OPTIONS: ReadonlyArray<{
     description: t("workspace.editor.threadsDescription"),
     icon: "codicon-git-branch",
   },
+  {
+    tab: "teams",
+    label: t("teams.title"),
+    description: t("workspace.editor.teamsDescription"),
+    icon: "codicon-organization",
+  },
 ];
 
 export function orderedWorkspaceTabs(tabOrder: ReadonlyArray<WorkspaceAuxiliaryTab>) {

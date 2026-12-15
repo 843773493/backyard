@@ -526,30 +526,6 @@ async function prepareSessionAttachments(port: number, sessionId: string, thread
   return frozenAttachments;
 }
 
-export interface TeamMessageRequest {
-  operation_id: string;
-  target_thread_id: string;
-  content: string;
-  delivery: "queue" | "steer";
-}
-
-export async function sendTeamMessage(port: number, owner: Omit<MessageSubmissionOwner, "threadId">, teamId: string,
-  request: TeamMessageRequest): Promise<ExecutionSteerReceiptDTO | null> {
-  const accepted = unwrapApiData(await requestJson<APIResponse<{
-    state: "target_accepted";
-    target: { session_id: string; thread_id: string };
-    admission_id: string;
-    steer: ExecutionSteerReceiptDTO | null;
-  }>>(port, `/api/v1/sessions/${encodeURIComponent(owner.sessionId)}/teams/${encodeURIComponent(teamId)}/messages`,
-  { method: "POST", headers: workspaceHeader(owner.workspaceKey), body: JSON.stringify(request) }));
-  if (accepted.state !== "target_accepted" || accepted.target.session_id !== owner.sessionId ||
-    accepted.target.thread_id !== request.target_thread_id || (accepted.steer !== null) !== (request.delivery === "steer")) {
-    throw new Error("团队消息回执与原收件人或投递方式不一致");
-  }
-  return accepted.steer && validateSteerReceipt(accepted.steer, { ...owner, threadId: request.target_thread_id },
-    accepted.steer.execution_id, accepted.admission_id);
-}
-
 export async function replayMessageTurn(
   port: number,
   sessionId: string,

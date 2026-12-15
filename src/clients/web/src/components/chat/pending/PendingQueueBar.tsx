@@ -5,10 +5,10 @@ import {
   QUEUE_DISPATCH_POLICIES,
   QUEUE_DISPATCH_POLICY_LABELS,
 } from "../../queueDispatchPolicyPresentation";
+import { queuedThreadMessages } from "../../../state/threadStatus";
 
 import type { ComposerDelivery, Message } from "../../../types/backend";
 import type { ConversationView } from "../../../types/frontend";
-import { queuedThreadMessages } from "../../../state/threadStatus";
 import { ComposerDiagnosticsContext } from "../../composer/ComposerDiagnosticsContext";
 import AnchoredOverlay from "../../overlays/AnchoredOverlay";
 import TooltipButton, { TooltipText } from "../../overlays/TooltipButton";
@@ -207,17 +207,9 @@ const PendingQueueItem = React.memo(function PendingQueueItem({
   );
 });
 
-export default function PendingQueueBar({
-  conversations,
-  onRemove,
-  onChangePolicy,
-  onReorder,
-  editAction,
-  recoveryRows,
-  feedback,
-}: {
+interface PendingQueueRowsProps {
+  queued: ConversationView[];
   onReorder?: (messageIds: string[], expectedThreadRevision: number) => Promise<void>;
-  conversations: ConversationView[];
   onRemove?: (messageId: string) => Promise<void>;
   editAction?: QueueEditAction;
   onChangePolicy?: (
@@ -225,13 +217,9 @@ export default function PendingQueueBar({
     policy: ComposerDelivery,
     expectedThreadRevision?: number,
   ) => Promise<void>;
-  recoveryRows?: readonly React.ReactNode[];
-  feedback?: React.ReactNode;
-}): React.ReactNode {
-  const queued = React.useMemo(
-    () => queuedThreadMessages(conversations),
-    [conversations],
-  );
+}
+
+function PendingQueueRows({ queued, onRemove, onChangePolicy, onReorder, editAction }: PendingQueueRowsProps): React.ReactNode {
   const [optimistic, setOptimistic] = React.useState<{ ids: string[]; revision: number }>();
   const dragging = React.useRef<string>();
   const revision = queued[0]?.queueThreadRevision;
@@ -258,9 +246,30 @@ export default function PendingQueueBar({
   };
   const report = React.useContext(ComposerDiagnosticsContext);
 
-  if (queued.length === 0 && !recoveryRows?.length) {
-    return null;
-  }
+  return ordered.map(conversation => <PendingQueueItem
+    key={conversation.queueOperationId ?? conversation.conversationId}
+    conversation={conversation}
+    reorder={onReorder && conversation.queueReorderable && ids.length > 1 ? {
+      disabled: Boolean(applicable) || revision === undefined,
+      start: () => { dragging.current = conversation.userMessage!.message_id; },
+      end: () => { dragging.current = undefined; },
+      drop: () => { if (dragging.current) reorder(dragging.current, ids.indexOf(conversation.userMessage!.message_id)); dragging.current = undefined; },
+      move: direction => reorder(conversation.userMessage!.message_id, ids.indexOf(conversation.userMessage!.message_id) + direction),
+    } : undefined}
+    onRemove={onRemove}
+    onChangePolicy={onChangePolicy}
+    editAction={conversation.jobId ? undefined : editAction}
+  />);
+}
+
+export default function PendingQueueBar({ conversations, readOnly = false, recoveryRows, feedback, ...actions }: Omit<PendingQueueRowsProps, "queued"> & {
+  conversations: ConversationView[];
+  readOnly?: boolean;
+  recoveryRows?: readonly React.ReactNode[];
+  feedback?: React.ReactNode;
+}): React.ReactNode {
+  const queued = React.useMemo(() => queuedThreadMessages(conversations), [conversations]);
+  if (!queued.length && !recoveryRows?.length) return null;
 
   return (
     <div
@@ -270,22 +279,8 @@ export default function PendingQueueBar({
     >
       {feedback}
       <div role="list">
-        {ordered.map((conversation) => (
-          <PendingQueueItem
-            key={conversation.queueOperationId ?? conversation.conversationId}
-            conversation={conversation}
-            reorder={onReorder && conversation.queueReorderable && ids.length > 1 ? {
-              disabled: Boolean(applicable) || revision === undefined,
-              start: () => { dragging.current = conversation.userMessage!.message_id; },
-              end: () => { dragging.current = undefined; },
-              drop: () => { if (dragging.current) reorder(dragging.current, ids.indexOf(conversation.userMessage!.message_id)); dragging.current = undefined; },
-              move: direction => reorder(conversation.userMessage!.message_id, ids.indexOf(conversation.userMessage!.message_id) + direction),
-            } : undefined}
-            onRemove={onRemove}
-            onChangePolicy={onChangePolicy}
-            editAction={conversation.jobId ? undefined : editAction}
-          />
-        ))}
+        {/* 写入资格变化时重置后端队列的瞬时交互，本机恢复草稿继续保留。 */}
+        <PendingQueueRows key={readOnly ? "read-only" : "writable"} queued={queued} {...(!readOnly ? actions : undefined)} />
         {recoveryRows}
       </div>
     </div>

@@ -9,29 +9,7 @@
 .auxiliary-threads-body .child-thread-list { gap: 0; margin: 0; }
 .auxiliary-threads-body .child-thread-item { border: 0; border-radius: 0; background: transparent; }
 .auxiliary-threads-body .child-thread-copy strong { font-weight: normal; }
-.child-thread-team-actions,
-.child-thread-team-picker {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px 8px;
-}
-.child-thread-team-actions { padding-block: 4px; }
-.child-thread-team-actions .child-thread-report-link,
-.child-thread-team-picker .child-thread-report-link { margin: 0; }
-.child-thread-team-picker .failure-summary { flex-basis: 100%; }
-.child-thread-team-control {
-  min-width: 0;
-  max-width: 100%;
-  padding: 3px 4px;
-  border: var(--bt-surface-border);
-  background: var(--bt-input-background);
-  color: var(--bt-text-primary);
-  font: inherit;
-}
-.child-thread-team-control:focus-visible {
-  outline: 1px solid var(--bt-focus-border);
-}
+.child-thread-archive { display: flex; flex-direction: column; align-items: flex-end; padding-bottom: 4px; }
 .child-thread-list .child-thread-owner-item {
   position: sticky;
   top: 0;
@@ -195,7 +173,6 @@
   --child-thread-status-color: var(--bt-status-success);
 }
 
-.child-thread-runtime,
 .child-thread-report-link {
   margin: 4px 8px;
   color: var(--bt-text-muted);
@@ -290,10 +267,4 @@
   line-height: 1.45;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-}
-
-.child-thread-job-status {
-  margin: 0 8px 7px 29px;
-  color: var(--bt-text-muted);
-  font-size: var(--bt-font-size-small);
 }

@@ -119,6 +119,7 @@ from app.schemas.internal_v2.session_resource import (
 )
 from app.schemas.internal_v2.sse import event_responses
 from app.schemas.internal_v2.team import (
+    SessionTeamDirectoryDTO,
     TeamBoardDTO,
     TeamCreateRequest,
     TeamEventDTO,
@@ -162,6 +163,9 @@ from app.services.infrastructure.llm_request_log_reader import (
 )
 from app.services.infrastructure.rollout_context.checkpoint.boundary.tool_protocol_boundary import (
     ToolProtocolBoundaryConflict,
+)
+from app.services.infrastructure.rollout_context.checkpoint.fork_source import (
+    ForkSourceBoundaryConflict,
 )
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
@@ -564,11 +568,11 @@ async def update_thread_selection(
     return APIResponse(data=result, request_id=request_id)
 
 
-@router.get("/{session_id}/child-threads/events", response_class=StreamingResponse, responses=event_responses(
-    "Thread 清单和精确选择事件",
-    {"children_changed": WorkspaceResourceChangesDTO, "thread_selection": ThreadSelectionDTO},
+@router.get("/{session_id}/control/events", response_class=StreamingResponse, responses=event_responses(
+    "会话控制库变更和精确线程选择事件",
+    {"session_changed": WorkspaceResourceChangesDTO, "thread_selection": ThreadSelectionDTO},
 ))
-async def child_thread_events(
+async def session_control_events(
     session_id: CanonicalSessionId,
     _: Annotated[str, Depends(verify_local_token)],
     service: Annotated[SessionService, Depends(get_session_service)],
@@ -582,7 +586,7 @@ async def child_thread_events(
 
     async def events():
         source_events = (
-            service.child_thread_changes(session_id) if thread_id is None
+            service.session_control_changes(session_id) if thread_id is None
             else service.thread_selection_changes(session_id, thread_id)
         )
         async with aclosing(stream_events_with_heartbeat(
@@ -595,7 +599,7 @@ async def child_thread_events(
                 elif change is not None:
                     yield encode_event("thread_selection", change.model_dump(mode="json"))
                 else:
-                    yield encode_event("children_changed", {"resource_ids": None})
+                    yield encode_event("session_changed", {"resource_ids": None})
     return StreamingResponse(events(), media_type="application/x-ndjson", headers=EVENT_NO_CACHE_HEADERS)
 
 
@@ -611,22 +615,11 @@ async def list_session_child_threads(
     session_service: Annotated[SessionService, Depends(get_session_service)],
     residency_tracker: Annotated[ThreadResidencyTracker, Depends(get_thread_residency_tracker)],
     saver: Annotated[RolloutCheckpointSaver, Depends(get_rollout_checkpoint_saver)],
-    team_service: Annotated[TeamCoordinationService, Depends(get_team_service)],
-    teams_only: bool = False,
     report_thread_id: CanonicalThreadId | None = None,
 ):
     try:
         async with session_service.session_read_admission(session_id):
-            main_thread_id = await session_service.resolve_main_thread(session_id)
-            result = (
-                ChildThreadListDTO(parent_session_id=session_id, items=[], total=0)
-                if teams_only and report_thread_id is None
-                else await session_service.list_child_threads(session_id, report_thread_id=report_thread_id if teams_only else None)
-            )
-            result.teams = await team_service.list_summaries(
-                requester_session_id=session_id, requester_thread_id=main_thread_id, include_details=not teams_only,
-                visible_threads=None if teams_only else frozenset((main_thread_id, *(item.thread_id for item in result.items))),
-            )
+            result = await session_service.list_child_threads(session_id, report_thread_id=report_thread_id)
             if not result.items:
                 return APIResponse(data=result, request_id=request_id)
             task_times, reports = await run_sync_shielded(
@@ -653,6 +646,25 @@ async def list_session_child_threads(
         raise not_found_http_error(error) from error
     except (RuntimeError, TimeoutError) as error:
         # 目录索引/物理树异常属于可恢复的工作区状态，不能伪装成空列表。
+        raise state_conflict_http_error(error) from error
+    return APIResponse(data=result, request_id=request_id)
+
+
+@router.get("/{session_id}/teams", response_model=APIResponse[SessionTeamDirectoryDTO])
+async def list_session_teams(
+    session_id: CanonicalSessionId,
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    session_service: Annotated[SessionService, Depends(get_session_service)],
+    team_service: Annotated[TeamCoordinationService, Depends(get_team_service)],
+    include_details: bool = False,
+):
+    try:
+        async with session_service.session_read_admission(session_id):
+            result = await team_service.list_directory(session_id, include_details=include_details)
+    except (KeyError, NotFoundError) as error:
+        raise not_found_http_error(error) from error
+    except (RuntimeError, TimeoutError) as error:
         raise state_conflict_http_error(error) from error
     return APIResponse(data=result, request_id=request_id)
 
@@ -878,7 +890,10 @@ async def get_fork_source_point(
             mode=mode, anchor_mode=anchor_mode, quick=quick,
         )
     except ToolProtocolBoundaryConflict as error:
-        raise HTTPException(status_code=409, detail={"code": error.code, "message": str(error)}) from error
+        detail: dict[str, object] = {"code": error.code, "message": str(error)}
+        if isinstance(error, ForkSourceBoundaryConflict):
+            detail["safe_anchor"] = error.safe_anchor
+        raise HTTPException(status_code=409, detail=detail) from error
     except SessionDeletionPendingError as error:
         raise state_conflict_http_error(error) from error
     except (KeyError, NotFoundError) as error:

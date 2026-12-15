@@ -78,9 +78,9 @@ try {
   const trigger = thread.locator('.composer [data-status-section="approval"]');
   const panel = thread.locator('.composer [data-status-panel="approval"]').getByRole("complementary", { name: "待确认的工具操作" });
   // 首次模型调用冷启动后，状态栏才会收到真实的 approval.wait 事件。
-  await expect(trigger).toHaveAttribute("aria-expanded", "true", { timeout: 60000 });
+  await expect(trigger).toHaveAttribute("aria-expanded", "false", { timeout: 60000 });
+  await expect(trigger).toHaveText("工具操作审批");
   await expect(thread.locator('.chat-stream-shell').getByRole("heading", { name: "确认工具操作" })).toHaveCount(0);
-  await trigger.click();
   await expect(panel).not.toBeVisible();
   await trigger.click();
   await panel.getByRole("heading", { name: "确认工具操作" }).waitFor({ timeout: 60000 });
@@ -88,6 +88,8 @@ try {
   await page.evaluate(() => globalThis.boxteamWorkbenchLifecycle.prepareToClose());
   await page.reload({ waitUntil: "domcontentloaded" });
   await expect(thread).toBeVisible({ timeout: 30_000 });
+  await expect(trigger).toHaveAttribute("aria-expanded", "false", { timeout: 30_000 });
+  await trigger.click();
   await panel.getByRole("heading", { name: "确认工具操作" }).waitFor({ timeout: 30000 });
   const actions = panel.locator("fieldset");
   assert.equal(await actions.count(), 2);

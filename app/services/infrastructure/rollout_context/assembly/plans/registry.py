@@ -106,14 +106,15 @@ def read_registration(
         and any(not isinstance(item, str) or not item for item in binding)
     ):
         raise ValueError("source-mismatch: plan seal binding 不一致")
-    same_json = row[0] == row[9]
+    creation_json = row[9]
+    same_json = creation_json == "" or creation_json == row[0]
     if same_json:
-        # 同一 SQL 行的相同文本已完整冷校验；只在本次读取中复用 typed 值和投影。
+        # 空串表示初始清单与当前草稿共用同一份已校验文本。
         initial = plan
         initial_manifest = plan.to_dict(include_plan_hash=False)
     else:
-        initial_value = json.loads(row[9])
-        if row[9] != json_text(initial_value):
+        initial_value = json.loads(creation_json)
+        if creation_json != json_text(initial_value):
             raise ValueError("source-mismatch: 初始 creation manifest 不是规范 JSON")
         initial = unsealed_context_plan_from_dict(initial_value)
         if any(item.body is not None for item in initial.contributions):
@@ -203,14 +204,13 @@ def create_registration(
     connection.execute(
         "INSERT INTO context_plans(session_id, thread_id, plan_id, plan_creation_idempotency_key, "
         "creation_hash, creation_json, draft_json, draft_hash, revision, plan_state, created_at, updated_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 'unsealed', ?, ?)",
+        "VALUES (?, ?, ?, ?, ?, '', ?, ?, 0, 'unsealed', ?, ?)",
         (
             plan.session_id,
             plan.thread_id,
             plan.plan_id,
             plan.plan_creation_idempotency_key,
             input_hash,
-            manifest_json,
             manifest_json,
             manifest_hash,
             timestamp,
@@ -261,12 +261,16 @@ def revise_registration(
     ), tool_snapshot=())
     write_registry(connection, draft, timestamp)
     manifest_bytes, manifest_hash = canonical_json_bytes_and_hash(manifest)
+    manifest_json = manifest_bytes.decode("utf-8")
     cursor = connection.execute(
-        "UPDATE context_plans SET draft_json = ?, draft_hash = ?, revision = revision + 1, updated_at = ? "
+        "UPDATE context_plans SET creation_json = CASE "
+        "WHEN creation_json = ? THEN '' WHEN creation_json = '' THEN draft_json ELSE creation_json END, "
+        "draft_json = ?, draft_hash = ?, revision = revision + 1, updated_at = ? "
         "WHERE session_id = ? AND thread_id = ? AND plan_id = ? AND revision = ? AND plan_state = 'unsealed' "
         "AND draft_hash = ? AND draft_json = ?",
         (
-            manifest_bytes.decode("utf-8"),
+            manifest_json,
+            manifest_json,
             manifest_hash,
             timestamp,
             plan.session_id,
@@ -280,5 +284,5 @@ def revise_registration(
         raise RuntimeError("plan-revision-conflict: draft CAS 写入失败")
     return replace(
         existing, draft=draft, draft_hash=manifest_hash,
-        draft_json=manifest_bytes.decode("utf-8"), revision=expected_revision + 1,
+        draft_json=manifest_json, revision=expected_revision + 1,
     )

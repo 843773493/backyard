@@ -543,7 +543,8 @@ async function verifyThreadDeletion(childThreadId, title) {
   const archivedRow = panel.locator(`article[data-thread-id="${childThreadId}"] .child-thread-main`);
   await expect(archivedRow).toBeVisible();
   const status = peerPane.locator('[data-status-section="availability"]');
-  await expect(status).toContainText("归档");
+  await expect(status).toHaveText("会话状态");
+  await expect(peerPane.locator('[data-status-panel="availability"] p')).toContainText("归档");
   await archivedRow.press("Shift+F10");
   await page.keyboard.press("Home");
   await expect(page.getByRole("menuitem", { name: "从此线程创建分支", exact: true })).toBeFocused();

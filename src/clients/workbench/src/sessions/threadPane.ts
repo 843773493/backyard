@@ -169,7 +169,7 @@ export class ThreadPane extends AbstractEditorWithViewState<ThreadPaneViewState>
   }
   openFind(): void {
     if (!this.current || !this.conversation || !this.isVisible()) return;
-    this.find ??= new ThreadFind(this.root, this.current, this.conversation, this.menus);
+    this.find ??= this.instantiationService.createInstance(ThreadFind, this.root, this.current, this.conversation);
     this.find.show();
   }
 
@@ -308,7 +308,7 @@ export class ThreadPane extends AbstractEditorWithViewState<ThreadPaneViewState>
   }
 
   protected override setEditorVisible(visible: boolean): void {
-    if (!visible) this.find?.hide();
+    if (!visible) this.find?.close();
     super.setEditorVisible(visible); this.conversation?.setVisible(visible);
   }
   override clearInput(): void {

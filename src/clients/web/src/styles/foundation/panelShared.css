@@ -292,3 +292,21 @@
   outline: 1px solid var(--bt-focus-border);
   outline-offset: -1px;
 }
+
+/* 右侧资源区的轻量按钮共享宿主主题与焦点样式。 */
+.auxiliary-panel .panel-action {
+  font: inherit;
+  color: var(--bt-text-primary);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  padding: 4px 7px;
+  cursor: pointer;
+}
+.auxiliary-panel .panel-action:hover:enabled { background: var(--bt-toolbar-hover-background); }
+.auxiliary-panel .panel-action:disabled { color: var(--bt-text-disabled); cursor: default; }
+.auxiliary-panel .panel-action[type="submit"]:enabled {
+  color: var(--bt-button-foreground);
+  background: var(--bt-button-background);
+}
+.auxiliary-panel .panel-action[type="submit"]:enabled:hover { background: var(--bt-button-primary-hover-background); }

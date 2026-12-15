@@ -44,36 +44,60 @@ async def test_public_prefix_rejects_open_real_tool_group(
 ) -> None:
     case = source_case
     session = await create_session(case.client, "真实工具组前缀")
+    first_parallel = _tool_reply("exec_command", {"cmd": "printf parallel-a"}, "prefix-parallel-a")["tool_calls"][0]
+    second_parallel = _tool_reply("exec_command", {"cmd": "printf parallel-b"}, "prefix-parallel-b")["tool_calls"][0]
     await case.plan(session, [
         _tool_reply("exec_command", {"cmd": "printf prefix-protocol-result", "yield_time_ms": 1000}, "prefix-protocol-call"),
+        {"tool_calls": [first_parallel, {**second_parallel, "index": 1}]},
         {"content": "prefix-protocol-completed"},
     ])
     accepted = await _send(case, session, "执行工具后验证安全截止点")
     thread = (await _job(case, accepted["job_id"]))["thread_id"]
     items = case.container.checkpointer._storage.storage.read_items(session, thread)
-    selected = {row[0] for row in case.sql(session, thread,
-        "SELECT member.item_id FROM checkpoint_namespace_state namespace JOIN branches branch "
+    head_members_sql = (
+        "SELECT member.item_id,branch.head_view_id FROM checkpoint_namespace_state namespace JOIN branches branch "
         "ON branch.branch_id=namespace.active_branch_id JOIN context_view_items member ON member.view_id=branch.head_view_id "
-        "WHERE namespace.checkpoint_ns='' AND member.visible=1 AND member.context_selected=1")}
-    calls = [item for item in items if item.item_id in selected and item.semantic_kind == "tool_call"
-             and item.projection_identity.projection_message_id is not None]
-    results = [item for item in items if item.item_id in selected and item.semantic_kind == "tool_result"
+        "WHERE namespace.checkpoint_ns='' AND member.visible=1 AND member.context_selected=1 "
+        "ORDER BY member.context_ordinal")
+    rows = case.sql(session, thread, head_members_sql)
+    selected = [item_id for item_id, _ in rows]
+    view_id = rows[0][1]
+    items_by_id = {item.item_id: item for item in items}
+    ordered = [items_by_id[item_id] for item_id in selected]
+    results = [item for item in ordered if item.semantic_kind == "tool_result"
                and item.projection_identity.projection_message_id is not None]
-    call, = calls
-    result, = results
-    assert result.payload["tool_call_id"] == call.payload["tool_calls"][0]["id"] == "prefix-protocol-call"
+    result, first_result, last_result = results
+    assert result.payload["tool_call_id"] == "prefix-protocol-call"
     assert "prefix-protocol-result" in result.payload["content"]
-    safe = await case.client.get(f"/api/v1/sessions/{session}/fork-source-point", params={
-        "thread_id": thread, "item_id": _first_response_item(case, session, thread),
-    })
+    assert {item.payload["tool_call_id"] for item in (first_result, last_result)} == {
+        "prefix-parallel-a", "prefix-parallel-b",
+    }
+    source_path = f"/api/v1/sessions/{session}/fork-source-point"
+    source = {"thread_id": thread, "source_view_id": view_id}
+    safe = await case.client.get(source_path, params={**source, "item_id": result.item_id})
     assert safe.status_code == 200, safe.text
     point = safe.json()["data"]
-    for anchor, mode in ((call.item_id, "inclusive"), (result.item_id, "before")):
+    for anchor, mode in ((first_result.item_id, "inclusive"), (last_result.item_id, "before")):
+        conflict = await case.client.get(source_path, params={**source, "item_id": anchor, "anchor_mode": mode})
+        assert conflict.status_code == 409, conflict.text
+        detail = conflict.json()["detail"]
+        assert detail["code"] == "tool-protocol-boundary-conflict"
+        safe_anchor = detail["safe_anchor"]
+        assert safe_anchor["source_view_id"] == view_id and safe_anchor["anchor_mode"] == "before"
+        assert selected.index(result.item_id) < selected.index(safe_anchor["anchor_item_id"]) < selected.index(anchor)
+        resolved = await case.client.get(source_path, params={
+            **source, "item_id": safe_anchor["anchor_item_id"], "anchor_mode": safe_anchor["anchor_mode"],
+        })
+        assert resolved.status_code == 200, resolved.text
+        resolved_point = resolved.json()["data"]
+        assert resolved_point["anchor_item_id"] == safe_anchor["anchor_item_id"]
+        assert resolved_point["resource_anchor_mode"] == "before"
         key = f"protocol-open-{mode}"
         deadline = deadlines.for_operation(target=point["child_container_uri"], operation_key=key)
         response = await deadline.wait(case.client.post(f"/api/v1/sessions/{session}/fork-context", json={
             "idempotency_key": key, "mode": "view_prefix_fork", "source_uri": point["source_uri"],
-            "target_container_uri": point["child_container_uri"], "anchor_item_id": anchor, "anchor_mode": mode,
+            "target_container_uri": point["child_container_uri"], "source_view_id": view_id,
+            "anchor_item_id": anchor, "anchor_mode": mode,
         }), "拒绝未闭合的真实工具组")
         deadline.complete()
         assert response.status_code == 500, response.text
@@ -88,7 +112,23 @@ async def test_public_prefix_rejects_open_real_tool_group(
     with case.container.thread_initial_execution_service._factory.for_owner_session(session) as owner:
         assert not owner.control_store.list_child_thread_rows()
         assert not owner.control_store.list_initial_execution_intents()
-    case.write_actual("prefix-open-tool", {"call": call.item_id, "result": result.item_id, "point": point})
+    quick = await case.client.get(source_path, params={**source, "item_id": first_result.item_id, "quick": True})
+    assert quick.status_code == 200, quick.text
+    assert quick.json()["data"]["anchor_item_id"] == resolved_point["anchor_item_id"]
+    key = "protocol-safe-before-parallel"
+    deadline = deadlines.for_operation(target=point["child_container_uri"], operation_key=key)
+    created = await deadline.wait(case.client.post(f"/api/v1/sessions/{session}/fork-context", json={
+        "idempotency_key": key, "mode": "view_prefix_fork", "source_uri": point["source_uri"],
+        "target_container_uri": point["child_container_uri"], "source_view_id": view_id,
+        "anchor_item_id": resolved_point["anchor_item_id"], "anchor_mode": "before",
+    }), "创建显式选择的安全前缀")
+    deadline.complete()
+    assert created.status_code == 200, created.text
+    child = created.json()["data"]
+    copied = {item_id for item_id, _ in case.sql(session, child["thread_id"], head_members_sql)}
+    assert result.item_id in copied
+    assert not copied.intersection(selected[selected.index(resolved_point["anchor_item_id"]):])
+    case.write_actual("prefix-open-tool", {"point": point, "safe_anchor": safe_anchor, "child": child})
 
 
 @pytest.mark.parametrize("fault", ["revision", "manifest", "body_hash"])

@@ -83,7 +83,6 @@ describe("child thread 列表 API", () => {
             },
           ],
           total: 1,
-          teams: [],
         },
         request_id: "req-child-threads",
       });
@@ -112,7 +111,6 @@ describe("child thread 列表 API", () => {
           status: "stalled",
         }],
         total: 1,
-        teams: [],
       },
       request_id: "req-child-threads-invalid-status",
     }));

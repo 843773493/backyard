@@ -603,7 +603,17 @@ export interface ChildThreadListDTO {
   parent_session_id: string;
   items: ChildThreadSummaryDTO[];
   total: number;
-  teams: TeamBoardSummaryDTO[];
+}
+
+export interface SessionTeamDirectoryDTO {
+  session_id: string;
+  items: TeamBoardSummaryDTO[];
+  threads: TeamThreadDTO[];
+}
+
+export interface TeamThreadDTO {
+  thread_id: string;
+  title?: string | undefined;
 }
 
 export interface TeamMemberSummaryDTO {
@@ -8918,7 +8928,7 @@ export const ConfigUpdateRequest: MessageFns<ConfigUpdateRequest> = {
 };
 
 function createBaseChildThreadListDTO(): ChildThreadListDTO {
-  return { parent_session_id: "", items: [], total: 0, teams: [] };
+  return { parent_session_id: "", items: [], total: 0 };
 }
 
 export const ChildThreadListDTO: MessageFns<ChildThreadListDTO> = {
@@ -8929,9 +8939,6 @@ export const ChildThreadListDTO: MessageFns<ChildThreadListDTO> = {
         ? object.items.map((e: any) => ChildThreadSummaryDTO.fromJSON(e))
         : [],
       total: isSet(object.total) ? globalThis.Number(object.total) : 0,
-      teams: globalThis.Array.isArray(object?.teams)
-        ? object.teams.map((e: any) => TeamBoardSummaryDTO.fromJSON(e))
-        : [],
     };
   },
 
@@ -8946,9 +8953,6 @@ export const ChildThreadListDTO: MessageFns<ChildThreadListDTO> = {
     if (message.total !== 0) {
       obj.total = Math.round(message.total);
     }
-    if (message.teams?.length) {
-      obj.teams = message.teams.map((e) => TeamBoardSummaryDTO.toJSON(e));
-    }
     return obj;
   },
 
@@ -8960,7 +8964,83 @@ export const ChildThreadListDTO: MessageFns<ChildThreadListDTO> = {
     message.parent_session_id = object.parent_session_id ?? "";
     message.items = object.items?.map((e) => ChildThreadSummaryDTO.fromPartial(e)) || [];
     message.total = object.total ?? 0;
-    message.teams = object.teams?.map((e) => TeamBoardSummaryDTO.fromPartial(e)) || [];
+    return message;
+  },
+};
+
+function createBaseSessionTeamDirectoryDTO(): SessionTeamDirectoryDTO {
+  return { session_id: "", items: [], threads: [] };
+}
+
+export const SessionTeamDirectoryDTO: MessageFns<SessionTeamDirectoryDTO> = {
+  fromJSON(object: any): SessionTeamDirectoryDTO {
+    return {
+      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
+      items: globalThis.Array.isArray(object?.items)
+        ? object.items.map((e: any) => TeamBoardSummaryDTO.fromJSON(e))
+        : [],
+      threads: globalThis.Array.isArray(object?.threads)
+        ? object.threads.map((e: any) => TeamThreadDTO.fromJSON(e))
+        : [],
+    };
+  },
+
+  toJSON(message: SessionTeamDirectoryDTO): unknown {
+    const obj: any = {};
+    if (message.session_id !== "") {
+      obj.session_id = message.session_id;
+    }
+    if (message.items?.length) {
+      obj.items = message.items.map((e) => TeamBoardSummaryDTO.toJSON(e));
+    }
+    if (message.threads?.length) {
+      obj.threads = message.threads.map((e) => TeamThreadDTO.toJSON(e));
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<SessionTeamDirectoryDTO>, I>>(base?: I): SessionTeamDirectoryDTO {
+    return SessionTeamDirectoryDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<SessionTeamDirectoryDTO>, I>>(object: I): SessionTeamDirectoryDTO {
+    const message = createBaseSessionTeamDirectoryDTO();
+    message.session_id = object.session_id ?? "";
+    message.items = object.items?.map((e) => TeamBoardSummaryDTO.fromPartial(e)) || [];
+    message.threads = object.threads?.map((e) => TeamThreadDTO.fromPartial(e)) || [];
+    return message;
+  },
+};
+
+function createBaseTeamThreadDTO(): TeamThreadDTO {
+  return { thread_id: "", title: undefined };
+}
+
+export const TeamThreadDTO: MessageFns<TeamThreadDTO> = {
+  fromJSON(object: any): TeamThreadDTO {
+    return {
+      thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : "",
+      title: isSet(object.title) ? globalThis.String(object.title) : undefined,
+    };
+  },
+
+  toJSON(message: TeamThreadDTO): unknown {
+    const obj: any = {};
+    if (message.thread_id !== "") {
+      obj.thread_id = message.thread_id;
+    }
+    if (message.title !== undefined) {
+      obj.title = message.title;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<TeamThreadDTO>, I>>(base?: I): TeamThreadDTO {
+    return TeamThreadDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<TeamThreadDTO>, I>>(object: I): TeamThreadDTO {
+    const message = createBaseTeamThreadDTO();
+    message.thread_id = object.thread_id ?? "";
+    message.title = object.title ?? undefined;
     return message;
   },
 };

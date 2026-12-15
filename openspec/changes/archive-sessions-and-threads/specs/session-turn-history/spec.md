@@ -2,7 +2,7 @@
 
 ### Requirement: 右侧 Thread 资源可显式浏览归档和恢复
 
-当前 Session 右侧 Thread 区 SHALL 提供普通与「已归档 Thread」范围，以及对子 Thread 的归档和恢复操作。未归档 Session 的普通列表对尚未归档的 durable child 保留既有最近任务排序与适用的团队筛选，先排除归档项再补充任务与汇报摘要。归档模式按自身状态分页列出已归档 child，可按名称或稳定 ID 筛选。Session 整体归档时，保留固定的 main 只读入口，右侧可按相同目录规则分页浏览其余 child，区别显示独立归档项。恢复独立 child 前先恢复 Session。主 Thread 无独立归档操作。
+当前 Session 右侧 Thread 区 SHALL 提供普通与「已归档 Thread」范围，以及对子 Thread 的归档和恢复操作。未归档 Session 的普通列表对尚未归档的 durable child 保留既有最近任务排序，先排除归档项再补充任务与汇报摘要。归档模式按自身状态分页列出已归档 child，可按名称或稳定 ID 筛选。Session 整体归档时，保留固定的 main 只读入口，右侧可按相同目录规则分页浏览其余 child，区别显示独立归档项。恢复独立 child 前先恢复 Session。主 Thread 无独立归档操作。
 
 已打开的归档 Session／Thread 标签 SHALL 保留滚动、展开状态和草稿，历史与附件继续按原坐标读取，Composer 提示只读且提供适用的恢复入口。归档操作入口在权威提交前显示进行中。停止超时且收尾仍在途时显示「停止未完成」及环节，继续跟踪原操作。终局失败时保留原条目并提供重新归档入口。首次打开或重连先确认精确状态和适用的操作进度，归档处理中关闭 Composer 写入。恢复后在原标签恢复操作权，保留的排队输入继续显示为暂停。发送遇归档竞争时沿原回执处理失败并保留草稿。仅浏览归档 Thread 不唤醒 Agent runtime。
 

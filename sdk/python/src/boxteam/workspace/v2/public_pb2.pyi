@@ -1016,16 +1016,32 @@ class ConfigUpdateRequest(_message.Message):
     def __init__(self, default_model: _Optional[str] = ..., default_orchestration: _Optional[str] = ..., max_concurrent_agents: _Optional[int] = ..., allow_shell_tools: _Optional[bool] = ..., ignored_paths: _Optional[_Iterable[str]] = ..., auto_summarize: _Optional[bool] = ...) -> None: ...
 
 class ChildThreadListDTO(_message.Message):
-    __slots__ = ("parent_session_id", "items", "total", "teams")
+    __slots__ = ("parent_session_id", "items", "total")
     PARENT_SESSION_ID_FIELD_NUMBER: _ClassVar[int]
     ITEMS_FIELD_NUMBER: _ClassVar[int]
     TOTAL_FIELD_NUMBER: _ClassVar[int]
-    TEAMS_FIELD_NUMBER: _ClassVar[int]
     parent_session_id: str
     items: _containers.RepeatedCompositeFieldContainer[ChildThreadSummaryDTO]
     total: int
-    teams: _containers.RepeatedCompositeFieldContainer[TeamBoardSummaryDTO]
-    def __init__(self, parent_session_id: _Optional[str] = ..., items: _Optional[_Iterable[_Union[ChildThreadSummaryDTO, _Mapping]]] = ..., total: _Optional[int] = ..., teams: _Optional[_Iterable[_Union[TeamBoardSummaryDTO, _Mapping]]] = ...) -> None: ...
+    def __init__(self, parent_session_id: _Optional[str] = ..., items: _Optional[_Iterable[_Union[ChildThreadSummaryDTO, _Mapping]]] = ..., total: _Optional[int] = ...) -> None: ...
+
+class SessionTeamDirectoryDTO(_message.Message):
+    __slots__ = ("session_id", "items", "threads")
+    SESSION_ID_FIELD_NUMBER: _ClassVar[int]
+    ITEMS_FIELD_NUMBER: _ClassVar[int]
+    THREADS_FIELD_NUMBER: _ClassVar[int]
+    session_id: str
+    items: _containers.RepeatedCompositeFieldContainer[TeamBoardSummaryDTO]
+    threads: _containers.RepeatedCompositeFieldContainer[TeamThreadDTO]
+    def __init__(self, session_id: _Optional[str] = ..., items: _Optional[_Iterable[_Union[TeamBoardSummaryDTO, _Mapping]]] = ..., threads: _Optional[_Iterable[_Union[TeamThreadDTO, _Mapping]]] = ...) -> None: ...
+
+class TeamThreadDTO(_message.Message):
+    __slots__ = ("thread_id", "title")
+    THREAD_ID_FIELD_NUMBER: _ClassVar[int]
+    TITLE_FIELD_NUMBER: _ClassVar[int]
+    thread_id: str
+    title: str
+    def __init__(self, thread_id: _Optional[str] = ..., title: _Optional[str] = ...) -> None: ...
 
 class TeamMemberSummaryDTO(_message.Message):
     __slots__ = ("thread_id", "role", "work_mode")

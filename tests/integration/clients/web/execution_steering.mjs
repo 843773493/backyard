@@ -401,6 +401,7 @@ try {
       result.handoffs.push({ scenario: 'queue-admission', elapsedMs: performance.now() - queueStarted });
       expect(queued).toMatchObject({ disposition: 'queued', job_id: null, turn_id: null });
       const queuedRow = section(page).locator('.chat-pending-composer-item').filter({ hasText: '这条普通消息应排队' });
+      await section(page).locator('[data-status-section="queue"]').click();
       await queuedRow.getByRole('button', { name: '撤回排队消息', exact: true }).click();
       await expect(queuedRow).toHaveCount(0);
 
@@ -595,6 +596,7 @@ try {
   await waitFrame(a);
   const queuedB = await send('B 下轮主输入');
   expect(queuedB).toMatchObject({ disposition: 'queued', job_id: null, execution_id: null, turn_id: null });
+  for (const target of [page, pages[1]]) await section(target).locator('[data-status-section="queue"]').click();
   await expect(row(pages[1], queuedB)).toBeVisible();
   const attached = page.waitForResponse(response =>
     response.request().method() === 'GET' && new URL(response.url()).pathname.startsWith('/api/v1/workspace/files/transfers/op_')

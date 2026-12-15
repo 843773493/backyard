@@ -84,7 +84,7 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, readOnly, unav
     useComposerState();
   const backendBlocked = threadWrite?.reason != null;
   const submitBlocked = threadWrite?.submitReason != null;
-  const [attachmentError, setAttachmentError] = useState("");
+  const [composerFailure, setComposerFailure] = useState<{ scope: string | null; message: string }>();
   const [sendFailure, setSendFailure] = useState<{ scope: string | null; notice: ThreadSystemNotice }>();
   const sendFailureSequence = useRef(0);
   const [composerNotice, setComposerFeedback] = useState<{ scope: string | null; notice: ThreadSystemNotice }>();
@@ -114,12 +114,20 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, readOnly, unav
   const selectedThreadId = threadId ?? state.currentSession?.thread_id;
   const currentSessionCacheKey = selectedThreadId === undefined ? sessionKey
     : JSON.stringify([currentWorkspaceId, currentSessionId, selectedThreadId]);
+  // 迟到的操作结果和失败回填只归发起时的 Thread。
+  const currentScopeKeyRef = useRef(currentSessionCacheKey);
+  currentScopeKeyRef.current = currentSessionCacheKey;
+  const setComposerError = useCallback((message: string) => {
+    if (currentScopeKeyRef.current !== currentSessionCacheKey) return;
+    setComposerFailure(message ? { scope: currentSessionCacheKey, message } : undefined);
+  }, [currentSessionCacheKey]);
+  const currentComposerFailure = composerFailure?.scope === currentSessionCacheKey ? composerFailure : undefined;
   const [input, setInput, draftController] = useComposerDraft(
     currentWorkspaceId,
     currentSessionId,
     state.browserViewScope,
     threadId,
-    setAttachmentError,
+    setComposerError,
   );
   const draftScopeKey = composerDraftScopeKey(currentWorkspaceId, currentSessionId, state.browserViewScope, threadId);
   const [queuedEditScope, setQueuedEditScope] = useState<string | null>(null);
@@ -133,12 +141,8 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, readOnly, unav
     onDraftReady?.(readOnly || editingQueuedDraft ? undefined : draftController);
     return () => onDraftReady?.(undefined);
   }, [onDraftReady, draftController, Boolean(readOnly), editingQueuedDraft]);
-  const [attachments, setAttachments, attachmentsReady] = useComposerAttachments(draftScopeKey, setAttachmentError);
-  const [skills, setSkills, skillsReady] = useComposerSkills(draftScopeKey, setAttachmentError);
-  // 最近一次渲染的会话作用域键。提交失败回填必须按「发起提交时的作用域」归属，
-  // 否则用户在发送在途期间切走会话后，失败回填会把上一个会话的输入写进新会话。
-  const currentScopeKeyRef = useRef(currentSessionCacheKey);
-  currentScopeKeyRef.current = currentSessionCacheKey;
+  const [attachments, setAttachments, attachmentsReady] = useComposerAttachments(draftScopeKey, setComposerError);
+  const [skills, setSkills, skillsReady] = useComposerSkills(draftScopeKey, setComposerError);
   const setComposerNotice = useCallback((message: string, kind: "feedback" | "compaction" = "feedback") => {
     if (currentScopeKeyRef.current !== currentSessionCacheKey) return;
     setComposerFeedback(message ? { scope: currentSessionCacheKey,
@@ -147,7 +151,7 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, readOnly, unav
   const attachmentUpload = useAttachmentUpload({
     apiPort: state.apiPort ?? DEFAULT_BACKEND_PORT,
     sessionId: currentSessionId, workspaceId: currentWorkspaceId, threadId: selectedThreadId,
-    attachments, setAttachments, setError: setAttachmentError, requireWrite: threadWrite?.require,
+    attachments, setAttachments, setError: setComposerError, requireWrite: threadWrite?.require,
   });
   const attachFiles = (files: File[]) => {
     setComposerNotice("");
@@ -157,7 +161,7 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, readOnly, unav
   const visibleGoal = state.currentGoalSessionId === currentSessionId
     ? state.currentGoal
     : null;
-  useEffect(() => { if (attachmentError) reportDiagnostic(attachmentError); }, [reportDiagnostic, attachmentError]);
+  useEffect(() => { if (currentComposerFailure) reportDiagnostic(currentComposerFailure.message); }, [reportDiagnostic, currentComposerFailure]);
 
   const hasContent = input.trim().length > 0
     || attachments.length > 0;
@@ -170,7 +174,7 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, readOnly, unav
         : undefined;
   const selection = useComposerSelection({
     workspaceId: currentWorkspaceId, sessionId: currentSessionId,
-    threadId: selectedThreadId, setError: setAttachmentError, backendBlocked,
+    threadId: selectedThreadId, setError: setComposerError, backendBlocked,
   });
   const { setAgentMenuOpen } = selection;
   useEffect(() => {
@@ -201,7 +205,7 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, readOnly, unav
       return;
     }
     previousSessionIdRef.current = currentSessionCacheKey;
-    setAttachmentError("");
+    setComposerError("");
     setComposerNotice("");
     setSendFailure(undefined);
     setViewMenuOpen(false);
@@ -210,12 +214,12 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, readOnly, unav
     setRenameDialogOpen(false);
     setRenameDialogError(null);
     setRenameDialogSubmitting(false);
-  }, [currentSessionCacheKey]);
+  }, [currentSessionCacheKey, setComposerError, setComposerNotice]);
 
   const renameCurrentSession = (inlineTitle: string) => {
     const session = state.currentSession;
     if (!session) {
-      setAttachmentError(t("composer.noSessionToName"));
+      setComposerError(t("composer.noSessionToName"));
       return;
     }
 
@@ -231,7 +235,7 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, readOnly, unav
         setComposerNotice(t("composer.renamed", title));
       })
       .catch((error: unknown) => {
-        setAttachmentError(
+        setComposerError(
           t("composer.renameFailed", errorMessage(error)),
         );
       });
@@ -380,7 +384,7 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, readOnly, unav
       }
     };
     void command().catch((error: unknown) => {
-      setAttachmentError(
+      setComposerError(
         t("composer.goalCommandFailed", errorMessage(error)),
       );
     });
@@ -392,7 +396,7 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, readOnly, unav
     workspaceId: currentWorkspaceId,
     scopeKey: currentSessionCacheKey,
     setNotice: setComposerNotice,
-    setError: setAttachmentError,
+    setError: setComposerError,
   });
 
   const {
@@ -411,7 +415,7 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, readOnly, unav
       attachmentUpload.clear();
       if (skills.length) setSkills([]);
     },
-    setAttachmentError,
+    setComposerError,
     setComposerNotice,
     setAgentMenuOpen,
     setViewMenuOpen,
@@ -488,7 +492,7 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, readOnly, unav
       setSkills(restoredSkills);
       references.reset();
       setDismissedSlashDraft(restoredText);
-      setAttachmentError("");
+      setComposerError("");
       textareaRef.current?.focus({ preventScroll: true });
     } finally {
       setQueuedEditScope(null);
@@ -500,7 +504,7 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, readOnly, unav
     if (delivery === "supplement" ? Boolean(slashInput) : submitSlashInput()) return;
     if (submitBlocked || selection.blocksSubmit()) return;
     if (attachmentUpload.blocksSubmit()) {
-      setAttachmentError(t("composer.attachments.waitForUpload"));
+      setComposerError(t("composer.attachments.waitForUpload"));
       return;
     }
 
@@ -535,7 +539,7 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, readOnly, unav
     references.reset();
     setAttachments([]);
     if (skills.length) setSkills([]);
-    setAttachmentError("");
+    setComposerError("");
     setComposerNotice("");
     setSendFailure(undefined);
     void sendMessage(
@@ -667,8 +671,12 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, readOnly, unav
             const controlFailure: ThreadSystemNotice | undefined = executionControls.error ? {
               id: `execution-control:${executionControls.error}`, kind: "execution-control", message: executionControls.error,
             } : undefined;
+            const inputFailure: ThreadSystemNotice | undefined = currentComposerFailure ? {
+              id: "composer-operation", kind: "composer-operation", message: currentComposerFailure.message,
+              onDismiss: () => setComposerFailure(current => current === currentComposerFailure ? undefined : current),
+            } : undefined;
             const notices = [failure, latestNotice,
-              controlFailure, ...(status?.systemNotices?.notices ?? []), feedback]
+              controlFailure, inputFailure, ...(status?.systemNotices?.notices ?? []), feedback]
               .filter((notice): notice is ThreadSystemNotice => Boolean(notice));
             const viewOnly = Boolean(readOnly || status?.historySync?.cached || unavailable?.accessDenied);
             const statusBlocked = backendBlocked || viewOnly;
@@ -690,7 +698,10 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, readOnly, unav
               historySync={status?.historySync}
               onFocusComposer={() => textareaRef.current?.focus({ preventScroll: true })}
               onRetrySync={refreshTurnHistory}
-              systemNotices={unavailable?.accessDenied ? undefined : viewOnly ? { selected: selectedNotice, onLocate: status?.systemNotices?.onLocate } : {
+              systemNotices={unavailable?.accessDenied ? undefined : viewOnly ? {
+                selected: selectedNotice, onLocate: status?.systemNotices?.onLocate,
+                notices: inputFailure && !readOnly ? [inputFailure] : undefined,
+              } : {
                 ...status?.systemNotices, notices, selected: selectedNotice, retryExecution,
                 onRefreshExecution: backendBlocked ? undefined : refreshExecutionControls,
                 onInspectContext: currentSessionId && !backendBlocked ? status?.systemNotices?.onInspectContext : undefined,
@@ -706,13 +717,13 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, readOnly, unav
               references.capture(true);
               setDismissedSlashDraft(null);
               setComposerNotice("");
-              setAttachmentError("");
+              setComposerError("");
             },
             onKeyDown: handleKeyDown,
             onSelect: () => references.capture(),
           }}
           onAttachFiles={attachFiles}
-          attachments={{ attachments, error: attachmentError, progress: attachmentUpload.progress,
+          attachments={{ attachments, progress: attachmentUpload.progress,
             onRemove: fileId => { attachmentUpload.remove(fileId); setComposerNotice(""); }, onRetry: attachmentUpload.retry }}
           beforeInput={slashMenuQuery !== null ? <ComposerSuggestionMenu
             label={t("composer.slash.label")}
@@ -766,9 +777,9 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, readOnly, unav
             onSetOrdinaryDelivery={policy => {
               if (backendBlocked) return;
               void updateUiSettings({ layout: { queue_dispatch_policy_default: policy } })
-                .catch((error: unknown) => setAttachmentError(t("composer.saveDeliveryFailed", errorMessage(error))));
+                .catch((error: unknown) => setComposerError(t("composer.saveDeliveryFailed", errorMessage(error))));
             }}
-            onControl={action => { void executionControls.control(action).catch(cause => setAttachmentError(errorMessage(cause))); }}
+            onControl={action => { void executionControls.control(action).catch(cause => setComposerError(errorMessage(cause))); }}
             onRefreshControl={refreshExecutionControls}
             onSend={() => handleSend()}
             onSupplement={() => handleSend("supplement")}

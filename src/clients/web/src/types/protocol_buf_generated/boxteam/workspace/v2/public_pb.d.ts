@@ -2470,11 +2470,6 @@ export declare type ChildThreadListDTO = Message<"boxteam.workspace.v2.ChildThre
    * @generated from field: int64 total = 3;
    */
   total: bigint;
-
-  /**
-   * @generated from field: repeated boxteam.workspace.v2.TeamBoardSummaryDTO teams = 5;
-   */
-  teams: TeamBoardSummaryDTO[];
 };
 
 /**
@@ -2482,6 +2477,53 @@ export declare type ChildThreadListDTO = Message<"boxteam.workspace.v2.ChildThre
  * Use `create(ChildThreadListDTOSchema)` to create a new message.
  */
 export declare const ChildThreadListDTOSchema: GenMessage<ChildThreadListDTO>;
+
+/**
+ * @generated from message boxteam.workspace.v2.SessionTeamDirectoryDTO
+ */
+export declare type SessionTeamDirectoryDTO = Message<"boxteam.workspace.v2.SessionTeamDirectoryDTO"> & {
+  /**
+   * @generated from field: string session_id = 1;
+   */
+  sessionId: string;
+
+  /**
+   * @generated from field: repeated boxteam.workspace.v2.TeamBoardSummaryDTO items = 2;
+   */
+  items: TeamBoardSummaryDTO[];
+
+  /**
+   * @generated from field: repeated boxteam.workspace.v2.TeamThreadDTO threads = 3;
+   */
+  threads: TeamThreadDTO[];
+};
+
+/**
+ * Describes the message boxteam.workspace.v2.SessionTeamDirectoryDTO.
+ * Use `create(SessionTeamDirectoryDTOSchema)` to create a new message.
+ */
+export declare const SessionTeamDirectoryDTOSchema: GenMessage<SessionTeamDirectoryDTO>;
+
+/**
+ * @generated from message boxteam.workspace.v2.TeamThreadDTO
+ */
+export declare type TeamThreadDTO = Message<"boxteam.workspace.v2.TeamThreadDTO"> & {
+  /**
+   * @generated from field: string thread_id = 1;
+   */
+  threadId: string;
+
+  /**
+   * @generated from field: optional string title = 2;
+   */
+  title?: string | undefined;
+};
+
+/**
+ * Describes the message boxteam.workspace.v2.TeamThreadDTO.
+ * Use `create(TeamThreadDTOSchema)` to create a new message.
+ */
+export declare const TeamThreadDTOSchema: GenMessage<TeamThreadDTO>;
 
 /**
  * @generated from message boxteam.workspace.v2.TeamMemberSummaryDTO

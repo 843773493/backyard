@@ -219,7 +219,6 @@ def _sealed_facts(saver, connection):
         "SELECT * FROM context_plan_details ORDER BY detail_ref",
         "SELECT * FROM context_contributions ORDER BY assembly_id, contribution_id",
         "SELECT * FROM context_plans ORDER BY session_id, thread_id, plan_id",
-        "SELECT * FROM context_plan_refs ORDER BY session_id, thread_id, plan_id, ref_type, ref_id",
         "SELECT * FROM context_plan_contributions ORDER BY session_id, thread_id, plan_id, contribution_id",
         "SELECT * FROM tool_set_snapshots ORDER BY session_id, thread_id, plan_id, tool_set_snapshot_id",
         "SELECT * FROM storage_commits ORDER BY commit_id",

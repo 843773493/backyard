@@ -12,6 +12,7 @@ import type { ComposerTasks } from "./ComposerTaskList";
 function props(): ThreadStatusBarProps {
   return { conversations: [], timeline: { ...createSessionTurnTimeline("scope"), phase: "ready" }, activeJobId: null, active: true };
 }
+const menuSource = { ownerDocument: { defaultView: null }, getRootNode: () => ({}) };
 const queued = { ...conversation("queued"), pending: true, queueDispatchPolicy: "after_execution" as const,
   queueSnapshotVersion: 41, queueThreadRevision: 7 };
 const tasks: ComposerTasks = { items: [{
@@ -45,7 +46,14 @@ test("查看历史详情不改变待处理提示，也不能关闭历史项", ()
   expect(trigger().props["aria-label"]).toBe("提示");
   expect(panel(renderer, "system").findAllByType("p").map(row => row.children)).toEqual([["历史错误"]]);
   click(renderer, "system");
-  expect(panel(renderer, "system").props.hidden).toBe(true);
+  expect(renderer.toJSON()).toBeNull();
+  const next = { ...current, id: "new-error", message: "新的错误" };
+  act(() => renderer.update(<ThreadStatusBar {...props()} systemNotices={{ notices: [next], selected: historical }} />));
+  expect(visiblePanels(renderer)).toEqual([]);
+  click(renderer, "system");
+  expect(panel(renderer, "system").findAllByType("p").map(row => row.children)).toEqual([["新的错误"]]);
+  act(() => renderer.update(<ThreadStatusBar {...props()} systemNotices={{ notices: [next], selected: { ...historical } }} />));
+  expect(panel(renderer, "system").findAllByType("p").map(row => row.children)).toEqual([["历史错误"], ["新的错误"]]);
   act(() => renderer.unmount());
 });
 
@@ -56,6 +64,104 @@ test("没有失败原因时只提示一次，详情保留 Job ID", () => {
   const status = panel(renderer, "system");
   expect(status.findByType("p").children).toEqual(["该记录未保存失败详情"]);
   expect(status.findByType("pre").children).toEqual(["job_id: job_timeout"]);
+  act(() => renderer.unmount());
+});
+
+test("MCP 授权入口使用标题，等待原因和工作区授权动作在详情中", () => {
+  let renderer!: ReactTestRenderer;
+  const href = "/mcp/authorization";
+  act(() => { renderer = create(<ThreadStatusBar {...props()} mcpAuthorizationHref={href} />); });
+  const trigger = renderer.root.findByProps({ "data-status-section": "mcp-authorization" });
+  expect(trigger.findByProps({ className: "thread-status-label" }).children).toEqual(["MCP 授权"]);
+  expect(trigger.props.tooltip).toContain("当前工作区有 MCP 连接等待授权。");
+  expect(visiblePanels(renderer)).toEqual([]);
+  click(renderer, "mcp-authorization");
+  const details = panel(renderer, "mcp-authorization");
+  expect(details.findByType("p").children).toEqual(["当前工作区有 MCP 连接等待授权。"]);
+  expect(details.findByType("a").props.href).toBe(href);
+  act(() => renderer.unmount());
+});
+
+test("紧凑栏、溢出菜单和详情区域使用同一标题，原因更新不改变展开状态", () => {
+  let renderer!: ReactTestRenderer;
+  let menu: ChatItemMenuRequest | undefined;
+  const view = (message: string) => <ChatItemMenuContext.Provider value={request => { menu = request; }}>
+    <ThreadStatusBar {...props()} availability={{ message }} conversations={[queued]} tasks={tasks}
+      systemNotices={{ notices: [{ id: "failed", kind: "execution", message: "实际失败原因" }] }} />
+  </ChatItemMenuContext.Provider>;
+  class ResizeObserver {
+    observe() {}
+    disconnect() {}
+  }
+  act(() => { renderer = create(view("会话同步失败，仍可编辑草稿。"), {
+    createNodeMock: element => element.props.role === "group"
+      ? { clientWidth: 232, ownerDocument: { defaultView: { ResizeObserver } } } : null,
+  }); });
+  const trigger = (id: string) => renderer.root.findByProps({ "data-status-section": id });
+  for (const [id, title] of [["availability", "会话状态"], ["system", "提示 1"]]) {
+    expect(trigger(id).findByProps({ className: "thread-status-label" }).children).toEqual([title]);
+    expect(trigger(id).props["aria-label"]).toBe(title);
+    expect(panel(renderer, id).props["aria-label"]).toBe(title);
+  }
+  expect(trigger("availability").props.tooltip).toContain("会话同步失败，仍可编辑草稿。");
+  expect(trigger("system").props.tooltip).toContain("实际失败原因");
+  expect(visiblePanels(renderer)).toEqual([]);
+  act(() => renderer.root.findByProps({ className: "composer-status-icon thread-status-more" }).props.onClick({ currentTarget: menuSource }));
+  expect(menu?.actions.map(({ label }) => label)).toEqual(["任务 1", "队列 1"]);
+  act(() => { void menu!.actions.find(({ id }) => id === "queue")!.run(); });
+  expect(panel(renderer, "queue").props["aria-label"]).toBe("队列 1");
+  act(() => renderer.update(view("路由正在恢复")));
+  expect(trigger("availability").props["aria-label"]).toBe("会话状态");
+  expect(trigger("availability").props.tooltip).toContain("路由正在恢复");
+  expect(visiblePanels(renderer)).toEqual(["queue"]);
+  click(renderer, "availability");
+  expect(panel(renderer, "availability").findByType("p").children).toEqual(["路由正在恢复"]);
+  act(() => renderer.unmount());
+});
+
+test("只有溢出入口消失时交还输入框焦点，用户已离开时不归焦", () => {
+  let renderer!: ReactTestRenderer;
+  let restore = 0;
+  let menu: ChatItemMenuRequest | undefined;
+  const body = {};
+  const doc = { body, activeElement: body, defaultView: { requestAnimationFrame: (run: () => void) => run() } };
+  const menuButton = { isConnected: true, ownerDocument: doc, getRootNode: () => doc,
+    closest: () => ({ dataset: { statusMenu: "" } }) };
+  class ResizeObserver {
+    observe() {}
+    disconnect() {}
+  }
+  const view = (includeTasks: boolean) => <ChatItemMenuContext.Provider value={request => { menu = request; }}>
+    <ThreadStatusBar {...props()} conversations={[queued]} tasks={includeTasks ? tasks : undefined}
+      onFocusComposer={() => restore++} />
+  </ChatItemMenuContext.Provider>;
+  act(() => { renderer = create(view(true), { createNodeMock: element => element.props.role === "group"
+    ? { clientWidth: 132, ownerDocument: { defaultView: { ResizeObserver } } } : null }); });
+  const region = () => renderer.root.findByProps({ "data-testid": "thread-status" });
+  const focusOverflow = () => {
+    expect(renderer.root.findByProps({ className: "composer-status-icon thread-status-more" }).props["data-status-menu"]).toBe("");
+    menuButton.isConnected = true;
+    act(() => region().props.onFocusCapture({ target: menuButton }));
+  };
+  focusOverflow();
+  menuButton.isConnected = false;
+  act(() => renderer.update(view(false)));
+  expect(restore).toBe(1);
+  act(() => renderer.update(view(true)));
+  focusOverflow();
+  act(() => region().props.onBlurCapture({ relatedTarget: {}, currentTarget: { contains: () => false } }));
+  menuButton.isConnected = false;
+  act(() => renderer.update(view(false)));
+  expect(restore).toBe(1);
+  act(() => renderer.update(view(true)));
+  focusOverflow();
+  act(() => renderer.root.findByProps({ className: "composer-status-icon thread-status-more" }).props.onClick({ currentTarget: menuButton }));
+  act(() => region().props.onBlurCapture({ relatedTarget: {}, currentTarget: { contains: () => false } }));
+  menuButton.isConnected = false;
+  act(() => renderer.update(view(false)));
+  expect(restore).toBe(1);
+  act(() => menu?.onVisibilityChange?.(false));
+  expect(restore).toBe(2);
   act(() => renderer.unmount());
 });
 
@@ -160,7 +266,6 @@ test("已有队列同步出错不改变条目、展开状态或消息内容", ()
     <ThreadStatusBar {...props()} conversations={[queued]} syncError={syncError} />
   </ComposerDiagnosticsContext.Provider>;
   act(() => { renderer = create(view()); });
-  click(renderer, "queue");
   const before = renderer.root.findByProps({ "data-status-section": "queue" }).props["aria-label"];
   act(() => renderer.update(view("后端暂时无法同步")));
   expect(renderer.root.findByProps({ "data-status-section": "queue" }).props["aria-label"]).toBe(before);
@@ -182,7 +287,7 @@ test("空任务不占位；任务管理来自原生状态菜单，不改变展�
   click(renderer, "tasks");
   expect(visiblePanels(renderer)).toEqual(["tasks"]);
   act(() => renderer.root.findByProps({ "data-status-section": "tasks" }).props.onContextMenu({
-    clientX: 12, clientY: 24, preventDefault() {}, stopPropagation() {},
+    currentTarget: menuSource, clientX: 12, clientY: 24, preventDefault() {}, stopPropagation() {},
   }));
   expect(menu?.anchor).toEqual({ x: 12, y: 24 });
   expect(menu?.actions.map(action => action.label)).toEqual(["打开会话任务"]);
@@ -229,6 +334,8 @@ test("已有任务同步失败保留任务和折叠状态，并记录原始错�
 test("持续任务首次出现不抢占队列；一次只展示一个详情", () => {
   let renderer!: ReactTestRenderer;
   act(() => { renderer = create(<ThreadStatusBar {...props()} conversations={[queued]} />); });
+  expect(visiblePanels(renderer)).toEqual([]);
+  click(renderer, "queue");
   act(() => renderer.update(<ThreadStatusBar {...props()} conversations={[queued]} tasks={tasks} />));
   expect(renderer.root.findAllByType("button").filter(node => node.props["data-status-section"])
     .map(node => node.props["data-status-section"])).toEqual(["queue", "tasks"]);
@@ -255,8 +362,9 @@ test("本地待确认消息与后端消息共用队列入口，折叠仍保留�
   const submission = { rows: [<Draft key="draft" />], attention: true, feedback: null };
   let renderer!: ReactTestRenderer;
   act(() => { renderer = create(<ThreadStatusBar {...props()} conversations={[queued]} submission={submission} />); });
-  expect(renderer.root.findByProps({ "data-status-section": "queue" }).props["aria-label"]).toBe("队列 1 · 待处理 1");
+  expect(renderer.root.findByProps({ "data-status-section": "queue" }).props["aria-label"]).toBe("队列 1 · 提交恢复 1");
   expect(renderer.root.findAllByProps({ "data-status-section": "submissions" })).toHaveLength(0);
+  click(renderer, "queue");
   act(() => renderer.root.findByType("textarea").props.onChange({ target: { value: "保留的恢复输入" } }));
   click(renderer, "queue");
   act(() => renderer.update(<ThreadStatusBar {...props()} conversations={[queued]} submission={{ ...submission, attention: false }} />));
@@ -264,23 +372,27 @@ test("本地待确认消息与后端消息共用队列入口，折叠仍保留�
   click(renderer, "queue");
   expect(renderer.root.findByType("textarea").props.value).toBe("保留的恢复输入");
   act(() => renderer.update(<ThreadStatusBar {...props()} submission={submission} />));
-  expect(renderer.root.findByProps({ "data-status-section": "queue" }).props["aria-label"]).toBe("待处理 1");
+  expect(renderer.root.findByProps({ "data-status-section": "queue" }).props["aria-label"]).toBe("提交恢复 1");
   act(() => renderer.update(<ThreadStatusBar {...props()} submission={{ ...submission, rows: [] }} />));
   expect(renderer.toJSON()).toBeNull();
+  act(() => renderer.update(<ThreadStatusBar {...props()} submission={submission} />));
+  expect(visiblePanels(renderer)).toEqual([]);
+  click(renderer, "queue");
+  expect(renderer.root.findByType("textarea").props.value).toBe("");
   act(() => renderer.unmount());
 });
 
-test("条目移除后不留空详情，重新出现及切换 owner 后默认展开", () => {
+test("条目移除后不留空详情，重新出现及切换 owner 后默认折叠", () => {
   let renderer!: ReactTestRenderer;
   act(() => { renderer = create(<ThreadStatusBar key="a" {...props()} conversations={[queued]} />); });
   click(renderer, "queue");
   act(() => renderer.update(<ThreadStatusBar key="a" {...props()} />));
   expect(renderer.toJSON()).toBeNull();
   act(() => renderer.update(<ThreadStatusBar key="a" {...props()} conversations={[queued]} />));
-  expect(panel(renderer, "queue").props.hidden).toBe(false);
+  expect(panel(renderer, "queue").props.hidden).toBe(true);
   click(renderer, "queue");
   act(() => renderer.update(<ThreadStatusBar key="b" {...props()} conversations={[queued]} />));
-  expect(panel(renderer, "queue").props.hidden).toBe(false);
+  expect(panel(renderer, "queue").props.hidden).toBe(true);
   act(() => renderer.unmount());
 });
 
@@ -290,10 +402,13 @@ test("Escape 只折叠当前详情并归焦，子控件已处理的 Escape 不�
   act(() => { renderer = create(<ThreadStatusBar {...props()} conversations={[queued]} tasks={tasks} />, {
     createNodeMock: element => element.type === "button" ? { focus: () => { focused = element.props["data-status-section"]; } } : null,
   }); });
-  const event = { key: "Escape", defaultPrevented: true, nativeEvent: { isComposing: false }, preventDefault() {}, stopPropagation() {} };
-  act(() => panel(renderer, "queue").props.onKeyDown(event));
+  click(renderer, "queue");
+  const status = renderer.root.findByProps({ className: "thread-status" });
+  const event = { key: "Escape", nativeEvent: { isComposing: false }, target: {},
+    currentTarget: { contains: () => true }, preventDefault() {}, stopPropagation() {} };
+  act(() => status.props.onKeyDown({ ...event, defaultPrevented: true }));
   expect(panel(renderer, "queue").props.hidden).toBe(false);
-  act(() => panel(renderer, "queue").props.onKeyDown({ ...event, defaultPrevented: false }));
+  act(() => status.props.onKeyDown({ ...event, defaultPrevented: false }));
   expect(panel(renderer, "queue").props.hidden).toBe(true);
   expect(panel(renderer, "tasks").props.hidden).toBe(true);
   expect(focused).toBe("queue");
@@ -307,10 +422,11 @@ test("队列菜单复用投递边界、撤回和清空 writer", async () => {
     onChangePolicy: async (...args: unknown[]) => { calls.push(args); } } };
   let renderer!: ReactTestRenderer;
   let menu: ChatItemMenuRequest | undefined;
-  const view = (conversations: typeof value.conversations) => <ChatItemMenuContext.Provider value={value => { menu = value; }}>
-    <ThreadStatusBar {...value} conversations={conversations} />
+  const view = (conversations: typeof value.conversations, backendBlocked = false) => <ChatItemMenuContext.Provider value={value => { menu = value; }}>
+    <ThreadStatusBar {...value} conversations={conversations} backendBlocked={backendBlocked} />
   </ChatItemMenuContext.Provider>;
   act(() => { renderer = create(view([queued])); });
+  click(renderer, "queue");
   const openActions = () => act(() => renderer.root.findAllByProps({ className: "chat-pending-direction-button" })[0]!.props.onClick());
   const action = (text: string) => renderer.root.findAllByProps({ role: "menuitem" }).find(button => button.children.includes(text));
   openActions();
@@ -326,14 +442,50 @@ test("队列菜单复用投递边界、撤回和清空 writer", async () => {
   act(() => renderer.update(view([queued, second])));
   openActions();
   expect(action("撤回全部排队消息")).toBeUndefined();
-  act(() => renderer.root.findByProps({ "data-status-section": "queue" }).props.onKeyDown({
-    key: "F10", shiftKey: true, preventDefault() {}, stopPropagation() {},
+  const openQueueMenu = () => act(() => renderer.root.findByProps({ "data-status-section": "queue" }).props.onKeyDown({
+    currentTarget: menuSource, key: "F10", shiftKey: true, preventDefault() {}, stopPropagation() {},
   }));
+  openQueueMenu();
   expect(menu?.actions.map(item => item.label)).toEqual(["撤回全部排队消息"]);
+  const beforeDisconnect = menu!.actions[0];
+  act(() => renderer.update(view([queued, second], true)));
+  act(() => renderer.update(view([queued, second])));
+  await act(async () => beforeDisconnect.run());
+  expect(calls).toHaveLength(2);
+  openQueueMenu();
   await act(async () => menu!.actions[0].run());
   expect(calls[2]).toBe("clear");
+  const toggleQueue = renderer.root.findByProps({ "data-status-section": "queue" }).props.onClick;
   act(() => renderer.update(view([])));
+  act(() => toggleQueue());
   expect(renderer.toJSON()).toBeNull();
+  act(() => renderer.update(view([queued])));
+  expect(panel(renderer, "queue").props.hidden).toBe(true);
+  act(() => renderer.unmount());
+});
+
+test("重连后不重开原队列行菜单，本机恢复草稿继续保留", () => {
+  function Draft() {
+    const [text, setText] = useState("");
+    return <textarea value={text} onChange={event => setText(event.target.value)} />;
+  }
+  const queueActions = { onClear: async () => {}, onChangePolicy: async () => {} };
+  const submission = { rows: [<Draft key="draft" />], attention: false, feedback: null };
+  const view = (backendBlocked: boolean) => <ThreadStatusBar {...props()} conversations={[queued]}
+    queueActions={queueActions} submission={submission} backendBlocked={backendBlocked} />;
+  let renderer!: ReactTestRenderer;
+  act(() => { renderer = create(view(false)); });
+  click(renderer, "queue");
+  act(() => renderer.root.findByType("textarea").props.onChange({ target: { value: "我编辑的恢复草稿" } }));
+  const delivery = () => renderer.root.findByProps({ className: "chat-pending-direction-button" });
+  act(() => delivery().props.onClick());
+  expect(delivery().props["aria-expanded"]).toBe(true);
+  act(() => renderer.update(view(true)));
+  expect(renderer.root.findAllByProps({ className: "chat-pending-direction-button" })).toHaveLength(0);
+  act(() => renderer.update(view(false)));
+  expect(delivery().props["aria-expanded"]).toBe(false);
+  expect(renderer.root.findByType("textarea").props.value).toBe("我编辑的恢复草稿");
+  expect(visiblePanels(renderer)).toEqual(["queue"]);
   act(() => renderer.unmount());
 });
 
@@ -352,6 +504,78 @@ test("边界切换失败只标记原消息，保留原边界，详细原因交�
   expect(renderer.root.findAllByType("span").filter(node => node.props.role === "alert")).toHaveLength(1);
   expect(JSON.stringify(renderer.toJSON())).not.toContain("HTTP 409");
   expect(messages).toEqual([`message_id=${queued.userMessage!.message_id}: HTTP 409 snapshot_version=7, current=8`]);
+  act(() => renderer.unmount());
+});
+
+test("撤回失败使队列入口重新出现，但详情保持折叠", async () => {
+  const removal = Promise.withResolvers<void>();
+  const queueActions = { onClear: async () => {}, onRemove: () => removal.promise };
+  let renderer!: ReactTestRenderer;
+  const view = (conversations: ThreadStatusBarProps["conversations"], backendBlocked = false) => <ThreadStatusBar {...props()}
+    conversations={conversations} queueActions={queueActions} backendBlocked={backendBlocked}
+    availability={backendBlocked ? { message: "会话正在同步" } : undefined} />;
+  act(() => { renderer = create(view([queued])); });
+  click(renderer, "queue");
+  const button = renderer.root.findAllByType("button").find(node => node.props["aria-label"] === "撤回排队消息")!;
+  act(() => button.props.onClick());
+  expect(renderer.toJSON()).toBeNull();
+  act(() => renderer.update(view([])));
+  await act(async () => removal.reject(new Error("撤回回执丢失")));
+  expect(visiblePanels(renderer)).toEqual([]);
+  click(renderer, "queue");
+  expect(panel(renderer, "queue").findByProps({ role: "alert" }).children).toContain("撤回回执丢失");
+  act(() => renderer.update(view([], true)));
+  expect(renderer.root.findAllByProps({ "data-status-section": "queue" })).toHaveLength(0);
+  act(() => renderer.update(view([])));
+  expect(renderer.toJSON()).toBeNull();
+  act(() => renderer.unmount());
+});
+
+test("重连后迟到的撤回错误只写入诊断，不恢复队列提示", async () => {
+  const removal = Promise.withResolvers<void>();
+  const messages: string[] = [];
+  const report = (message: string) => messages.push(message);
+  const queueActions = { onClear: async () => {}, onRemove: () => removal.promise };
+  const view = (conversations: ThreadStatusBarProps["conversations"], backendBlocked = false) =>
+    <ComposerDiagnosticsContext.Provider value={report}>
+      <ThreadStatusBar {...props()} conversations={conversations} queueActions={queueActions} backendBlocked={backendBlocked} />
+    </ComposerDiagnosticsContext.Provider>;
+  let renderer!: ReactTestRenderer;
+  act(() => { renderer = create(view([queued])); });
+  click(renderer, "queue");
+  act(() => renderer.root.findByProps({ "aria-label": "撤回排队消息" }).props.onClick());
+  act(() => renderer.update(view([], true)));
+  act(() => renderer.update(view([])));
+  await act(async () => removal.reject(new Error("原连接的撤回响应失效")));
+  expect(renderer.toJSON()).toBeNull();
+  expect(messages).toEqual(["原连接的撤回响应失效"]);
+  act(() => renderer.unmount());
+});
+
+test("重连读取原排队消息，迟到回执不能撤销本次连接的乐观投影", async () => {
+  const oldRemoval = Promise.withResolvers<void>();
+  const newRemoval = Promise.withResolvers<void>();
+  let calls = 0;
+  const queueActions = { onClear: async () => {}, onRemove: () => (++calls === 1 ? oldRemoval : newRemoval).promise };
+  const view = (backendBlocked: boolean, conversations = [queued]) => <ThreadStatusBar {...props()}
+    conversations={conversations} queueActions={queueActions} backendBlocked={backendBlocked} />;
+  let renderer!: ReactTestRenderer;
+  act(() => { renderer = create(view(false)); });
+  const withdraw = () => {
+    click(renderer, "queue");
+    act(() => renderer.root.findByProps({ "aria-label": "撤回排队消息" }).props.onClick());
+  };
+  withdraw();
+  expect(renderer.toJSON()).toBeNull();
+  act(() => renderer.update(view(true)));
+  act(() => renderer.update(view(false)));
+  withdraw();
+  expect(calls).toBe(2);
+  await act(async () => oldRemoval.resolve());
+  expect(renderer.toJSON()).toBeNull();
+  act(() => renderer.update(view(false, [])));
+  await act(async () => newRemoval.resolve());
+  expect(renderer.toJSON()).toBeNull();
   act(() => renderer.unmount());
 });
 

@@ -16,6 +16,7 @@ const failureTitles = {
   submission: "thread.status.sendBlocked",
   execution: "chat.status.turnFailed",
   "execution-control": "thread.status.executionControlFailed",
+  "composer-operation": "thread.status.composerOperationFailed",
   navigation: "thread.status.navigationFailed",
   activity: "thread.status.activityFailed",
   compaction: "thread.status.compactionFailed",
@@ -56,7 +57,8 @@ function NoticeErrorDetails({ text, copyText }: { text: string; copyText: string
 }
 
 function NoticeMessage({ notice }: { notice: ThreadSystemNotice }) {
-  const canCopy = notice.kind === "navigation" || notice.kind === "history-sync" || notice.kind === "execution-sync";
+  const canCopy = notice.kind === "navigation" || notice.kind === "history-sync" || notice.kind === "execution-sync"
+    || notice.kind === "composer-operation";
   const menu = useChatItemMenu(() => [copyItemAction(notice.diagnostic ?? notice.message)], canCopy);
   if (notice.kind === "compaction" && notice.message) return <p>{notice.message}</p>;
   const summary = notice.message ? failureSummary(notice.message) : t("chat.status.noDetails");

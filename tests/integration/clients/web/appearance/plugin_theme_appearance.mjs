@@ -5,7 +5,7 @@ import { parse as parseJsonc, modify, applyEdits } from 'jsonc-parser';
 import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { testControl } from '../../../../support/e2e_control/browser_client.mjs';
-import { openSessionThreads } from '../../../../support/workbench/session-navigation.mjs';
+import { openSessionTeams } from '../../../../support/workbench/session-navigation.mjs';
 import { pluginScopeSelector, selectPluginScope } from '../../../../support/workbench/service_plugin_controls.mjs';
 import { readSavedSettings } from '../../../../support/workbench/settings.mjs';
 import { previewComposerFrame } from '../composer_frame.mjs';
@@ -997,12 +997,12 @@ try {
   assert(installedTexture.requestId && unlisted.requestId);
   result.textures = { package: texturePaths, selected: await paintedTexture(), requestId: installedTexture.requestId, rejectedRequestId: unlisted.requestId };
   await checkpoint('team-button-texture');
-  const threads = await openSessionThreads(page, { workspaceId: created.owner.workspace_id, sessionId: result.sessionId });
-  const newTeam = threads.getByRole('button', { name: '新建团队', exact: true });
+  const teams = await openSessionTeams(page, { workspaceId: created.owner.workspace_id, sessionId: result.sessionId });
+  const newTeam = teams.getByRole('button', { name: '新建团队', exact: true });
   await expect.poll(() => newTeam.evaluate(node => getComputedStyle(node, '::after').borderImageSource)).toContain(textureUrl);
   await newTeam.click();
   const teamName = '主题验收团队';
-  await threads.getByRole('textbox', { name: '团队名称', exact: true }).fill(teamName);
+  await teams.getByRole('textbox', { name: '团队名称', exact: true }).fill(teamName);
   const teamCreated = page.waitForResponse(response => response.request().method() === 'POST'
     && new URL(response.url()).pathname === `/api/v1/sessions/${result.sessionId}/teams`);
   await newTeam.click();
@@ -1010,8 +1010,8 @@ try {
   const teamResult = await teamResponse.json();
   assert.equal(teamResponse.status(), 201, JSON.stringify(teamResult));
   assert.equal(teamResult.request_id, teamResponse.headers()['x-request-id']);
-  const teamCard = threads.locator(`[data-team-id="${teamResult.data.team_id}"]`);
-  await expect(teamCard.getByText(teamName, { exact: true })).toBeVisible();
+  await expect(teams.getByRole('combobox', { name: '选择团队' })).toHaveValue(teamResult.data.team_id);
+  await expect(teams.locator('option:checked')).toHaveText(teamName);
   result.textures.teamCreated = { name: teamName, requestId: teamResult.request_id };
   await checkpoint('texture-accessibility');
   const contrastAssetRequests = () => [...new Set(result.responses.filter(response => response.requestId)

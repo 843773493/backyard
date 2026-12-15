@@ -124,6 +124,8 @@ try {
   await send('批量撤回一', true);
   await send('批量撤回二', true);
   await expect(rows).toHaveCount(2);
+  await expect(queueTrigger).toHaveAttribute('aria-expanded', 'false');
+  await queueTrigger.click();
   const batchCommit = Promise.withResolvers();
   const releaseBatch = Promise.withResolvers();
   await page.route(url => url.pathname === queuePath, async route => {
@@ -154,6 +156,8 @@ try {
   await batchResponse;
   await expect.poll(order).toEqual(['A 普通消息']);
   await expect(rows).toHaveCount(1);
+  await expect(queueTrigger).toHaveAttribute('aria-expanded', 'false');
+  await queueTrigger.click();
   await expect(rows.first().locator('.chat-pending-drag-handle')).toHaveCount(0);
   await status.screenshot({ path: join(artifacts, 'queue-single.png') });
   const acceptedB = await send('B 用户回答', true);
@@ -245,8 +249,19 @@ try {
     .flatMap(turn => turn.user_messages.filter(message => queuedMessageIds.has(message.message_id)).map(message => message.content));
   expect(result.consumedOrder).toEqual(['B 用户回答', 'A 普通消息', '执行领取与撤回竞争']);
   await expect(rows).toHaveCount(0);
-  await expect(queueTrigger).toHaveText('撤回队列失败');
+  await expect(queueTrigger).toHaveText('队列');
+  if (await queueTrigger.getAttribute('aria-expanded') === 'false') await queueTrigger.click();
+  await expect(surface.locator('[data-status-panel="queue"]').getByRole('alert')).toContainText('撤回队列失败');
   expect((await api(questions, { headers })).count).toBe(2);
+  await queueTrigger.click();
+  await page.setViewportSize({ width: 300, height: 700 });
+  const statusOverflow = status.locator('[data-status-menu=""]');
+  await expect(statusOverflow).toBeVisible();
+  await statusOverflow.focus();
+  await expect(statusOverflow).toBeFocused();
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await expect(statusOverflow).toHaveCount(0);
+  await expect(composer).toBeFocused();
   await page.setViewportSize({ width: 720, height: 600 });
   await trigger.click();
   await expect(surface.locator('.composer-question')).toHaveCount(2);

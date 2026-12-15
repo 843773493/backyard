@@ -411,7 +411,7 @@ def test_prepare_reuses_only_pure_predecessor_validation_within_one_attempt(
     for _connection, _snapshot, statements in reads:
         assert any("FROM context_assemblies WHERE assembly_id =" in sql for sql in statements)
         for table in (
-            "context_plans", "context_plan_refs", "context_plan_contributions", "tool_set_snapshots",
+            "context_plans", "context_plan_contributions", "tool_set_snapshots",
             "assembly_item_refs", "context_assembly_contributions", "context_assembly_selections",
         ):
             assert any(f"FROM {table} WHERE" in sql for sql in statements), table

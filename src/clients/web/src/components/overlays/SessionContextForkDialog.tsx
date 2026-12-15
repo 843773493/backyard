@@ -11,6 +11,13 @@ import { errorMessage } from "../../utils/errorMessage";
 import { SessionForkDestination } from "./SessionForkDestination";
 import { copyTextToClipboard } from "../../utils/clipboard";
 
+function forkAnchorLabel(anchor: { anchor_kind?: string | null; anchor_preview?: string | null } | null): string {
+  return anchor?.anchor_preview || t(`navigation.fork.anchorKind.${
+    ["user_input", "assistant_output", "tool_call", "tool_result"].includes(anchor?.anchor_kind ?? "")
+      ? anchor?.anchor_kind : "other"
+  }`);
+}
+
 export default function SessionContextForkDialog({
   state, workspaces, onCancel, onSubmit, onSelectionChange,
 }: {
@@ -111,10 +118,7 @@ export default function SessionContextForkDialog({
     last_completed_turn_fork: t('navigation.fork.lastCompletedDescription'),
     full_rollout_copy: t('navigation.fork.fullHistoryDescription'),
   }[copyRange];
-  const anchorLabel = sourcePoint?.anchor_preview || t(`navigation.fork.anchorKind.${
-    ["user_input", "assistant_output", "tool_call", "tool_result"].includes(sourcePoint?.anchor_kind ?? "")
-      ? sourcePoint?.anchor_kind : "other"
-  }`);
+  const anchorLabel = forkAnchorLabel(sourcePoint);
   const locked = state.submitting || state.frozenRequest !== null;
   const defaultTitle = resetForkNumber && sourcePoint ? `${sourcePoint.source_title}-1` : sourcePoint?.title;
   const selection = sourceTasks.tasks?.filter(task => taskChoices.has(task.taskId)) ?? [];
@@ -349,14 +353,13 @@ export default function SessionContextForkDialog({
           </div>
         </> : state.publishedTitle ? <p>{t('navigation.fork.createdWithFollowup', state.publishedTitle)}</p>
           : !state.error ? <p role="status">{t('navigation.fork.loadingHistory')}</p> : null}
-        {state.unsafeBoundary ? <div className="session-name-error" role="alert">
-          <p>{t('navigation.fork.incompleteTools')}</p>
-          <button type="button" onClick={() => void onSelectionChange({ mode: "last_completed_turn_fork", anchorMode: "inclusive" })}>
-            {t('navigation.fork.lastCompleted')}
-          </button>
-        </div> : state.error ? <div className="session-name-error failure-summary" role="alert">{failureSummary(state.error)}</div> : null}
+        {state.safeAnchor ? <p role="alert">{state.error}</p>
+          : state.error ? <div className="session-name-error failure-summary" role="alert">{failureSummary(state.error)}</div> : null}
         </div>
         <div className="session-name-actions">
+          {state.safeAnchor ? <button type="button" className="fork-safe-anchor" onClick={() => void onSelectionChange({ useSafeAnchor: true })}>
+            {t('navigation.fork.useSafeAnchor', forkAnchorLabel(state.safeAnchor))}
+          </button> : null}
           <button type="button" disabled={state.submitting} onClick={onCancel}>{t(state.publishedTitle ? 'navigation.close' : 'navigation.cancel')}</button>
           <button type="submit" className="session-name-confirm" disabled={!sourcePoint || (!state.frozenRequest && (!resourcesReady || !readyAgent)) || state.submitting || !targetContainerUri.trim()}>
             {state.publishedTitle ? t(state.submitting ? 'navigation.fork.creating' : 'navigation.fork.retry')

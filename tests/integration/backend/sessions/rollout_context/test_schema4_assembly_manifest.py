@@ -103,6 +103,7 @@ from tests.harness.python.run_context import TestRunContext
 from tests.integration.backend.sessions.rollout_context._channel_version_fixtures import (
     restore_schema19,
 )
+from tests.support.rollout.context_registry import restore_v42_plan_storage
 from tests.support.rollout.view_mutations import mutate_view_members
 
 
@@ -688,6 +689,7 @@ def test_cold_read_checks_manifest_ref_thread_field(assembly_case, sibling_assem
 def _restore_schema18(case: AssemblyCase) -> None:
     """真实旧表：旧的内联二元 UNIQUE，所有已封存行和 ordinal 原样保留。"""
     restore_schema19(case.connection)
+    restore_v42_plan_storage(case.connection)
     captured = {}
     for table in ("assembly_item_refs", "context_assembly_selections"):
         columns = [row[1] for row in case.connection.execute(f"PRAGMA table_info({table})") if row[1] != "ref_thread_id"]
@@ -1058,7 +1060,6 @@ def test_missing_plan_is_rejected_before_assembly_indices_without_repair(assembl
     snapshot = _seal(case, "missing")
     with case.connection:
         for table in (
-            "context_plan_refs",
             "context_plan_contributions",
             "tool_set_snapshots",
             "context_plans",
@@ -1114,7 +1115,7 @@ def test_registration_cannot_authorize_another_assembly(assembly_case):
 
 
 @pytest.mark.parametrize(
-    "table", ["context_plan_refs", "context_plan_contributions", "tool_set_snapshots"]
+    "table", ["context_plan_contributions", "tool_set_snapshots"]
 )
 def test_missing_plan_indices_fail_closed(assembly_case, table):
     case = assembly_case

@@ -8,6 +8,7 @@ import { useTraceNavigation } from '../../../web/src/hooks/runtime/useTraceNavig
 import { useRequestLogNavigation } from '../../../web/src/hooks/runtime/useRequestLogNavigation.js';
 import type { TranscriptViewportController } from '../../../web/src/components/chat/useTranscriptVirtualScroller.js';
 import type { TranscriptViewportPosition, TranscriptViewportChangeReason } from '../../../web/src/components/chat/useTranscriptNavigation.js';
+import { transcriptNodePosition } from '../../../web/src/components/chat/useTranscriptNavigation.js';
 import { nodeKey, type TranscriptNodeKey } from '../../../web/src/state/timeline/transcriptNodes.js';
 import { EditorPaneSelectionChangeReason } from '../../upstream/src/vs/workbench/common/editor.js';
 import type { ThreadLocation } from './threadPane.js';
@@ -26,6 +27,8 @@ import WarmConfirmProvider from '../../../web/src/components/shell/WarmConfirmPr
 import TooltipButton from '../../../web/src/components/overlays/TooltipButton.js';
 import { ComposerContext } from '../../../web/src/hooks/app/appContext.js';
 import { useThreadSessionRuntime, type ThreadSessionSeed } from '../../../web/src/hooks/session/useThreadSessionRuntime.js';
+import { useSessionTeams } from '../../../web/src/hooks/session/useSessionTeams.js';
+import { useSessionControl } from '../../../web/src/hooks/session/useSessionDirectory.js';
 import { useChildThreadLoader } from '../../../web/src/hooks/session/useChildThreadLoader.js';
 import { getSession } from '../../../web/src/api.js';
 import { getSessionTurnBootstrap } from '../../../web/src/api/session/sessionTurnHistory.js';
@@ -107,7 +110,7 @@ function ThreadConversation({ input, seed, active, editors, groupId, commands, n
     input.resourceTab = 'tasks';
     onUpdate();
   };
-  const [teamFilter, setTeamFilter] = useState('all');
+  const [teamId, setTeamId] = useState<string>();
   const [resourceRatio, setResourceRatio] = useState(input.resourceRatio);
   const [browserRatio, setBrowserRatio] = useState(0.73);
   const [browserView, setBrowserView] = useState<'closed' | 'shown' | 'maximized'>('closed');
@@ -187,16 +190,16 @@ function ThreadConversation({ input, seed, active, editors, groupId, commands, n
   } : undefined;
   const threadsVisible = active && input.resourcesVisible && input.resourceTab === 'threads';
   const [archiveScope, setArchiveScope] = useState(false);
-  const children = useChildThreadLoader({ apiPort: 0, workspaceId: requestKey, sessionId: owner.sessionId,
-    enabled: active && !timeline?.restoredFromCache && !availability.deletion,
-    teamsOnly: !threadsVisible || archiveScope || availability.archived !== null,
-    reportThreadId: owner.threadId !== seed.session.thread_id ? owner.threadId : undefined });
+  const control = useSessionControl(0, requestKey, owner.sessionId, active && !timeline?.restoredFromCache && !availability.deletion);
+  const showThreads = threadsVisible && !archiveScope && availability.archived === null;
+  const reportThread = owner.threadId !== seed.session.thread_id ? owner.threadId : undefined;
+  const children = useChildThreadLoader(showThreads || reportThread ? control : null, showThreads ? undefined : reportThread);
+  const teams = useSessionTeams(control, input.resourcesVisible && input.resourceTab === 'teams');
   const reportTurn = children.threads.find(item => item.thread_id === owner.threadId && item.report_status !== 'unknown')?.report_turn_id;
   const currentChildTitle = state.threadSelection?.display_title;
   useEffect(() => { if (currentChildTitle) input.refreshChildTitle(currentChildTitle); }, [input, currentChildTitle]);
-  const openThreadList = (filter: string) => {
-    setArchiveScope(false);
-    setTeamFilter(filter); input.resourcesVisible = true; input.resourceTab = 'threads'; onUpdate();
+  const openTeam = (id: string) => {
+    setTeamId(id); input.resourcesVisible = true; input.resourceTab = 'teams'; onUpdate();
   };
   const [mcpAuthorizationHref, setMcpAuthorizationHref] = useState<string>();
   const observeMcpAuthorization = active && !readOnlyComposer && !composerUnavailable;
@@ -328,7 +331,7 @@ function ThreadConversation({ input, seed, active, editors, groupId, commands, n
               onCloseNavigation();
               void content.switchContentView('agent').catch((error: unknown) => onError(String(error)));
             } },
-          teams: { items: children.teams, onOpen: openThreadList, error: threadsVisible ? null : children.error },
+          teams: { items: teams.data?.items ?? [], onOpen: openTeam, error: teams.error },
           tasks: { ...runtime.persistentTasks,
             onManage: () => openTasks({ action: 'list', sequence: ++taskIntentSequence.current }),
             onAction: async (task, action) => {
@@ -374,7 +377,7 @@ function ThreadConversation({ input, seed, active, editors, groupId, commands, n
       }} /> : null}
       <ResourceView input={input} runtime={runtime} editors={editors} groupId={groupId} commands={commands} notifications={notifications} active={active} attachment={input.selectedAttachment ?? null} filePreview={filePreview} ratio={splitRatio} onBrowserViewChange={setBrowserView} onUpdate={onUpdate} showFileTreeMenu={showFileTreeMenu} onError={onError}
         childrenSnapshot={children} archiveScope={archiveScope} onToggleArchiveScope={() => setArchiveScope(value => !value)}
-        teamFilter={teamFilter} onTeamFilterChange={setTeamFilter}
+        teams={teams} teamId={teamId} onSelectTeam={setTeamId}
         taskIntent={taskIntent} onForkThread={(threadId, point) => fork({ ...point, threadId })} /></div></div>
     </WorkspaceFileReferenceProvider>
     </TranscriptEditorContext.Provider></ComposerContext.Provider></ContextNoticeContinuationContext.Provider>;
@@ -607,10 +610,7 @@ export class ChatSurface {
   }
   private revealTranscriptNode(key: TranscriptNodeKey, preview = false): IDisposable {
     const generation = ++this.previewGeneration;
-    const position: TranscriptViewportPosition = { reading_anchor: {
-      node_key: key,
-      content_position: { block: 0, offset_px: 0 }, viewport_offset_px: 0,
-    }, follow_latest: false };
+    const position = transcriptNodePosition(key);
     const viewport = this.requireViewport();
     if (preview) { viewport.showConversation(true); viewport.navigate(position, true); }
     else this.revealLocation({ kind: 'viewport', position });

@@ -108,7 +108,7 @@ def test_backend_route_change_invalidates_existing_lease(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("path", ["jobs/control/events", "sessions/ses/threads/thr/history/events",
-                                  "sessions/ses/child-threads/events", "mcp/events", "debug/node/events",
+                                  "sessions/ses/control/events", "mcp/events", "debug/node/events",
                                   "sessions/ses/bootstrap"])
 async def test_real_proxy_selects_observation_pool(registry: GatewayWorkspaceRegistry, path: str) -> None:
     used = []
@@ -382,7 +382,7 @@ async def test_binary_proxy_forwards_chunks_and_closes_upstream() -> None:
         ("sessions/ses/threads/thr/questions/events", True),
         ("jobs/control/events", True),
         ("sessions/ses/threads/thr/history/events", True),
-        ("sessions/ses/child-threads/events", True),
+        ("sessions/ses/control/events", True),
         ("mcp/events", True),
         ("debug/node/events", True),
         ("workspaces/ws/jobs/control/events", True),

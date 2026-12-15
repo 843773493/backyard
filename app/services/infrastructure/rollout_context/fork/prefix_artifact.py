@@ -217,7 +217,6 @@ def _write_facts(
         ("context_assembly_selections", "assembly_id", "fork_selected_assemblies"),
         ("tool_set_snapshots", "assembly_id", "fork_selected_assemblies"),
         ("context_plans", "plan_id", "fork_selected_plans"),
-        ("context_plan_refs", "plan_id", "fork_selected_plans"),
         ("context_plan_contributions", "plan_id", "fork_selected_plans"),
         ("context_plan_seal_failures", "plan_id", "fork_selected_plans"),
         ("context_views", "view_id", "fork_copy_views"),

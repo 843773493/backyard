@@ -6,6 +6,7 @@ import sqlite3
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
+from app.domain.itemized.enums import ControlOutcome
 from app.schemas.internal_v2.thread_notices import ThreadNoticeState
 from app.services.infrastructure.rollout_context.execution.terminal_helpers import (
     read_terminal_result,
@@ -15,14 +16,18 @@ from app.services.infrastructure.rollout_context.storage.primitives import (
 )
 
 if TYPE_CHECKING:
+    from app.services.infrastructure.rollout_context.execution.store import (
+        RolloutExecutionStore,
+    )
     from app.services.infrastructure.rollout_context.storage.service import (
         RolloutStorage,
     )
 
 
 class ThreadNoticeStore:
-    def __init__(self, storage: RolloutStorage) -> None:
+    def __init__(self, storage: RolloutStorage, executions: RolloutExecutionStore) -> None:
         self._storage = storage
+        self._executions = executions
 
     @staticmethod
     def _snapshot(
@@ -54,13 +59,16 @@ class ThreadNoticeStore:
                 for notice_id in ids:
                     execution_id = notice_id.removeprefix("execution:")
                     try:
-                        admission = self._storage.executions.execution_admission(
+                        admission = self._executions.execution_admission(
                             session_id, thread_id=thread_id, execution_id=execution_id, writer_connection=connection,
                         )
                     except KeyError:
                         continue
                     terminal = read_terminal_result(connection, execution_id=execution_id, turn_id=admission.turn_id)
-                    if terminal is not None and terminal.failure is not None:
+                    if terminal is not None and (
+                        terminal.outcome in {ControlOutcome.FAILED, ControlOutcome.EXECUTION_LOST}
+                        or terminal.failure is not None
+                    ):
                         failed.add(notice_id)
                 return failed
         except RolloutNotMaterializedError:

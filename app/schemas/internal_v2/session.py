@@ -17,7 +17,6 @@ from .session_context import (
     SessionResourceIdentity,
 )
 from .session_resource import SessionResourceKind
-from .team import TeamBoardSummaryDTO
 from .workspace_resource import WorkspaceResourceDTO
 
 TitleSource = Literal["default", "user", "auto"]
@@ -419,7 +418,6 @@ class ChildThreadListDTO(BaseModel):
     parent_session_id: str
     items: list[ChildThreadSummaryDTO] = Field(default_factory=list)
     total: int
-    teams: list[TeamBoardSummaryDTO] = Field(default_factory=list)
 
 
 class SessionMainThreadDTO(BaseModel):

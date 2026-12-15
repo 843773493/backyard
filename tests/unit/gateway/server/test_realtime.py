@@ -371,7 +371,7 @@ def test_rejects_invalid_auth_and_unregistered_write(realtime_client):
 
 @pytest.mark.parametrize("path", [
     "/api/v1/mcp/events", "/api/v1/config/events/stream", "/api/v1/jobs/control/events",
-    "/api/v1/debug/node/events", "/api/v1/sessions/ses_example/child-threads/events",
+    "/api/v1/debug/node/events", "/api/v1/sessions/ses_example/control/events",
     "/api/v1/sessions/ses_example/resources/events",
     "/api/v1/sessions/ses_example/threads/thr_example/history/events",
     "/api/v1/sessions/ses_example/threads/thr_example/transcript/events",

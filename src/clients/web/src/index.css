@@ -318,6 +318,14 @@ body > #root {
   flex-shrink: 0;
 }
 
+.session-context-fork-dialog .session-name-actions {
+  flex-wrap: wrap;
+}
+
+.fork-safe-anchor {
+  overflow-wrap: anywhere;
+}
+
 .session-context-fork-body {
   display: flex;
   flex-direction: column;

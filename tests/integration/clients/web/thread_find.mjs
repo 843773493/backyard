@@ -79,11 +79,18 @@ try {
   const mark = thread.locator('mark[data-message-item-id]');
   await expect(composer).toBeEnabled({ timeout: 25_000 });
   await expect(thread.locator(`.chat-turn[data-turn-id="${old.turn_id}"]`)).toHaveCount(0);
+  const layout = async () => Promise.all([
+    thread.locator('.native-thread-toolbar').boundingBox(),
+    thread.locator('.chat-stream-shell').boundingBox(),
+  ]);
+  const beforeFind = await layout();
+  expect(beforeFind.every(Boolean)).toBe(true);
   await composer.focus();
   await page.keyboard.press('ControlOrMeta+f');
   const find = thread.getByRole('search', { name: '在当前 Thread 中查找' });
   const field = find.getByRole('textbox');
   await expect(field).toBeFocused();
+  expect(await layout()).toEqual(beforeFind);
   const waitSearch = () => page.waitForResponse(response => new URL(response.url()).pathname === threadPath + '/history/search');
   const firstSearch = waitSearch();
   const start = performance.now();
@@ -108,18 +115,43 @@ try {
   await field.press('Enter');
   await expect.poll(() => result.locates.at(-1)?.anchor_message.start_codepoint).toBe(later);
 
-  const setScope = async (label, checked) => {
-    await find.getByRole('button', { name: '选择搜索的消息类型' }).click();
-    const scope = page.getByRole('menuitemcheckbox', { name: new RegExp(`${label}$`) });
-    await expect(scope).toHaveAttribute('aria-checked', String(checked));
+  const gear = find.getByRole('button', { name: '选择搜索的消息类型' });
+  await find.getByRole('button', { name: '下一个匹配项', exact: true }).press('Tab');
+  await expect(gear).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(find.getByRole('button', { name: '关闭', exact: true })).toBeFocused();
+  const filters = page.locator('.boxteam-thread-find-filters');
+  const expectFilterAlignment = async () => {
+    for (const column of [filters.getByRole('checkbox'), filters.locator('.checkbox-label')]) {
+      const positions = await column.evaluateAll(items => items.map(item => item.getBoundingClientRect().left));
+      expect(positions).toHaveLength(3);
+      expect(new Set(positions).size).toBe(1);
+    }
+  };
+  const setScope = async (label, checked, scopes) => {
+    const scope = filters.getByRole('checkbox', { name: label, exact: true });
+    await expect(scope).toHaveAttribute('aria-checked', String(!checked));
     const pending = waitSearch();
     await scope.click();
-    return (await (await pending).json()).data;
+    await expect(scope).toHaveAttribute('aria-checked', String(checked));
+    await expect(gear).toHaveAttribute('aria-expanded', 'true');
+    const response = await pending;
+    expect(response.request().postDataJSON().navigation.scopes).toEqual(scopes);
+    return (await response.json()).data;
   };
-  expect((await setScope('用户消息', true)).items).toEqual([]);
+  await gear.click();
+  await expectFilterAlignment();
+  expect((await setScope('用户消息', false, ['final', 'assistant'])).items).toEqual([]);
   await expect(find.getByRole('status')).toHaveText('前面没有匹配项');
   await expect(mark).toHaveCount(0);
-  await setScope('模型最终回复', true);
+  await setScope('模型最终回复', false, ['assistant']);
+  const processScope = filters.getByRole('checkbox', { name: '模型过程正文', exact: true });
+  await expect(processScope).toHaveAttribute('aria-disabled', 'true');
+  await expectFilterAlignment();
+  await page.keyboard.press('Escape');
+  await expect(filters).toBeHidden();
+  await expect(gear).toBeFocused();
+  await expect(find).toBeVisible();
   const earlierProcess = waitSearch();
   await field.fill(modelQuery);
   const resolveHit = async initial => {
@@ -136,9 +168,12 @@ try {
   };
   const processHit = await resolveHit((await (await earlierProcess).json()).data);
   expect(processHit.preview).toContain('过程中的');
-  await setScope('模型最终回复', false);
-  const final = await resolveHit(await setScope('模型过程正文', true));
+  await gear.click();
+  await setScope('模型最终回复', true, ['assistant', 'final']);
+  const final = await resolveHit(await setScope('模型过程正文', false, ['final']));
   expect(final.preview).toContain('最终回复中的');
+  await gear.click();
+  await expect(filters).toBeHidden();
 
   if (process.env.BOXTEAM_THREAD_FIND_CONTRAST === '1') {
     result.phase = 'contrast';
@@ -152,13 +187,27 @@ try {
       await page.locator('.quick-input-list .monaco-list-row').filter({ hasText: name }).first().click();
       await selecting;
       await expect(page.locator('.monaco-workbench').first()).toHaveClass(new RegExp(`(?:^| )${theme}(?: |$)`));
+      await gear.click();
+      await expect(filters).toBeVisible();
+      await page.mouse.move(0, 0);
       const { stdout, stderr } = await promisify(execFile)('bun', ['run', 'check:theme-contrast', '--', page.url(),
-        '--cdp', `http://127.0.0.1:${port}`, '--selector', '.boxteam-thread-find'], { timeout: 25_000 });
+        '--cdp', `http://127.0.0.1:${port}`, '--selector', '.boxteam-thread-find, .boxteam-thread-find-filters'], { timeout: 25_000 });
       await writeFile(join(artifacts, `contrast-${theme}.log`), stdout + stderr);
       expect(stdout + stderr).not.toContain('[低对比度]');
       await find.screenshot({ path: join(artifacts, `find-${theme}.png`) });
+      await filters.screenshot({ path: join(artifacts, `find-filters-${theme}.png`) });
+      await gear.click();
     }
   }
+  await page.setViewportSize({ width: 720, height: 760 });
+  const narrowThread = await thread.boundingBox();
+  const narrowFind = await find.boundingBox();
+  expect(narrowFind.x).toBeGreaterThanOrEqual(narrowThread.x);
+  expect(narrowFind.x + narrowFind.width).toBeLessThanOrEqual(narrowThread.x + narrowThread.width);
+  await gear.click();
+  await expectFilterAlignment();
+  await page.keyboard.press('Escape');
+  await expect(filters).toBeHidden();
   await field.press('Escape');
   await expect(find).toBeHidden();
   await expect(mark).toHaveCount(0);

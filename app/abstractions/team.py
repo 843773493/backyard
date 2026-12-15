@@ -8,6 +8,7 @@ from app.core.session_control_store.collaboration_fanout import (
 )
 from app.domain.itemized.runtime_wakeup import RuntimeExecutionWakeup
 from app.schemas.internal_v2.team import (
+    SessionTeamDirectoryDTO,
     TeamBoardDTO,
     TeamBoardSummaryDTO,
     TeamEventDTO,
@@ -62,9 +63,10 @@ class TeamCoordinationProtocol(Protocol):
     ) -> TeamBoardDTO: ...
 
     async def list_summaries(
-        self, *, requester_session_id: str, requester_thread_id: str, include_details: bool = True,
-        visible_threads: frozenset[str] | None = None,
+        self, *, requester_session_id: str, requester_thread_id: str,
     ) -> list[TeamBoardSummaryDTO]: ...
+
+    async def list_directory(self, session_id: str, *, include_details: bool) -> SessionTeamDirectoryDTO: ...
 
     async def control_task(
         self, *, session_id: str, thread_id: str, team_id: str, task_id: str,

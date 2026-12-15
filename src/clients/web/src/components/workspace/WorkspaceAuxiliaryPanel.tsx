@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import type { WorkspaceFileNode } from "../../types/backend";
 import SessionWorkspaceFileTree from "./fileTree/SessionWorkspaceFileTree";
 
-export type WorkspaceAuxiliaryTab = "files" | "goal" | "resources" | "threads" | "debug";
+export type WorkspaceAuxiliaryTab = "files" | "goal" | "resources" | "threads" | "teams" | "debug";
 
 interface WorkspaceAuxiliaryPanelProps {
   visible: boolean;
@@ -23,6 +23,7 @@ interface WorkspaceAuxiliaryPanelProps {
   onExpandedFileTreePathsChange: (paths: string[]) => void;
   resourcePanel: ReactNode;
   threadPanel: ReactNode;
+  teamPanel: ReactNode;
   attachmentPreview: ReactNode;
   runtimePreview: ReactNode;
   debugPanel: ReactNode;
@@ -53,6 +54,7 @@ export default function WorkspaceAuxiliaryPanel({
   onExpandedFileTreePathsChange,
   resourcePanel,
   threadPanel,
+  teamPanel,
   attachmentPreview,
   runtimePreview,
   debugPanel,
@@ -139,6 +141,10 @@ export default function WorkspaceAuxiliaryPanel({
       >
         {threadPanel}
       </div>
+      {tab === "teams" && <div className="auxiliary-view-body auxiliary-teams-body" data-bt-surface="layout"
+        role="tabpanel" aria-label={t("teams.title")}>
+        {teamPanel}
+      </div>}
       <div
         className={`auxiliary-view-body auxiliary-tasks-body${tab === "goal" ? "" : " preserve-mounted-hidden"}`}
         hidden={tab !== "goal"}

@@ -15,6 +15,7 @@ migrations/
 ├── v27_sqlite_to_v28_sqlite.py  团队投递 facet 回执转换
 ├── v29_sqlite_to_v30_sqlite.py  已授权 v29 消息活动轮廓补算
 ├── v41_sqlite_to_v42_sqlite.py  停写、备份后增加 Thread 提示确认表
+├── v42_sqlite_to_v43_sqlite.py  合并相同上下文清单并移除 draft ref 投影
 ├── assembly/         请求引用、共享内容、计划与工具快照
 ├── checkpoint/       通道值与消息版本
 ├── context_sources/  来源控制状态、版本与索引
@@ -41,6 +42,7 @@ migrations/
 - 按职责归组仅改变资源路径，不改变既有 SQL 名称、schema 版本、加载后的语句文本或有序迁移登记。
 - 修改后验证建库、冷重开、失败回滚及对应 fork/activation 入口。
 - v41→v42 沿原维护入口验证提交边界和候选完整性，确认表只保存对应 Thread 中已确认的发生身份。业务写入不改动原执行正文和消息流。
+- v42→v43 沿原会话历史维护入口保留备份。只合并字节相同的初始清单和当前草稿，保留修订前清单及原 hash；重复的 draft ref 投影由已校验的草稿 refs 取代。
 - v29→v30 仅通过显式维护入口执行，复用原 owner 的停写锁、备份、事务与 codec；正常读取不自动转换开发数据，不能只更改版本号或填空轮廓。
 - v34→v35 仅供用户授权的固定 dev 来源：队列已终结、无唤醒记录；DDL 固定为原 v35 定义。可编辑调度列和冻结输入的投递字段分别转换，核验原 hash 后重算目标 hash，完整旧输入由原库备份保留，canonical JSONL 不改写。显式入口仍为 `configs.maintenance.session_history --queue-dispatch`。
 - v36 SQLite 和 v3 canonical JSONL 的固定 dev 来源由 `configs.maintenance.session_history --task-turns` 一起转换。复用 `execution/task_turns.sql` 初始化现行表，保留旧 Turn、execution、Item 和模型调用身份及 JSONL 定位。保留无待派发的历史唤醒；缺失的执行开始时间保持为空。

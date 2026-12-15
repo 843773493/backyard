@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import React from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { ChildThreadList, ChildThreadSummary, TurnDetail } from "../../../types/backend";
+import type { ChildThreadSummary, TurnDetail } from "../../../types/backend";
 import type { useChildThreadConversation } from "../../../hooks/sessionTurnHistory/useChildThreadConversation";
 import type { ChildThreadForkPoint } from "./ChildThreadConversation";
 import {
@@ -70,10 +70,9 @@ function panelProps(overrides: {
 } = {}) {
   return {
     threads: [] as ChildThreadSummary[],
-    teams: [] as ChildThreadList["teams"],
     loading: false,
     error: null as string | null,
-    loadedAt: "2026-09-15T12:30:00Z",
+    loaded: true,
     sessionId: "ses_parent",
     mainThreadId: "thr_main_canonical",
     activeThreadId: "thr_main_canonical",
@@ -286,23 +285,6 @@ describe("子会话线程面板", () => {
     act(() => renderer!.unmount());
   });
 
-  test("团队投影展示同一 Session 的协调者、成员角色和任务状态", () => {
-    const board: ChildThreadList["teams"][number] = {
-      team_id: "team_owner", session_id: "ses_parent", name: "README 审查团队", coordinator_thread_id: "thr_main_canonical", version: 4,
-      running_count: 0, queued_count: 0, paused_count: 0,
-      members: [
-        { thread_id: "thr_main_canonical", role: "coordinator", work_mode: "write" },
-        { thread_id: "thr_reviewer", role: "reviewer", work_mode: "read_only" },
-      ],
-      tasks: [{ task_id: "ttask_review", title: "核对 README", phase: "review", cycle: 2, assignee_thread_id: "thr_reviewer", status: "blocked", summary: "等待正文确认", error: undefined }],
-    };
-    const html = renderToStaticMarkup(<ChildThreadPanel {...panelProps()} teams={[board]} />);
-    for (const text of ["README 审查团队", "团队版本 4", "协调线程：thr_main_canonical", "coordinator", "reviewer", "核对 README", "受阻", "等待正文确认"]) expect(html).toContain(text);
-    expect(html).toContain('data-team-version="4"');
-    expect(html).toContain('data-team-task-status="blocked"');
-    expect(html).not.toContain("当前会话还没有委托子会话");
-  });
-
   test("单行列表只渲染标题、状态及可用的报告入口", () => {
     const html = renderToStaticMarkup(
       <ChildThreadPanel
@@ -500,7 +482,7 @@ describe("子会话线程面板", () => {
         className: "child-thread-notice",
       });
       expect(textOf(notice)).toContain("已复制 child thread ID");
-      expect(notice.props.title).toBe("已复制 child thread ID: thr_child_1");
+      expect(notice.findAllByType("span")[0].children[0]).toBe("已复制 child thread ID: thr_child_1");
       expect(noticeSlot.findByProps({ className: "child-thread-notice" })).toBeDefined();
       await act(async () => {
         renderer!.root.findByProps({ "aria-label": "关闭提示" }).props.onClick();

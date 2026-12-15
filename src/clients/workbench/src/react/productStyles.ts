@@ -6,6 +6,7 @@ import eventQueue from '../../../web/src/styles/session/eventQueue.css?text';
 import requestLog from '../../../web/src/styles/session/requestLog.css?text';
 import resources from '../../../web/src/styles/workspace/resourcePanel.css?text';
 import tasks from '../../../web/src/styles/workspace/persistentTasks.css?text';
+import sessionTeams from '../../../web/src/styles/session/sessionTeams.css?text';
 import childThread from '../../../web/src/styles/session/childThreadPanel.css?text';
 import workspace from '../../../web/src/styles/workspace/workspace.css?text';
 import sessions from '../../../web/src/styles/session/agentSessionsPanel.css?text';
@@ -24,5 +25,5 @@ import composerOrnament from '../../../web/src/styles/session/composerOrnament.c
 import surfaces from '../../../web/src/styles/foundation/themeSurfaces.css?text';
 
 /** 原 Web 的完整产品样式，统一限制在各个 React ShadowRoot 内。 */
-export const productStyles = [product, actionButton, panel, agentState, eventQueue, requestLog, resources, tasks, childThread,
+export const productStyles = [product, actionButton, panel, agentState, eventQueue, requestLog, resources, tasks, childThread, sessionTeams,
   workspace, sessions, explorer, layout, composerPickers, threadStatus, chat, diagnostics, connections, channels, gateway, surfaces, composerOrnament, contextInspection, resourceAppearance];

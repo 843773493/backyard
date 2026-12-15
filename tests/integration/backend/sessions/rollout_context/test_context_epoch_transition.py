@@ -881,7 +881,6 @@ def test_source_failure_keeps_view_pending_versions_and_retry_is_atomic(epoch_ca
         ("SELECT * FROM database_meta ORDER BY singleton_id", ()),
         ("SELECT * FROM model_calls ORDER BY model_call_id", ()),
         (f"SELECT * FROM context_plans WHERE plan_id IN ({placeholders}) ORDER BY plan_id", plan_ids),
-        (f"SELECT * FROM context_plan_refs WHERE plan_id IN ({placeholders}) ORDER BY plan_id, ref_type, ref_id", plan_ids),
         (f"SELECT * FROM context_plan_contributions WHERE plan_id IN ({placeholders}) ORDER BY plan_id, contribution_id", plan_ids),
         (f"SELECT * FROM tool_set_snapshots WHERE plan_id IN ({placeholders}) ORDER BY plan_id, tool_set_snapshot_id", plan_ids),
         ("SELECT plan_id, assembly_id FROM tool_set_snapshots WHERE assembly_id IS NOT NULL ORDER BY plan_id, tool_set_snapshot_id", ()),

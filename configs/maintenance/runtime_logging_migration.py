@@ -23,6 +23,7 @@ from app.core.config_sources import (
 )
 from app.gateway.config.connection_ids import _CONNECTION_ID_RECORD_VERSION
 from app.services.infrastructure.config.recovery import plan_stopped_config_recovery
+from app.services.infrastructure.config.source_owner import WorkspaceSourceOwner
 from app.services.infrastructure.config.state import CONFIG_LIFECYCLE_STATES
 from configs import GATEWAY_CONFIG_VERSION, WORKSPACE_CONFIG_VERSION
 from configs.migrations.gateway.v6_jsonc_to_v6_jsonc import (
@@ -169,6 +170,7 @@ class RuntimeLoggingMigrationPlan:
     databases: tuple[tuple[ConfigDomain, Path], ...] = ()
     recoveries: tuple[dict[str, str], ...] = ()
     workspace_v7_defaults: dict | None = None
+    source_settlements: tuple[tuple[str, int, str], ...] = ()
 
     @property
     def requires_upgrade(self) -> bool:
@@ -205,6 +207,10 @@ class RuntimeLoggingMigrationPlan:
             "conflicts": list(self.conflicts),
             "unsettled": list(self.unsettled),
             "recoveries": list(self.recoveries),
+            "source_settlements": [
+                {"source_key": key, "source_generation": generation, "workspace_id": workspace_id, "status": "superseded"}
+                for key, generation, workspace_id in self.source_settlements
+            ],
             "sources": [
                 {
                     "source": item.identity, "domain": item.domain,
@@ -345,17 +351,40 @@ def _read_database(
     return inputs, unsettled, recoveries
 
 
-def _read_shared_source_owner(path: Path) -> list[dict[str, str]]:
+def _read_shared_source_owner(
+    path: Path, workspaces: tuple[Path, ...],
+) -> tuple[list[dict[str, str]], tuple[tuple[str, int, str], ...]]:
     if not path.exists():
-        return []
+        return [], ()
+    from app.core.workspace_identity import read_workspace_id, workspace_identity_path
+
     with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as connection:
-        return [
+        connection.execute("BEGIN")
+        settlements: set[tuple[str, int, str]] = set()
+        pending_restarts = {row[0] for row in connection.execute(
+            "SELECT DISTINCT workspace_id FROM config_source_fanout WHERE status='applying' AND result='restart_required'"
+        )}
+        for root in workspaces if pending_restarts else ():
+            database = root / ".boxteam/state/workspace.sqlite"
+            if not database.is_file() or not workspace_identity_path(root).is_file():
+                continue
+            workspace_id = read_workspace_id(root)
+            if workspace_id not in pending_restarts:
+                continue
+            with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as workspace:
+                workspace.execute("BEGIN")
+                if workspace.execute("SELECT 1 FROM config_apply_claim WHERE config_domain='workspace'").fetchone():
+                    continue
+                settlements.update(WorkspaceSourceOwner.plan_superseded_restarts(connection, workspace, workspace_id))
+        blockers = [
             {"source": str(path), "kind": "source_fanout", "id": f"{key}:{generation}:{workspace_id}", "state": state}
             for key, generation, workspace_id, state in connection.execute(
                 "SELECT source_key,source_generation,workspace_id,status FROM config_source_fanout "
                 "WHERE status NOT IN ('applied','superseded') ORDER BY source_key,source_generation,workspace_id"
             )
+            if (key, generation, workspace_id) not in settlements
         ]
+        return blockers, tuple(sorted(settlements))
 
 
 def _workspace_v6_dependencies(
@@ -427,6 +456,7 @@ def preview_runtime_logging_migration(
         contract=contract, source="迁移命令显式选择",
     )
     home = boxteam_home.expanduser().resolve()
+    workspaces = tuple(dict.fromkeys(path.expanduser().resolve() for path in workspaces))
     files: list[tuple[ConfigDomain, Path]] = [
         ("gateway", home / "config/gateway.jsonc"),
         ("gateway", home / "config/gateway_local.jsonc"),
@@ -437,7 +467,7 @@ def preview_runtime_logging_migration(
         ("gateway", gateway_sqlite_path.expanduser().resolve() if gateway_sqlite_path is not None else home / "state/gateway/gateway.sqlite"),
     ]
     legacy_files = [home / "config/boxteam.jsonc"]
-    for root in dict.fromkeys(path.expanduser().resolve() for path in workspaces):
+    for root in workspaces:
         if not root.is_dir():
             raise NotADirectoryError(f"显式迁移工作区不存在: {root}")
         files.append(("workspace", root / ".boxteam/workspace.jsonc"))
@@ -479,7 +509,8 @@ def preview_runtime_logging_migration(
         inputs.extend(_workspace_v6_dependencies(
             inputs, home=home, project_root=project_root, defaults=workspace_defaults,
         ))
-    unsettled.extend(_read_shared_source_owner(home / "config/workspace-source.sqlite"))
+    shared_blockers, settlements = _read_shared_source_owner(home / "config/workspace-source.sqlite", workspaces)
+    unsettled.extend(shared_blockers)
     observed: dict[str, list[tuple[str, str | bool]]] = {"level": [], "pretty": []}
     for item in inputs:
         if item.domain == "workspace" and (item.payload is not None or item.kind == "source_layer") \
@@ -518,4 +549,5 @@ def preview_runtime_logging_migration(
         tuple(databases),
         tuple(recoveries),
         workspace_defaults,
+        settlements,
     )

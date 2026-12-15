@@ -327,9 +327,16 @@ def prepare_startup_migrations(
         # 共享配置投递由各 Workspace 处理；当前格式不为投递回执迁移，未结算控制面操作仍须阻断。
         if plan.requires_upgrade or plan.recoveries or any(item["kind"] != "source_fanout" for item in blockers):
             if plan.conflicts or blockers:
+                details = [
+                    f'{item["kind"]} {item["id"]} ({item["state"]}) · {item["source"]}'
+                    for item in blockers
+                ] + [f'日志设置 {item["field"]} 在多个来源中不一致' for item in plan.conflicts]
+                excerpt = "\n".join(details[:8])
+                if len(details) > 8:
+                    excerpt += f"\n另有 {len(details) - 8} 项"
                 raise ValueError(
-                    "自动升级需要用户决定配置取舍或结算未完成操作；请运行 "
-                    "configs.boxteam migrate-runtime-config --preview 查看原来源，原件未改写"
+                    f"自动升级需要用户决定配置取舍或结算未完成操作，原件未改写。\n{excerpt}\n"
+                    "可用 configs.boxteam migrate-runtime-config --preview 查看全部来源"
                 )
             validate_runtime_logging_plan(plan, project_root=project_root)
             reports["configuration"] = {"state": "migration_required"} if preview else commit_runtime_logging_migration(

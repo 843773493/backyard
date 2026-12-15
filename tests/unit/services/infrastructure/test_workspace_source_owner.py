@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 from uuid import UUID
 
@@ -20,6 +22,10 @@ from configs.installer import (
     install_user_configuration,
     install_workspace_configuration,
 )
+from configs.maintenance.runtime_logging_migration import (
+    preview_runtime_logging_migration,
+)
+from configs.maintenance.startup import prepare_startup_migrations
 from tests.harness.python.run_context import TestRunContext
 from tests.support.workspaces import prepare_test_workspace
 
@@ -181,6 +187,92 @@ async def test_user_source_writer_previews_saves_and_queries_original_generation
             assert owner.high_water_mark() == 3
         finally:
             await service.close()
+
+
+@pytest.mark.parametrize("historical", [False, True], ids=["runtime", "upgrade"])
+async def test_discarded_restarts_settle_after_a_newer_source_applies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    config_workspace_roots: tuple[Path, Path], historical: bool,
+) -> None:
+    home = tmp_path / "home"
+    monkeypatch.setenv("BOXTEAM_HOME", str(home))
+    workspace = config_workspace_roots[0]
+    workspace_id = load_or_create_workspace_id(workspace)
+    config = home / "config"
+    install_user_configuration(config_root=config, profile="default", workspace_root=workspace)
+    local = config / "workspace_local.jsonc"
+    document = json.loads(local.read_text(encoding="utf-8"))
+    source_key = "workspace:user_local"
+    owner = WorkspaceSourceOwner(path=config / "workspace-source.sqlite")
+
+    async def require_restart(*_args) -> ConfigPublication:
+        raise ConfigRestartRequiredError("runtime requires restart", changed_sections=("agents",))
+
+    async def apply(*_args) -> ConfigPublication:
+        return lambda: True
+
+    generations = []
+    with WorkspaceStateStore(workspace_root=workspace) as store:
+        service = ConfigService(
+            config_path=config / "workspace.jsonc", workspace_root=workspace,
+            workspace_state_store=store, source_owner=owner, source_owner_workspace_id=workspace_id,
+        )
+        try:
+            service.validate_workspace_config()
+            for attempt in range(3):
+                document["settings"] = {"workspace": {"agents": {"default": {"name": f"Restart {attempt}"}}}}
+                local.write_text(json.dumps(document), encoding="utf-8")
+                with pytest.raises(ConfigRestartRequiredError):
+                    await service.reload(candidate_applier=require_restart)
+                generation = owner.high_water_mark(source_key=source_key)
+                generations.append(generation)
+                pending = store.get_pending_config_candidate(config_domain="workspace")
+                active = store.get_active_config_snapshot("workspace")
+                assert pending is not None and pending.candidate_ref is not None and active is not None
+                plan = preview_runtime_logging_migration(boxteam_home=home, workspaces=(workspace,))
+                assert (source_key, generation, workspace_id) not in plan.source_settlements
+                assert any(item["id"] == f"{source_key}:{generation}:{workspace_id}" for item in plan.unsettled)
+                service.discard_pending_restart(
+                    candidate_ref=pending.candidate_ref, expected_active_revision=active.active_revision,
+                    expected_active_digest=active.effective_digest,
+                )
+            if historical:
+                # 用原服务入口生成历史，只模拟旧版没有在应用后做这一项结算。
+                monkeypatch.setattr(owner, "settle_superseded_restarts", lambda *_: None)
+            document["settings"] = {"workspace": {"agents": {"default": {"name": "Applied"}}}}
+            local.write_text(json.dumps(document), encoding="utf-8")
+            assert await service.reload(candidate_applier=apply)
+        finally:
+            await service.close()
+
+    def statuses() -> list[str]:
+        return [owner.get_fanout(source_key=source_key, source_generation=generation, workspace_id=workspace_id).status
+                for generation in generations]
+
+    if not historical:
+        assert statuses() == ["superseded"] * 3
+        return
+    assert statuses() == ["applying"] * 3
+    entry = workspace / ".boxteam/workspace.jsonc"
+    legacy = {"config_version": 6, "extends": "user:workspace_local", "settings": {}}
+    entry.write_text(json.dumps(legacy), encoding="utf-8")
+    options = {"boxteam_home": home, "gateway_root": home / "state/gateway", "project_root": Path.cwd(), "workspaces": (workspace,)}
+    assert prepare_startup_migrations(**options, preview=True)["configuration"]["state"] == "migration_required"
+    assert statuses() == ["applying"] * 3
+    report = prepare_startup_migrations(**options)
+    assert statuses() == ["superseded"] * 3
+    assert json.loads(entry.read_text(encoding="utf-8"))["config_version"] == 7
+    backups = Path(report["configuration"]["backup_root"]).glob("db-*.before.sqlite")
+    for backup in backups:
+        with closing(sqlite3.connect(backup)) as connection:
+            if connection.execute("SELECT 1 FROM sqlite_schema WHERE name='config_source_fanout'").fetchone():
+                assert connection.execute(
+                    "SELECT count(*) FROM config_source_fanout WHERE status='applying' AND result='restart_required'"
+                ).fetchone() == (3,)
+                break
+    else:
+        pytest.fail("缺少共享来源 SQLite 备份")
+    assert "configuration" not in prepare_startup_migrations(**options)
 
 
 async def test_saved_restart_source_is_not_rematerialized_or_replayed_by_reload(

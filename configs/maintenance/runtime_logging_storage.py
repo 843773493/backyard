@@ -78,6 +78,7 @@ _CONFIG_0_0_76_SOURCE = "4123da12d38cb71a96152622ae95b4a4d658b22d"
 MUTABLE_TABLES = (
     "config_source_layers", "config_active_snapshot", "config_revision_meta",
     "config_pending_candidate", "config_apply_journal", "config_apply_claim", "gateway_restart_intent",
+    "config_source_fanout",
 )
 
 
@@ -147,14 +148,15 @@ def migrated_payload(
 
 
 def migrated_active_payload(
-    payload: dict[str, object], domain: ConfigDomain, plan: RuntimeLoggingMigrationPlan,
+    payload: dict[str, object], domain: ConfigDomain, plan: RuntimeLoggingMigrationPlan, *,
+    baseline: dict[str, object],
 ) -> dict[str, object]:
     if domain == "gateway":
         if payload.get("config_version") != 6:
             raise ValueError("Gateway 旧 active/pending 快照缺少可恢复的逐层来源文档，保留原件并阻断升级")
         if plan.settings is not None:
             raise ValueError("Gateway v6 active/pending 已冻结；日志取舍需重新生成来源快照，保留原件")
-        return migrate_gateway_v6_snapshot_payload(payload, source="Gateway active/pending")
+        return migrate_gateway_v6_snapshot_payload(payload, source="Gateway active/pending", baseline=baseline)
     require_current_workspace_config(payload)
     return payload
 
@@ -284,8 +286,8 @@ def migrate_database(
         baseline, _, revisions, digests = GatewaySourceEditMixin()._source_baseline(config)
         changed = config.payload
     else:
-        changed = payload if converting_workspace else migrated_active_payload(payload, domain, plan)
         baseline = json.loads(str(old["source_baseline_json"]))
+        changed = payload if converting_workspace else migrated_active_payload(payload, domain, plan, baseline=baseline)
         revisions = json.loads(str(old["layer_revisions_json"]))
         digests = json.loads(str(old["layer_digests_json"]))
     effective_digest = old["effective_digest"] if domain == "workspace" else config_revision(changed)
@@ -359,8 +361,8 @@ def _migrate_pending(
             payload = config.payload
             baseline, _, _, _ = GatewaySourceEditMixin()._source_baseline(config)
         else:
-            payload = original if converting_workspace else migrated_active_payload(original, domain, plan)
             baseline = json.loads(row["source_baseline_json"])
+            payload = original if converting_workspace else migrated_active_payload(original, domain, plan, baseline=baseline)
         digest = row["effective_digest"] if domain == "workspace" else config_revision(payload)
         for key, (prior, current) in references.items():
             bound = baseline.get(key)

@@ -8,6 +8,8 @@ _HISTORY_DEFAULT = {"loading": {"progressive": {
     "anchor": {"before_turns": 3, "after_turns": 3, "include": ["user", "metadata", "final_response", "internal"]},
 }}}
 _SKILL_DEFAULT = ["gateway-context", "web-search-fetch", "skill-creator"]
+# 0.0.76 可继续使用 0.0.65 发行版冻结的 inline（756ed78f2）。
+_FROZEN_0_0_65_SKILL_DEFAULT = ["gateway-context", "web-search-fetch"]
 RETIRED_GATEWAY_V6_PATHS = (
     "/features/session_history",
     "/runtime/workspace/default_skill_groups",
@@ -21,8 +23,8 @@ def _retired_value_is_default(value: object, default: object) -> bool:
     return type(value) is type(default) and value == default
 
 
-def _retire(gateway: dict, *, source: str) -> None:
-    for path, default in zip(RETIRED_GATEWAY_V6_PATHS, (_HISTORY_DEFAULT, _SKILL_DEFAULT), strict=True):
+def _retire(gateway: dict, *, source: str, skill_default: list[str]) -> None:
+    for path, default in zip(RETIRED_GATEWAY_V6_PATHS, (_HISTORY_DEFAULT, skill_default), strict=True):
         *parents, key = path.strip("/").split("/")
         branches = []
         container = gateway
@@ -63,16 +65,20 @@ def has_retired_gateway_v6_fields(payload: dict, *, document: bool) -> bool:
     return False
 
 
-def migrate_v6_jsonc_to_v6_jsonc(payload: dict, *, source: str) -> dict:
+def migrate_v6_jsonc_to_v6_jsonc(
+    payload: dict, *, source: str, skill_default: list[str] = _SKILL_DEFAULT,
+) -> dict:
     if not has_retired_gateway_v6_fields(payload, document=True):
         return payload
     result = deepcopy(payload)
     for gateway in _gateway_nodes(result):
-        _retire(gateway, source=source)
+        _retire(gateway, source=source, skill_default=skill_default)
     return result
 
 
-def retire_default_values(payload: dict, *, source: str) -> dict:
+def retire_default_values(
+    payload: dict, *, source: str, skill_default: list[str] = _SKILL_DEFAULT,
+) -> dict:
     result = deepcopy(payload)
-    _retire(result, source=source)
+    _retire(result, source=source, skill_default=skill_default)
     return result

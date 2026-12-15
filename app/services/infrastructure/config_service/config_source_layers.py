@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from contextlib import closing
 from dataclasses import replace
 from functools import cache
 from hashlib import sha256
@@ -30,9 +31,7 @@ from app.core.user_identity import user_scope_id
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.runtime.network_proxy import capture_proxy_environment
 from app.schemas.internal_v2.config import ConfigSourceBaselineDTO
-from app.services.infrastructure.config import (
-    SHARED_USER_WORKSPACE_SOURCE_KEY,
-)
+from app.services.infrastructure.config.source_owner import shared_workspace_source_key
 from app.services.infrastructure.config.source_uri import (
     config_file_uri,
     inline_config_source_uri,
@@ -561,6 +560,10 @@ class ConfigSourceLayersMixin:
                 source_generation=source.source_generation, workspace_id=workspace_id, status=status,
                 layer_revision=source.layer_revision, layer_digest=source.layer_digest,
                 result=result, error=error)
+        if result in {"applied", "unchanged"} and service._workspace_state_store is not None:
+            with closing(service._workspace_state_store.connection()) as workspace:
+                workspace.execute("BEGIN")
+                owner.settle_superseded_restarts(workspace, workspace_id)
 
     def _record_failed_source_read(self, graph: ConfigGraph, error: Exception) -> None:
         """无效文档不物化为可用配置，但实际共享来源的失败必须可查询。"""
@@ -581,13 +584,7 @@ class ConfigSourceLayersMixin:
         """沿原来源账本按实际文件身份汇总；工作区自行观察并提交，不由 Gateway 驱动。"""
         if self._source_owner is None or self._source_owner_workspace_id is None:
             return None
-        if source_key == "workspace_mutable_override":
-            return SHARED_USER_WORKSPACE_SOURCE_KEY
-        if source_key == "workspace_local_mutable_override":
-            return "workspace:user_local"
-        if source_key is not None and source_key.startswith("source_"):
-            return "workspace:" + source_key
-        return None
+        return shared_workspace_source_key(source_key)
 
     def _get_workspace_local_config_path(self) -> Path:
         if self._config_path is None:

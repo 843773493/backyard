@@ -29,6 +29,7 @@ from app.core.config_sources import (
 from app.core.filesystem import fsync_directory
 from app.core.sqlite_state import SQLiteProcessOwnership, sqlite_file_uri
 from app.core.workspace_identity import read_workspace_id
+from app.services.infrastructure.config.source_owner import WorkspaceSourceOwner
 from app.services.infrastructure.config.state import (
     restore_environment_secret_references,
 )
@@ -237,7 +238,7 @@ def validate_runtime_logging_plan(
                     plan, item.path, item.payload, item.source_baseline or {}, project_root=project_root,
                 )
                 continue
-            candidate = migrated_active_payload(item.payload, item.domain, plan)
+            candidate = migrated_active_payload(item.payload, item.domain, plan, baseline=item.source_baseline or {})
             if item.domain == "workspace":
                 candidate = cast(dict[str, object], restore_environment_secret_references(candidate))
                 validate_config_payload(candidate, schema=schemas["workspace"])
@@ -283,17 +284,20 @@ def _prepare(
         assets.append({"kind": "file", "path": str(item.path), "before": str(before), "after": str(after),
                        "before_digest": original.digest, "after_digest": _digest(after)})
     for index, (path, connection) in enumerate(connections.items()):
-        domain: ConfigDomain = next(domain for domain, database in plan.databases if database == path)
         before, after = migration_root / f"db-{index}.before.sqlite", migration_root / f"db-{index}.after.sqlite"
         _backup_database(path, before)
         atomic_write(after, before.read_bytes(), 0o600)
         with closing(_connection(after)) as target:
             target.execute("BEGIN IMMEDIATE")
-            migrate_database(
-                target, domain=domain, source_path=path, plan=plan, file_digests=digests,
-                connection_entries=connection_entries,
-                project_root=project_root,
-            )
+            if path == home / "config/workspace-source.sqlite":
+                WorkspaceSourceOwner.apply_superseded_restarts(target, plan.source_settlements)
+            else:
+                domain: ConfigDomain = next(domain for domain, database in plan.databases if database == path)
+                migrate_database(
+                    target, domain=domain, source_path=path, plan=plan, file_digests=digests,
+                    connection_entries=connection_entries,
+                    project_root=project_root,
+                )
             target.commit()
             after_digest = _database_digest(target)
         assets.append({"kind": "database", "path": str(path), "before": str(before), "after": str(after),
@@ -309,7 +313,7 @@ def _prepare(
     return {"state": "prepared", "workspaces": [str(path) for path in workspaces], "assets": assets,
             "backup_root": str(migration_root), "settings": plan.settings,
             "guards": list(dict.fromkeys([str(item.path) for item in plan.inputs if item.kind == "file"] + [str(path) for _, path in plan.databases])),
-            "databases": [str(path) for _, path in plan.databases],
+            "databases": list(dict.fromkeys([str(path) for _, path in plan.databases] + [str(path) for path in connections])),
             "format_notice": "改动的 JSONC 已格式化；原始字节和 SQLite 原件保存在 backup_root。"}
 
 
@@ -387,10 +391,11 @@ def commit_runtime_logging_migration(
         portalocker.lock(handle, portalocker.LOCK_EX | portalocker.LOCK_NB)
         stack.callback(portalocker.unlock, handle)
         source_owner = home / "config/workspace-source.sqlite"
+        shared_connection = None
         if source_owner.exists():
-            connection = stack.enter_context(closing(_connection(source_owner)))
-            connection.execute("BEGIN IMMEDIATE")
-            stack.callback(connection.rollback)
+            shared_connection = stack.enter_context(closing(_connection(source_owner)))
+            shared_connection.execute("BEGIN IMMEDIATE")
+            stack.callback(shared_connection.rollback)
         journal = cast(MigrationJournal, json.loads(journal_path.read_text(encoding="utf-8"))) if journal_path.exists() else None
         if restore or journal is not None and journal["state"] not in {"completed", "restored"}:
             if journal is None:
@@ -403,7 +408,9 @@ def commit_runtime_logging_migration(
             ):
                 raise ValueError("中断迁移不能更换日志选择；先继续或 --restore 原计划")
             paths = [Path(path) for path in journal["databases"]]
-            connections = _lock_databases(paths, stack)
+            connections = _lock_databases([path for path in paths if path != source_owner], stack)
+            if source_owner in paths and shared_connection is not None:
+                connections[source_owner] = shared_connection
         else:
             plan = preview_runtime_logging_migration(
                 boxteam_home=home, workspaces=workspaces, level=level, pretty=pretty,
@@ -420,6 +427,10 @@ def commit_runtime_logging_migration(
             )
             if locked != plan:
                 raise RuntimeError("取得 owner 锁前配置状态已变化，请重新预览")
+            if plan.source_settlements:
+                if shared_connection is None:
+                    raise RuntimeError("共享 Workspace 来源在迁移前发生变化，请重新预览")
+                connections[source_owner] = shared_connection
             journal = _prepare(home=home, plan=plan, workspaces=workspaces, connections=connections, project_root=project_root)
             if all(asset["before_digest"] == asset["after_digest"] for asset in journal["assets"]):
                 shutil.rmtree(str(journal["backup_root"]))

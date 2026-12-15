@@ -72,6 +72,7 @@ def _restore_v15_catalog_shape(source: sqlite3.Connection) -> None:
 def _remove_thread_deletion_schema(source: sqlite3.Connection) -> None:
     source.execute("DROP TABLE thread_delete_operations")
     source.execute("ALTER TABLE thread_catalog DROP COLUMN deletion_revision")
+    source.execute("ALTER TABLE thread_catalog_metadata DROP COLUMN retired_queue_revision")
 
 
 @pytest.fixture

@@ -23,6 +23,7 @@ from configs.installer import install_user_configuration
 from configs.maintenance.runtime_logging_commit import commit_runtime_logging_migration
 from configs.maintenance.startup import prepare_startup_migrations
 from configs.migrations.gateway.v6_jsonc_to_v6_jsonc import (
+    _FROZEN_0_0_65_SKILL_DEFAULT,
     _HISTORY_DEFAULT,
     _SKILL_DEFAULT,
 )
@@ -94,8 +95,8 @@ def workspace_v6(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path,
     return home, root, parent
 
 
-@pytest.fixture
-def gateway_v6(workspace_v6: tuple[Path, Path, Path]) -> Path:
+@pytest.fixture(params=["current-inline", "frozen-0.0.65-inline"])
+def gateway_v6(workspace_v6: tuple[Path, Path, Path], request: pytest.FixtureRequest) -> Path:
     home, _, _ = workspace_v6
     folder = home / "config"
     database = home / "state/gateway/gateway.sqlite"
@@ -106,10 +107,15 @@ def gateway_v6(workspace_v6: tuple[Path, Path, Path]) -> Path:
         )
         baseline, generation, revisions, digests = GatewaySourceEditMixin()._source_baseline(config)
         payload = deepcopy(config.payload)
-        inline = next(source["document"]["settings"]["gateway"] for source in baseline.values() if source["layer"] == "inline")
+        inline_layer = baseline["inline:0"]
+        inline = inline_layer["document"]["settings"]["gateway"]
+        skill_groups = _SKILL_DEFAULT
+        if request.param == "frozen-0.0.65-inline":
+            inline_layer["uri"] = "boxteam://inline/standalone-0_0_65/resources/config/gateway_inline"
+            skill_groups = _FROZEN_0_0_65_SKILL_DEFAULT
         for gateway in (inline, payload):
             gateway["features"]["session_history"] = deepcopy(_HISTORY_DEFAULT)
-            gateway["runtime"]["workspace"] = {"default_skill_groups": list(_SKILL_DEFAULT)}
+            gateway["runtime"]["workspace"] = {"default_skill_groups": list(skill_groups)}
         store.ensure_active_config_snapshot(
             config_domain="gateway", payload=payload, source_baseline=baseline, source_generation=generation,
             layer_revisions=revisions, layer_digests=digests, effective_digest=config_revision(payload),

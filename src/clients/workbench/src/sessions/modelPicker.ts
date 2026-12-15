@@ -2,7 +2,7 @@ import { t } from '../../../shared/core/i18n/index.js';
 import { AgentDirectory } from '../../../web/src/state/agentDirectory.js';
 import type { WorkspaceRouteOwner } from '../../../web/src/api/workspaceIdentity.js';
 import { EMPTY_MODEL_PREFERENCES, modelPlanSearch, updateModelPreference,
-  type ModelPickerRequest, type ModelPreferences } from '../../../web/src/state/modelPicker.js';
+  type ModelPickerRequest, type ModelPreferences } from '../../../web/src/state/modelPlanState.js';
 import type { ModelPlan } from '../../../web/src/types/backend.js';
 import { configuredModelLabel } from '../../../web/src/utils/modelReference.js';
 import { errorMessage } from '../../../web/src/utils/errorMessage.js';

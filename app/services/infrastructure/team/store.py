@@ -44,9 +44,12 @@ class TeamStore:
         async with self._write_admission(board.session_id):
             if self._assert_new_work is not None:
                 self._assert_new_work(board.session_id, event.actor_thread_id)
-                target = event.payload.get("assignee_thread_id") if event.type == "task.assigned" else (
-                    wakeup.get("target_thread_id") if wakeup else None
-                )
+                if event.type == "member.joined":
+                    target = event.payload.get("thread_id")
+                elif event.type == "task.assigned":
+                    target = event.payload.get("assignee_thread_id")
+                else:
+                    target = wakeup.get("target_thread_id") if wakeup else None
                 if isinstance(target, str) and target != event.actor_thread_id:
                     self._assert_new_work(board.session_id, target)
             with self.control(board.session_id) as control:

@@ -4,7 +4,7 @@
 
 ## 可修改内容
 
-原 Anything／Symbol／Text Provider 接线，联邦结果分页、重试和候选投影。
+默认 Quick Access、单文件符号和原正文搜索接线，联邦结果分页、重试和候选投影。
 
 ## 不可修改内容
 

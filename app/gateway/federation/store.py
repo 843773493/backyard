@@ -103,7 +103,7 @@ class FederationControlStore:
 
     # --- replay registry -------------------------------------------------
 
-    def adopt_grant(
+    def record_grant_first_use(
         self,
         *,
         issuer_gateway_id: str,

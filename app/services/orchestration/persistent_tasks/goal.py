@@ -88,7 +88,7 @@ async def prepare_goal_context(runtime: PersistentTaskRuntime, admission: Execut
     ).task_trigger == "goal"
 
 
-def goal_seen_by_model(
+def require_goal_revision_for_model_call(
     runtime: PersistentTaskRuntime, session_id: str, thread_id: str, *, model_call_id: str,
 ) -> tuple[str, int]:
     state = runtime.store.goal_model_state(session_id)

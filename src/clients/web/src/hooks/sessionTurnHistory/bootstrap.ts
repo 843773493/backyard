@@ -232,9 +232,7 @@ export function useTurnBootstrap({
             next.turnTimelinesBySession,
             sessionCacheKey,
             // 版本相同的历史窗口可能停在较早的位置，不把最新摘要插入窗口中间。
-            applyTurnBootstrap(timeline, targetGeneration, reuseWindow
-              ? { ...bootstrap, latest_turn: null, older_cursor: timeline.beforeCursor }
-              : bootstrap),
+            applyTurnBootstrap(timeline, targetGeneration, bootstrap, reuseWindow),
           );
           if (activeJobId) {
             next.activeJobIdsBySession.set(sessionCacheKey, activeJobId);

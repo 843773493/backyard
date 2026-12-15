@@ -560,7 +560,8 @@ try {
     expect(rejected.pages).toEqual([]);
     expect(rejected.summary.branches).toHaveLength(1);
     expect(rejected.summary.branches[0]).toMatchObject({ state: 'failed', branch: staleBranch.branch,
-      code: 'execution_failed', error_owner: 'resource_file_operations', reason: 'stale_cursor', http_status: 400, cursor: staleBranch.cursor });
+      code: 'execution_failed', error_owner: 'resource_file_operations', reason: 'stale_cursor', http_status: 400,
+      cursor: staleBranch.cursor, requery: true, retryable: false });
     await expect(quick.locator('.monaco-list-row.focused')).toHaveCount(0);
     expect(await quick.locator('[data-quick-input-id^="boxteam-file:"]').evaluateAll(nodes => nodes.map(node => node.dataset.quickInputId))).toEqual([siblingId]);
     const requeryBefore = result.requests.length;
@@ -595,7 +596,7 @@ try {
     }, discoveryPath + '&cursor=' + encodeURIComponent(discovery.cursor));
     expect(rejected.status).toBe(409); expect(rejected.requestId).toBeTruthy(); expect(rejected.body.request_id).toBe(rejected.requestId);
     expect(rejected.body.detail).toMatchObject({ owner: 'workspace_discovery', code: 'stale_workspace_discovery_cursor',
-      reason: 'navigation_revision', retryable: false, message: '工作区发现 cursor 与查询、Gateway 或登记导航版本不符，请重新发现' });
+      reason: 'navigation_revision', retryable: false, requery: true, message: '工作区发现 cursor 与查询、Gateway 或登记导航版本不符，请重新发现' });
     const refreshed = await api(discoveryPath);
     expect(refreshed.items.map(item => item.owner)).toEqual(discovery.items.map(item => item.owner));
     expect(refreshed.cursor).not.toBe(discovery.cursor);

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import errno
 import io
 import json
@@ -14,6 +13,7 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
+import psutil
 import pytest
 from boxteam_plugin_sdk.logging_contract import load_runtime_log_contract
 
@@ -26,6 +26,7 @@ from app.gateway.runtime.process_lifecycle import (
     _spawn_logged_process,
 )
 from app.gateway.runtime.process_logs import ProcessLogOwnership, ProcessLogStore
+from tests.support.processes.scope import process_is_alive
 
 
 @pytest.fixture
@@ -268,9 +269,9 @@ def test_log_filesystem_failure_keeps_location_in_cause_and_diagnostics(
 @pytest.mark.parametrize("with_filename", [False, True])
 def test_spawn_logged_process_closes_log_and_preserves_native_failure(
     monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture, marker: str, with_filename: bool,
+    caplog: pytest.LogCaptureFixture, tmp_path: Path, marker: str, with_filename: bool,
 ) -> None:
-    log_file = io.StringIO()
+    log_file = (tmp_path / "process.log").open("w", encoding="utf-8")
     original = (
         PermissionError(errno.EACCES, "access denied", marker)
         if with_filename else PermissionError(errno.EACCES, f"access denied: {marker}")
@@ -280,7 +281,7 @@ def test_spawn_logged_process_closes_log_and_preserves_native_failure(
         raise original
 
     monkeypatch.setattr(
-        "app.gateway.runtime.process_lifecycle.subprocess.Popen",
+        "app.gateway.runtime.process_lifecycle.spawn_owned_process",
         fail_spawn,
     )
 
@@ -305,6 +306,9 @@ def test_log_close_failure_does_not_replace_startup_failure(
     cleanup_error = OSError(errno.EIO, "native close error", "/private/runtime/log")
 
     class FailingLog(io.StringIO):
+        def fileno(self) -> int:
+            return 1
+
         def close(self) -> None:
             super().close()
             raise cleanup_error
@@ -312,7 +316,7 @@ def test_log_close_failure_does_not_replace_startup_failure(
     def fail_spawn(*_: object, **__: object) -> subprocess.Popen[str]:
         raise original
 
-    monkeypatch.setattr("app.gateway.runtime.process_lifecycle.subprocess.Popen", fail_spawn)
+    monkeypatch.setattr("app.gateway.runtime.process_lifecycle.spawn_owned_process", fail_spawn)
     log_file = FailingLog()
     with pytest.raises(type(original)) as failure:
         _spawn_logged_process(["configured-node"], log_file=log_file)
@@ -329,13 +333,11 @@ def test_log_close_failure_does_not_replace_startup_failure(
 
 
 @pytest.mark.skipif(os.name != "nt", reason="需要真实 Windows CreateProcess")
-@pytest.mark.parametrize("asynchronous", [False, True])
 @pytest.mark.parametrize("directory_units", [258, 259, 260, 280])
-async def test_long_working_directory_starts_in_the_original_directory(
-    tmp_path: Path, asynchronous: bool, directory_units: int,
+def test_long_working_directory_starts_in_the_original_directory(
+    tmp_path: Path, directory_units: int,
 ) -> None:
     from app.core.filesystem import native_io_path
-    from app.runtime.windows_process import open_windows_process
 
     directory = tmp_path / "插件工作目录 🚀 with spaces"
     padding = directory_units - len(str(directory).encode("utf-16-le")) // 2 - 1
@@ -346,30 +348,20 @@ async def test_long_working_directory_starts_in_the_original_directory(
     command = [sys.executable, "-c",
         "from pathlib import Path; Path('relative-output.txt').write_text('same-directory', encoding='utf-8')"]
     with (tmp_path / "child.log").open("w", encoding="utf-8") as output:
-        if asynchronous:
-            child = open_windows_process(command, cwd=directory, env=dict(os.environ),
-                stdout=output, stderr=output)
-            try:
-                assert await asyncio.wait_for(child.wait(), 10) == 0
-            finally:
-                if child.returncode is None:
-                    child.kill()
-                    await asyncio.wait_for(child.wait(), 10)
-                await child.aclose()
-        else:
-            process = _spawn_logged_process(command, log_file=output, cwd=directory, detached=True)
-            try:
-                assert process.wait(timeout=10) == 0
-            finally:
-                if process.poll() is None:
-                    process.kill()
-                    process.wait(timeout=10)
+        process = _spawn_logged_process(command, log_file=output, cwd=directory, detached=True)
+        try:
+            assert process.wait(timeout=10) == 0
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=10)
     assert (native_io_path(directory) / "relative-output.txt").read_text(encoding="utf-8") == "same-directory"
 
 
 @pytest.fixture
-def logged_process(tmp_path: Path):
+def logged_process(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     handles = []
+    monkeypatch.setenv("BOXTEAM_LAUNCHER_CONTROL", json.dumps({"pid": os.getppid()}))
 
     def start(script: str = "import time; time.sleep(60)", *, role: str = "backend", instance: int = 12345):
         store = ProcessLogStore(tmp_path / "logs", contract=replace(load_runtime_log_contract(), max_bytes=1))
@@ -381,7 +373,8 @@ def logged_process(tmp_path: Path):
 
     yield start
     for handle in handles:
-        handle.close()
+        if not handle.log_file.closed:
+            handle.close()
 
 
 @pytest.fixture
@@ -507,53 +500,52 @@ def test_active_writer_prevents_rotation_and_detach_preserves_ownership(logged_p
     stream.flush()
     path = store.path_for("backend", 12345)
     inode = path.stat().st_ino
+    proof = {"pid": managed.pid, "log_sink": stream.sink}
     managed.detach()
     assert store.prune_inactive(max_bytes=0) == 0
     with pytest.raises(RuntimeError, match="活动写入者"):
         store.open("backend", 12345)
     assert path.stat().st_ino == inode and path.read_text() == "active\n"
     assert not path.with_name(path.name + ".1").exists()
-    managed.close()
+    ownership = store.adopt("backend", 12345, proof)
+    AdoptedManagedProcess(managed.pid, log_ownership=ownership).close()
     with store.open("backend", 12345) as reopened:
         reopened.write("new\n")
     assert path.with_name(path.name + ".1").read_text() == "active\n"
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX 进程组后代验证")
-def test_dead_root_does_not_release_descendant_writer(logged_process, tmp_path: Path) -> None:
+def test_root_exit_reaps_descendant_before_releasing_writer(logged_process, tmp_path: Path) -> None:
     marker = tmp_path / "child-started"
     script = (
         "import subprocess,sys,time; from pathlib import Path; "
-        "subprocess.Popen([sys.executable,'-c','import time; time.sleep(60)']); "
-        f"Path({str(marker)!r}).touch(); time.sleep(60)"
+        "child = subprocess.Popen([sys.executable,'-c','import time; time.sleep(60)']); "
+        f"Path({str(marker)!r}).write_text(str(child.pid)); time.sleep(60)"
     )
     store, managed = logged_process(script)
     deadline = time.monotonic() + 5
     while not marker.exists() and time.monotonic() < deadline:
         time.sleep(0.01)
     assert marker.exists()
-    managed.process.terminate()
+    child = psutil.Process(int(marker.read_text()))
+    psutil.Process(managed.pid).kill()
     managed.process.wait(timeout=5)
-    managed.detach()
-    with pytest.raises(RuntimeError, match="活动写入者"):
-        store.open("backend", 12345)
+    assert not child.is_running()
     managed.close()
     with store.open("backend", 12345):
         pass
 
 
-def test_interrupted_spawn_is_not_assumed_to_be_idle(tmp_path: Path) -> None:
+def test_interrupted_spawn_checks_inherited_log_handle(tmp_path: Path) -> None:
     store = ProcessLogStore(tmp_path)
     stream = store.open("backend", 12345)
     stream.write("pending spawn")
     stream.begin_spawn()
-    stream.close()
-    with pytest.raises(RuntimeError, match="日志交付曾中断"):
+    with pytest.raises(RuntimeError, match="活动写入者"):
         store.open("backend", 12345)
-    with pytest.raises(RuntimeError, match="日志交付曾中断"):
-        store.prune_inactive(max_bytes=0)
+    stream.close()
     assert store.path_for("backend", 12345).read_text() == "pending spawn"
-    stream.release_ownership()
+    store.open("backend", 12345).close()
 
 
 def test_controller_threads_cannot_open_the_same_log_twice(tmp_path: Path) -> None:
@@ -593,11 +585,7 @@ def test_adoption_keeps_file_and_releases_only_after_process_group_closes(logged
     adopted.detach()
     with pytest.raises(RuntimeError, match="活动写入者"):
         store.open("backend", 12345)
-    # 原父进程负责 wait，避免把已退出的 zombie 当作尚未释放的进程句柄。
-    managed.process.terminate()
-    managed.process.wait(timeout=5)
     adopted.close()
-    managed.close()
     with store.open("backend", 12345):
         pass
     assert store.path_for("backend", 12345).with_suffix(".log.1").read_text() == "history\n"
@@ -691,7 +679,7 @@ def test_binding_failure_terminates_spawned_process_before_releasing_log(
 ) -> None:
     store = ProcessLogStore(tmp_path)
     stream = store.open("backend", 12345)
-    def fail_bind(*_):
+    def fail_bind(*_, **__):
         raise PermissionError(errno.EACCES, "归属登记写入失败")
     monkeypatch.setattr("app.gateway.runtime.process_logs.ProcessLogOwnership.bind_process", fail_bind)
     with pytest.raises(PermissionError) as failure:
@@ -705,7 +693,7 @@ def test_binding_failure_terminates_spawned_process_before_releasing_log(
 def test_failed_startup_cleanup_preserves_actual_handles(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     store = ProcessLogStore(tmp_path)
     stream = store.open("backend", 12345)
-    def fail_bind(*_):
+    def fail_bind(*_, **__):
         raise OSError(errno.EIO, "归属登记失败")
     def fail_close(*_):
         raise TimeoutError("进程组回收失败")
@@ -719,7 +707,7 @@ def test_failed_startup_cleanup_preserves_actual_handles(tmp_path: Path, monkeyp
         assert retained.process.poll() is None and retained.log_file is stream
         assert isinstance(retained.__cause__, ExceptionGroup)
         assert not stream.closed
-        with pytest.raises(RuntimeError, match="日志交付曾中断"):
+        with pytest.raises(RuntimeError, match="活动写入者"):
             store.open("backend", 12345)
     finally:
         ManagedProcess(retained.process, retained.log_file).close()
@@ -728,7 +716,8 @@ def test_failed_startup_cleanup_preserves_actual_handles(tmp_path: Path, monkeyp
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX 控制器崩溃后的存活组验证")
-def test_controller_death_keeps_child_log_active(tmp_path: Path) -> None:
+@pytest.mark.parametrize("handoff", [False, True])
+def test_controller_death_respects_handoff(tmp_path: Path, handoff: bool) -> None:
     script = f"""
 import os,sys
 from pathlib import Path
@@ -736,13 +725,31 @@ from app.gateway.runtime.process_logs import ProcessLogStore
 from app.gateway.runtime.process_lifecycle import _spawn_logged_process
 stream=ProcessLogStore(Path({str(tmp_path)!r})).open('backend',12345)
 process=_spawn_logged_process([sys.executable,'-c','import time; print(\"child\",flush=True); time.sleep(60)'],log_file=stream)
+if {handoff!r}: process.release_handoff()
 os._exit(0)
 """
-    result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=False, timeout=10)
+    result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True,
+        env={**os.environ, "BOXTEAM_LAUNCHER_CONTROL": json.dumps({"pid": os.getpid()})}, check=False, timeout=10)
     assert result.returncode == 0, result.stderr
     store = ProcessLogStore(tmp_path)
     path = store.path_for("backend", 12345)
     record = json.loads(path.with_name(path.name + ".owner.json").read_text())
+    if not handoff:
+        supervisor = record["supervisor"]
+        children = []
+        for identity in (supervisor, record):
+            try:
+                child = psutil.Process(identity["pid"])
+                if child.create_time() == identity["created_at"]:
+                    children.append(child)
+            except psutil.NoSuchProcess:
+                continue
+        deadline = time.monotonic() + 5
+        while any(process_is_alive(child) for child in children):
+            assert time.monotonic() < deadline, "原控制器失联后托管组仍存活"
+            time.sleep(0.02)
+        store.open("backend", 12345).close()
+        return
     adopted = AdoptedManagedProcess(record["pid"])
     try:
         assert adopted.is_alive()

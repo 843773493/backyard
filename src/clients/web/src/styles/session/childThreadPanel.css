@@ -110,19 +110,28 @@
 }
 
 .child-thread-row {
+  container-type: inline-size;
   display: flex;
-  align-items: stretch;
+  align-items: center;
   gap: 2px;
+}
+
+@container (max-width: 140px) {
+  .child-thread-row .child-thread-report-link {
+    display: none;
+  }
 }
 
 .child-thread-main {
   --bt-button-hover-background: var(--bt-hover-background);
   flex: 1 1 auto;
-  padding: 7px 4px 7px 8px;
+  min-width: 0;
+  padding: 3px 4px 3px 8px;
   border: 0;
   background: transparent;
   color: var(--bt-text-primary);
   font: inherit;
+  line-height: 1.25;
   text-align: left;
   cursor: pointer;
 }
@@ -132,14 +141,12 @@
 }
 
 .child-thread-copy {
-  display: flex;
   min-width: 0;
   flex: 1 1 auto;
-  flex-direction: column;
-  gap: 2px;
 }
 
 .child-thread-copy strong {
+  display: block;
   overflow: hidden;
   font-size: var(--bt-font-size);
   font-weight: 600;
@@ -147,41 +154,45 @@
   white-space: nowrap;
 }
 
-.child-thread-copy small {
-  overflow: hidden;
-  color: var(--bt-text-muted);
-  font-size: var(--bt-font-size-small);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .child-thread-status {
+  --child-thread-status-color: var(--bt-text-muted);
   flex: 0 0 auto;
   max-width: 74px;
   overflow: hidden;
   padding: 1px 5px;
   border-radius: 8px;
-  background: color-mix(in srgb, var(--bt-text-primary) 8%, transparent);
-  color: var(--bt-text-muted);
+  background: color-mix(in srgb, var(--child-thread-status-color) 18%, transparent);
+  color: var(--bt-text-primary);
   font-size: var(--bt-font-size-small);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+@container (max-width: 240px) {
+  .child-thread-status:has(.child-thread-status-label) {
+    position: relative;
+    width: 6px;
+    height: 6px;
+    padding: 0;
+    border: 1px solid var(--bt-text-muted);
+    background: var(--child-thread-status-color);
+  }
+
+  .child-thread-status-label {
+    position: absolute;
+    clip-path: inset(50%);
+  }
+}
+
 /* 状态配色与 resource-status-* 一致：pending=警告、running=成功、failed=危险。 */
 .child-thread-status-idle,
 .child-thread-status-pending {
-  color: var(--bt-status-warning);
-  background: color-mix(in srgb, var(--bt-status-warning) 18%, transparent);
+  --child-thread-status-color: var(--bt-status-warning);
 }
 
-.child-thread-status-running {
-  color: var(--bt-status-success);
-  background: color-mix(in srgb, var(--bt-status-success) 18%, transparent);
-}
-
+.child-thread-status-running,
 .child-thread-status-completed {
-  color: var(--bt-status-success);
+  --child-thread-status-color: var(--bt-status-success);
 }
 
 .child-thread-runtime,
@@ -232,27 +243,27 @@
 }
 
 .child-thread-status-failed {
-  color: var(--bt-status-danger);
-  background: color-mix(in srgb, var(--bt-status-danger) 18%, transparent);
+  --child-thread-status-color: var(--bt-status-danger);
 }
 
-.child-thread-copy-id {
-  display: inline-flex;
+.child-thread-row .child-thread-report-link {
+  position: relative;
   flex: 0 0 auto;
-  align-items: center;
-  justify-content: center;
   width: 22px;
-  padding: 0;
+  height: 22px;
+  margin: 0 3px 0 0;
   border: 0;
   background: transparent;
-  color: var(--bt-text-muted);
-  font-size: var(--bt-font-size-small);
-  cursor: pointer;
 }
 
-.child-thread-copy-id:hover {
-  background: var(--bt-toolbar-hover-background);
-  color: var(--bt-text-primary);
+.child-thread-row .child-thread-report-link.is-unread::after {
+  position: absolute;
+  inset: 4px 4px auto auto;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--bt-link-foreground);
+  content: "";
 }
 
 .child-thread-error {

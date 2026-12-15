@@ -29,10 +29,10 @@ from typing import TypeVar
 
 from pydantic import BaseModel, ValidationError
 
+from app.domain.session_catalog import NavigationDeleteSettlement
 from app.schemas.internal_v2.session_navigation.operations import (
     NAVIGATION_MUTATION_TERMINAL_STATES,
     AutoSessionTitleCommand,
-    NavigationDeleteSettlement,
     NavigationEventDTO,
     NavigationMutationIntentDTO,
     NavigationQueueCommand,

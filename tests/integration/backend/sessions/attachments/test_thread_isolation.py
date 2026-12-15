@@ -12,13 +12,18 @@ import pytest
 
 from app.core.path_utils import get_session_path_resolver
 from app.core.resource_uri import parse_attachment_uri
-from app.schemas.internal_v2.message import MessageRunAccepted
+from app.schemas.internal_v2.attachment import AttachmentRef
+from app.schemas.internal_v2.message import ComposerInputAccepted
 from app.schemas.internal_v2.session import (
     SessionForkResultDTO,
     SessionForkSourcePointDTO,
 )
 from app.schemas.internal_v2.turn import TurnHistoryPageDTO
-from tests.support.api_helpers import create_session, with_message_run_operation_id
+from tests.support.api_helpers import (
+    create_session,
+    wait_for_opened_message,
+    with_message_run_operation_id,
+)
 from tests.support.attachment_uploads import upload
 from tests.support.communication.cases import (
     CommunicationCase,
@@ -45,15 +50,15 @@ def state(root: Path) -> ThreadState:
     return ThreadState(sql, (root / "rollout.jsonl").read_bytes())
 
 
-async def send(case: CommunicationCase, session: str, thread: str, text: str) -> MessageRunAccepted:
+async def send(case: CommunicationCase, session: str, thread: str, text: str) -> ComposerInputAccepted:
     response = await case.client.post(f"/api/v1/sessions/{session}/threads/{thread}/messages", json=with_message_run_operation_id({
         "message": {"content": text, "attachments": [upload(BODY).model_dump(mode="json")]},
         "run": {"mode": "single_agent", "agent_id": "default", "queue_dispatch_policy": "after_execution"},
     }))
     assert response.status_code == 200, response.text
     assert response.headers["X-Request-ID"] == response.json()["request_id"]
-    accepted = MessageRunAccepted.model_validate(response.json()["data"])
-    assert accepted.thread_id == accepted.dispatch.thread_id == thread
+    accepted = ComposerInputAccepted.model_validate(response.json()["data"])
+    assert (accepted.session_id, accepted.thread_id) == (session, thread)
     return accepted
 
 
@@ -94,7 +99,8 @@ async def test_parallel_threads_keep_fifo_context_and_upload_identity_through_re
         "run": {"mode": "single_agent", "agent_id": "default"},
     }))
     assert response.status_code == 200, response.text
-    initial = MessageRunAccepted.model_validate(response.json()["data"])
+    initial = ComposerInputAccepted.model_validate(await wait_for_opened_message(case.client, response.json()["data"]))
+    assert initial.job_id is not None
     await _completed(case.client, initial.job_id)
     point_response = await case.client.get(f"/api/v1/sessions/{session}/fork-source-point")
     assert point_response.status_code == 200, point_response.text
@@ -128,7 +134,7 @@ async def test_parallel_threads_keep_fifo_context_and_upload_identity_through_re
         control.arm(calls[thread][2], "model.response_ready")
 
     accepted = {}
-    pending_history = {}
+    refs = {}
     try:
         for thread in threads:
             accepted[thread] = [await send(case, session, thread, texts[thread][0])]
@@ -140,20 +146,23 @@ async def test_parallel_threads_keep_fifo_context_and_upload_identity_through_re
             assert result["tool_outcome"] == "success" and "shared source" in str(result["content"])
             accepted[thread].append(await send(case, session, thread, texts[thread][1]))
             head, queued = accepted[thread]
-            assert queued.status == "queued" and queued.dispatch.active_job_id == head.job_id
-            assert queued.dispatch.blocked_by_job_id == head.job_id
-            assert queued.dispatch.queued_jobs_ahead == 0
+            assert (queued.disposition, queued.job_id, queued.turn_id) == ("queued", None, None)
+            accepted[thread][0] = ComposerInputAccepted.model_validate(
+                await wait_for_opened_message(case.client, head.model_dump(mode="json"))
+            )
+            pending = await case.client.get(f"/api/v1/sessions/{session}/pending-requests", params={"thread_id": thread})
+            data = pending.raise_for_status().json()["data"]
+            assert (data["thread_id"], data["active_job_id"]) == (thread, accepted[thread][0].job_id)
+            assert [(row["message_id"], row["job_id"]) for row in data["requests"]] == [(queued.message_id, None)]
             assert not (case.replay.artifacts / (calls[thread][2] + ".json")).exists()
-            pending_history[thread] = await history(case, session, thread)
-            users = {user.message_id: user for turn in pending_history[thread].items for user in turn.user_messages}
-            assert set(users) == {initial.message_id, head.message_id, queued.message_id}
-            assert [users[item.message_id].content for item in accepted[thread]] == list(texts[thread])
+            page = await history(case, session, thread)
+            users = {user.message_id: user for turn in page.items for user in turn.user_messages}
+            assert set(users) == {initial.message_id, head.message_id}
+            queued_message, = data["requests"]
+            assert (users[head.message_id].content, queued_message["content"]) == texts[thread]
+            refs[thread] = [users[head.message_id].attachments[0], AttachmentRef.model_validate(queued_message["attachments"][0])]
 
         # 相同正文来自四次独立产品上传，不能合并可变目录身份。
-        users_by_thread = {thread: {user.message_id: user for turn in pending_history[thread].items
-                                   for user in turn.user_messages} for thread in threads}
-        refs = {thread: [users_by_thread[thread][item.message_id].attachments[0] for item in accepted[thread]]
-                for thread in threads}
         directory_ids = {thread: {directory_id(ref.file_id) for ref in refs[thread]} for thread in threads}
         assert len(directory_ids[threads[0]] | directory_ids[threads[1]]) == 4
         before_read = associations(case)
@@ -170,6 +179,9 @@ async def test_parallel_threads_keep_fifo_context_and_upload_identity_through_re
         control.release(calls[threads[0]][0] + ":tool-call:read-common-source", "test.tool_result.committed")
         await _completed(case.client, accepted[threads[0]][0].job_id)
         await asyncio.to_thread(control.acknowledged, calls[threads[0]][2], "model.response_ready", 30)
+        accepted[threads[0]][1] = ComposerInputAccepted.model_validate(
+            await wait_for_opened_message(case.client, accepted[threads[0]][1].model_dump(mode="json"))
+        )
         assert state(roots[threads[1]]) == child_before
         control.release(calls[threads[0]][2], "model.response_ready")
         await _completed(case.client, accepted[threads[0]][1].job_id)
@@ -177,6 +189,9 @@ async def test_parallel_threads_keep_fifo_context_and_upload_identity_through_re
         control.release(calls[threads[1]][0] + ":tool-call:read-common-source", "test.tool_result.committed")
         await _completed(case.client, accepted[threads[1]][0].job_id)
         await asyncio.to_thread(control.acknowledged, calls[threads[1]][2], "model.response_ready", 30)
+        accepted[threads[1]][1] = ComposerInputAccepted.model_validate(
+            await wait_for_opened_message(case.client, accepted[threads[1]][1].model_dump(mode="json"))
+        )
         control.release(calls[threads[1]][2], "model.response_ready")
         await _completed(case.client, accepted[threads[1]][1].job_id)
         assert state(roots[threads[0]]) == main_finished

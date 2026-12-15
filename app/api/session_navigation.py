@@ -75,6 +75,7 @@ from app.schemas.internal_v2.session_navigation.copy_scope import (
     WorkspaceCopyProgress,
     WorkspaceCopyStatus,
 )
+from app.schemas.internal_v2.session_navigation.models import SessionCatalogDiscoveryDTO
 from app.schemas.internal_v2.session_navigation.operations import (
     NavigationEventsPageDTO,
     NavigationMutationEnqueueRequest,
@@ -383,6 +384,24 @@ async def get_session_catalog_version(
     service: Annotated[SessionCatalogService, Depends(get_session_catalog_service)],
 ):
     return APIResponse(data=service.version(), request_id=request_id)
+
+
+catalog_discovery_router = APIRouter(
+    include_in_schema=False, dependencies=[Depends(verify_local_token)],
+)
+
+
+@catalog_discovery_router.get("/session-catalog/discovery/{session_id}")
+async def discover_session_catalog_entry(
+    session_id: CanonicalSessionId,
+    request_id: Annotated[str, Depends(get_request_id)],
+    service: Annotated[SessionCatalogService, Depends(get_session_catalog_service)],
+) -> APIResponse[SessionCatalogDiscoveryDTO]:
+    return APIResponse(data=SessionCatalogDiscoveryDTO(
+        workspace_id=service.workspace_id,
+        session_id=session_id,
+        main_thread_id=await service.discover_main_thread(session_id),
+    ), request_id=request_id)
 
 
 @router.get(

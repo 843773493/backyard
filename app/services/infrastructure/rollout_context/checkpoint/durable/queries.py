@@ -77,21 +77,19 @@ class RolloutCheckpointQueriesMixin:
     def list_checkpoint_owners(self, *, session_id: str | None = None) -> tuple[MutationIntentOwner, ...]:
         """从 catalog 枚举 main/child；精确 Session 读取也覆盖删除排空期。"""
         resolver = self._storage._path_resolver
-        owners: list[MutationIntentOwner] = []
         session_ids = ([session_id] if session_id is not None else
                        [node.node_id for node in resolver.list_nodes(kind="session")])
-        for owner_session_id in session_ids:
-            main_thread_id = resolver.main_thread_id(owner_session_id)
-            session_node = resolver.resolve_session_node(owner_session_id)
-            control = SessionControlStore(session_node / CONTROL_DATABASE_NAME, read_only=True)
-            try:
-                control.verify_matches_catalog_main_thread(main_thread_id)
-                children = control.list_child_thread_rows()
-            finally:
-                control.close()
-            owners.append(MutationIntentOwner(owner_session_id, main_thread_id))
-            owners.extend(MutationIntentOwner(owner_session_id, child.thread_id) for child in children)
-        return tuple(owners)
+        return tuple(owner for sid in session_ids for owner in self.session_thread_scope(sid)[1])
+
+    def session_thread_scope(self, session_id: str) -> tuple[int, tuple[MutationIntentOwner, ...]]:
+        resolver = self._storage._path_resolver
+        main_thread_id = resolver.main_thread_id(session_id)
+        control = SessionControlStore(resolver.resolve_session_node(session_id) / CONTROL_DATABASE_NAME, read_only=True)
+        try:
+            base, thread_ids = control.queue_catalog_scope(main_thread_id)
+        finally:
+            control.close()
+        return base, tuple(MutationIntentOwner(session_id, thread_id) for thread_id in thread_ids)
 
     @staticmethod
     def _preceding_terminal_tool_sequences(

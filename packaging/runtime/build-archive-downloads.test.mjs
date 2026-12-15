@@ -36,12 +36,14 @@ async function observeBuildDownloads(scriptUrl, mode, overrideRoots, scenario, r
     ["plugins/input.mjs", "export {};\n"],
     ["packages/ui/package.json", "{}"],
     ["packages/launcher/package.json", '{"name":"boxteam","version":"fixture"}\n'],
+    ["packages/process-runtime/src/linux/supervise.c", "/* supervisor fixture */\n"],
     ["packaging/runtime/node-package.json", "{}\n"],
     [`packages/runtime-${mode === "linux" ? "linux-x64" : "windows-x64"}/package.json`, "{}\n"],
     ["scripts/release/package-runtime.mjs", "export {};\n"],
     ["scripts/release/internal/package-product.mjs", "export {};\n"],
     ["scripts/release/source-policy.mjs", "export {};\n"],
     ["scripts/install/runtime-postinstall.mjs", "export {};\n"],
+    ["scripts/build-process-runtime.mjs", "export {};\n"],
   ]) {
     const file = path.join(projectRoot, relative);
     mkdirSync(path.dirname(file), { recursive: true });

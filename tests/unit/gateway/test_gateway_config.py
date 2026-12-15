@@ -235,11 +235,6 @@ def test_load_gateway_config_accepts_remote_gateway(tmp_path: Path) -> None:
     assert workspace.remote_pair_command == "boxteam gateway issue-federation-token"
     assert workspace.remote_gateway_port == 9014
     assert workspace.activate is False
-    assert result.default_workspace_skill_groups == (
-        "gateway-context",
-        "web-search-fetch",
-        "skill-creator",
-    )
 
 
 def test_load_gateway_config_accepts_ssh_config_host_without_private_key_path(tmp_path: Path) -> None:
@@ -422,69 +417,6 @@ def test_load_gateway_config_skips_disabled_workspace(tmp_path: Path) -> None:
         ).workspaces
         == ()
     )
-
-
-def test_gateway_history_loading_config_is_nested_and_uses_anchor_window(
-    tmp_path: Path,
-) -> None:
-    config_path, schema_path = _write_gateway_config(tmp_path, [])
-    config_path.write_text(
-        json.dumps(
-            {
-                "$schema": "./gateway_schema.jsonc",
-                "config_version": 6,
-                "extends": "builtin:gateway",
-                "settings": {"gateway": {"features": {
-                    "session_history": {
-                        "loading": {
-                            "progressive": {
-                                "initial": {
-                                    "turns": 1,
-                                    "include": [
-                                        "user",
-                                        "tool_summary",
-                                        "final_response",
-                                    ],
-                                },
-                                "anchor": {
-                                    "before_turns": 2,
-                                    "after_turns": 5,
-                                    "include": ["user", "final_response"],
-                                },
-                            }
-                        }
-                    }
-                }}},
-            }
-        ),
-        encoding="utf-8",
-    )
-
-    result = load_gateway_config(config_path=config_path, schema_path=schema_path)
-
-    assert result.history_loading.initial_turns == 1
-    assert result.history_loading.anchor_before_turns == 2
-    assert result.history_loading.anchor_after_turns == 5
-    assert result.history_loading.anchor_limit("before") == 2
-    assert result.history_loading.anchor_limit("after") == 5
-    assert result.history_loading.initial_include == ("user", "tool_summary", "final_response")
-    assert result.history_loading.anchor_include == ("user", "final_response")
-
-
-def test_gateway_history_loading_defaults_use_five_initial_and_three_sided_turns(
-    tmp_path: Path,
-) -> None:
-    config_path, schema_path = _write_gateway_config(tmp_path, [])
-
-    result = load_gateway_config(config_path=config_path, schema_path=schema_path)
-
-    assert result.history_loading.initial_turns == 5
-    assert result.history_loading.anchor_before_turns == 3
-    assert result.history_loading.anchor_after_turns == 3
-    assert "internal" in result.history_loading.initial_include
-    assert "internal" in result.history_loading.anchor_include
-    assert "metadata" in result.history_loading.initial_include
-    assert "metadata" in result.history_loading.anchor_include
 
 
 def test_load_gateway_config_follows_explicit_local_entry_and_records_sources(

@@ -6,11 +6,11 @@ import asyncio
 import json
 import os
 import shutil
-import sys
 from pathlib import Path
 
 import httpx
 import pytest
+from boxteam_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
 from tests.support.model_stream.config import ModelStreamReplay
@@ -50,7 +50,7 @@ async def test_packaged_electron_builtin_languages_and_renderer_reload(
     result_path = artifacts / "localization.json"
     node = shutil.which("node")
     assert node is not None, "Playwright 原生 Electron inspector 驱动需要 Node"
-    command = [sys.executable, str(context.project_root / "app/runtime/posix_job.py"),
+    command = [*bounded_command_args(context.project_root),
         "--memory-limit-kb", "4194304", "--timeout-seconds", "240", "--", "xvfb-run", "-a",
         node, "tests/integration/clients/electron/localization.mjs"]
     with chromium_temporary_environment(runtime / "native-tmp") as temporary:

@@ -7,7 +7,6 @@ import os
 import re
 import shutil
 import subprocess
-import sys
 import time
 from contextlib import ExitStack
 from datetime import datetime
@@ -18,6 +17,7 @@ from urllib.parse import parse_qs, urlsplit
 import commentjson
 import httpx
 import pytest
+from boxteam_process_runtime import bounded_command_args
 from PIL import Image
 
 from app.gateway.federation.ports import principal_ref_for_gateway
@@ -238,7 +238,7 @@ async def test_manual_browser_creation_attaches_and_accepts_first_navigation(
         with chromium_temporary_environment(temporary) as temporary_environment:
             playwright_result = await asyncio.to_thread(
                 subprocess.run,
-                [sys.executable, str(project_root / "app/runtime/posix_job.py"),
+                [*bounded_command_args(project_root),
                  "--memory-limit-kb", "4194304", "--timeout-seconds", "330", "--", *command],
                 cwd=project_root, env={**environment, **temporary_environment},
                 capture_output=True, text=True, timeout=345, check=False,
@@ -419,7 +419,7 @@ async def test_browser_html_and_bounded_recording_through_real_ssh(
             "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium_path,
         }
         command = [
-            sys.executable, str(context.project_root / "app/runtime/posix_job.py"), "--memory-limit-kb", "4194304",
+            *bounded_command_args(context.project_root), "--memory-limit-kb", "4194304",
             "--timeout-seconds", "160", "--", "bun", "tests/integration/clients/web/manual_browser_connection.mjs",
         ]
         temporary = context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp"
@@ -518,10 +518,42 @@ async def test_browser_html_and_bounded_recording_through_real_ssh(
         selected_headers = {**headers, "X-BoxTeam-Gateway-Connection-Id": session_download["connectionId"]}
         session_bytes = (await source.client.get(session_path, headers=selected_headers)).raise_for_status().content
         assert session_bytes == b"boxteam-browser-session-download"
+        target_resource_url = f"/api/v1/workspaces/{target.workspace_id}/resources/{result['browser_id']}"
+        owner_resource = (await source.client.get(target_resource_url, headers=selected_headers)).raise_for_status().json()["data"]
+        operation_url = f"{target_resource_url}/browser-operation"
+        browser_command = {"expected_revision": owner_resource["owner_revision"]}
+        preview_uri = f"boxteam://workspace/{target.workspace_id}/resources/files/root/{ordinary_path}"
         await deny_capture_capabilities("read")
+        ordinary_browser = await source.client.post(
+            operation_url, headers=selected_headers, json={**browser_command, "action": "read"},
+        )
+        assert ordinary_browser.status_code == 200, ordinary_browser.text
+        denied_preview = await source.client.post(
+            operation_url, headers={**selected_headers, "X-Request-ID": "req_browser_html_without_read"},
+            json={**browser_command, "action": "open-html", "payload": {"uri": preview_uri}},
+        )
+        assert denied_preview.status_code == 403, denied_preview.text
+        assert denied_preview.json()["detail"] == "目标 Gateway 未授权 read"
+        assert "req_browser_html_without_read" not in (artifacts / "backend-b/c3-backend.stderr.log").read_text(encoding="utf-8")
         denied_session_file = await source.client.get(session_path, headers=selected_headers)
         assert denied_session_file.status_code == 403, denied_session_file.text
         await deny_capture_capabilities()
+        for uri, expected_status in (
+            ("broken-uri", 400),
+            (preview_uri.replace(target.workspace_id, source.workspace_id), 403),
+            (preview_uri.replace("/files/root/", "/files/unknown-root/"), 400),
+            (preview_uri.replace("browser-ssh-preview-fixture.html", "absent.html"), 404),
+        ):
+            refused_preview = await source.client.post(
+                operation_url, headers=selected_headers,
+                json={**browser_command, "action": "open-html", "payload": {"uri": uri}},
+            )
+            assert refused_preview.status_code == expected_status, refused_preview.text
+        accepted_preview = await source.client.post(
+            operation_url, headers=selected_headers,
+            json={**browser_command, "action": "open-html", "payload": {"uri": preview_uri}},
+        )
+        assert accepted_preview.status_code == 200, accepted_preview.text
         removed = await source.client.delete(f"/api/gateway/remote-gateways/{session_download['connectionId']}")
         removed.raise_for_status()
         disconnected = await source.client.get(session_path, headers=selected_headers)

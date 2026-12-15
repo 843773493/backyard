@@ -5,8 +5,15 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
+
+from boxteam_process_runtime import (
+    ProcessExitUnconfirmedError,
+    process_supervisor_path,
+    spawn_owned_process,
+)
 
 from app.core.filesystem import native_io_path
 from app.core.sqlite_state import sqlite_file_uri, validate_sqlite_path_budget
@@ -17,6 +24,7 @@ from app.services.infrastructure.rollout_context.storage.primitives import (
 
 SQLITE_COPY_FILES = ("index.sqlite", "index.sqlite-wal", "index.sqlite-journal")
 SQLITE_EXCLUDED_FILES = frozenset((*SQLITE_COPY_FILES, "index.sqlite-shm"))
+_COPY_TIMEOUT = 30
 
 _COPY_SCRIPT = """
 import hashlib
@@ -104,29 +112,34 @@ def copy_live_sqlite_snapshot(
         }
         command = [sys.executable, "-I", "-c", _COPY_SCRIPT]
         try:
+            deadline = time.monotonic() + _COPY_TIMEOUT
             with _storage_io(destination, "source-mismatch: SQLite snapshot worker 启动失败", "sqlite_worker", artifact="fork_source"):
-                result = subprocess.run(
-                    command,
-                    input=json.dumps(request).encode("utf-8"),
-                    check=False,
-                    capture_output=True,
-                    timeout=30,
+                process = spawn_owned_process(
+                    process_supervisor_path(Path.cwd()), command,
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 )
+                code, stdout, stderr = process.capture(timeout=max(0, deadline - time.monotonic()),
+                                                       stdin=json.dumps(request).encode("utf-8"))
         except subprocess.TimeoutExpired as error:
             if error.stderr is not None:
                 error.add_note("SQLite snapshot worker 超时原始 stderr: " + error.stderr.decode(errors="replace"))
             detail = _storage_failure(
                 destination, RuntimeError("source-mismatch: SQLite snapshot worker 超时"), "sqlite_timeout", error, artifact="fork_source",
             )
-            raise subprocess.TimeoutExpired(str(detail), error.timeout) from error
-        if result.returncode != 0:
-            error = subprocess.CalledProcessError(result.returncode, command, output=result.stdout, stderr=result.stderr)
-            error.add_note("SQLite snapshot worker 失败原始 stderr: " + result.stderr.decode(errors="replace"))
+            raise subprocess.TimeoutExpired(str(detail), _COPY_TIMEOUT) from error
+        except ProcessExitUnconfirmedError as error:
             raise _storage_failure(
-                destination, RuntimeError(f"source-mismatch: 隔离进程复制 SQLite snapshot 失败 returncode={result.returncode}"),
+                destination, RuntimeError("source-mismatch: SQLite snapshot worker 退出未确认"),
+                "sqlite_worker", error, artifact="fork_source",
+            ) from error
+        if code != 0:
+            error = subprocess.CalledProcessError(code, command, output=stdout, stderr=stderr)
+            error.add_note("SQLite snapshot worker 失败原始 stderr: " + stderr.decode(errors="replace"))
+            raise _storage_failure(
+                destination, RuntimeError(f"source-mismatch: 隔离进程复制 SQLite snapshot 失败 returncode={code}"),
                 "sqlite_worker", error, artifact="fork_source",
             ) from error
     finally:
         with _storage_io(Path(private), "source-mismatch: SQLite snapshot 私有目录清理失败", "sqlite_private_cleanup", artifact="fork_source"):
             directory.cleanup()
-    return tuple((name, size, digest) for name, size, digest in json.loads(result.stdout))
+    return tuple((name, size, digest) for name, size, digest in json.loads(stdout))

@@ -33,7 +33,9 @@ from app.services.business.resource_derivations.team import (
     TEAM_FACETS,
     TEAM_LEDGER_SOURCE_ID,
     TEAM_RESOURCE_IDS,
+    TEAM_SOURCE_IDS,
     TeamFacetLoader,
+    team_guidance_content,
 )
 from app.services.business.session_service import SessionService
 from app.services.infrastructure.resource_platform.derivation.graph import (
@@ -45,8 +47,11 @@ from app.services.infrastructure.resource_platform.derivation.types import (
 from app.services.infrastructure.resource_platform.registry.semantic_registry import (
     ResourceRegistry,
 )
-from app.services.infrastructure.rollout_context.checkpoint.saver import (
-    RolloutCheckpointSaver,
+from app.services.infrastructure.rollout_context.runtime.context_sources.activation_context import (
+    FrozenResourceContextSource,
+)
+from app.services.infrastructure.rollout_context.runtime.context_sources.models import (
+    ContextSourceDescriptor,
 )
 from app.services.orchestration.owner_thread_creation_factory import (
     OwnerThreadCreationFactory,
@@ -54,6 +59,18 @@ from app.services.orchestration.owner_thread_creation_factory import (
 from app.services.orchestration.runtime_source_dispatcher import RuntimeSourceDispatcher
 
 logger = logging.getLogger(__name__)
+
+TEAM_CONTEXT_SOURCES = tuple(
+    FrozenResourceContextSource(
+        descriptor=ContextSourceDescriptor(
+            source_id=TEAM_SOURCE_IDS[facet], source_kind="team_state", name=f"团队{facet}",
+            description="本次冻结的团队来源正文", internal_locator=TEAM_RESOURCE_IDS[facet],
+            replaces_retained_history=True,
+        ),
+        read_content=team_guidance_content,
+    )
+    for facet in TEAM_FACETS
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,9 +109,9 @@ class _TeamAcceptedSources:
 
 class TeamFanoutService:
     def __init__(self, *, factory: OwnerThreadCreationFactory, sessions: SessionService,
-                 saver: RolloutCheckpointSaver, dispatcher: RuntimeSourceDispatcher,
+                 dispatcher: RuntimeSourceDispatcher,
                  publication_lock: RLock) -> None:
-        self._factory, self._sessions, self._saver, self._dispatcher = factory, sessions, saver, dispatcher
+        self._factory, self._sessions, self._dispatcher = factory, sessions, dispatcher
         self._publication_lock = publication_lock
         self._holder = OperationHolderGate(sessions.path_resolver.sessions_root, namespace="collaboration")
         self._locks = KeyLockPool()
@@ -241,12 +258,6 @@ class TeamFanoutService:
                 outcome = "recipient_deleted"
             else:
                 self._sessions.assert_new_work(record.session_id, thread_id)
-                if not control.verify_lease_token(lease_id=lease.lease_id, fencing_token=lease.fencing_token):
-                    raise RuntimeError("collaboration recipient 的原 lease/token 已失效")
-                self._saver.receive_team_source_observation(
-                    record.session_id, thread_id, ledger_revision=record.ledger_revision,
-                    event_hash=record.event_hash, payload_json=record.payload_json,
-                )
                 outcome = "delivered"
         control.finish_collaboration_delivery(record.ledger_revision, thread_id,
                                               fencing_token=lease.fencing_token, outcome=outcome)
@@ -280,9 +291,6 @@ class TeamFanoutService:
                 delivery = next(item for item in record.recipients if item.thread_id == pair[1])
                 if delivery.state != "delivered":
                     record = control.last_delivered_collaboration_fanout(pair[1], record.ledger_revision)
-                if record is not None:
-                    self._saver.require_team_source_observation(session_id, pair[1], ledger_revision=record.ledger_revision,
-                                                               event_hash=record.event_hash, payload_json=record.payload_json)
                 ready.append((pair, sources, record))
         return ready
 

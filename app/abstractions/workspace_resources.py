@@ -33,6 +33,7 @@ class ResourceRequestError(RuntimeError):
 
     creation_receipt: object = None
     operation_confirmed: bool = False
+    resource_id: str | None = None
 
 
 class ResourceTransportGrantRejected(RuntimeError):

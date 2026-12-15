@@ -558,10 +558,8 @@ class WorkspaceSourceControl extends Disposable {
     const workspace = workspaces.find(item => gatewayWorkspaceKey(item) === key && (source.gatewayConnectionId || item.status === 'ready'));
     if (!gatewayId || !workspace) throw new Error(t('workbench.git.ownerMismatch'));
     this.browser.select(gatewayId, workspace, source.gatewayConnectionId);
-    await Promise.all([
-      this.browser.openRepository(key, resourceFileRootUri(source.root)!, source.root),
-      views.openView(VIEW_PANE_ID, true),
-    ]);
+    await views.openView(VIEW_PANE_ID, true);
+    await this.browser.openRepository(key, resourceFileRootUri(source.root)!, source.root);
     this.revealRepository(key, source.repositoryId);
   }
 

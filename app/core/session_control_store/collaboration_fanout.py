@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -124,7 +125,7 @@ class CollaborationFanoutMixin:
                 state = self.thread_archive_state(thread)
             except KeyError as error:
                 raise RuntimeError(f"collaboration recipient 不在权威 thread catalog: {thread}") from error
-            if state["archived_at"] is None and not state["pending"]:
+            if state["archived_at"] is None and state["deletion_revision"] is None and not state["pending"]:
                 active_recipients.append(thread)
         recipients = tuple(active_recipients)
         if wakeup is not None:
@@ -172,12 +173,21 @@ class CollaborationFanoutMixin:
         validate_collaboration_member(self._connection, member)
         return member
 
-    def freeze_collaboration_member_cancellation(
+    def cancel_prepared_collaboration_member(
         self, connection: sqlite3.Connection, *, member_snapshot: dict[str, object],
     ) -> None:
         """原取消事件与 terminal record 同事务；关闭 fence 只结算原 revision。"""
         if connection is not self._connection or not connection.in_transaction:
             raise RuntimeError("成员取消必须在原 creation 事务中冻结")
+        now = datetime.now(UTC).isoformat()
+        cancelled = connection.execute(
+            "UPDATE collaboration_members SET state = 'cancelled', updated_at = ? "
+            "WHERE delegation_id = ? AND state = 'registering'",
+            (now, member_snapshot["delegation_id"]),
+        ).rowcount
+        if cancelled != 1:
+            raise RuntimeError("thread creation abort 的原 registering member 缺失或已被改动")
+        member_snapshot.update(state="cancelled", updated_at=now)
         validate_collaboration_member(connection, member_snapshot)
         if read_fence_row(connection, database_path=self.database_path)["state"] != "active":
             connection.execute("UPDATE collaboration_ledger SET revision=revision+1 WHERE id=1")
@@ -208,6 +218,7 @@ class CollaborationFanoutMixin:
     def commit_collaboration_board(
         self, *, session_id: str, team_id: str, version: int,
         board_json: str, event_json: str, wakeup_json: str | None = None,
+        connection: sqlite3.Connection | None = None,
     ) -> int:
         validate_session_id(session_id)
         board, event = json.loads(board_json), json.loads(event_json)
@@ -218,8 +229,8 @@ class CollaborationFanoutMixin:
         if board["members"] or board["recent_events"]:
             raise ValueError("board 不得存入第二份成员或事件权威")
         wakeup = None if wakeup_json is None else json.loads(wakeup_json)
-        with self._write_transaction() as connection:
-            existing_event = connection.execute(
+        with (self._write_transaction() if connection is None else nullcontext(connection)) as writer:
+            existing_event = writer.execute(
                 "SELECT ledger_revision,event_json FROM collaboration_events WHERE event_id=?", (event["event_id"],),
             ).fetchone()
             if existing_event is not None:
@@ -228,20 +239,20 @@ class CollaborationFanoutMixin:
                 if _json(original_board) != _json(board) or _json(json.loads(existing_event[1])) != _json(event) or original.wakeup_json != (None if wakeup is None else _json(wakeup)):
                     raise RuntimeError("collaboration event 幂等 preimage 冲突")
                 return int(existing_event[0])
-            current = connection.execute("SELECT version FROM collaboration_boards WHERE team_id=?", (team_id,)).fetchone()
+            current = writer.execute("SELECT version FROM collaboration_boards WHERE team_id=?", (team_id,)).fetchone()
             if (0 if current is None else int(current[0])) != version - 1:
                 raise RuntimeError(f"collaboration board version CAS 冲突: team_id={team_id}, incoming={version}")
-            connection.execute("INSERT INTO collaboration_boards VALUES (?,?,?) ON CONFLICT(team_id) "
+            writer.execute("INSERT INTO collaboration_boards VALUES (?,?,?) ON CONFLICT(team_id) "
                                "DO UPDATE SET version=excluded.version,board_json=excluded.board_json",
                                (team_id, version, _json(board)))
             departing_thread_id = None
             if event["type"] in {"member.joined", "member.left"}:
-                departing_thread_id = self._change_team_membership(connection, board, event)
+                departing_thread_id = self._change_team_membership(writer, board, event)
             revision = self._freeze_collaboration_change_transaction(
-                connection, session_id=session_id, event=event, wakeup=wakeup,
+                writer, session_id=session_id, event=event, wakeup=wakeup,
                 departing_thread_id=departing_thread_id,
             )
-            connection.execute("INSERT INTO collaboration_events VALUES (?,?,?,?)",
+            writer.execute("INSERT INTO collaboration_events VALUES (?,?,?,?)",
                                (event["event_id"], team_id, revision, _json(event)))
             return revision
 

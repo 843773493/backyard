@@ -31,7 +31,7 @@ def create_session_subagent_tool(
     @tool(
         "task",
         description=(
-            "为复杂、可独立执行的工作在当前会话内创建一个持久化 child thread。"
+            "为单项独立委派在当前会话内创建一个持久化 child thread。"
             "默认空历史；context.mode=last_completed_turn_fork 继承当前 Thread 最近完成的安全上下文。"
             "context.mode=view_prefix_fork 只需 item_id，可选 view_id 和 anchor_mode=inclusive|before，"
             "继承截至该 item 的有效上下文；来源始终为当前调用 Thread。"
@@ -54,6 +54,10 @@ def create_session_subagent_tool(
             Literal["general-purpose"],
             Field(description=f"子 Agent 类型；当前仅支持 {GENERAL_PURPOSE_SUBAGENT}"),
         ] = GENERAL_PURPOSE_SUBAGENT,
+        title: Annotated[
+            str | None,
+            Field(description="可选的简短 Thread 名称。请概括任务，不要粘贴任务说明；省略时按来源 Thread 的分支编号命名。", max_length=48),
+        ] = None,
         context: Annotated[
             SessionTaskContext | None,
             Field(description="上下文初始化选择；省略或 empty 为空历史。仅继承当前调用 Thread，不复制活跃执行或 Goal。"),
@@ -78,6 +82,7 @@ def create_session_subagent_tool(
                 parent_job_id=parent_job_id,
                 parent_tool_call_id=tool_call_id,
                 description=description,
+                title=title,
                 subagent_type=subagent_type,
                 context=context,
                 agent_id=agent_id,

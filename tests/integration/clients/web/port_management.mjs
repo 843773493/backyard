@@ -178,7 +178,17 @@ try {
     assert.deepEqual(await layout(), stableLayout);
     await expect(cell(forward.forward_id, 'label')).toContainText('Host 间 SSH 转发');
     await page.screenshot({ path: artifacts + '/ports-refresh-pending.png' });
+    await editByKeyboard(forward.forward_id);
+    const draftName = field('规则名称（可选）');
+    await draftName.fill('刷新期间的转发草稿');
+    const beforeRefresh = mutations.length;
     await receipt('GET', '', () => releaseRead());
+    await expect(draftName).toHaveValue('刷新期间的转发草稿');
+    await expect(field('入口端口')).toHaveValue(String(fixture.localPort));
+    assert.equal(mutations.length, beforeRefresh, '刷新不能提交草稿');
+    await page.keyboard.press('Escape');
+    await expect(editor).toBeHidden();
+    result.draftPreservedAfterOwnerRefresh = true;
   } finally { releaseRead(); await page.unroute(listRoute, delayedRead); }
   const failedRead = route => route.request().method() === 'GET' ? route.abort('connectionfailed') : route.continue();
   await page.route(listRoute, failedRead);

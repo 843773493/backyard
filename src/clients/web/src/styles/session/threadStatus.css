@@ -1,11 +1,11 @@
 .thread-status-region { flex: 0 0 auto; min-width: 0; max-width: 100%; margin-bottom: 4px; }
 .thread-status { container: composer-status / inline-size; min-width: 0; max-width: 100%; overflow: hidden; border: 1px solid var(--bt-panel-border); border-radius: 6px; color: var(--bt-text-muted); background: var(--bt-page-background); }
 .thread-status-stack { max-height: min(18rem, 36cqh); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
-.thread-status-row { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 4px; min-width: 0; padding: 2px; }
+.thread-status-row { display: flex; align-items: center; gap: 0 4px; min-width: 0; padding: 2px; }
 .thread-status-row.has-details { border-top: 1px solid var(--bt-panel-border); }
-.thread-status-trigger { display: flex; flex: 0 1 auto; align-items: center; gap: 4px; min-width: 0; max-width: 100%; min-height: 24px; padding: 0 4px; color: inherit; font: inherit; font-size: var(--bt-font-size-small); line-height: var(--bt-line-height-small); background: transparent; border: 0; border-radius: var(--bt-radius-small); cursor: pointer; }
+.thread-status-trigger { display: flex; flex: 0 1 auto; align-items: center; gap: 4px; min-width: 24px; max-width: 100%; min-height: 24px; padding: 0 4px; color: inherit; font: inherit; font-size: var(--bt-font-size-small); line-height: var(--bt-line-height-small); background: transparent; border: 0; border-radius: var(--bt-radius-small); cursor: pointer; }
 .thread-status-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.thread-status-more { margin-inline-start: auto; }
+.thread-status-more { flex: none; margin-inline-start: auto; }
 .thread-status-trigger[aria-expanded="true"] { color: var(--bt-text-primary); background: var(--bt-toolbar-hover-background); }
 .composer-submission-status, .composer-task-status, .composer-question-heading { line-height: var(--bt-line-height-small); }
 .thread-status-row .codicon { flex: none; font-size: 16px; }
@@ -54,7 +54,8 @@
 .chat-pending-direction-menu > button:focus-visible { outline: 1px solid var(--bt-focus-border); outline-offset: -1px; }
 .chat-pending-more-menu > button[aria-disabled="true"] { color: var(--bt-text-muted); cursor: default; }
 .chat-pending-direction-menu [aria-checked="false"] .codicon-check { visibility: hidden; }
-.thread-status .needs-attention { color: var(--bt-status-warning); }
+.thread-status :is(.thread-status-trigger, .thread-system-notice).needs-attention { color: var(--bt-text-primary); }
+.thread-status-trigger.needs-attention > .codicon { color: var(--bt-status-warning); }
 .composer-submission-row:not(.chat-pending-composer-item-row) { display: flex; align-items: center; gap: 6px; min-height: 22px; }
 .composer-submission-status { flex: 0 0 auto; max-width: 84px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--bt-font-size-small); color: var(--bt-text-muted); }
 .thread-status :is(.composer-status-icon, .composer-submission-action, .chat-pending-drag-handle) { display: inline-flex; flex: 0 0 auto; align-items: center; justify-content: center; width: 22px; height: 22px; padding: 0; color: var(--bt-text-muted); background: transparent; border: 0; border-radius: 4px; cursor: pointer; }

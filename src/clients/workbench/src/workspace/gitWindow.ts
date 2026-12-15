@@ -1,10 +1,9 @@
 import { URI } from '../../upstream/src/vs/base/common/uri.js';
-import type { IHostService } from '../../upstream/src/vs/workbench/services/host/browser/host.js';
 import type { WorkspaceRouteOwner } from '../../../web/src/api/workspaceIdentity.js';
 import { resourceFileRootUri } from '../../../web/src/utils/workspaceFileReferences.js';
 import { t } from '../../../shared/core/i18n/index.js';
 
-export const gitWindowScheme = 'boxteam-git-window';
+const gitWindowScheme = 'boxteam-git-window';
 export const gitWindowParameter = 'boxteam-git';
 
 interface GitWindowTarget extends WorkspaceRouteOwner {
@@ -12,14 +11,16 @@ interface GitWindowTarget extends WorkspaceRouteOwner {
   root: string;
 }
 
-export function openGitWindow(host: IHostService, target: GitWindowTarget, label: string): Promise<void> {
+export function openGitWindow(target: GitWindowTarget): void {
   const query = new URLSearchParams({ root: target.root });
   if (target.gatewayConnectionId) query.set('gateway_connection_id', target.gatewayConnectionId);
-  const folderUri = URI.from({ scheme: gitWindowScheme, authority: target.gatewayId,
+  const selection = URI.from({ scheme: gitWindowScheme, authority: target.gatewayId,
     path: '/' + target.workspaceId + '/' + target.repositoryId,
     query: query.toString(),
   });
-  return host.openWindow([{ folderUri, label }], { forceNewWindow: true });
+  const url = new URL(location.href);
+  url.searchParams.set(gitWindowParameter, selection.toString());
+  if (!window.open(url.href)) throw new Error(t('workbench.host.windowBlocked'));
 }
 
 export function gitWindowTarget(value: string): GitWindowTarget {

@@ -37,7 +37,11 @@ from app.api.deps import (
     get_workspace_service,
     verify_local_token,
 )
-from app.api.errors import forbidden_http_error, state_conflict_error
+from app.api.errors import (
+    forbidden_http_error,
+    state_conflict_error,
+    workspace_business_error,
+)
 from app.api.workspace_file_response import WorkspaceFileResponse
 from app.core.exceptions import ForbiddenError
 from app.core.execution_identity import require_current_gateway_id
@@ -205,14 +209,16 @@ def _navigation_errors() -> Iterator[None]:
     try:
         yield
     except ResourceUriGrammarError as error:
-        raise HTTPException(400, detail={"owner": "resource_uri_grammar", "code": error.reason_code, "message": str(error)}) from error
+        raise workspace_business_error(400, {"owner": "resource_uri_grammar", "code": error.reason_code, "message": str(error)}) from error
     except ResourceUriResolveError as error:
         status = 404 if error.reason_code == "unknown_resource" else 403
-        raise HTTPException(status, detail={"owner": "resource_uri_resolver", "code": error.reason_code, "message": str(error)}) from error
+        raise workspace_business_error(status, {"owner": "resource_uri_resolver", "code": error.reason_code, "message": str(error)}, disclose=False) from error
     except ResourceFileOperationError as error:
-        raise HTTPException(404 if error.code == "file_not_found" else 400, detail=error.detail()) from error
+        raise workspace_business_error(404 if error.code == "file_not_found" else 400, error.detail()) from error
+    except FileNotFoundError as error:
+        raise workspace_business_error(404, {"owner": "resource_navigation", "type": type(error).__name__, "errno": error.errno}) from error
     except (OSError, UnicodeError) as error:
-        raise HTTPException(400, detail={"owner": "resource_navigation", "type": type(error).__name__, "errno": getattr(error, "errno", None)}) from error
+        raise workspace_business_error(400, {"owner": "resource_navigation", "type": type(error).__name__, "errno": getattr(error, "errno", None)}) from error
 
 
 @router.get("/composer-skills", response_model=APIResponse[list[ComposerSkillDTO]], summary="选择仅随本条消息发送的 Skill")

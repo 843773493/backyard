@@ -223,8 +223,9 @@ registerAction2(class extends Action2 {
       lifecycle.check();
       if (!captured) return;
       if (!groups.getGroup(groupId)) throw new Error(t('workbench.settings.originGroupClosed'));
+      // 标签的初始 URI 不随范围栏变化；显式打开要让 setInput 重选来源并复用已持有的草稿。
       const editorOptions: ISettingsEditorOptions & SettingsSourceSelection = { ...options, pinned: true, sourceGroup: groupId,
-        forceReload: Boolean(captured.location.gateway_connection_id), settingsSource: captured };
+        forceReload: true, settingsSource: captured };
       await editors.openEditor(parent.createInstance(SettingsEditor2Input, captured.location, captured.document), editorOptions);
     } finally { lifecycle.dispose(); }
   }
@@ -257,7 +258,7 @@ for (const kind of ['providers', 'agents', 'modelPlans'] as const) registerActio
       if (!captured) return;
       if (!groups.getGroup(groupId)) throw new Error(t('workbench.settings.originGroupClosed'));
       const options: ISettingsEditorOptions & DefinitionEditorOptions & SettingsSourceSelection = { pinned: true, sourceGroup: groupId,
-        forceReload: Boolean(captured.location.gateway_connection_id), settingsSource: captured,
+        forceReload: true, settingsSource: captured,
         definitionKind: kind, definitionId, definitionModelId, revealAgentTools };
       await editors.openEditor(parent.createInstance(SettingsEditor2Input, captured.location, captured.document),
         options);

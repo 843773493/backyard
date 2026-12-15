@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { ownedProcessFixture } from "./process-fixture.mjs";
 
 import {
   forwardGatewayOutput,
@@ -131,7 +132,7 @@ describe("gateway supervisor", () => {
     spawnGateway({
       runtime: installedRuntime,
       environment: {},
-      spawnImpl(command, args, options) {
+      spawnProcess([command, ...args], options) {
         calls.push({ command, args, options });
         return fakeChild();
       },
@@ -154,25 +155,24 @@ describe("gateway supervisor", () => {
       "http://127.0.0.1:8014",
     );
     expect(calls[0].options.env.BOXTEAM_DEFAULT_BACKEND_PORT).toBe("8010");
-    expect(calls[0].options.stdio).toEqual(["pipe", "pipe", "pipe"]);
-    expect(calls[0].options.detached).toBe(process.platform !== "win32");
+    expect(calls[0].options.allowWindowsBreakaway).toBe(process.platform === "win32");
   });
 
-  test("POSIX Gateway 使用独立进程组，Windows 保持普通子进程", () => {
-    const detachedValues = [];
+  test("Windows Gateway 的 Job 仅允许明确声明的跨代进程脱离", () => {
+    const breakawayValues = [];
     for (const platform of ["linux", "darwin", "win32"]) {
       spawnGateway({
         runtime,
         environment: {},
         platform,
-        spawnImpl(_command, _args, options) {
-          detachedValues.push(options.detached);
+        spawnProcess(_command, options) {
+          breakawayValues.push([options.allowWindowsBreakaway, options.env.BOXTEAM_GATEWAY_PROCESS_JOB]);
           return fakeChild();
         },
       });
     }
 
-    expect(detachedValues).toEqual([true, true, false]);
+    expect(breakawayValues).toEqual([[false, undefined], [false, undefined], [true, "1"]]);
   });
 
   test("信号只交同一停止入口一次并清理监听器", () => {
@@ -198,12 +198,13 @@ describe("gateway supervisor", () => {
     const child = fakeChild();
     let closed;
     const closeResult = new Promise(resolve => { closed = resolve; });
-    const finish = () => { child.exitCode = 0; closed([0, null]); };
+    const finish = () => { child.exitCode = 0; closed({ code: 0, signal: null }); };
     let ends = 0, removed = 0;
     const warnings = [];
     child.stdin = { writableEnded: false, end() { this.writableEnded = true; ends++; if (closeOnStop) finish(); } };
     child.kill = signal => { child.killedWith.push(signal); if (closeOnStop || signal === "SIGKILL") finish(); };
-    const state = { child, closeResult, removeOutputForwarding() { removed++; }, removeSignalHandlers() {},
+    const state = { childReady: Promise.resolve({ ...child, kill: () => child.kill("SIGKILL") }),
+      closeResult, removeOutputForwarding() { removed++; }, removeSignalHandlers() {},
       logger: createRuntimeLogger("launcher", "test", { write(value) { warnings.push(String(value)); } }) };
     return { state, child, warnings, ends: () => ends, removed: () => removed };
   }
@@ -267,7 +268,7 @@ describe("gateway supervisor", () => {
       runtime,
       environment: { BOXTEAM_GATEWAY_PORT: "38114" },
       openBrowser: false,
-      spawnImpl() {
+      spawnProcess() {
         setTimeout(() => {
           child.stdout.emit("data", "gateway original stdout\n");
           child.stderr.emit("data", "gateway original stderr\n");
@@ -275,7 +276,7 @@ describe("gateway supervisor", () => {
           child.emit("exit", 0, null);
           child.emit("close", 0, null);
         }, 20);
-        return child;
+        return ownedProcessFixture(child);
       },
       fetchImpl: async () => ({
         ok: true,
@@ -306,14 +307,14 @@ describe("gateway supervisor", () => {
       runtime: installedRuntime,
       environment: {},
       openBrowser: false,
-      spawnImpl(_command, args, options) {
+      spawnProcess([_command, ...args], options) {
         calls.push({ args, options });
         setTimeout(() => {
           child.exitCode = 0;
           child.emit("exit", 0, null);
           child.emit("close", 0, null);
         }, 20);
-        return child;
+        return ownedProcessFixture(child);
       },
       fetchImpl: async (url) => {
         healthUrls.push(url);
@@ -344,7 +345,7 @@ describe("gateway supervisor", () => {
       runtime,
       environment: pendingEnvironment,
       openBrowser: false,
-      spawnImpl(_command, _args, options) {
+      spawnProcess(_command, options) {
         const child = fakeChild();
         children.push({ child, environment: options.env });
         if (children.length === 1) {
@@ -360,7 +361,7 @@ describe("gateway supervisor", () => {
             child.emit("close", 0, null);
           }, 20);
         }
-        return child;
+        return ownedProcessFixture(child);
       },
       fetchImpl: async () =>
         children.length === 1
@@ -409,9 +410,12 @@ for (const scenario of ["desktop-close", "desktop-error", "gateway-close"]) {
       environment: {}, processObject: new EventEmitter(),
       logger: createRuntimeLogger("launcher", "test", { write() { return true; } }),
       fetchImpl: async () => { ready = true; return { ok: true, status: 200 }; },
+      spawnProcess([command, ...args], options) {
+        calls.push({ command, args, options });
+        return ownedProcessFixture(gateway);
+      },
       spawnImpl(command, args, options) {
         calls.push({ command, args, options });
-        if (calls.length === 1) return gateway;
         expect(ready).toBe(true);
         expect(command).toBe("/installed/runtime/desktop/boxteam.exe");
         expect(args).toEqual(["--gateway=http://127.0.0.1:8014",

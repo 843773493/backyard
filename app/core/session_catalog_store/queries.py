@@ -318,6 +318,14 @@ class CatalogQueriesMixin:
                 has_more,
             )
 
+    def maintenance_node_range(self, *, after: str, limit: int) -> list[tuple[str, bool]]:
+        """按主键只访问一页节点，保留归档 Session 并让游标跨过 folder。"""
+        with self.read_transaction() as connection:
+            return [(row[0], row[1]) for row in connection.execute(
+                "SELECT node_id, kind='session' AND state='active' FROM nodes "
+                "WHERE node_id>? ORDER BY node_id LIMIT ?", (after, limit),
+            )]
+
     def read_nodes_snapshot(
         self, *, check: Callable[[], None] | None = None,
         kind: Literal["session", "folder"] | None = None,

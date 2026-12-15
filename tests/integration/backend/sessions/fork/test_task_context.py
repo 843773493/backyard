@@ -19,6 +19,7 @@ from app.core.execution_identity import (
     reset_current_gateway_id,
     set_current_gateway_id,
 )
+from app.core.identifier import create_prefixed_id
 from app.core.resource_uri import thread_resource_uri
 from app.core.session_control_store import SessionControlStore
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
@@ -112,6 +113,38 @@ async def _idle_child(case: RuntimeSourceCase, deadlines: ForkDeadlineRegistry, 
     return result.thread_id
 
 
+async def test_deleted_fork_is_not_recovered_or_replayed(source_case: RuntimeSourceCase):
+    case = source_case
+    session, main = await _completed_parent(case)
+    uri = thread_resource_uri(case.container.session_service.workspace_id, session, main)
+    fork_route = f"/api/v1/sessions/{session}/fork-context"
+    request = {
+        "idempotency_key": "delete-published-fork", "source_uri": uri, "target_container_uri": uri,
+        "mode": "view_prefix_fork", "anchor_item_id": _first_response_item(case, session, main),
+    }
+    created = await case.client.post(fork_route, json=request)
+    assert created.status_code == 200, created.text
+    child = created.json()["data"]["thread_id"]
+    sessions = case.container.session_service
+    path = sessions.path_resolver.resolve_thread_node(session, child)
+    selection = await sessions.thread_selection(session, child)
+    deleted = await case.client.put(
+        f"/api/v1/sessions/{session}/threads/{child}/deletion",
+        headers={"X-BoxTeam-Navigation-Actor": "user:fork-test"},
+        json={
+            "operation_id": create_prefixed_id("op"),
+            "expected_session_node_revision": selection.session_node_revision,
+            "expected_thread_catalog_revision": selection.thread_catalog_revision,
+        },
+    )
+    assert deleted.status_code == 200 and deleted.json()["data"]["state"] == "deleting", deleted.text
+    await _wait_until(lambda: not path.exists())
+    assert await case.container.session_context_fork_service.recover_prepared_forks() == 0
+    replay = await case.client.post(fork_route, json=request)
+    assert replay.status_code == 409 and "thread_deleted" in replay.text, replay.text
+    assert not path.exists()
+
+
 @contextmanager
 def _seed_trace(seed):
     gateway = set_current_gateway_id(seed["gateway_id"])
@@ -191,6 +224,9 @@ async def test_model_task_first_request_uses_selected_history(
     assert "task-parent-inflight-unique" not in wire
     assert "call_task_context" not in wire
     assert member.state == "published" and member.child_thread_id == child_thread
+    assert member.title == "task 上下文来源-1"
+    _, next_title, _ = factory.branch_labels(session_id, parent_thread)
+    assert next_title == "task 上下文来源-2"
     assert record.purpose == "task" and record.initial_state == "running"
     assert (record.request_intent_json is not None) == (mode != "empty")
     assert (record.fork_completion_json is not None) == (mode != "empty")

@@ -1,5 +1,4 @@
 import { cpSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
 
@@ -18,32 +17,27 @@ export function developerToolsRuntimeFiles(packageRoot) {
   return ["LICENSE", ...["src", "skills"].flatMap(walk)].sort();
 }
 
-function buildNativeDependency({ stage, sourceRoot, target, bunExecutable, nodeExecutable, nodeGypEntrypoint,
-  pythonExecutable, sdk, prepareBunDependencies, runBuildTool }) {
+export function developerToolsDependencyFiles(packageRoot) {
+  const manifest = JSON.parse(readFileSync(path.join(packageRoot, "package.json"), "utf8"));
+  return ["package.json", "bun.lock", ...Object.values(manifest.patchedDependencies ?? {})];
+}
+
+function verifyTargetNode(target, nodeExecutable) {
   if (!target || target.os !== ({ linux: "linux", win32: "windows", darwin: "macos" }[process.platform]) ||
       target.architecture !== ({ x64: "x64", arm64: "arm64" }[process.arch])) {
-    throw new Error("developer-tools 含 node-pty，当前构建主机没有匹配的原生目标制品；拒绝跨 OS/架构构建");
+    throw new Error("开发工具插件需要匹配的当前构建平台与体系结构");
   }
-  if (!bunExecutable || !nodeExecutable || !nodeGypEntrypoint) throw new Error("插件发布构建缺少 Bun、目标 Node 或 node-gyp");
   const probe = Bun.spawnSync([nodeExecutable, "-p", "JSON.stringify({version:process.versions.node,abi:process.versions.modules})"], { stdout: "pipe", stderr: "pipe" });
-  if (probe.exitCode !== 0) throw new Error("目标 Node 不能在当前构建主机执行，缺少可验证的 node-pty 目标制品");
+  if (probe.exitCode !== 0) throw new Error(`无法执行开发工具的目标 Node: ${probe.stderr.toString("utf8")}`);
   const runtime = JSON.parse(probe.stdout.toString("utf8"));
-  if (runtime.version !== target.node.version || runtime.abi !== target.node.abi) {
+  if (runtime.version !== target.node?.version || runtime.abi !== String(target.node?.abi)) {
     throw new Error(`目标 Node 与插件 manifest 不匹配: ${runtime.version}/${runtime.abi}`);
   }
-  const { packageRoot, environment } = prepareBunDependencies({ sourceRoot, stage, bunExecutable, sdk });
-  const nativePackage = path.join(packageRoot, "node_modules/node-pty");
-  const nativeCache = process.platform === "win32"
-    ? path.join(process.env.LOCALAPPDATA ?? path.join(os.homedir(), "AppData/Local"), "node-gyp/Cache")
-    : path.join(process.env.XDG_CACHE_HOME ?? path.join(os.homedir(), ".cache"), "node-gyp");
-  runBuildTool(nodeExecutable, [nodeGypEntrypoint, "rebuild", `--target=${runtime.version}`, `--devdir=${nativeCache}`,
-    ...(pythonExecutable ? [`--python=${pythonExecutable}`] : [])], nativePackage, environment);
-  return packageRoot;
 }
 
 async function publishDirectory(source, destination) {
   if (process.platform === "win32") {
-    // MSVC 构建后的目录仍可能被扫描进程短暂持有，等文件句柄释放后再原子发布。
+    // Windows 的文件扫描可能短暂占用安装目录。
     for (const delay of [100, 300, 1000, 3000, 5000]) {
       try {
         return renameSync(source, destination);
@@ -57,28 +51,24 @@ async function publishDirectory(source, destination) {
 }
 
 export async function buildDeveloperToolsDirectory(options) {
-  const { packageRoot = import.meta.dirname, cacheRoot, output, target, bunExecutable, nodeExecutable, nodeGypEntrypoint, pythonExecutable, sdk } = options;
+  const { packageRoot = import.meta.dirname, cacheRoot, output, target, bunExecutable, nodeExecutable, sdk } = options;
   if (!path.isAbsolute(output) || existsSync(output)) throw new Error(`插件目录必须是未使用的绝对路径: ${output}`);
   const { validateBunLock, prepareBunDependencies, runBuildTool } = await import(pathToFileURL(options.bunPreparer).href);
   validateBunLock(packageRoot);
+  verifyTargetNode(target, nodeExecutable);
   // 依赖缓存只由声明、锁、SDK 归档与目标构建工具决定，业务源码变化不重装依赖。
-  const hash = createHash("sha256").update(JSON.stringify({ target, sdk: sdk.digest, bunExecutable, nodeExecutable, pythonExecutable }));
+  const hash = createHash("sha256").update(JSON.stringify({ target, sdk: sdk.digest, bunExecutable }));
   hash.update(runBuildTool(bunExecutable, ["--version"], packageRoot, process.env));
-  hash.update(runBuildTool(pythonExecutable, ["--version"], packageRoot, process.env));
-  hash.update(runBuildTool(nodeExecutable, [nodeGypEntrypoint, "--version"], packageRoot, process.env));
-  for (const relative of ["package.json", "bun.lock"]) {
+  for (const relative of developerToolsDependencyFiles(packageRoot)) {
     hash.update(readFileSync(path.join(packageRoot, relative)));
   }
-  hash.update(readFileSync(nodeGypEntrypoint)).update(readFileSync(import.meta.path)).update(readFileSync(options.bunPreparer));
+  hash.update(readFileSync(import.meta.path)).update(readFileSync(options.bunPreparer));
   const cache = path.join(cacheRoot, hash.digest("hex"));
   mkdirSync(path.dirname(cache), { recursive: true });
   if (!existsSync(cache)) {
-    // MSVC 仍有 MAX_PATH 限制；短 staging 与缓存同卷，发布继续使用原子 rename。
-    const temporary = mkdtempSync(process.platform === "win32"
-      ? path.join(path.parse(cache).root, "bt-plugin-") : path.join(path.dirname(cache), ".prepare-"));
+    const temporary = mkdtempSync(path.join(path.dirname(cache), ".prepare-"));
     try {
-      const prepared = buildNativeDependency({ ...options, sourceRoot: packageRoot, stage: temporary,
-        prepareBunDependencies, runBuildTool });
+      const { packageRoot: prepared } = prepareBunDependencies({ sourceRoot: packageRoot, stage: temporary, bunExecutable, sdk });
       await publishDirectory(prepared, cache);
     } finally { rmSync(temporary, { recursive: true, force: true }); }
   }
@@ -101,7 +91,7 @@ export async function buildDeveloperToolsDirectory(options) {
 }
 
 if (import.meta.main) {
-  const names = ["out", "cache", "target-json", "sdk", "bun", "node", "node-gyp", "python", "bun-preparer"];
+  const names = ["out", "cache", "target-json", "sdk", "bun", "node", "bun-preparer"];
   const { values } = parseArgs({ options: Object.fromEntries(names.map(name => [name, { type: "string" }])) });
   for (const name of names) if (!values[name]) throw new Error(`developer-tools 装配缺少 --${name}`);
   const archive = path.resolve(values.sdk);
@@ -110,7 +100,6 @@ if (import.meta.main) {
     target: JSON.parse(values["target-json"]),
     bunExecutable: path.resolve(values.bun), nodeExecutable: path.resolve(values.node),
     bunPreparer: path.resolve(values["bun-preparer"]),
-    nodeGypEntrypoint: path.resolve(values["node-gyp"]), pythonExecutable: path.resolve(values.python),
     sdk: { archive, digest: createHash("sha256").update(readFileSync(archive)).digest("hex") },
   });
 }

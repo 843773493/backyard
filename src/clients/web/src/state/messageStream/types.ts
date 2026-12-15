@@ -115,7 +115,7 @@ export interface MessageStreamActivity extends MessageStreamLifecycle {
   detail_ref?: string;
   detail_available: boolean;
   detail_error?: string;
-  completion_reason?: string;
+  settled_by_stream_failure?: boolean;
 }
 
 export interface MessageStreamActiveState {

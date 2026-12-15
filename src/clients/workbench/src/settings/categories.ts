@@ -7,16 +7,16 @@ export type AgentSharedGroup = typeof agentSharedGroups[number];
 export const clientSettingsSections = ['appearance', 'commonlyUsed', 'editorAll'] as const;
 export const isAppearanceSection = (section?: string) => section === undefined || section === 'appearance';
 export const settingsCategories = [
-  { id: 'client', label: 'settings.category.client', scopes: [], groups: [] },
-  { id: 'providers', label: 'workbench.settings.modelsProviders', scopes: ['backend', 'workspace'], groups: [] },
-  { id: 'modelPlans', label: 'workbench.settings.modelPlans', scopes: ['backend', 'workspace'], groups: [] },
-  { id: 'agents', label: 'configuration.entities.agentsTitle', scopes: ['backend', 'workspace'], groups: ['agents', 'default_agent', ...agentSharedGroups] },
-  { id: 'plugins', label: 'settings.category.plugins', scopes: ['gateway', 'workspace'], groups: ['plugins'] },
-  { id: 'connections', label: 'settings.category.connections', scopes: ['gateway'], groups: ['workspaces'] },
-  { id: 'auxiliaryWindows', label: 'workbench.auxiliaryWindows.title', scopes: ['gateway'], groups: ['auxiliary_windows'] },
-  { id: 'network', label: 'settings.category.network', scopes: ['backend', 'workspace', 'gateway'], groups: ['network'] },
-  { id: 'observability', label: 'settings.category.observability', scopes: ['gateway', 'backend', 'workspace'], groups: ['logging', 'telemetry', 'statistics', 'development'] },
-  { id: 'runtime', label: 'settings.category.runtime', scopes: ['backend', 'workspace', 'gateway'], groups: ['runtime', 'context', 'ui', 'features', 'permissions'] },
+  { id: 'client', icon: 'color-mode', label: 'settings.category.client', scopes: [], groups: [] },
+  { id: 'providers', icon: 'server', label: 'workbench.settings.modelsProviders', scopes: ['backend', 'workspace'], groups: [] },
+  { id: 'modelPlans', icon: 'layers', label: 'workbench.settings.modelPlans', scopes: ['backend', 'workspace'], groups: [] },
+  { id: 'agents', icon: 'hubot', label: 'configuration.entities.agentsTitle', scopes: ['backend', 'workspace'], groups: ['agents', 'default_agent', ...agentSharedGroups] },
+  { id: 'plugins', icon: 'extensions', label: 'settings.category.plugins', scopes: ['gateway', 'workspace'], groups: ['plugins'] },
+  { id: 'connections', icon: 'remote', label: 'settings.category.connections', scopes: ['gateway'], groups: ['workspaces'] },
+  { id: 'auxiliaryWindows', icon: 'multiple-windows', label: 'workbench.auxiliaryWindows.title', scopes: ['gateway'], groups: ['auxiliary_windows'] },
+  { id: 'network', icon: 'globe', label: 'settings.category.network', scopes: ['backend', 'workspace', 'gateway'], groups: ['network'] },
+  { id: 'observability', icon: 'pulse', label: 'settings.category.observability', scopes: ['gateway', 'backend', 'workspace'], groups: ['logging', 'telemetry', 'statistics', 'development'] },
+  { id: 'runtime', icon: 'settings-gear', label: 'settings.category.runtime', scopes: ['backend', 'workspace', 'gateway'], groups: ['runtime', 'context', 'ui', 'features', 'permissions'] },
 ] as const;
 export type SettingsCategory = typeof settingsCategories[number]['id'];
 export type ManagementPage = GatewaySettingsPage | 'maintenance';
@@ -34,15 +34,22 @@ export function settingsCategory(id: string | undefined) {
   return settingsCategories.find(category => `boxteam.settings.category.${category.id}` === id);
 }
 
+export function settingsSections(category: typeof settingsCategories[number]): readonly string[] {
+  if (category.id === 'client') return clientSettingsSections;
+  // 专用表单已覆盖整页，保留来源字段分组，但不再重复导航。
+  if (category.id === 'network' || category.id === 'auxiliaryWindows') return [];
+  return category.groups;
+}
+
 export function settingsGroupLabel(id: string): string {
-  const category = settingsCategories.find(category => category.id !== 'runtime' && (category.groups as readonly string[]).includes(id));
   const labels: Record<string, string> = {
     appearance: 'settings.client.appearance', commonlyUsed: 'settings.client.editor', editorAll: 'settings.client.all',
     tooling: 'settings.editor.groupTools', mcp: 'settings.editor.groupMcp', resources: 'settings.editor.groupResources',
     agents: 'settings.editor.groupAgents', default_agent: 'settings.editor.groupDefaultAgent', workspaces: 'settings.editor.groupConnections',
     logging: 'settings.editor.groupLogging', telemetry: 'settings.editor.groupTelemetry', statistics: 'settings.editor.groupStatistics',
-    runtime: 'settings.category.runtime', development: 'settings.category.development', context: 'settings.category.context',
+    plugins: 'settings.editor.groupPlugins', network: 'settings.category.network', auxiliary_windows: 'workbench.auxiliaryWindows.title',
+    runtime: 'settings.editor.groupRuntime', development: 'settings.category.development', context: 'settings.category.context',
     ui: 'settings.category.conversation', features: 'settings.category.features', permissions: 'settings.category.permissions',
   };
-  return labels[id] ? t(labels[id]) : category ? t(category.label) : id;
+  return labels[id] ? t(labels[id]) : id;
 }

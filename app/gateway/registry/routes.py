@@ -13,7 +13,10 @@ from app.core.path_utils import get_gateway_root
 from app.core.workspace_identity import validate_workspace_id
 from app.gateway.auth import LOCAL_TOKEN
 from app.gateway.credentials import FederationCredentialStore
-from app.gateway.runtime.managed_backend import ManagedBackendOwner
+from app.gateway.runtime.managed_backend import (
+    ManagedBackendOwner,
+    ManagedBackendUnavailableError,
+)
 from app.gateway.service_types import GatewayServiceName
 from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
 
@@ -88,6 +91,28 @@ class BackendManagementRoute:
 
 
 class RegistryRoutesMixin:
+    @contextmanager
+    def native_directory_query_route(
+        self, workspace_id: str | None, *, request_id: str,
+    ) -> Iterator[WorkspaceQueryRoute]:
+        """原生目录沿显式同机路由读取。无显式路由时按稳定身份选可用服务。"""
+        candidates = (self.resolve((self.gateway_id, workspace_id)),) if workspace_id is not None else sorted(
+            self.targets(), key=lambda target: target.workspace_id,
+        )
+        with ExitStack() as references:
+            for target in candidates:
+                if target.connection_kind != "local" or target.gateway_id != self.gateway_id:
+                    continue
+                try:
+                    route = references.enter_context(self.workspace_query_route(target, request_id=request_id))
+                except (LookupError, ManagedBackendUnavailableError) as error:
+                    if workspace_id is not None:
+                        raise LookupError(str(error)) from error
+                    continue
+                yield route
+                return
+        raise LookupError("原生目录没有可用的同机文件服务")
+
     @contextmanager
     def workspace_query_route(
         self, target: WorkspaceTarget, *, request_id: str, gateway_connection_id: str | None = None,

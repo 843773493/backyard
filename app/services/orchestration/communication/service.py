@@ -108,7 +108,7 @@ from app.services.orchestration.communication.inbox_admission_worker import (
 from app.services.orchestration.communication.observation_service import (
     CommunicationObservationService,
 )
-from app.services.orchestration.execution_step.reminders import (
+from app.services.orchestration.communication.reply_obligation import (
     session_question_reply_instruction,
 )
 from app.services.orchestration.runtime_source_dispatcher import RuntimeSourceDispatcher
@@ -304,7 +304,7 @@ class SessionCommunicationService:
                 execution = delivery.directed.execution_id
                 result.update(delivery=delivery.directed.mode, targeted_execution_id=execution)
                 if delivery.directed.mode == "steer":
-                    steer = self._saver.execution_steer(target.session_id, target.thread_id, inbox["admission_id"])
+                    steer = self._saver.get_execution_steer_receipt(target.session_id, target.thread_id, inbox["admission_id"])
                     if steer is not None:
                         result.update(steer_state=steer.status, steer_revision=steer.revision, steer_reason=steer.reason)
                 else:
@@ -527,7 +527,7 @@ class SessionCommunicationService:
         if mode == "steer":
             # 首次请求和重试均让原 worker 结算，最终读原执行的权威回执。
             await self.admit_session(session_id, communication_id=communication_id)
-            steer = self._saver.execution_steer(session_id, target_thread_id, receipt.admission_id)
+            steer = self._saver.get_execution_steer_receipt(session_id, target_thread_id, receipt.admission_id)
             if steer is None:
                 with closing(self._store(session_id, read_only=True)) as store:
                     inbox = store.get_communication_inbox(communication_id)
@@ -667,7 +667,7 @@ class SessionCommunicationService:
                 directed = None if delivery is None else delivery.directed
                 input_withdrawn = False
                 if directed is not None and directed.mode == "steer":
-                    steer = self._saver.execution_steer(target.session_id, target.thread_id, inbox.admission_id)
+                    steer = self._saver.get_execution_steer_receipt(target.session_id, target.thread_id, inbox.admission_id)
                     if steer is not None:
                         async with self._sessions.session_write_admission(target.session_id):
                             if steer.status == "pending":
@@ -720,14 +720,22 @@ class SessionCommunicationService:
     ) -> AsyncIterator[None]:
         # 冻结的 inbox 不替代第一次控制提交时的资格。控制已提交的恢复不进入此处。
         async with self._sessions.session_read_admission(target.session_id):
-            self._require_team_control(source, target, team)
+            self._require_team_binding(source, target, team, coordinator=True)
             yield
 
-    def _require_team_control(
+    def _require_team_binding(
         self, source: GlobalThreadAddress, target: GlobalThreadAddress, team: TeamCommunicationScope,
+        *, coordinator: bool, rejection_reason: str | None = None,
     ) -> None:
-        with closing(self._store(target.session_id, read_only=True)) as store, store.read_transaction() as connection:
-            self._ledger(target.session_id, store).require_team_binding(source, target, team, connection, coordinator=True)
+        try:
+            with closing(self._store(target.session_id, read_only=True)) as store, store.read_transaction() as connection:
+                self._ledger(target.session_id, store).require_team_binding(
+                    source, target, team, connection, coordinator=coordinator,
+                )
+        except ClientStateConflictError as error:
+            if rejection_reason is None:
+                raise
+            raise InboxAdmissionRejected(rejection_reason) from error
 
     async def _bind_input(self, target: InboxAdmissionTarget) -> InboxExecutionBinding:
         inbox = target.inbox
@@ -760,7 +768,7 @@ class SessionCommunicationService:
         request_token = set_current_request_id(inbox.request_id)
         try:
             if team is not None and team.task_id is not None and directed is not None:
-                original_steer = (self._saver.execution_steer(inbox.session_id, inbox.target_thread_id, inbox.admission_id)
+                original_steer = (self._saver.get_execution_steer_receipt(inbox.session_id, inbox.target_thread_id, inbox.admission_id)
                                   if directed.mode == "steer" else None)
                 if original_steer is None:
                     try:
@@ -777,7 +785,9 @@ class SessionCommunicationService:
                         inbox.session_id, inbox.target_thread_id, directed.execution_id,
                         operation_id=inbox.admission_id, source_execution_id=directed.source_execution_id,
                         message=message,
-                        assert_team_control=None if team is None else partial(self._require_team_control, source, destination, team),
+                        authorize=None if team is None else partial(
+                            self._require_team_binding, source, destination, team, coordinator=True,
+                        ),
                     )
                 except SteerTargetExpiredError as error:
                     raise InboxAdmissionRejected("steer-target-expired") from error
@@ -807,6 +817,10 @@ class SessionCommunicationService:
                 source_id=inbox.communication_id, idempotency_key=inbox.admission_id,
                 queue_dispatch_policy=cast(QueueDispatchPolicy, inbox.queue_dispatch_policy),
                 task_trigger="communication", interrupt_dependency=dependency,
+                authorize=None if team is None else partial(
+                    self._require_team_binding, source, destination, team, coordinator=directed is not None,
+                    rejection_reason="team-membership-changed",
+                ),
             )
             admission = self._saver.execution_admission_for_job(inbox.session_id, thread_id=inbox.target_thread_id, job_id=accepted.job_id)
             own_terminal = self._saver.execution_terminal_result(admission)
@@ -933,10 +947,14 @@ class SessionCommunicationService:
             reset_current_request_id(request_token)
             reset_current_gateway_id(gateway_token)
 
-    async def drain_for_archive(self, session_id: str, thread_id: str | None) -> None:
+    async def drain_for_archive(
+        self, session_id: str, thread_id: str | None, *, deleting: bool = False,
+    ) -> None:
         """持原通信 holder 结算待派发的读写两端；保留已接收的历史和只读观察。"""
         cancelled_sends = set()
-        async with self._sessions.session_write_admission(session_id):
+        admission = self._sessions.session_deletion_settlement if deleting else self._sessions.session_write_admission
+        reason = "source-deleted" if deleting else "source-archived"
+        async with admission(session_id):
             with closing(self._store(session_id)) as store:
                 ledger = self._ledger(session_id, store)
                 for lease in store.list_non_terminal_leases():
@@ -947,9 +965,9 @@ class SessionCommunicationService:
                             continue
                         if outbox.state in {"accepted", "routing"}:
                             outbox = store.advance_communication_outbox_state(
-                                send_id, new_state="cancelled", abort_reason="source-archived",
+                                send_id, new_state="cancelled", abort_reason=reason,
                             )
-                        if outbox.abort_reason == "source-archived":
+                        if outbox.abort_reason == reason:
                             ledger.settle_lease(lease, outcome="cancelled")
                             cancelled_sends.add(send_id)
                         elif outbox.state == "target_accepted":

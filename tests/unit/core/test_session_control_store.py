@@ -82,7 +82,7 @@ def test_initialize_creates_tables_and_sets_user_version(tmp_path: Path) -> None
     created = SessionControlStore(target)
     try:
         version = int(created.connection.execute("PRAGMA user_version").fetchone()[0])
-        assert version == SessionControlStore.SCHEMA_VERSION == 29
+        assert version == SessionControlStore.SCHEMA_VERSION
         tables = {
             str(row[0])
             for row in created.connection.execute(
@@ -2476,11 +2476,11 @@ def test_abort_requires_original_registered_snapshot_before_any_terminal_write(
     assert store.connection.execute("SELECT COUNT(*) FROM thread_catalog").fetchone()[0] == 1
     assert store.connection.execute("SELECT COUNT(*) FROM thread_execution_intents").fetchone()[0] == 0
 
-def test_atomic_delegated_prepare_rolls_back_member_revision_and_fanout_on_record_failure(store: SessionControlStore) -> None:
+def test_atomic_delegated_prepare_rolls_back_creation_and_member_on_fanout_failure(store: SessionControlStore) -> None:
     store.initialize_main_thread(make_thread_id(), DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING, agent_id="default", model_plan_id="default")
     store.initialize_fence("active", 1)
-    raw_execute(store, "CREATE TRIGGER fail_creation BEFORE INSERT ON thread_creation_records BEGIN SELECT RAISE(ABORT,'creation failure'); END")
-    with pytest.raises(sqlite3.IntegrityError, match="creation failure"):
+    raw_execute(store, "CREATE TRIGGER fail_fanout BEFORE INSERT ON collaboration_fanouts BEGIN SELECT RAISE(ABORT,'fanout failure'); END")
+    with pytest.raises(sqlite3.IntegrityError, match="fanout failure"):
         store.create_or_get_thread_creation_record(**delegated_thread_creation_kwargs(store))
     assert store.get_collaboration_ledger_revision() == 0
     for table in ("thread_creation_records", "collaboration_members", "collaboration_fanouts", "session_operation_leases"):

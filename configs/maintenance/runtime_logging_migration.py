@@ -7,20 +7,28 @@ import sqlite3
 from collections.abc import Mapping
 from contextlib import closing
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Literal
+from typing import Literal, cast
 
 from boxteam_plugin_sdk.logging_contract import (
     RuntimeLogContract,
     load_runtime_log_contract,
 )
 
-from app.core.config_sources import parse_stable_config_file, read_stable_config_file
+from app.core.config_sources import (
+    StableConfigFile,
+    parse_stable_config_file,
+    read_stable_config_file,
+)
 from app.gateway.config.connection_ids import _CONNECTION_ID_RECORD_VERSION
 from app.services.infrastructure.config.recovery import plan_stopped_config_recovery
 from app.services.infrastructure.config.state import CONFIG_LIFECYCLE_STATES
 from configs import GATEWAY_CONFIG_VERSION, WORKSPACE_CONFIG_VERSION
+from configs.migrations.gateway.v6_jsonc_to_v6_jsonc import (
+    RETIRED_GATEWAY_V6_PATHS,
+    has_retired_gateway_v6_fields,
+)
 
 ConfigDomain = Literal["gateway", "workspace"]
 TARGET_CONFIG_VERSIONS = {"gateway": GATEWAY_CONFIG_VERSION, "workspace": WORKSPACE_CONFIG_VERSION}
@@ -69,6 +77,18 @@ class LoggingMigrationInput:
     @property
     def target_version(self) -> int:
         return _CONNECTION_ID_RECORD_VERSION if self.kind == "connection_identity" else TARGET_CONFIG_VERSIONS[self.domain]
+
+    @property
+    def retires_gateway_defaults(self) -> bool:
+        if self.domain != "gateway" or self.config_version != 6:
+            return False
+        if self.kind in {"file", "source_layer"}:
+            return self.payload is not None and has_retired_gateway_v6_fields(self.payload, document=True)
+        return (self.payload is not None and has_retired_gateway_v6_fields(self.payload, document=False)) or any(
+            isinstance(detail, dict) and isinstance(document := detail.get("document"), dict)
+            and has_retired_gateway_v6_fields(document, document=True)
+            for detail in (self.source_baseline or {}).values()
+        )
 
     def settings(self, contract: RuntimeLogContract) -> dict[str, str | bool]:
         payload = self.payload or {}
@@ -148,12 +168,14 @@ class RuntimeLoggingMigrationPlan:
     contract: RuntimeLogContract
     databases: tuple[tuple[ConfigDomain, Path], ...] = ()
     recoveries: tuple[dict[str, str], ...] = ()
+    workspace_v7_defaults: dict | None = None
 
     @property
     def requires_upgrade(self) -> bool:
         return self.settings is not None or any(
             (item.payload is not None or item.kind == "source_layer") and (
                 item.config_version != item.target_version
+                or item.retires_gateway_defaults
                 or item.payload is not None and (
                     item.domain == "workspace" and "logger" in item.payload
                     or item.domain == "workspace" and isinstance(item.payload.get("runtime"), dict)
@@ -176,7 +198,7 @@ class RuntimeLoggingMigrationPlan:
         return {
             "validation_stage": "logging_preflight",
             "target_config_versions": dict(TARGET_CONFIG_VERSIONS),
-            "retired_gateway_fields": ["/features/session_generators", "/ui/theme"],
+            "retired_gateway_fields": ["/features/session_generators", "/ui/theme", *RETIRED_GATEWAY_V6_PATHS],
             "settings": self.settings,
             "preserve_gateway_layers": self.settings is None,
             "explicit_choices": self.choices,
@@ -248,7 +270,7 @@ def _read_database(
         for key, presence, content, revision, digest, version in connection.execute(
             "SELECT config_key, presence, payload_json, layer_revision, layer_digest, config_version FROM config_source_layers ORDER BY config_key"
         ):
-            if key not in _SOURCE_KEYS[domain]:
+            if key not in _SOURCE_KEYS[domain] and not key.startswith("source_"):
                 continue
             if presence not in {"present", "absent"} or (presence == "present") != (content is not None):
                 raise ValueError(f"SQLite 配置来源存在性与正文不一致: {path}#{key}")
@@ -336,6 +358,62 @@ def _read_shared_source_owner(path: Path) -> list[dict[str, str]]:
         ]
 
 
+def _workspace_v6_dependencies(
+    inputs: list[LoggingMigrationInput], *, home: Path, project_root: Path | None, defaults: dict,
+) -> list[LoggingMigrationInput]:
+    """按当前配置 owner 的显式引用解析依赖文件，不扫描工作区。"""
+    from app.core.workspace_identity import read_workspace_id, workspace_identity_path
+    from app.services.infrastructure.config_service import ConfigService
+    from configs.inheritance.values import thaw
+    from configs.installer import resolve_config_resource_source
+    from configs.migrations.workspace.v6_jsonc_to_v7_jsonc import (
+        migrate_v6_jsonc_to_v7_jsonc,
+        require_preserved_team_rules,
+    )
+
+    known = {item.path: item for item in inputs if item.domain == "workspace" and item.kind == "file"}
+    user = home / "config/workspace.jsonc"
+    local = home / "config/workspace_local.jsonc"
+    inline = resolve_config_resource_source("workspace_inline.jsonc", project_root=project_root).resolve()
+    schema = resolve_config_resource_source("workspace_schema.jsonc", project_root=project_root)
+    found: dict[Path, LoggingMigrationInput] = {}
+
+    def read(path: Path) -> StableConfigFile:
+        snapshot = read_stable_config_file(path)
+        planned = known.get(path) or found.get(path)
+        document = planned.payload if planned is not None else parse_stable_config_file(snapshot)
+        if document is None:
+            return snapshot
+        if path not in known and path != inline:
+            found[path] = LoggingMigrationInput("workspace", path, "file", path.name, document, snapshot.digest)
+        if document.get("config_version") == 6:
+            document = migrate_v6_jsonc_to_v7_jsonc(document, defaults=defaults)
+        # 解析器只读取转换后正文；发布仍使用 inputs 保存的原文件摘要。
+        return StableConfigFile(path, "present", json.dumps(document).encode("utf-8"), None)
+
+    for path, item in known.items():
+        if item.payload is None or (path == user and known[local].payload is not None):
+            continue
+        root = path.parent.parent if item.key == "workspace_root_mutable_override" else None
+        service = ConfigService(config_path=user, workspace_root=root, inline_config_path=inline)
+        # 新挂载可有配置文件但尚无身份；只读预检使用当次解析的 scope ID。
+        workspace_id = (read_workspace_id(root) if root is not None and workspace_identity_path(root).is_file()
+                        else "00000000-0000-0000-0000-000000000000")
+        graph = service._build_source_graph(
+            entry=path, read_source=read, schema_path=schema, workspace_id=workspace_id,
+        )
+        workspace = graph.resolve_scope().settings["workspace"]
+        service.resolve_configured_models(graph, workspace)
+        service._resolve_source_declarations(graph, validate=False)
+        if any((source_input := known.get(source) or found.get(source)) is not None and source_input.config_version == 6
+               for source in graph.source_locations.values()):
+            require_preserved_team_rules(thaw(workspace))
+        for uri, source in graph.source_locations.items():
+            if source in found:
+                found[source] = replace(found[source], key=graph.source_keys[uri])
+    return list(found.values())
+
+
 def preview_runtime_logging_migration(
     *, boxteam_home: Path, workspaces: tuple[Path, ...] = (),
     level: str | None = None, pretty: bool | None = None,
@@ -389,11 +467,23 @@ def preview_runtime_logging_migration(
         inputs.extend(stored)
         unsettled.extend(pending)
         recoveries.extend(recovery)
+    workspace_defaults = None
+    if any(item.domain == "workspace" and item.config_version == 6 for item in inputs):
+        from configs.installer import resolve_config_resource_source
+        from configs.runtime import read_jsonc_object
+
+        inline = read_jsonc_object(resolve_config_resource_source(
+            "workspace_inline.jsonc", project_root=project_root,
+        ))
+        workspace_defaults = cast(dict, inline["settings"])["workspace"]
+        inputs.extend(_workspace_v6_dependencies(
+            inputs, home=home, project_root=project_root, defaults=workspace_defaults,
+        ))
     unsettled.extend(_read_shared_source_owner(home / "config/workspace-source.sqlite"))
     observed: dict[str, list[tuple[str, str | bool]]] = {"level": [], "pretty": []}
     for item in inputs:
         if item.domain == "workspace" and (item.payload is not None or item.kind == "source_layer") \
-                and (item.config_version != WORKSPACE_CONFIG_VERSION
+                and (item.config_version not in (6, WORKSPACE_CONFIG_VERSION)
                      or item.payload is not None and item.payload.get("config_version") != item.config_version):
             raise ValueError(
                 f"Workspace v{item.config_version} → v{WORKSPACE_CONFIG_VERSION} 缺少已验收升级基线，保留原件: {item.identity}"
@@ -427,4 +517,5 @@ def preview_runtime_logging_migration(
         tuple(inputs), settings, tuple(conflicts), tuple(unsettled), choices, contract,
         tuple(databases),
         tuple(recoveries),
+        workspace_defaults,
     )

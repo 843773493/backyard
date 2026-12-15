@@ -6,11 +6,11 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 import time
 from pathlib import Path
 
 import pytest
+from boxteam_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
 from tests.integration.clients.web.quick_access.source_snapshot import (
@@ -51,7 +51,6 @@ def localization_builds(request: pytest.FixtureRequest) -> list[dict[str, object
                               .read_text(encoding="utf-8"))
     placeholder = nls["contents"][module].get("chooseLocale", upstream_nls["contents"][module]["chooseLocale"])
     builds: list[dict[str, object]] = []
-    supervisor = context.project_root / "app/runtime" / ("windows_job.py" if sys.platform == "win32" else "posix_job.py")
     for label in ("before", "after"):
         if label == "after":
             # 只改独占完整快照的两份翻译；A/B 都由真实正式构建生成，绝不改产物或伪造 hash。
@@ -61,7 +60,7 @@ def localization_builds(request: pytest.FixtureRequest) -> list[dict[str, object
             product_path.write_text(json.dumps(product, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
             nls_path.write_text(json.dumps(nls, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         assets = runtime / label / "dist"
-        command = [sys.executable, str(supervisor), "--memory-limit-kb", "4194304", "--timeout-seconds", "180",
+        command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "180",
                    "--", "bun", "run", "build", "--outdir", str(assets)]
         receipt: dict[str, object] = {
             "command": command, "cwd": str(snapshot / "src/clients/workbench"), "assets": str(assets),
@@ -131,8 +130,7 @@ async def test_cached_workbench_executes_upgraded_bundle_and_worker(
         boxteam_home=context.boxteam_home_for_node(request.node.nodeid), artifacts_dir=context.artifacts_dir / "gateway",
         extra_env={"BOXTEAM_WEB_ASSETS": str(assets), "LITELLM_LOCAL_MODEL_COST_MAP": "true"})
     command = ["node", "tests/integration/clients/web/quick_access/static_upgrade.mjs"]
-    supervisor = context.project_root / "app/runtime" / ("windows_job.py" if sys.platform == "win32" else "posix_job.py")
-    supervised = [sys.executable, str(supervisor), "--memory-limit-kb", "4194304",
+    supervised = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304",
                   "--timeout-seconds", "120", "--", *command]
     result_path = context.artifacts_dir / "static-upgrade.json"
     try:
@@ -163,8 +161,7 @@ async def test_cached_localization_pairs_real_builds_after_upgrade(
     assert chromium, "本地化升级验收需要 Chromium"
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     runtime = context.runtime_root_for_node(request.node.nodeid)
-    supervisor = context.project_root / "app/runtime" / ("windows_job.py" if sys.platform == "win32" else "posix_job.py")
-    command = [sys.executable, str(supervisor), "--memory-limit-kb", "4194304", "--timeout-seconds", "90", "--",
+    command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "90", "--",
                "node", "tests/integration/clients/web/quick_access/localization_upgrade.mjs"]
     results = []
     with model_stream_replay(context.artifacts_dir, runtime_root=runtime,

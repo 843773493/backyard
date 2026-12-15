@@ -8,7 +8,6 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 from collections import Counter
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -17,6 +16,7 @@ from typing import cast
 import commentjson
 import httpx
 import pytest
+from boxteam_process_runtime import bounded_command_args
 
 from app.testing.model_stream import build_cassette, chat_completion_frames
 from tests.harness.python.run_context import TestRunContext
@@ -160,9 +160,8 @@ async def test_thread_attachment_quick_access_paginates_and_opens_original_previ
 
     result_path = context.artifacts_dir / "thread-attachments-browser.json"
     screenshot_path = context.artifacts_dir / "thread-attachments-browser.png"
-    supervisor = context.project_root / "app/runtime" / ("windows_job.py" if sys.platform == "win32" else "posix_job.py")
     command = [
-        sys.executable, str(supervisor), "--memory-limit-kb", "4194304", "--timeout-seconds", "240", "--",
+        *bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "240", "--",
         "node", "tests/integration/clients/web/quick_access/resources/attachments.mjs",
     ]
     browser_fixture = {

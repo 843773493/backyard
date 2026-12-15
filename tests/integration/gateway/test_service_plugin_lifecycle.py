@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import socket
 import subprocess
 import time
 from pathlib import Path
@@ -13,6 +14,7 @@ import commentjson
 import httpx
 import psutil
 
+from app.core.filesystem import atomic_write_private
 from tests.harness.python.run_context import TestRunContext
 from tests.support.gateway_config import (
     prepare_test_home,
@@ -278,8 +280,7 @@ def test_launcher_handoff_preserves_plugin_instance_and_full_stop_exits_it(
     token = "launcher-plugin-lifecycle-token"
     token_path = home / "state/gateway/credentials/local-token"
     token_path.parent.mkdir(parents=True, exist_ok=True)
-    token_path.write_text(token + "\n", encoding="utf-8")
-    token_path.chmod(0o600)
+    atomic_write_private(token_path, token + "\n", sync_directory=False)
     archive = artifacts / "plugin.zip"
     _package_archive(archive)
     environment = {
@@ -489,6 +490,9 @@ def test_launcher_handoff_preserves_plugin_instance_and_full_stop_exits_it(
                 call_plugin(actual)
             assert logging_state() == initial_logging
             assert _json_request(client, "GET", skills_path)["data"] == original_skills
+            surviving_install = _json_request(client, "POST", "/api/gateway/service-plugins/install-operation", operation)["data"]
+            assert isinstance(surviving_install, dict) and surviving_install["status"] == "running"
+            assert surviving_install["artifact"] == accepted["artifact"]
             assert _json_request(client, "POST", rejection_path, {"enabled": False}) == {"enabled": False}
             retried = _json_request(client, "POST",
                 f"/api/gateway/config/retry-restart?candidate_ref={candidate_ref}")["data"]
@@ -507,7 +511,8 @@ def test_launcher_handoff_preserves_plugin_instance_and_full_stop_exits_it(
             assert isinstance(next_data, dict)
             assert next_data["gateway_id"] == gateway_id
             in_flight = _json_request(client, "POST", "/api/gateway/service-plugins/install-operation", operation)["data"]
-            assert isinstance(in_flight, dict) and in_flight["status"] == "running"
+            # Launcher 切换公开监听后就请求旧代停止，旧安装 owner 可能已经结清取消。
+            assert isinstance(in_flight, dict) and in_flight["status"] in {"running", "cancelled"}
             assert in_flight["artifact"] == accepted["artifact"], "换代不能另建安装或改写冻结制品"
             cancelled = _json_request(client, "POST", "/api/gateway/service-plugins/cancel-install", operation)["data"]
             assert isinstance(cancelled, dict) and cancelled["cancel_requested"]
@@ -578,11 +583,24 @@ def test_launcher_handoff_preserves_plugin_instance_and_full_stop_exits_it(
                 assert cold["binding"] == old["binding"]
                 call_plugin(cold)
                 cold_processes.append(psutil.Process(cold_instance["process_id"]))
-            cold_stop = _stop_launcher(launcher, node=node, project_root=project_root, environment=environment)
-            assert cold_stop.returncode == 0, cold_stop.stderr
-            for process in cold_processes:
-                process.wait(timeout=20)
-                assert not process_is_alive(process)
+            backend = client.get("/api/v1/health").raise_for_status().json()
+            gateway = _json_request(client, "GET", health_path)["data"]
+            cold_processes.extend(psutil.Process(pid) for pid in (backend["process_id"], gateway["process_id"]))
+            crash_started = time.monotonic()
+            launcher.kill()
+            crash_result = launcher.wait(timeout=20)
+            unregister_test_process(launcher)
+            try:
+                _, running = psutil.wait_procs(cold_processes, timeout=20)
+                assert not any(process_is_alive(process) for process in running), running
+                client.close()
+                with socket.create_server(("127.0.0.1", unused_tcp_port)):
+                    rebind_ms = (time.monotonic() - crash_started) * 1000
+            finally:
+                for process in cold_processes:
+                    if process_is_alive(process):
+                        process.kill()
+                        process.wait(timeout=5)
             (artifacts / "lifecycle.json").write_text(json.dumps({
                 "initial_gateway_pid": initial_gateway_pid,
                 "replaced_gateway_pid": next_data["process_id"],
@@ -596,7 +614,9 @@ def test_launcher_handoff_preserves_plugin_instance_and_full_stop_exits_it(
                 "workspace_preserved_instance": workspace_after["instance"],
                 "workspace_exited": True,
                 "cold_restored_instances": [item["instance"] for item in cold_plugins],
-                "cold_stop_returncode": cold_stop.returncode,
+                "launcher_crash_returncode": crash_result,
+                "crash_exited_pids": [process.pid for process in cold_processes],
+                "crash_rebind_ms": rebind_ms,
                 "inflight_install": {"accepted": accepted, "after_handoff": in_flight, "terminal": terminal,
                     "source_calls": plugin_source["calls"]},
             }, ensure_ascii=False, indent=2), encoding="utf-8")

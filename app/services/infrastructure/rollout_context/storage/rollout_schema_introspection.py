@@ -319,10 +319,6 @@ class RolloutSchemaIntrospectionMixin:
                 "rollout JSONL message format 版本不受支持: "
                 f"database={row[1]}, supported={storage_version.MESSAGE_FORMAT_VERSION}"
             )
-        if schema_version >= 28 and connection.execute(
-            "SELECT 1 FROM pragma_table_info('team_source_observations') WHERE name='facet_hashes_json'"
-        ).fetchone() is None:
-            raise RuntimeError("schema-incompatible: rollout 缺少团队 facet 投递回执结构")
         if connection.execute(
             "SELECT 1 FROM sqlite_master WHERE type='index' "
             "AND name='item_catalog_background_result_identity'"
@@ -368,6 +364,10 @@ class RolloutSchemaIntrospectionMixin:
             "'context_view_text_final'))=10",
         ).fetchone() is None:
             raise RuntimeError("schema-incompatible: rollout 缺少会话命名查询结构")
+        if schema_version >= 42 and connection.execute(
+            "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='thread_notice_acknowledgements'",
+        ).fetchone() is None:
+            raise RuntimeError("schema-incompatible: rollout 缺少提示确认表")
         validate_schema_journal(connection, schema_version)
 
     @staticmethod

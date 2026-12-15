@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Annotated
 
 from boxteam_plugin_sdk.http import get_request_id
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import FiniteFloat, ValidationError
 
 from app.api.deps import (
@@ -20,7 +20,6 @@ from app.api.errors import (
 from app.core.exceptions import NotFoundError
 from app.core.execution_identity import require_current_gateway_id
 from app.core.failures import failure_detail
-from app.core.history_loading import parse_history_loading_header
 from app.core.session_control_thread_catalog.search import (
     ThreadCatalogRevisionChangedError,
 )
@@ -192,7 +191,6 @@ def _turn_history_http_error(
 )
 async def get_session_turn_bootstrap(
     session_id: CanonicalSessionId,
-    request: Request,
     _: Annotated[str, Depends(verify_local_token)],
     request_id: Annotated[str, Depends(get_request_id)],
     turn_history_service: Annotated[
@@ -202,13 +200,7 @@ async def get_session_turn_bootstrap(
     thread_id: CanonicalThreadId | None = None,
 ):
     try:
-        result = await turn_history_service.bootstrap(
-            session_id,
-            thread_id=thread_id,
-            history_loading=parse_history_loading_header(
-                request.headers.get("X-BoxTeam-History-Loading")
-            ),
-        )
+        result = await turn_history_service.bootstrap(session_id, thread_id=thread_id)
     except NotFoundError as error:
         raise not_found_http_error(error) from error
     except Exception as error:
@@ -224,7 +216,6 @@ async def get_session_turn_bootstrap(
 async def load_session_history(
     session_id: CanonicalSessionId,
     payload: TurnHistoryLoadRequest,
-    request: Request,
     _: Annotated[str, Depends(verify_local_token)],
     request_id: Annotated[str, Depends(get_request_id)],
     turn_history_service: Annotated[
@@ -233,13 +224,7 @@ async def load_session_history(
     ],
 ):
     try:
-        result = await turn_history_service.load_history(
-            session_id,
-            payload,
-            history_loading=parse_history_loading_header(
-                request.headers.get("X-BoxTeam-History-Loading")
-            ),
-        )
+        result = await turn_history_service.load_history(session_id, payload)
     except NotFoundError as error:
         raise not_found_http_error(error) from error
     except Exception as error:
@@ -254,16 +239,13 @@ async def load_session_history(
 )
 async def load_thread_history(
     session_id: CanonicalSessionId, thread_id: CanonicalThreadId,
-    payload: TurnHistoryLoadRequest, request: Request,
+    payload: TurnHistoryLoadRequest,
     _: Annotated[str, Depends(verify_local_token)],
     request_id: Annotated[str, Depends(get_request_id)],
     turn_history_service: Annotated[SessionTurnHistoryService, Depends(get_session_turn_history_service)],
 ):
     try:
-        result = await turn_history_service.load_history(
-            session_id, payload, thread_id=thread_id,
-            history_loading=parse_history_loading_header(request.headers.get("X-BoxTeam-History-Loading")),
-        )
+        result = await turn_history_service.load_history(session_id, payload, thread_id=thread_id)
     except NotFoundError as error:
         raise not_found_http_error(error) from error
     except Exception as error:

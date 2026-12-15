@@ -203,6 +203,7 @@ function activityFromSnapshot(value: SnapshotActivity): MessageStreamActivity {
     detail_ref: optionalTextValue(value.detail_ref),
     detail_available: value.detail_available ?? false,
     detail_error: optionalTextValue(value.detail_error),
+    settled_by_stream_failure: value.settled_by_stream_failure,
     ...lifecycleFromSnapshot(value),
   };
 }

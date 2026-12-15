@@ -1,7 +1,7 @@
 import { useCallback } from "react";
 import { getThreadSelection, updateThreadSelection } from "../../../api";
 import { mergeThreadSelection } from "../../../state/session/sessions";
-import { UnconfirmedPlanSelectionError } from "../../../state/modelPicker";
+import { UnconfirmedPlanSelectionError } from "../../../state/modelPlanState";
 import type { ThreadSelectionDTO, ThreadSelectionUpdateRequest } from "../../../types/backend";
 import { errorMessage } from "../../../utils/errorMessage";
 import type { SessionLifecycleContext } from "./sessionLifecycleContext";

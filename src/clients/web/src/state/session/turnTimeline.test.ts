@@ -577,11 +577,8 @@ describe("Turn timeline revision 合并", () => {
       projection_epoch: 1,
     }, "around");
 
-    const resumed = applyTurnBootstrap(populated, 0, {
-      ...bootstrap(summary("latest", 1)),
-      latest_turn: null,
-      older_cursor: null,
-    });
+    const latest = summary("latest", 1);
+    const resumed = applyTurnBootstrap(populated, 0, bootstrap(latest), true);
 
     expect(resumed.orderedTurnIds).toEqual([]);
     expect(resumed.internalExecutions).toHaveLength(1);
@@ -589,6 +586,7 @@ describe("Turn timeline revision 合并", () => {
     expect(resumed.afterCursor).toBe("newer-internal");
     expect(resumed.hasBefore).toBe(true);
     expect(resumed.hasAfter).toBe(true);
+    expect(resumed.latestTurn).toEqual(latest);
   });
 
   test("跨 COW view 的旧 history page 不回退 Turn、internal execution 或游标", () => {

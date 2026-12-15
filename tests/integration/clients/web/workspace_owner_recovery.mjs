@@ -975,8 +975,9 @@ try {
   let refreshFailure;
   const oldRequest = url => url.pathname.endsWith('/api/v1/workspace/git/status') && url.searchParams.has('refresh');
   await page.route(oldRequest, async route => {
+    const headers = route.request().headers();
+    if (headers['x-boxteam-target-gateway-id'] !== targets[0].gateway_id) return route.fallback();
     try {
-      const headers = route.request().headers();
       const response = await route.fetch({ timeout: 8_000 });
       previousReply = { status: response.status(), gatewayId: headers['x-boxteam-target-gateway-id'],
         workspaceId: headers['x-boxteam-workspace-id'] };
@@ -1257,26 +1258,30 @@ try {
   const worktreeFile = 'linked-window-only.txt';
   await writeFile(join(peerWorkspace, 'clones/remote.worktrees/linked-acceptance', worktreeFile), '独立工作树窗口\n');
   await linkedRepository.click();
-  const worktreeReceipts = [];
+  const worktreeReceipts = result.worktree.windowStatus = [];
   const observeWindowStatus = async reply => {
     const request = reply.request();
-    if (reply.status() !== 200 || new URL(reply.url()).pathname !== '/api/v1/workspace/git/status'
+    const url = new URL(reply.url());
+    if (reply.status() !== 200 || url.pathname !== '/api/v1/workspace/git/status'
       || request.frame().page() === page) return;
-    const { data } = await reply.json();
-    const worktree = data.repositories.find(repo => repo.root_uri === worktreeRoot
-      && repo.changes.some(entry => entry.repository_path === worktreeFile));
-    if (worktree) worktreeReceipts.push({ repositoryId: worktree.repository_id, workspaceId: data.workspace_id,
-      gatewayId: request.headers()['x-boxteam-target-gateway-id'] });
+    const { data, request_id } = await reply.json();
+    const worktree = data.repositories.find(repo => repo.root_uri === worktreeRoot);
+    const change = worktree?.changes.find(entry => entry.repository_path === worktreeFile);
+    worktreeReceipts.push({ repositoryId: worktree?.repository_id, workspaceId: data.workspace_id,
+      gatewayId: request.headers()['x-boxteam-target-gateway-id'], watchState: worktree?.watch_state,
+      untracked: change?.untracked ?? false, refresh: url.searchParams.get('refresh') === 'true', requestId: request_id });
   };
   context.on('response', observeWindowStatus);
   [worktreeWindow] = await Promise.all([page.waitForEvent('popup'), command('git.openWorktreeInNewWindow')]);
   await worktreeWindow.waitForURL(url => url.searchParams.has('boxteam-git'), { waitUntil: 'domcontentloaded' });
   const requested = new URL(worktreeWindow.url()).searchParams.get('boxteam-git');
   const repositoryId = new URL(requested).pathname.split('/').at(-1);
+  await expect.poll(() => worktreeReceipts, { timeout: 20_000 }).toContainEqual(expect.objectContaining({
+    repositoryId, workspaceId: targets[1].workspace_id, gatewayId: targets[1].gateway_id,
+    watchState: 'disabled', untracked: true,
+  }));
   await expect(worktreeWindow.locator('.scm-view').getByRole('treeitem').filter({ hasText: worktreeFile }))
     .toBeVisible({ timeout: 20_000 });
-  await expect.poll(() => worktreeReceipts).toContainEqual({ repositoryId, workspaceId: targets[1].workspace_id,
-    gatewayId: targets[1].gateway_id });
   context.off('response', observeWindowStatus);
   result.worktree.repositoryId = repositoryId;
   expect(new URL(worktreeWindow.url()).searchParams.get('folder')).toBe(new URL(page.url()).searchParams.get('folder'));

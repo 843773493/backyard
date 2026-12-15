@@ -7428,6 +7428,115 @@ export declare type UserQuestionDTO = Message<"boxteam.workspace.v2.UserQuestion
 export declare const UserQuestionDTOSchema: GenMessage<UserQuestionDTO>;
 
 /**
+ * @generated from message boxteam.workspace.v2.ThreadActivityNotice
+ */
+export declare type ThreadActivityNotice = Message<"boxteam.workspace.v2.ThreadActivityNotice"> & {
+  /**
+   * @generated from field: string notice_id = 1;
+   */
+  noticeId: string;
+
+  /**
+   * @generated from field: string kind = 2;
+   */
+  kind: string;
+
+  /**
+   * @generated from field: string status = 3;
+   */
+  status: string;
+
+  /**
+   * @generated from field: optional string message = 4;
+   */
+  message?: string | undefined;
+};
+
+/**
+ * Describes the message boxteam.workspace.v2.ThreadActivityNotice.
+ * Use `create(ThreadActivityNoticeSchema)` to create a new message.
+ */
+export declare const ThreadActivityNoticeSchema: GenMessage<ThreadActivityNotice>;
+
+/**
+ * @generated from message boxteam.workspace.v2.ThreadActivityNoticePage
+ */
+export declare type ThreadActivityNoticePage = Message<"boxteam.workspace.v2.ThreadActivityNoticePage"> & {
+  /**
+   * @generated from field: repeated boxteam.workspace.v2.ThreadActivityNotice items = 1;
+   */
+  items: ThreadActivityNotice[];
+
+  /**
+   * @generated from field: optional string next_after = 2;
+   */
+  nextAfter?: string | undefined;
+};
+
+/**
+ * Describes the message boxteam.workspace.v2.ThreadActivityNoticePage.
+ * Use `create(ThreadActivityNoticePageSchema)` to create a new message.
+ */
+export declare const ThreadActivityNoticePageSchema: GenMessage<ThreadActivityNoticePage>;
+
+/**
+ * @generated from message boxteam.workspace.v2.ThreadNoticeScope
+ */
+export declare type ThreadNoticeScope = Message<"boxteam.workspace.v2.ThreadNoticeScope"> & {
+  /**
+   * @generated from field: repeated string notice_ids = 1;
+   */
+  noticeIds: string[];
+};
+
+/**
+ * Describes the message boxteam.workspace.v2.ThreadNoticeScope.
+ * Use `create(ThreadNoticeScopeSchema)` to create a new message.
+ */
+export declare const ThreadNoticeScopeSchema: GenMessage<ThreadNoticeScope>;
+
+/**
+ * @generated from message boxteam.workspace.v2.ThreadNoticeState
+ */
+export declare type ThreadNoticeState = Message<"boxteam.workspace.v2.ThreadNoticeState"> & {
+  /**
+   * @generated from field: string session_id = 1;
+   */
+  sessionId: string;
+
+  /**
+   * @generated from field: string thread_id = 2;
+   */
+  threadId: string;
+
+  /**
+   * @generated from field: int64 revision = 3;
+   */
+  revision: bigint;
+
+  /**
+   * @generated from field: repeated string acknowledged_ids = 4;
+   */
+  acknowledgedIds: string[];
+
+  /**
+   * @generated from field: repeated string covered_ids = 5;
+   */
+  coveredIds: string[];
+
+  /**
+   * @generated from field: repeated string rejected_ids = 6;
+   */
+  rejectedIds: string[];
+};
+
+/**
+ * Describes the message boxteam.workspace.v2.ThreadNoticeState.
+ * Use `create(ThreadNoticeStateSchema)` to create a new message.
+ */
+export declare const ThreadNoticeStateSchema: GenMessage<ThreadNoticeState>;
+
+/**
  * @generated from message boxteam.workspace.v2.UserQuestionSummaryDTO
  */
 export declare type UserQuestionSummaryDTO = Message<"boxteam.workspace.v2.UserQuestionSummaryDTO"> & {
@@ -7450,6 +7559,16 @@ export declare type UserQuestionSummaryDTO = Message<"boxteam.workspace.v2.UserQ
    * @generated from field: int64 revision = 4;
    */
   revision: bigint;
+
+  /**
+   * @generated from field: optional string deleted_id = 5;
+   */
+  deletedId?: string | undefined;
+
+  /**
+   * @generated from field: optional int64 cleared_through = 6;
+   */
+  clearedThrough?: bigint | undefined;
 };
 
 /**
@@ -7491,6 +7610,16 @@ export declare type UserQuestionPageDTO = Message<"boxteam.workspace.v2.UserQues
    * @generated from field: optional int64 next_before = 6;
    */
   nextBefore?: bigint | undefined;
+
+  /**
+   * @generated from field: optional string deleted_id = 7;
+   */
+  deletedId?: string | undefined;
+
+  /**
+   * @generated from field: optional int64 cleared_through = 8;
+   */
+  clearedThrough?: bigint | undefined;
 };
 
 /**
@@ -9885,6 +10014,11 @@ export declare type ThreadCompactionStatusDTO = Message<"boxteam.workspace.v2.Th
    * @generated from field: optional string error = 5;
    */
   error?: string | undefined;
+
+  /**
+   * @generated from field: optional int64 attempt = 6;
+   */
+  attempt?: bigint | undefined;
 };
 
 /**
@@ -14198,6 +14332,11 @@ export declare type ThreadSelectionDTO = Message<"boxteam.workspace.v2.ThreadSel
    * @generated from field: optional string reasoning_effort = 13;
    */
   reasoningEffort?: string | undefined;
+
+  /**
+   * @generated from field: boxteam.workspace.v2.ThreadDeleteResultDTO thread_delete_operation = 14;
+   */
+  threadDeleteOperation?: ThreadDeleteResultDTO | undefined;
 };
 
 /**
@@ -14205,6 +14344,98 @@ export declare type ThreadSelectionDTO = Message<"boxteam.workspace.v2.ThreadSel
  * Use `create(ThreadSelectionDTOSchema)` to create a new message.
  */
 export declare const ThreadSelectionDTOSchema: GenMessage<ThreadSelectionDTO>;
+
+/**
+ * @generated from message boxteam.workspace.v2.ThreadDeleteRequest
+ */
+export declare type ThreadDeleteRequest = Message<"boxteam.workspace.v2.ThreadDeleteRequest"> & {
+  /**
+   * @generated from field: string operation_id = 1;
+   */
+  operationId: string;
+
+  /**
+   * @generated from field: int64 expected_session_node_revision = 2;
+   */
+  expectedSessionNodeRevision: bigint;
+
+  /**
+   * @generated from field: int64 expected_thread_catalog_revision = 3;
+   */
+  expectedThreadCatalogRevision: bigint;
+};
+
+/**
+ * Describes the message boxteam.workspace.v2.ThreadDeleteRequest.
+ * Use `create(ThreadDeleteRequestSchema)` to create a new message.
+ */
+export declare const ThreadDeleteRequestSchema: GenMessage<ThreadDeleteRequest>;
+
+/**
+ * @generated from message boxteam.workspace.v2.ThreadDeleteResultDTO
+ */
+export declare type ThreadDeleteResultDTO = Message<"boxteam.workspace.v2.ThreadDeleteResultDTO"> & {
+  /**
+   * @generated from field: string session_id = 1;
+   */
+  sessionId: string;
+
+  /**
+   * @generated from field: string thread_id = 2;
+   */
+  threadId: string;
+
+  /**
+   * @generated from field: string operation_id = 3;
+   */
+  operationId: string;
+
+  /**
+   * @generated from field: string state = 4;
+   */
+  state: string;
+
+  /**
+   * @generated from field: int64 receipt_revision = 5;
+   */
+  receiptRevision: bigint;
+
+  /**
+   * @generated from field: optional int64 committed_revision = 6;
+   */
+  committedRevision?: bigint | undefined;
+
+  /**
+   * @generated from field: optional string error_code = 7;
+   */
+  errorCode?: string | undefined;
+
+  /**
+   * @generated from field: optional string error_detail = 8;
+   */
+  errorDetail?: string | undefined;
+
+  /**
+   * @generated from field: optional string parent_operation_id = 9;
+   */
+  parentOperationId?: string | undefined;
+
+  /**
+   * @generated from field: optional string parent_settlement = 10;
+   */
+  parentSettlement?: string | undefined;
+
+  /**
+   * @generated from field: optional int64 parent_receipt_revision = 11;
+   */
+  parentReceiptRevision?: bigint | undefined;
+};
+
+/**
+ * Describes the message boxteam.workspace.v2.ThreadDeleteResultDTO.
+ * Use `create(ThreadDeleteResultDTOSchema)` to create a new message.
+ */
+export declare const ThreadDeleteResultDTOSchema: GenMessage<ThreadDeleteResultDTO>;
 
 /**
  * @generated from message boxteam.workspace.v2.ThreadArchiveRequest
@@ -15887,6 +16118,64 @@ export declare type ThreadToolResultListDTO = Message<"boxteam.workspace.v2.Thre
 export declare const ThreadToolResultListDTOSchema: GenMessage<ThreadToolResultListDTO>;
 
 /**
+ * 精确正文起点；Item 与 Turn 二选一。码点位置仅适用于 Item。
+ *
+ * @generated from message boxteam.workspace.v2.TurnMessageSearchAnchor
+ */
+export declare type TurnMessageSearchAnchor = Message<"boxteam.workspace.v2.TurnMessageSearchAnchor"> & {
+  /**
+   * @generated from field: optional string item_id = 1;
+   */
+  itemId?: string | undefined;
+
+  /**
+   * @generated from field: optional string turn_id = 2;
+   */
+  turnId?: string | undefined;
+
+  /**
+   * @generated from field: optional int64 codepoint = 3;
+   */
+  codepoint?: bigint | undefined;
+};
+
+/**
+ * Describes the message boxteam.workspace.v2.TurnMessageSearchAnchor.
+ * Use `create(TurnMessageSearchAnchorSchema)` to create a new message.
+ */
+export declare const TurnMessageSearchAnchorSchema: GenMessage<TurnMessageSearchAnchor>;
+
+/**
+ * @generated from message boxteam.workspace.v2.TurnMessageSearchNavigation
+ */
+export declare type TurnMessageSearchNavigation = Message<"boxteam.workspace.v2.TurnMessageSearchNavigation"> & {
+  /**
+   * before 从起点向旧消息查找，after 向新消息查找。
+   *
+   * @generated from field: string direction = 1;
+   */
+  direction: string;
+
+  /**
+   * user、final、assistant 分别表示用户、模型最终回复及模型过程正文。
+   *
+   * @generated from field: repeated string scopes = 2;
+   */
+  scopes: string[];
+
+  /**
+   * @generated from field: optional boxteam.workspace.v2.TurnMessageSearchAnchor anchor = 3;
+   */
+  anchor?: TurnMessageSearchAnchor | undefined;
+};
+
+/**
+ * Describes the message boxteam.workspace.v2.TurnMessageSearchNavigation.
+ * Use `create(TurnMessageSearchNavigationSchema)` to create a new message.
+ */
+export declare const TurnMessageSearchNavigationSchema: GenMessage<TurnMessageSearchNavigation>;
+
+/**
  * 精确 SessionThread 的字面量正文搜索；cursor 仅由历史 owner 解释。
  *
  * @generated from message boxteam.workspace.v2.TurnMessageSearchRequest
@@ -15913,6 +16202,11 @@ export declare type TurnMessageSearchRequest = Message<"boxteam.workspace.v2.Tur
    * @generated from field: optional string category = 4;
    */
   category?: string | undefined;
+
+  /**
+   * @generated from field: optional boxteam.workspace.v2.TurnMessageSearchNavigation navigation = 5;
+   */
+  navigation?: TurnMessageSearchNavigation | undefined;
 };
 
 /**

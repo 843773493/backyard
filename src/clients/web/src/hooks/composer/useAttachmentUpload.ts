@@ -4,7 +4,7 @@ import { t } from "../../../../shared/core/i18n/index.js";
 import { HttpRequestError } from "../../api/http";
 import { discardSessionAttachment } from "../../api/session/sessionMessages";
 import {
-  controlWorkspaceUpload, getAttachmentTransfer, isAttachmentTransfer, newFileOperationId, observeWorkspaceFileTransfers, sendAttachmentTransfer,
+  controlFileTransfer, getAttachmentTransfer, isAttachmentTransfer, newFileOperationId, observeWorkspaceFileTransfers, sendAttachmentTransfer,
   type AttachmentTransferReceipt, type FileTransferView,
 } from "../../api/workspaceFileTransfers";
 import { ComposerDiagnosticsContext } from "../../components/composer/ComposerDiagnosticsContext";
@@ -214,7 +214,7 @@ export function useAttachmentUpload({
         if (transfer) {
           await pending?.done;
           try {
-            const receipt = await controlWorkspaceUpload(apiPort, workspaceId, fileId, "cancel");
+            const receipt = await controlFileTransfer(apiPort, workspaceId, fileId, "cancel");
             if (isAttachmentTransfer(receipt) && receipt.state === "committed") {
               reference = (await getAttachmentTransfer(apiPort, workspaceId, fileId, transfer.resultKey)).result?.file_id ?? null;
             }

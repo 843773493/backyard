@@ -278,16 +278,17 @@ class FederationChannelSession:
                 effective_timeout, max(deadline_at - time.time(), 0.0)
             )
         try:
-            await self.transport.send_text(
-                build_request_frame(
-                    correlation_id=correlation_id,
-                    method=method,
-                    request=request,
-                    deadline_at=deadline_at,
-                ).encode()
-            )
             try:
-                return await asyncio.wait_for(future, timeout=effective_timeout)
+                async with asyncio.timeout(effective_timeout):
+                    await self.transport.send_text(
+                        build_request_frame(
+                            correlation_id=correlation_id,
+                            method=method,
+                            request=request,
+                            deadline_at=deadline_at,
+                        ).encode()
+                    )
+                    return await future
             except TimeoutError as timeout_error:
                 # 超时统一为稳定的联邦错误码，与联邦其余拒绝路径同一种失败表达；
                 # 绝不把裸 asyncio.TimeoutError 与结构化错误并存成第二条路径。
@@ -410,7 +411,8 @@ class FederationChannelSession:
             channel_error = FederationError(
                 FEDERATION_CHANNEL_CLOSED,
                 failure_detail(
-                    error, stage="federation-channel-receive", label="channel 收帧失败"
+                    error, stage="federation-channel-receive", label="channel 收帧失败",
+                    include_reason=False,
                 ),
                 detail={"cause_type": type(error).__name__},
             )
@@ -485,7 +487,8 @@ class FederationChannelSession:
                 error=FederationError(
                     FEDERATION_MALFORMED_FRAME,
                     failure_detail(
-                        error, stage="federation-method", label="联邦方法处理失败"
+                        error, stage="federation-method", label="联邦方法处理失败",
+                        include_reason=False,
                     ),
                 ),
             )
@@ -526,6 +529,7 @@ class FederationChannelSession:
                     error,
                     stage="federation-channel-heartbeat",
                     label="channel 心跳发送失败",
+                    include_reason=False,
                 ),
                 detail={"cause_type": type(error).__name__},
             )

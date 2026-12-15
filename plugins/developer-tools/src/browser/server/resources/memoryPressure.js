@@ -1,9 +1,9 @@
 import os from "node:os";
 import path from "node:path";
-import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { promisify } from "node:util";
+
+import { loadPluginProcessRuntime } from "../../../processRuntime.js";
 
 export const DEFAULT_MEMORY_PRESSURE_THRESHOLDS = Object.freeze({
   warningUsedRatio: 0.75,
@@ -20,10 +20,10 @@ export const DEFAULT_MEMORY_PRESSURE_THRESHOLDS = Object.freeze({
 });
 
 const LEVEL_RANK = Object.freeze({ normal: 0, warning: 1, critical: 2, emergency: 3 });
-const execFileAsync = promisify(execFile);
-
 async function readMacMemoryPressure() {
-  const { stdout } = await execFileAsync("/usr/bin/memory_pressure", ["-Q"], { timeout: 2_000 });
+  const spawnOwnedProcess = await loadPluginProcessRuntime();
+  const child = await spawnOwnedProcess(["/usr/bin/memory_pressure", "-Q"], { stdin: "ignore", startupTimeout: 2000 });
+  const { stdout } = await child.capture({ timeout: 2000 });
   return stdout;
 }
 

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { t } from '../../../../shared/core/i18n/index.js';
-import type { GatewayMaintenanceStatus, GatewayMaintenanceUnit } from '../../types/maintenance.js';
+import type { GatewayMaintenancePauseResult, GatewayMaintenanceStatus, GatewayMaintenanceUnit } from '../../types/maintenance.js';
 import './maintenanceSettings.css';
 
 export type MaintenanceStatusLoader = (signal: AbortSignal) => Promise<GatewayMaintenanceStatus>;
@@ -8,11 +8,16 @@ export type MaintenanceStatusLoader = (signal: AbortSignal) => Promise<GatewayMa
 /** 维护动作：由宿主注入，便于按目标 Gateway 组合请求与测试替换。 */
 export interface MaintenanceActions {
   load: MaintenanceStatusLoader;
-  pause?: (paused: boolean) => Promise<void>;
-  retry?: (ownerId: string) => Promise<void>;
+  pause?: (paused: boolean) => Promise<GatewayMaintenancePauseResult>;
+  retry?: (ownerId: string) => Promise<GatewayMaintenanceUnit>;
 }
 
 const stateClass = (state: GatewayMaintenanceUnit['state']) => `maintenance-state maintenance-state-${state}`;
+const unitKey = (unit: GatewayMaintenanceUnit) => JSON.stringify([unit.workspace_id, unit.owner_id]);
+
+function applyUnits(current: GatewayMaintenanceStatus, changed: GatewayMaintenanceUnit[]) {
+  return [...new Map([...current.units, ...changed].map(unit => [unitKey(unit), unit])).values()];
+}
 
 /**
  * 升级/维护面板：只展示 Gateway 聚合的只读状态，不推断版本或完成情况。
@@ -42,9 +47,9 @@ export function MaintenanceSettings({ load, pause, retry }: MaintenanceActions) 
   }, [revision]);
   const runAction = async (action: () => Promise<void>) => {
     setActionBusy(true);
+    setError(undefined);
     try {
       await action();
-      setRevision(value => value + 1);
     } catch (actionError) {
       setError(actionError instanceof Error ? actionError.message : String(actionError));
     } finally {
@@ -52,15 +57,18 @@ export function MaintenanceSettings({ load, pause, retry }: MaintenanceActions) 
     }
   };
   const units = status?.units ?? [];
-  const paused = status?.paused === true;
+  const pauseAction = status?.pause_action;
   const disabled = loading || actionBusy;
   return <section className="maintenance-settings" aria-busy={disabled}>
     <header>
       <h2>{t('settings.maintenance.title')}</h2>
       <div className="maintenance-actions">
-        {pause ? <button type="button" disabled={disabled}
-          onClick={() => void runAction(async () => { await pause(!paused); })}>
-          {paused ? t('settings.maintenance.resume') : t('settings.maintenance.pause')}
+        {pause && pauseAction ? <button type="button" disabled={disabled}
+          onClick={() => void runAction(async () => {
+            const result = await pause(pauseAction === 'pause');
+            setStatus(current => current && { ...current, ...result, units: applyUnits(current, result.units) });
+          })}>
+          {t(`settings.maintenance.${pauseAction}`)}
         </button> : null}
         <button type="button" disabled={disabled} onClick={() => setRevision(value => value + 1)}>
           {loading ? t('settings.maintenance.loading') : t('settings.maintenance.refresh')}
@@ -68,7 +76,11 @@ export function MaintenanceSettings({ load, pause, retry }: MaintenanceActions) 
       </div>
     </header>
     {error ? <p className="bt-error-notice" role="alert">{error}</p> : null}
-    {!error && status && units.length === 0 ? <p>{t('settings.maintenance.empty')}</p> : null}
+    {status?.source_failures.map(failure => <p key={failure.workspace_id} className="bt-error-notice" role="status">
+      {t('settings.maintenance.sourceReadFailed', failure.workspace_name)} · {failure.error}
+    </p>)}
+    {!error && status && units.length === 0 && status.source_failures.length === 0
+      ? <p>{t('settings.maintenance.empty')}</p> : null}
     {units.length > 0 ? <table>
       <thead><tr>
         <th>{t('settings.maintenance.column.owner')}</th>
@@ -77,7 +89,7 @@ export function MaintenanceSettings({ load, pause, retry }: MaintenanceActions) 
         <th>{t('settings.maintenance.column.version')}</th>
         <th>{t('settings.maintenance.column.state')}</th>
       </tr></thead>
-      <tbody>{units.map(unit => <tr key={`${unit.workspace_id ?? 'gateway'}:${unit.owner_id}`}>
+      <tbody>{units.map(unit => <tr key={unitKey(unit)}>
         <td>{unit.owner_id}</td>
         <td>{t(`settings.maintenance.tier.${unit.tier}`)}</td>
         <td title={unit.workspace_id ?? undefined}>
@@ -92,9 +104,12 @@ export function MaintenanceSettings({ load, pause, retry }: MaintenanceActions) 
             ? <div className="maintenance-blocked">{t('settings.maintenance.blockedBy')}: {unit.blocked_by.join(', ')}</div>
             : null}
           {unit.error ? <div className="maintenance-error">{unit.error}</div> : null}
-          {retry && unit.state === 'error' && !unit.workspace_id
+          {retry && unit.can_retry
             ? <button type="button" disabled={disabled}
-              onClick={() => void runAction(async () => { await retry(unit.owner_id); })}>
+              onClick={() => void runAction(async () => {
+                const result = await retry(unit.owner_id);
+                setStatus(current => current && { ...current, units: applyUnits(current, [result]) });
+              })}>
               {t('settings.maintenance.retry')}
             </button>
             : null}

@@ -60,18 +60,18 @@ export const threadAttention = {
     if (token) this.acknowledge(decodeURIComponent(token.slice(tabKeyPrefix.length)));
   },
   observe(key: string, owner: ThreadOwner, isFocused: () => boolean, onError: (message: string) => void): () => void {
-    const workspaceId = gatewayWorkspaceKey(owner);
-    const sessionKey = sessionScopeKey(workspaceId, owner.sessionId);
+    const workspaceKey = gatewayWorkspaceKey(owner);
+    const sessionKey = sessionScopeKey(workspaceKey, owner.sessionId);
     const requestKey = workspaceRequestKey(owner);
     let stop: (() => void) | undefined;
     const sync = () => {
-      if (readWorkspaceObservationState(workspaceId).paused) {
+      if (readWorkspaceObservationState(workspaceKey).paused) {
         stop?.(); stop = undefined;
         return;
       }
       if (stop) return;
       const stopTranscript = observeTranscript(0, {
-        workspaceId: requestKey, sessionId: owner.sessionId, threadId: owner.threadId,
+        workspaceRequestKey: requestKey, sessionId: owner.sessionId, threadId: owner.threadId,
       }, {
         newOutput: () => {
           if (!isFocused() && !unread.has(key)) pending.add(key);
@@ -98,7 +98,7 @@ export const threadAttention = {
         onError(errorMessage(error));
       });
     };
-    const unsubscribe = subscribeWorkspaceObservation(workspaceId, sync);
+    const unsubscribe = subscribeWorkspaceObservation(workspaceKey, sync);
     sync();
     return () => { unsubscribe(); stop?.(); };
   },

@@ -14,12 +14,6 @@ const timeoutGraceMs = 30 * 1000;
 const defaultDataLimitKb = 8 * 1024 * 1024;
 const isWindows = process.platform === "win32";
 const isPosix = !isWindows;
-const windowsJobRunnerPath = path.join(
-  projectRoot,
-  "app",
-  "runtime",
-  "windows_job.py",
-);
 
 function validateSuite(suite) {
   if (!suite || typeof suite !== "object") throw new Error("测试 suite 必须是对象");
@@ -41,7 +35,7 @@ function validateSuite(suite) {
 
 // 用 ulimit -d 限定数据段：harness 一旦无界增长就立刻 MemoryExhaustion 退出，
 // 不再把整机内存吃满；exec 保证退出码与信号语义不变。
-function buildSuiteCommand(suite, dataLimitKb) {
+function buildSuiteCommand(suite, dataLimitKb, timeoutMs) {
   if (isWindows) {
     return [
       "uv",
@@ -49,9 +43,11 @@ function buildSuiteCommand(suite, dataLimitKb) {
       "--no-sync",
       "--",
       "python",
-      windowsJobRunnerPath,
+      "-I", "-m", "boxteam_process_runtime",
+      "--runtime-root", projectRoot,
       "--memory-limit-kb",
       String(dataLimitKb),
+      "--timeout-seconds", String(timeoutMs / 1000),
       "--",
       ...suite.command,
     ];
@@ -184,7 +180,7 @@ async function runSuite(suite, overrides) {
   // 编译同样受外部内存和超时保护；失败时不启动任何消费者测试。
   const prepared = Bun.spawnSync(buildSuiteCommand({ command: [
     process.env.NODE_BIN ?? "node", path.join(projectRoot, "sdk/node/build.mjs"),
-  ] }, suite.dataLimitKb ?? defaultDataLimitKb), {
+  ] }, suite.dataLimitKb ?? defaultDataLimitKb, 60_000), {
     cwd: projectRoot, stdout: "inherit", stderr: "inherit", timeout: 60_000,
   });
   if (prepared.exitCode !== 0 || prepared.signalCode) {
@@ -193,8 +189,8 @@ async function runSuite(suite, overrides) {
   const timeoutMs = suite.timeoutMs ?? defaultTimeoutMs;
   const run = await beginPerformance(projectRoot, suite, collection);
   process.stdout.write(`性能运行: ${run.directory}\n`);
-  const command = buildSuiteCommand(suite, suite.dataLimitKb ?? defaultDataLimitKb);
-  const child = Bun.spawn(buildSuiteCommand(suite, suite.dataLimitKb ?? defaultDataLimitKb), {
+  const command = buildSuiteCommand(suite, suite.dataLimitKb ?? defaultDataLimitKb, timeoutMs + timeoutGraceMs);
+  const child = Bun.spawn(command, {
     cwd: projectRoot,
     env: {
       ...process.env,
@@ -249,7 +245,9 @@ async function runSuite(suite, overrides) {
           "--pid", String(child.pid), "--directory", run.directory,
           "--interval-ms", String(collection.sample_interval_ms), "--limit-bytes", String(collection.sample_limit_bytes),
           "--max-seconds", String((timeoutMs + timeoutGraceMs) / 1000),
-        ] }, 1024 * 1024), { cwd: projectRoot, stdout: "inherit", stderr: "inherit", detached: true });
+        ] }, 1024 * 1024, timeoutMs + timeoutGraceMs), {
+          cwd: projectRoot, stdout: "inherit", stderr: "inherit", detached: true,
+        });
       } catch (error) {
         samplingError = error;
       }

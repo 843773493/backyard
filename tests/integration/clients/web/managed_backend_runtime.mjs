@@ -123,7 +123,7 @@ try {
   const primaryRow = primaryArticle().getByRole("listitem").filter({ hasText: fixture.primaryName });
   const primaryActions = primaryRow.getByRole("group", { name: "工作区操作", exact: true });
   await expect(primaryActions.getByRole("button", { name: "卸载工作区", exact: true })).toBeDisabled();
-  await workspaceCount.press("Tab");
+  await primaryRow.locator(".gateway-runtime-name").press("Tab");
   await expect(tooltip("默认工作区和受保护的工作区无法单独卸载")).toBeVisible();
   const backendActions = primaryArticle().locator("header").getByRole("group", { name: "后端操作", exact: true });
   await backendActions.getByRole("button", { name: "更多后端操作", exact: true }).press("Shift+Tab");
@@ -160,10 +160,16 @@ try {
     && result.joined.affected_workspace_ids[0] === fixture.secondaryId, "挂载回执范围不准确");
   await primaryArticle().getByText("已加载 2 个工作区", { exact: true }).waitFor({ state: "visible", timeout: 30_000 });
   await expect(panel.locator("article")).toHaveCount(1);
-  const members = primaryArticle().getByLabel("后端工作区", { exact: true });
+  const members = panel.getByLabel("后端工作区", { exact: true });
   await expect(members.getByRole("listitem")).toHaveCount(2);
   await expect(members).toContainText(fixture.primaryName);
   await expect(members).toContainText(fixture.secondaryName);
+  const filter = panel.getByRole("searchbox", { name: "筛选工作区" });
+  await filter.fill(fixture.secondaryName);
+  await expect(members.getByRole("listitem")).toHaveCount(1);
+  await expect(members).toContainText(fixture.secondaryName);
+  await filter.fill("");
+  await expect(members.getByRole("listitem")).toHaveCount(2);
   await expectRuntimeDiagnostic(result.joined.backend_generation, [fixture.primaryId, fixture.secondaryId]);
   await page.screenshot({ path: screenshotPath.replace(/\.png$/, "-group.png"), fullPage: true });
 

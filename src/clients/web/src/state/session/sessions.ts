@@ -156,7 +156,14 @@ export function mergeThreadSelection(current: ThreadSelectionDTO | null, incomin
       || (a.sequence === b.sequence && a.receipt_revision > b.receipt_revision));
   const newerSessionOperation = newerOperation(incoming.session_archive_operation, current.session_archive_operation);
   const newerThreadOperation = newerOperation(incoming.thread_archive_operation, current.thread_archive_operation);
-  if (!newerSettings && !newerSession && !newerThread && !newerSessionOperation && !newerThreadOperation) return current;
+  const deleted = incoming.thread_delete_operation;
+  const previousDelete = current.thread_delete_operation;
+  const newerDelete = deleted?.thread_id === incoming.thread_id && deleted.session_id === incoming.session_id
+    && deleted.committed_revision != null && deleted.committed_revision <= (incoming.thread_catalog_revision ?? -1)
+    && (!previousDelete || (previousDelete.operation_id === deleted.operation_id
+      && previousDelete.committed_revision === deleted.committed_revision
+      && previousDelete.receipt_revision < deleted.receipt_revision));
+  if (!newerSettings && !newerSession && !newerThread && !newerSessionOperation && !newerThreadOperation && !newerDelete) return current;
   return {
     ...(newerSettings ? incoming : current),
     session_node_revision: newerSession ? incoming.session_node_revision : current.session_node_revision,
@@ -166,5 +173,6 @@ export function mergeThreadSelection(current: ThreadSelectionDTO | null, incomin
     display_title: newerThread ? incoming.display_title : current.display_title,
     session_archive_operation: newerSessionOperation ? incoming.session_archive_operation : current.session_archive_operation,
     thread_archive_operation: newerThreadOperation ? incoming.thread_archive_operation : current.thread_archive_operation,
+    thread_delete_operation: newerDelete ? deleted : previousDelete,
   };
 }

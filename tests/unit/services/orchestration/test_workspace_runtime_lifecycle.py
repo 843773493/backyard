@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import weakref
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
@@ -143,11 +142,17 @@ class EmptyExecutionQueueService:
             queue_dispatch_policy="after_execution",
         )
 
-    async def pauses(self):
+    async def startup_state(self):
+        return (), tuple(self._records)
+
+    async def snapshot_version(self, _session_id: str) -> int:
+        return len(self._records)
+
+    async def unpaused_composer_inputs(self):
         return ()
 
-    async def records(self):
-        return tuple(self._records)
+    async def composer_head(self, _session_id: str, _thread_id: str):
+        return None
 
     async def claim(self, record, *, completed_execution_id=None):
         async def close():
@@ -181,10 +186,12 @@ def build_runtime(pending_checkpoint_inspector,
 ) -> tuple[WorkspaceRuntimeLifecycleService, JobService]:
     sessions_dir = tmp_path / ".boxteam" / "sessions"
     bus = RecordingJobEventBus()
+    execution_queue = EmptyExecutionQueueService()
     jobs = JobService(
         job_event_bus=bus,
         job_executor=NeverFinishExecutor(),
         session_lifecycle_guard=session_lifecycle_guard,
+        execution_queue_service=execution_queue,
     )
     runtime = WorkspaceRuntimeLifecycleService(
         workspace_id="00000000-0000-4000-8000-000000000001",
@@ -195,7 +202,7 @@ def build_runtime(pending_checkpoint_inspector,
         message_stream_store=MessageStreamStore(
             path_resolver=get_session_path_resolver(sessions_dir)
         ),
-        execution_queue_service=EmptyExecutionQueueService(),
+        execution_queue_service=execution_queue,
         terminal_status_writer=terminal_status_writer,
     )
     return runtime, jobs
@@ -251,18 +258,23 @@ async def test_force_interrupt_persists_event_and_cancels_job(pending_checkpoint
         pending_checkpoint_inspector=pending_checkpoint_inspector,
         tmp_path=tmp_path, session_lifecycle_guard=session_lifecycle_guard
     )
+    request = _created_request("ses_runtime", create_prefixed_id("thr"), "job_running")
+    queue = runtime._execution_queue_service
+    queue.add_started(request)
+    _, (queue_record,) = await queue.startup_state()
     task = asyncio.create_task(asyncio.sleep(60))
     job = JobState(
-        job_id="job_running",
-        session_id="ses_runtime",
-        message="运行中",
-        message_id="msg_runtime",
-        message_created_at=datetime.now(UTC).isoformat(),
-        agent_id="default",
+        job_id=request.job_id,
+        session_id=request.payload.session_id,
+        message=request.payload.message,
+        message_id=request.payload.message_id,
+        message_created_at=request.payload.message_created_at.isoformat(),
+        agent_id=request.payload.agent_id,
         status=JobStatus.running,
         task=task,
-        thread_id=create_prefixed_id("thr"),
-        execution_binding=TurnExecutionIdentity(job_id="job_running", turn_id=create_prefixed_id("turn"), admission_idempotency_key=create_prefixed_id("adm")),
+        thread_id=request.payload.thread_id,
+        execution_binding=request.payload.execution_binding,
+        queue_record=queue_record,
     )
     jobs._jobs[job.job_id] = job
     jobs._thread_current_job[(job.session_id, job.thread_id)] = job.job_id
@@ -280,7 +292,7 @@ async def test_force_interrupt_persists_event_and_cancels_job(pending_checkpoint
 
 
 @pytest.mark.asyncio
-async def test_startup_rejects_invalid_trace(pending_checkpoint_inspector,
+async def test_trace_diagnostics_reject_invalid_events_without_blocking_job_recovery(pending_checkpoint_inspector,
     tmp_path: Path,
     session_bundle_factory,
     session_lifecycle_guard,
@@ -310,8 +322,10 @@ async def test_startup_rejects_invalid_trace(pending_checkpoint_inspector,
         tmp_path=tmp_path, session_lifecycle_guard=session_lifecycle_guard
     )
 
+    runtime._trace_event_store.validate_storage_formats()
+    assert await runtime.reconcile_stale_executions() == 0
     with pytest.raises(RuntimeError, match="Trace 事件协议无效"):
-        await runtime.reconcile_stale_executions()
+        runtime._trace_event_store.read_events("ses_019b7e56befb747788f3efc9aace9dbc")
 
 
 @pytest.mark.asyncio
@@ -436,13 +450,8 @@ async def test_startup_restores_only_the_matching_created_and_started_owner(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("fault", [
-    "created_thread_vs_started", "created_session_vs_trace", "duplicate_created_owner",
-    "cross_trace_created_owner", "cross_trace_started_owner", "cross_trace_terminal",
-])
-async def test_startup_rejects_owner_conflicts_before_any_recovery_side_effect(
-    tmp_path: Path, session_bundle_factory, session_lifecycle_guard,
-    recovery_inspectors, fault: str,
+async def test_startup_rejects_duplicate_active_job_owners_before_recovery_side_effects(
+    tmp_path: Path, session_bundle_factory, session_lifecycle_guard, recovery_inspectors,
 ) -> None:
     sessions_dir = tmp_path / ".boxteam" / "sessions"
     session_id = "ses_019c70f868da751480de63aa344e28c9"
@@ -450,82 +459,30 @@ async def test_startup_rejects_owner_conflicts_before_any_recovery_side_effect(
     for owner_session in (session_id, other_session):
         session_bundle_factory(sessions_dir, owner_session)
     resolver = get_session_path_resolver(sessions_dir)
-    main_thread = resolver.main_thread_id(session_id)
-    other_thread = resolver.main_thread_id(other_session)
     calls, pending_checkpoint = recovery_inspectors
     writer = RecordingTurnStatusWriter()
     runtime, jobs = build_runtime(
         pending_checkpoint_inspector=pending_checkpoint,
-        tmp_path=tmp_path,
-        terminal_status_writer=writer, session_lifecycle_guard=session_lifecycle_guard,
+        tmp_path=tmp_path, terminal_status_writer=writer, session_lifecycle_guard=session_lifecycle_guard,
     )
-    store = runtime._trace_event_store
-    request = _created_request(session_id, main_thread, "job-conflicted")
-    await store.append(session_id, request)
-    started_thread = create_prefixed_id("thr") if fault == "created_thread_vs_started" else main_thread
-    await store.append(session_id, JobStartedEvent(
-        event_id=create_prefixed_id("evt"), job_id=request.job_id,
-        timestamp=datetime.now(UTC),
-        payload=JobStartedPayload(
-            session_id=session_id,
-            thread_id=started_thread,
-            dispatch=running_job_dispatch_snapshot(
-                session_id, started_thread, request.job_id,
-                queued_job_count=0, queue_snapshot_version=0,
-            ),
-        ),
-    ))
-    # 前面的合法 started 也不能在后面的冲突被发现前先写入 execution_lost。
-    await store.append(session_id, JobStartedEvent(
-        event_id=create_prefixed_id("evt"), job_id="job-valid-before-conflict",
-        timestamp=datetime.now(UTC),
-        payload=JobStartedPayload(
-            session_id=session_id,
-            thread_id=main_thread,
-            dispatch=running_job_dispatch_snapshot(
-                session_id, main_thread, "job-valid-before-conflict",
-                queued_job_count=0, queue_snapshot_version=0,
-            ),
-        ),
-    ))
-    if fault == "created_session_vs_trace":
-        await store.append(session_id, _created_request(other_session, other_thread, "job-request-wrong-trace"))
-    elif fault == "duplicate_created_owner":
-        await store.append(session_id, _created_request(session_id, create_prefixed_id("thr"), request.job_id))
-    elif fault == "cross_trace_created_owner":
-        await store.append(other_session, _created_request(other_session, other_thread, request.job_id))
-    elif fault == "cross_trace_started_owner":
-        await store.append(other_session, JobStartedEvent(
-            event_id=create_prefixed_id("evt"), job_id=request.job_id,
-            timestamp=datetime.now(UTC),
-            payload=JobStartedPayload(
-                session_id=other_session,
-                thread_id=other_thread,
-                dispatch=running_job_dispatch_snapshot(
-                    other_session, other_thread, request.job_id,
-                    queued_job_count=0, queue_snapshot_version=0,
-                ),
-            ),
-        ))
-    elif fault == "cross_trace_terminal":
-        await store.append(other_session, JobFailedEvent(
-            event_id=create_prefixed_id("evt"), job_id=request.job_id,
-            timestamp=datetime.now(UTC), payload=JobFailedPayload(error="错误会话终态"),
-        ))
-    events_before = {owner: store.read_events(owner) for owner in (session_id, other_session)}
+    runtime._execution_queue_service.add_started(
+        _created_request(session_id, resolver.main_thread_id(session_id), "job-conflicted"),
+    )
+    runtime._execution_queue_service.add_started(
+        _created_request(other_session, resolver.main_thread_id(other_session), "job-conflicted"),
+    )
 
-    with pytest.raises(RuntimeError, match="owner"):
+    with pytest.raises(RuntimeError, match="活跃执行队列中的 Job owner 冲突"):
         await runtime.reconcile_stale_executions()
 
     assert calls == []
     assert writer.calls == []
     assert jobs._jobs == {}
     assert jobs._thread_current_job == {}
-    assert {owner: store.read_events(owner) for owner in (session_id, other_session)} == events_before
 
 
 @pytest.mark.asyncio
-async def test_startup_releases_other_session_request_bodies_before_recovery(
+async def test_startup_does_not_read_other_session_trace_bodies(
     tmp_path: Path, session_bundle_factory, session_lifecycle_guard, monkeypatch: pytest.MonkeyPatch,
     recovery_inspectors,
 ) -> None:
@@ -564,28 +521,11 @@ async def test_startup_releases_other_session_request_bodies_before_recovery(
         queued.payload.message = "排队请求正文" * 200_000
         await store.append(session_id, queued)
         runtime._execution_queue_service.add_started(request)
-    payloads: dict[str, list[weakref.ReferenceType[JobCreatedPayload]]] = {}
-    original_read = store.iter_events
+    def unexpected_trace_read(*_args, **_kwargs):
+        raise AssertionError("执行恢复不能读取 Trace 正文")
 
-    def observed_read(session_id: str):
-        references = payloads.setdefault(session_id, [])
-        for event in original_read(session_id):
-            if event.type == "job_created":
-                references.append(weakref.ref(event.payload))
-            yield event
-
-    async def observed_checkpoint(job: JobState) -> str:
-        # 执行任何恢复回调前已校验所有 owner，并释放其他会话的 Trace 正文。
-        assert set(payloads) == set(session_ids)
-        assert all(
-            reference() is None for owner, references in payloads.items()
-            if owner != job.session_id for reference in references
-        )
-        calls.append(("pending_checkpoint", job))
-        return "checkpoint-original"
-
-    monkeypatch.setattr(store, "iter_events", observed_read)
-    monkeypatch.setattr(runtime, "_pending_tool_checkpoint_id", observed_checkpoint)
+    monkeypatch.setattr(store, "iter_events", unexpected_trace_read)
+    monkeypatch.setattr(runtime._message_stream_store, "requested_interrupt_id", AsyncMock(return_value=None))
 
     assert await runtime.reconcile_stale_executions() == 0
 

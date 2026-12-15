@@ -198,11 +198,13 @@ class _Transport:
         }
         return ResolvedMainTargetBinding(TARGET_SESSION, TARGET_THREAD, TARGET)
 
-    async def operation(self, *, operation, target, body, timeout=None):
+    async def operation(self, *, operation, target, body, wait_budget_seconds=None):
         if self.denied:
             raise PermissionError("最新 policy 已撤权")
         request = CommunicationObservationRequest.model_validate(body)
         assert operation == request.operation and target == TARGET
+        if operation == "wait":
+            assert 0 <= wait_budget_seconds <= request.query["timeout_seconds"]
         self.requests.append(request)
         result = await self.owner.observe(request)
         if self.after_reply is not None:

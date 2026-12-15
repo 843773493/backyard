@@ -23,15 +23,9 @@ from app.core.identifier import (
     create_prefixed_id,
     to_epoch_ms,
     uuid7_datetime_from_hex,
-    validate_session_id,
     validate_thread_id,
 )
 from app.core.session_control_primitives import validate_thread_creation_key
-from app.core.session_control_store.collaboration import (
-    CollaborationMemberInput,
-    prepare_collaboration_member,
-)
-from app.core.session_control_store.collaboration_fanout import CollaborationFanoutMixin
 from app.core.session_control_store.contracts import (
     ThreadGraphBindingRecord,
     ThreadSelection,
@@ -145,6 +139,8 @@ class ThreadCreationRecordMixin:
         rows = self._connection.execute(
             f"SELECT {_THREAD_CREATION_RECORD_COLUMNS} FROM thread_creation_records "
             "WHERE purpose IN ('fork','task') AND request_intent_json IS NOT NULL"
+            " AND NOT EXISTS (SELECT 1 FROM thread_catalog AS target"
+            " WHERE target.thread_id = child_thread_id AND target.deletion_revision IS NOT NULL)"
             + (" AND state=?" if state is not None else "")
             + (" AND child_thread_id IN (SELECT thread_id FROM thread_catalog WHERE archived_at IS NULL)" if active_threads_only else "")
             + " ORDER BY thread_creation_idempotency_key",
@@ -267,7 +263,7 @@ class ThreadCreationRecordMixin:
             fork_delivery_request_id=row["fork_delivery_request_id"],
         )
 
-    def create_or_get_thread_creation_record(
+    def _prepare_thread_creation_transaction(
         self,
         *,
         idempotency_key: str,
@@ -280,34 +276,13 @@ class ThreadCreationRecordMixin:
         delegation_id: str | None = None,
         task_seed: str | None = None,
         task_reference: str | None = None,
-        owner_session_id: str | None = None,
-        collaboration_member: CollaborationMemberInput | None = None,
         purpose: str = "task",
         request_intent_json: str | None = None,
         fork_delivery_request_id: str | None = None,
         selection: ThreadSelection | None = None,
         source_thread_id: str | None = None,
-    ) -> ThreadCreationRecord:
-        """create-or-get ThreadCreationRecord（gate 内短事务，8.5-A）。
-
-        - 同 key 已存在：``preimage_hash`` 一致 → 返回既有 record（幂等，
-          child ID/locator/created_at 等冻结值以既有 record 为准）；
-          不一致 → ``RuntimeError``（同 key 不同 preimage 冲突）。传入
-          ``thread_id`` 与既有 record 的 child_thread_id 不一致同样拒绝
-          （不静默改绑）。
-        - 不存在 → 软件分配（或采用传入的已验证 canonical）child
-          thread ID（``thr_``）、按 created_at 的 UTC 日期冻结
-          ``threads/YYYY/MM/DD/{thread_id}`` 最终 locator 与
-          ``.staging/{key}`` 内部 staging locator，读 owner fence
-          （必须 active）冻结 generation、按 thread_catalog 行数冻结
-          catalog precondition revision，插入 ``state='preparing'``。
-          **不进入 thread_catalog、不建立任何 staging 目录**。
-        - delegated child 必须携带非空 ``delegation_id``，并受
-          ``idx_thread_creation_delegation`` 部分唯一约束（同一
-          delegation 至多一条 record，含 aborted）。
-        - delegated member 与 record 在本事务内一起冻结 child、creation
-          identity、membership preimage 和登记 revision，不接受外部 revision。
-        """
+    ) -> tuple[ThreadCreationRecord, bool]:
+        """冻结 Thread 自身事实。调用方持原 Session 写事务。"""
         validate_thread_creation_key(idempotency_key)
         if initial_state not in _INITIAL_STATE_VALUES:
             raise ValueError(f"initial_state 非法: {initial_state!r}")
@@ -331,15 +306,15 @@ class ThreadCreationRecordMixin:
             raise ValueError("fork child 必须 idle、没有 delegation/seed，并冻结完整请求")
         if purpose == "workspace_copy" and (
             initial_state != "idle" or any(value is not None for value in (
-                delegation_id, collaboration_member, task_seed, task_reference,
+                delegation_id, task_seed, task_reference,
             ))
         ):
             raise ValueError("导入的 Thread 不能创建任务、委派或运行意图")
         if purpose == "task" and request_intent_json is not None and (
             initial_state != "running" or delegation_id is None or task_seed is None
-            or task_reference is None or collaboration_member is None
+            or task_reference is None
         ):
-            raise ValueError("继承上下文的 task child 必须冻结委派、seed/reference 与 member")
+            raise ValueError("继承上下文的 task child 必须冻结委派与 seed/reference")
         if created_at is not None and not isinstance(created_at, datetime):
             raise TypeError(f"created_at 必须是 datetime: {created_at!r}")
         if thread_id is not None:
@@ -363,96 +338,58 @@ class ThreadCreationRecordMixin:
             raise ValueError(
                 f"delegated child 必须携带非空 delegation_id: {delegation_id!r}"
             )
-        if (delegation_id is None) != (collaboration_member is None):
-            raise ValueError("delegated creation 必须同时提供 delegation 与 member")
-        if collaboration_member is not None:
-            if not isinstance(collaboration_member, CollaborationMemberInput):
-                raise TypeError("collaboration_member 必须是 CollaborationMemberInput")
-            if task_seed is None or task_reference is None or owner_session_id is None:
-                raise ValueError("delegated creation 必须冻结 owner、task seed/reference")
-            validate_session_id(owner_session_id)
-            validate_thread_id(collaboration_member.coordinator_thread_id)
-            for value in (collaboration_member.coordinator_session_id,
-                          collaboration_member.coordinator_thread_id,
-                          collaboration_member.role, collaboration_member.subagent_type,
-                          collaboration_member.title):
-                if not isinstance(value, str) or not value:
-                    raise ValueError("collaboration member 冻结字段不能为空")
-            reference = json.loads(task_reference)
-            if (reference.get("parent_session_id"), reference.get("parent_thread_id"),
-                reference.get("delegation_id"), collaboration_member.coordinator_session_id) != (
-                    owner_session_id, collaboration_member.coordinator_thread_id,
-                    delegation_id, owner_session_id):
-                raise RuntimeError("collaboration member 与 owner/task reference 不一致")
-        with self._write_transaction():
-            existing = self._fetch_thread_creation_record(
-                self._connection, idempotency_key
-            )
-            if existing is not None:
-                if str(existing["preimage_hash"]) != preimage_hash:
-                    raise RuntimeError(
-                        "thread creation record preimage 冲突（同 key 不同 "
-                        "preimage，拒绝复用）: "
-                        f"key={idempotency_key!r}, "
-                        f"existing_preimage={existing['preimage_hash']!r}, "
-                        f"requested_preimage={preimage_hash!r}"
-                    )
-                if (
-                    thread_id is not None
-                    and str(existing["child_thread_id"]) != thread_id
-                ):
-                    raise RuntimeError(
-                        "thread creation record child ID 冲突（同 key 幂等"
-                        "复用时传入 thread_id 与既有 record 不一致，拒绝改"
-                        f"绑）: key={idempotency_key!r}, "
-                        f"existing_child_thread_id={existing['child_thread_id']!r}, "
-                        f"requested_thread_id={thread_id!r}"
-                    )
-                record = self._thread_creation_record_from_row(existing)
-                if delegation_id != record.delegation_id:
-                    raise RuntimeError("thread creation delegation 与冻结身份不一致")
-                if collaboration_member is not None:
-                    if (record.initial_state, record.graph_binding, record.capability_profile,
-                        record.task_seed, record.task_reference) != (
-                            initial_state, graph_binding, capability_profile, task_seed, task_reference):
-                        raise RuntimeError("delegated creation 同 key 的冻结请求 preimage 冲突")
-                    member = self.get_collaboration_member(record.delegation_id)
-                    if record.state == "aborted" or (
-                        member.coordinator_session_id, member.coordinator_thread_id,
-                        member.role, member.subagent_type, member.title, member.task_seed,
-                    ) != (
-                        collaboration_member.coordinator_session_id, collaboration_member.coordinator_thread_id,
-                        collaboration_member.role, collaboration_member.subagent_type,
-                        collaboration_member.title, task_seed,
-                    ):
-                        raise RuntimeError("collaboration member 幂等 preimage 冲突或已取消")
-                if (record.purpose, record.request_intent_json) != (purpose, request_intent_json):
-                    raise RuntimeError("thread creation 同 key 的 purpose/请求意图冲突")
-                if selection is not None and (record.initial_agent_id, record.initial_model_plan_id) != (
-                    selection.agent_id, selection.model_plan_id,
-                ):
-                    raise RuntimeError("thread creation 同 key 的初始选择冲突")
-            else:
-                if selection is None:
-                    selection = self.get_thread_selection(source_thread_id or self.get_main_thread()["thread_id"])
-                record = self._insert_thread_creation_record(
-                    idempotency_key=idempotency_key,
-                    initial_state=initial_state,
-                    preimage_hash=preimage_hash,
-                    graph_binding=graph_binding,
-                    capability_profile=capability_profile,
-                    created_at=created_at,
-                    thread_id=thread_id,
-                    delegation_id=delegation_id,
-                    task_seed=task_seed,
-                    task_reference=task_reference,
-                    collaboration_member=collaboration_member,
-                    purpose=purpose,
-                    request_intent_json=request_intent_json,
-                    fork_delivery_request_id=fork_delivery_request_id,
-                    selection=selection,
+        existing = self._fetch_thread_creation_record(
+            self._connection, idempotency_key
+        )
+        if existing is not None:
+            if str(existing["preimage_hash"]) != preimage_hash:
+                raise RuntimeError(
+                    "thread creation record preimage 冲突（同 key 不同 "
+                    "preimage，拒绝复用）: "
+                    f"key={idempotency_key!r}, "
+                    f"existing_preimage={existing['preimage_hash']!r}, "
+                    f"requested_preimage={preimage_hash!r}"
                 )
-        return record
+            if (
+                thread_id is not None
+                and str(existing["child_thread_id"]) != thread_id
+            ):
+                raise RuntimeError(
+                    "thread creation record child ID 冲突（同 key 幂等"
+                    "复用时传入 thread_id 与既有 record 不一致，拒绝改"
+                    f"绑）: key={idempotency_key!r}, "
+                    f"existing_child_thread_id={existing['child_thread_id']!r}, "
+                    f"requested_thread_id={thread_id!r}"
+                )
+            record = self._thread_creation_record_from_row(existing)
+            if delegation_id != record.delegation_id:
+                raise RuntimeError("thread creation delegation 与冻结身份不一致")
+            if (record.purpose, record.request_intent_json) != (purpose, request_intent_json):
+                raise RuntimeError("thread creation 同 key 的 purpose/请求意图冲突")
+            if selection is not None and (record.initial_agent_id, record.initial_model_plan_id) != (
+                selection.agent_id, selection.model_plan_id,
+            ):
+                raise RuntimeError("thread creation 同 key 的初始选择冲突")
+        else:
+            if selection is None:
+                selection = self.get_thread_selection(source_thread_id or self.get_main_thread()["thread_id"])
+            record = self._insert_thread_creation_record(
+                idempotency_key=idempotency_key,
+                initial_state=initial_state,
+                preimage_hash=preimage_hash,
+                graph_binding=graph_binding,
+                capability_profile=capability_profile,
+                created_at=created_at,
+                thread_id=thread_id,
+                delegation_id=delegation_id,
+                task_seed=task_seed,
+                task_reference=task_reference,
+                purpose=purpose,
+                request_intent_json=request_intent_json,
+                fork_delivery_request_id=fork_delivery_request_id,
+                selection=selection,
+            )
+        return record, existing is None
 
     def _insert_thread_creation_record(
         self,
@@ -467,7 +404,6 @@ class ThreadCreationRecordMixin:
         delegation_id: str | None,
         task_seed: str | None,
         task_reference: str | None,
-        collaboration_member: CollaborationMemberInput | None,
         purpose: str,
         request_intent_json: str | None,
         fork_delivery_request_id: str | None,
@@ -564,22 +500,6 @@ class ThreadCreationRecordMixin:
             separators=(",", ":"),
         ) if purpose == "task" else None
         record_created_at = datetime.now(UTC).isoformat()
-        collaboration_revision = None
-        membership_hash = None
-        if collaboration_member is not None:
-            if delegation_id is None or task_seed is None or task_reference is None:
-                raise RuntimeError("delegated creation 缺少已校验的冻结请求")
-            if self._connection.execute(
-                "SELECT 1 FROM thread_catalog WHERE thread_id=?",
-                (collaboration_member.coordinator_thread_id,),
-            ).fetchone() is None:
-                raise RuntimeError("delegated parent thread 不在 owner catalog")
-            collaboration_revision, membership_hash = prepare_collaboration_member(
-                self._connection, creation_idempotency_key=idempotency_key,
-                creation_preimage_hash=preimage_hash, delegation_id=delegation_id,
-                child_thread_id=child_thread_id, task_seed=task_seed,
-                task_reference=task_reference, member=collaboration_member,
-            )
         # 命名参数逐列对应（避免位置占位符错位）：artifact_manifest/
         # artifact_manifest_hash/abort_reason 三列此处为 NULL，由
         # freeze_thread_creation_artifact_manifest 与 abort 流程分别回填。
@@ -590,7 +510,7 @@ class ThreadCreationRecordMixin:
             ":delegation_id, :child_thread_id, :final_relative_locator, "
             ":staging_locator, NULL, NULL, :graph_binding, "
             ":capability_profile, :task_seed, :task_reference, "
-            ":owner_generation, :catalog_revision, :collaboration_revision, :membership_hash, "
+            ":owner_generation, :catalog_revision, NULL, NULL, "
             ":initial_state, :admission_intent, NULL, :child_created_at, "
             ":record_created_at, :record_updated_at, :purpose, :request_intent_json, :fork_delivery_request_id, "
             "NULL, :initial_agent_id, :initial_model_plan_id)",
@@ -607,8 +527,6 @@ class ThreadCreationRecordMixin:
                 "task_reference": task_reference,
                 "owner_generation": int(fence_row["generation"]),
                 "catalog_revision": catalog_precondition_revision,
-                "collaboration_revision": collaboration_revision,
-                "membership_hash": membership_hash,
                 "initial_state": initial_state,
                 "admission_intent": admission_intent,
                 "child_created_at": child_created_at.isoformat(),
@@ -627,11 +545,6 @@ class ThreadCreationRecordMixin:
             raise RuntimeError(
                 "thread creation record 插入后不可见（事务异常）: "
                 f"key={idempotency_key!r}"
-            )
-        if collaboration_member is not None:
-            CollaborationFanoutMixin._freeze_collaboration_member_change_transaction(
-                self,
-                self._connection, delegation_id, "member.registered", bump_revision=False,
             )
         return self._thread_creation_record_from_row(row)
 

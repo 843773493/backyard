@@ -1,3 +1,4 @@
+from contextlib import ExitStack
 from pathlib import Path
 from subprocess import CompletedProcess
 
@@ -53,14 +54,18 @@ def test_git_owner_must_be_an_absolute_root(
         gate_module.integration_gate_path(tmp_path)
 
 
-def test_timeout_and_failed_test_release_the_same_lock(tmp_path: Path) -> None:
+def test_three_slots_include_the_original_lock_and_are_released_on_failure(tmp_path: Path) -> None:
     lock_path = gate_module.integration_gate_path(tmp_path)
+    lock_path.parent.mkdir(parents=True)
     marker = RuntimeError("测试本身失败")
-    with pytest.raises(RuntimeError) as caught, gate_module.integration_gate(lock_path):
-        with pytest.raises(portalocker.AlreadyLocked), gate_module.integration_gate(lock_path, timeout=0.01):
-            pytest.fail("另一个运行组不应进入")
+    with pytest.raises(RuntimeError) as caught, ExitStack() as resources:
+        resources.enter_context(portalocker.Lock(lock_path))
+        for _ in range(2):
+            resources.enter_context(gate_module.integration_gate(lock_path, timeout=0))
+        with pytest.raises(portalocker.AlreadyLocked):
+            gate_module.integration_gate(lock_path, timeout=0.01).acquire()
         raise marker
     assert caught.value is marker
     assert lock_path.is_file()
-    with gate_module.integration_gate(lock_path, timeout=0):
-        assert lock_path.is_file()
+    with gate_module.integration_gate(lock_path, timeout=0) as slot:
+        assert slot is not None and Path(slot.filename) == lock_path

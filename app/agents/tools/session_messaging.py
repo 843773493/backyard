@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from langchain_core.tools import BaseTool, ToolException, tool
 from pydantic import BaseModel, ConfigDict, Field
@@ -22,6 +22,9 @@ from app.services.business.communication.errors import (
     CommunicationRelayRefused,
 )
 
+if TYPE_CHECKING:
+    from app.agents.custom_tools import CustomToolFactoryContext
+
 
 class InspectThreadInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -38,7 +41,7 @@ class InspectThreadInput(BaseModel):
 
 def create_inspect_thread_tool(
     *, session_id: str | None, communication_service: SessionCommunicationProtocol,
-    invocation_context: ToolInvocationContext, include_team_tools: bool,
+    invocation_context: ToolInvocationContext,
 ) -> BaseTool:
     @tool("inspect_thread_activity", args_schema=InspectThreadInput)
     async def inspect_thread_activity(
@@ -51,8 +54,6 @@ def create_inspect_thread_tool(
         if source is None or source.session_id != session_id:
             raise RuntimeError("活动查询缺少精确 source Thread binding")
         if team_id is not None:
-            if not include_team_tools:
-                raise ToolException("当前 Agent 未启用团队协作")
             if target_session_id is not None or target_workspace_id is not None:
                 raise ToolException(
                     "团队查询不接受 target_session_id/target_workspace_id；"
@@ -65,8 +66,6 @@ def create_inspect_thread_tool(
             )
         if target_thread_id is not None or task_id is not None:
             # 同一 Session 内的成员线程就是团队读取目标；省略 team_id 由 owner 解析唯一团队。
-            if not include_team_tools:
-                raise ToolException("按团队成员线程查询需要当前 Agent 启用团队协作")
             if target_workspace_id is not None:
                 raise ToolException("团队查询不接受 target_workspace_id")
             if target_thread_id is None:
@@ -111,7 +110,7 @@ class WithdrawCommunicationInput(BaseModel):
 
 def create_withdraw_communication_tool(
     *, session_id: str | None, communication_service: SessionCommunicationProtocol,
-    invocation_context: ToolInvocationContext, include_team_tools: bool,
+    invocation_context: ToolInvocationContext,
 ) -> BaseTool:
     @tool("withdraw_thread_message", args_schema=WithdrawCommunicationInput)
     async def withdraw_thread_message(
@@ -128,8 +127,6 @@ def create_withdraw_communication_tool(
         if source is None or source.session_id != session_id:
             raise RuntimeError("撤回缺少精确 source Thread binding")
         if team_id is not None:
-            if not include_team_tools:
-                raise ToolException("当前 Agent 未启用团队协作")
             if target_session_id is not None or target_workspace_id is not None or target_thread_id is None:
                 raise ToolException("团队撤回只能选择同 Session 内的团队成员：需要 team_id + target_thread_id")
             target_session_id = source.session_id
@@ -160,16 +157,18 @@ class SendTeamMessageInput(BaseModel):
     )
 
 
-def create_send_team_message_tool(
-    *, session_id: str | None, communication_service: SessionCommunicationProtocol,
-    invocation_context: ToolInvocationContext,
-) -> BaseTool:
+def create_send_team_message_tool(context: CustomToolFactoryContext) -> BaseTool:
+    communication_service = context.session_communication_service
+    if communication_service is None:
+        raise RuntimeError("团队发送需要 SessionCommunicationService")
+    invocation_context = context.invocation_context
+
     @tool("send_message_to_team", args_schema=SendTeamMessageInput)
     async def send_message_to_team(team_id: str, target_thread_id: str, content: str,
                                    delivery: TeamMessageDelivery = "queue") -> dict[str, object]:
         """给团队成员 Thread 发消息。默认普通发送；需立即调整对方当前工作时显式选择 steer。"""
         source = invocation_context.thread_binding
-        if source is None or source.session_id != session_id:
+        if source is None:
             raise RuntimeError("团队发送缺少精确 source Thread binding")
         try:
             receipt = await communication_service.send_team_member(

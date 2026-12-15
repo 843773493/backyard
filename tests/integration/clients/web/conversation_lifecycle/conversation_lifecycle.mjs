@@ -6673,7 +6673,8 @@ async function runDefaultChildForkUi(surface) {
     (async () => {
       const resources = await openOwnerThreads(child);
       await resources.locator(`.child-thread-item[data-thread-id="${child.threadId}"]`)
-        .getByRole("button", { name: "从此线程创建分支", exact: true }).click();
+        .locator(".child-thread-main").click({ button: "right" });
+      await child.page.getByRole("menuitem", { name: "从此线程创建分支", exact: true }).click({ delay: 120 });
     })(),
   ]);
   assert.equal(childPointResponse.status(), 200, await childPointResponse.text());
@@ -8549,12 +8550,11 @@ async function runBackgroundMailboxRecovery(surface) {
   assert.equal(blockedRuntime.residency, "resident");
   assert.ok(blockedRuntime.blockers.some((blocker) => blocker.kind === "background_task"));
   const blockerDisplay = (await openOwnerThreads(child))
-    .locator(`.child-thread-item[data-thread-id="${childThread}"] .child-thread-runtime`);
-  await waitUntil(async () => {
-    const text = await blockerDisplay.innerText();
-    return blockedRuntime.blockers.every((blocker) => text.includes(blocker.reason));
-  }, "右侧 child 列表展示真实非空后台任务 blocker");
-  const blockerText = await blockerDisplay.innerText();
+    .locator(`.child-thread-item[data-thread-id="${childThread}"] .child-thread-main`);
+  await blockerDisplay.hover();
+  const blockerTooltip = child.page.getByRole("tooltip").filter({ hasText: "运行时驻留" });
+  for (const blocker of blockedRuntime.blockers) await expect(blockerTooltip).toContainText(blocker.reason);
+  const blockerText = await blockerTooltip.innerText();
   assert.ok(!blockerText.includes(taskId) && !blockerText.includes(sourceId), "blocker 不得泄露内部任务或来源身份");
   const blockerEvidence = { text: blockerText, reasons: blockedRuntime.blockers.map((blocker) => blocker.reason) };
   const [activeLease] = await readFrozenControl(child, node,
@@ -8960,8 +8960,8 @@ async function runChildFifoAndResidency(surface) {
     .waitFor({ state: "visible" });
   assert.equal(await catalogRow(owner, owner.sessionId).getAttribute("aria-current"), "true");
   assert.equal(await threadSurface(owner).locator("#input").isVisible(), true, "读取 child 报告必须保留 main 输入入口");
-  await waitUntil(async () => !(await childRow.locator(".child-thread-report-link").innerText()).includes("新报告"), "读取 child 报告后取消精确未读");
-  assert.ok((await siblingRow.locator(".child-thread-report-link").innerText()).includes("新报告"), "读取一个 child 不得确认 sibling 报告");
+  await expect(childRow.locator(".child-thread-report-link")).toHaveAccessibleName("查看子线程报告");
+  await expect(siblingRow.locator(".child-thread-report-link")).toHaveAccessibleName(/^新报告/);
   await childRow.locator(".child-thread-main").click();
   await (await activateOwnerTab(child)).getByTestId("composer-input").fill("child 独立草稿");
   const childResources = await openOwnerThreads(child);
@@ -9023,10 +9023,9 @@ async function runChildFifoAndResidency(surface) {
   assert.equal(withBlocker.runtime.execution_state, "active", "runtime lease 必须由权威 active 状态表达");
   assert.equal(withBlocker.runtime.cold_eligible, false, "active/queued lease 必须阻止卸载");
   childRow = (await openOwnerThreads(child)).locator(`.child-thread-item[data-thread-id="${child.threadId}"]`);
-  await waitUntil(async () => {
-    const text = await childRow.locator(".child-thread-runtime").innerText();
-    return withBlocker.runtime.blockers.every((blocker) => text.includes(blocker.reason));
-  }, "右侧列表展示后端脱敏 blocker");
+  await childRow.locator(".child-thread-main").hover();
+  const runtimeTooltip = child.page.getByRole("tooltip").filter({ hasText: "运行时驻留" });
+  for (const blocker of withBlocker.runtime.blockers) await expect(runtimeTooltip).toContainText(blocker.reason);
   await testControl({ action: "advance_residency", seconds: 1800 });
   const stillActive = (await ownerApi(child, `/api/v1/sessions/${child.sessionId}/child-threads`)).data.items.find((item) => item.thread_id === child.threadId);
   assert.equal(stillActive.runtime.residency, "resident");
@@ -9075,7 +9074,8 @@ async function runChildFifoAndResidency(surface) {
   assert.equal(released.compiled.length, 1, "cold history/detail 不得再次编译 graph");
   assert.equal(released.closed.length, 1, "到期后的后台扫描必须真实关闭 scope");
   assert.equal(released.closed[0].details.generation, reused.acquired[0].details.generation);
-  await waitUntil(async () => (await childRow.locator(".child-thread-runtime").innerText()).includes("运行时已释放"), "列表镜像 cold residency");
+  await childRow.locator(".child-thread-main").hover();
+  await expect(child.page.getByRole("tooltip").filter({ hasText: "运行时已释放" })).toBeVisible();
   await childRow.locator(".child-thread-report-link").click();
   await threadSurface(child).locator(`.child-thread-conversation[data-thread-id="${child.threadId}"]`
     + ` .child-thread-conversation-history .child-thread-turn[data-turn-id="${summary.report_turn_id}"]`).waitFor({ state: "visible" });
@@ -10133,9 +10133,17 @@ async function runSkillUntrack(surface) {
 }
 
 async function runTeamMemberMessage(surface) {
+  // 工作台恢复原生标签会撤销尚未完成的目录打开。暖读从恢复完成后的真实点击开始。
+  await surface.page.waitForFunction(() => performance.getEntriesByName("code/didRestoreEditors", "mark").length > 0);
   const owner = await createProductSession(surface, "按成员 Thread 发送团队消息");
   await openCatalogWorkspace(owner);
-  await selectSession(owner);
+  const sessionButton = surface.page.locator(`button[data-session-id="${owner.sessionId}"]`);
+  await expect(sessionButton).toBeVisible();
+  const openStarted = performance.now();
+  await sessionButton.click();
+  const composer = threadSurface(owner).getByTestId("composer-input");
+  await expect(composer).toBeEditable();
+  const openToComposerMs = performance.now() - openStarted;
   const teamPath = `/api/v1/sessions/${owner.sessionId}/teams`;
   const { team_id: teamId } = (await ownerApi(owner, teamPath, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "成员消息验收" }),
@@ -10201,7 +10209,42 @@ async function runTeamMemberMessage(surface) {
     await expect(teamCard.getByText(memberMessage, { exact: true })).toHaveCount(0);
     assert.ok(!JSON.stringify((await modelRequest(calls[0])).request.messages).includes(memberMessage));
     assert.ok(JSON.stringify((await modelRequest(calls[1])).request.messages).includes(memberMessage));
-    return { sessionId: owner.sessionId, threadId: member.threadId, operationId: messagePayload.operation_id, messageReceipt };
+    const history = await loadThreadHistory(member);
+    const sealed = await mcpAssemblies(member, calls);
+    const row = threads.locator(`.child-thread-item[data-thread-id="${member.threadId}"] .child-thread-main`);
+    await row.click({ button: "right" });
+    const left = owner.page.waitForResponse(response => response.request().method() === "POST"
+      && new URL(response.url()).pathname === `${teamPath}/${teamId}/members/${member.threadId}/leave`);
+    await owner.page.getByRole("menuitem", { name: "退出团队「成员消息验收」", exact: true }).click({ delay: 120 });
+    const leftResponse = await left;
+    const leftBody = await leftResponse.json();
+    assert.equal(leftResponse.status(), 200, JSON.stringify(leftBody));
+    assert.ok(!leftBody.data.members.some(entry => entry.thread_id === member.threadId));
+    await expect(memberRow).toHaveCount(0);
+    await row.click();
+    await expect(threadSurface(member).getByText("已看到插话并完成复核。", { exact: true })).toBeVisible();
+    assert.deepEqual(await loadThreadHistory(member), history);
+    assert.deepEqual(await mcpAssemblies(member, calls), sealed);
+
+    const expectedMembers = leftBody.data.members.map(({ thread_id, role, work_mode }) => ({ thread_id, role, work_mode }));
+    const samples = [];
+    for (let i = 0; i < 20; i++) {
+      const timing = {};
+      const reply = await ownerApi(owner, `/api/v1/sessions/${owner.sessionId}/child-threads`, {}, 200, timing);
+      assert.equal(reply.data.parent_session_id, owner.sessionId);
+      const team = reply.data.teams.find(entry => entry.team_id === teamId);
+      assert.equal(team.version, leftBody.data.version);
+      assert.deepEqual(team.members, expectedMembers);
+      samples.push({ ...timing, requestId: reply.request_id, threads: reply.data.items.length,
+        teams: reply.data.teams.length, members: leftBody.data.members.length });
+    }
+    const sortedMs = samples.map(sample => sample.requestToBodyParseMs).sort((a, b) => a - b);
+    const latency = { samples, p50Ms: sortedMs[9], p95Ms: sortedMs[18], maxMs: sortedMs.at(-1), openToComposerMs };
+    result.teamMemberMessageLatency = latency;
+    assert.ok(latency.p95Ms <= 500 && latency.maxMs <= 1500 && openToComposerMs <= 2000, JSON.stringify(latency));
+
+    return { sessionId: owner.sessionId, threadId: member.threadId, operationId: messagePayload.operation_id,
+      messageReceipt, leaveRequestId: leftBody.request_id, frozenCalls: calls };
   } finally {
     await testControl({ action: "release", operation_id, phase });
   }

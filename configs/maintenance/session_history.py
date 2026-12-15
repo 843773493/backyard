@@ -102,6 +102,12 @@ from app.core.session_control_store.migrations.v28_sqlite_to_v29_sqlite import (
     # boxteam.source:_THREAD_REASONING_EFFORT_SOURCE
     upgrade_control_to_v29,
 )
+from app.core.session_control_store.migrations.v29_sqlite_to_v30_sqlite import (
+    # boxteam.migrations:session.control.sqlite:29:30
+    # boxteam.plan:thread-deletion
+    # boxteam.source:_THREAD_DELETION_SOURCE
+    upgrade_control_v29,
+)
 from app.core.session_control_thread_catalog.thread_catalog import (
     read_fence_row,
     read_published_child_thread_locator,
@@ -165,6 +171,11 @@ from app.services.infrastructure.rollout_context.storage.migrations.v40_sqlite_t
     upgrade_rollout_v40,
     validate_rollout_v40,
 )
+from app.services.infrastructure.rollout_context.storage.migrations.v41_sqlite_to_v42_sqlite import (
+    # boxteam.migrations:rollout.schema:41:42
+    # boxteam.source:_THREAD_NOTICES_SOURCE
+    upgrade_rollout_v41,
+)
 from app.services.infrastructure.rollout_context.storage.schema import (
     ROLLOUT_FORMAT_VERSION,
     ROLLOUT_SCHEMA_VERSION,
@@ -207,9 +218,13 @@ _TURNLESS_EXECUTION_INDEX_SOURCE = "461d43d9fa2a2cd50308e84c1afc04d203e98faf"
 TURNLESS_EXECUTION_INDEX_JOURNAL = ".session-turnless-execution-index-migration.json"
 
 _SESSION_NAMING_SOURCE = "3626846bf8caa858521ef31a11377c2ac6985169"
+_THREAD_NOTICES_SOURCE = "8736e8ac971c08435132fe277ed5b8fd553a00f3"
+THREAD_NOTICES_JOURNAL = ".thread-notices-history-migration.json"
 SESSION_NAMING_JOURNAL = ".session-naming-history-migration.json"
 _THREAD_REASONING_EFFORT_SOURCE = "9f4d0f0d3a2b4c5d6e7f8091a2b3c4d5e6f70819"
 THREAD_REASONING_EFFORT_JOURNAL = ".session-thread-reasoning-effort-migration.json"
+_THREAD_DELETION_SOURCE = "20b8a459125d71f836cf74f7844ef8ce8176f08a"
+THREAD_DELETION_JOURNAL = ".session-thread-deletion-migration.json"
 PENDING_DELETE_CONTROL_JOURNAL = ".session-pending-delete-control-migration.json"
 
 
@@ -432,7 +447,7 @@ def preview_session_naming(workspace: Path) -> SessionHistoryPlan | None:
     for session_id, main, control in _registered_session_controls(workspace):
         with closing(_readonly(control)) as source:
             version = source.execute("PRAGMA user_version").fetchone()[0]
-            if version not in {27, 28, 29}:
+            if version not in {27, 28, 29, SessionControlStore.SCHEMA_VERSION}:
                 raise UnsupportedHistorySchemaError(f"会话命名升级不支持控制库 v{version}，保留原件: {control}")
             if version in {27, 28}:
                 databases.append((control, upgrade_control_to_v29))
@@ -441,13 +456,25 @@ def preview_session_naming(workspace: Path) -> SessionHistoryPlan | None:
             jsonl = path.with_name("rollout.jsonl")
             with closing(_readonly(path)) as source:
                 version = _rollout_index_version(source, path, session_id, thread_id)
-                if version == 41:
+                if version in {41, ROLLOUT_SCHEMA_VERSION}:
                     continue
                 if version != 40:
                     raise UnsupportedHistorySchemaError(f"会话命名升级不支持 rollout v{version}，保留原件: {path}")
                 validate_rollout_v40(source, jsonl)
                 databases.append((path, partial(upgrade_rollout_v40, jsonl=jsonl)))
     return SessionHistoryPlan(workspace, tuple(databases), (), _SESSION_NAMING_SOURCE) if databases else None
+
+
+def preview_thread_notices(workspace: Path) -> SessionHistoryPlan | None:
+    databases = []
+    for session_id, thread_id, path in _registered_rollout_indexes(workspace):
+        with closing(_readonly(path)) as source:
+            version = _rollout_index_version(source, path, session_id, thread_id)
+        if version == 41:
+            databases.append((path, partial(upgrade_rollout_v41, jsonl=path.with_name("rollout.jsonl"))))
+        elif version not in {40, ROLLOUT_SCHEMA_VERSION}:
+            raise UnsupportedHistorySchemaError(f"提示确认升级不支持 rollout v{version}，保留原件: {path}")
+    return SessionHistoryPlan(workspace, tuple(databases), (), _THREAD_NOTICES_SOURCE) if databases else None
 
 
 def preview_thread_reasoning_effort(workspace: Path) -> SessionHistoryPlan | None:
@@ -462,7 +489,7 @@ def preview_thread_reasoning_effort(workspace: Path) -> SessionHistoryPlan | Non
     for _session_id, _main, control in _registered_session_controls(workspace):
         with closing(_readonly(control)) as source:
             version = source.execute("PRAGMA user_version").fetchone()[0]
-        if version == 29:
+        if version in {29, SessionControlStore.SCHEMA_VERSION}:
             continue
         if version not in {27, 28}:
             raise UnsupportedHistorySchemaError(
@@ -472,6 +499,28 @@ def preview_thread_reasoning_effort(workspace: Path) -> SessionHistoryPlan | Non
     return SessionHistoryPlan(
         workspace, tuple(databases), (), _THREAD_REASONING_EFFORT_SOURCE,
     ) if databases else None
+
+
+def preview_thread_deletion(workspace: Path) -> SessionHistoryPlan | None:
+    catalog = workspace / ".boxteam/navigation/session-catalog.sqlite"
+    if not catalog.exists():
+        return None
+    with closing(_readonly(catalog)) as source:
+        if source.execute("PRAGMA user_version").fetchone()[0] != SessionCatalogStore.SCHEMA_VERSION:
+            return None
+    databases = []
+    for _session_id, _main, control in _registered_session_controls(workspace):
+        with closing(_readonly(control)) as source:
+            version = source.execute("PRAGMA user_version").fetchone()[0]
+        if version == 29:
+            databases.append((control, upgrade_control_v29))
+    return SessionHistoryPlan(workspace, tuple(databases), (), _THREAD_DELETION_SOURCE) if databases else None
+
+
+def _upgrade_deleting_control(connection: sqlite3.Connection) -> None:
+    if connection.execute("PRAGMA user_version").fetchone()[0] < 29:
+        upgrade_control_to_v29(connection)
+    upgrade_control_v29(connection)
 
 
 def preview_pending_delete_controls(workspace: Path) -> SessionHistoryPlan | None:
@@ -516,12 +565,12 @@ def preview_pending_delete_controls(workspace: Path) -> SessionHistoryPlan | Non
                     version = before.execute("PRAGMA user_version").fetchone()[0]
                     if version == SessionControlStore.SCHEMA_VERSION:
                         continue
-                    if version not in {27, 28}:
+                    if version not in {27, 28, 29}:
                         raise UnsupportedHistorySchemaError(f"待收尾删除不支持控制库 v{version}，保留原件: {control}")
                     main = before.execute("SELECT thread_id FROM thread_catalog WHERE kind='main'").fetchall()
                     if [row[0] for row in main] != [node["main_thread_id"]]:
                         raise ValueError(f"待收尾删除控制库与主 Thread 不符，保留原件: {session_id}")
-                databases.append((control, upgrade_control_to_v29))
+                databases.append((control, _upgrade_deleting_control))
     return SessionHistoryPlan(workspace, tuple(databases), (), _SESSION_NAMING_SOURCE) if databases else None
 
 
@@ -555,7 +604,7 @@ def _registered_rollout_indexes(workspace: Path) -> Iterator[tuple[str, str, Pat
     for session_id, main, control in _registered_session_controls(workspace):
         with closing(_readonly(control)) as threads:
             version = threads.execute("PRAGMA user_version").fetchone()[0]
-            if version not in {25, 27, SessionControlStore.SCHEMA_VERSION}:
+            if version not in {25, 27, 28, 29, SessionControlStore.SCHEMA_VERSION}:
                 raise ValueError(f"Rollout 索引预检不支持控制库 v{version}，保留原件: {control}")
             paths = _registered_session_rollouts(threads, control, main)
         for thread_id, path in paths:
@@ -715,6 +764,7 @@ def _prepare(plan: SessionHistoryPlan, journal_name: str) -> SessionHistoryJourn
     fsync_directory(backup_root.parent)
     format_notice = {
         _SESSION_NAMING_SOURCE: "备份 control v27 与 rollout v40，增加命名字段、Thread 思考强度列和派生索引；不改 canonical JSONL。",
+        _THREAD_NOTICES_SOURCE: "备份 rollout v41，增加提示确认表；不改 canonical JSONL。",
         _THREAD_REASONING_EFFORT_SOURCE: "备份 control v28，仅增加 Thread 思考强度列；消息、检查点与 canonical JSONL 不改写。",
         _TASK_TURNS_SOURCE: "完整原始 SQLite 和 JSONL 保存在 backup_root；只改写 canonical envelope 版本，保留正文与偏移。",
         _THREAD_COLLABORATION_SOURCE: "保留原通信 ID、载荷摘要、租约和回执；不改写消息正文。",
@@ -816,7 +866,7 @@ def migrate_session_history(
     task_turns: bool = False, archive: bool = False, fork_indexes: bool = False, request_budget_index: bool = False,
     replay_header_index: bool = False, turnless_execution_index: bool = False, thread_collaboration: bool = False,
     workspace_copy: bool = False, session_naming: bool = False, thread_reasoning_effort: bool = False,
-    pending_delete_control: bool = False,
+    pending_delete_control: bool = False, thread_notices: bool = False, thread_deletion: bool = False,
 ) -> dict[str, object] | None:
     workspace = workspace.expanduser().resolve()
     journal_name = ".session-history-migration.json"
@@ -857,9 +907,15 @@ def migrate_session_history(
     if thread_reasoning_effort:
         journal_name = THREAD_REASONING_EFFORT_JOURNAL
         plan_builder = preview_thread_reasoning_effort
+    if thread_deletion:
+        journal_name = THREAD_DELETION_JOURNAL
+        plan_builder = preview_thread_deletion
     if pending_delete_control:
         journal_name = PENDING_DELETE_CONTROL_JOURNAL
         plan_builder = preview_pending_delete_controls
+    if thread_notices:
+        journal_name = THREAD_NOTICES_JOURNAL
+        plan_builder = preview_thread_notices
     journal_path = workspace / ".boxteam" / journal_name
     with ExitStack() as stack:
         # 与真实 Workspace 启动共用同一进程 ownership；未停写时不创建备份或候选。
@@ -910,12 +966,18 @@ if __name__ == "__main__":
     source.add_argument("--turnless-execution-index", action="store_true", help="核对或恢复启动使用的 v38→v39 无 Turn Item 执行索引升级")
     source.add_argument("--session-naming", action="store_true", help="预检或恢复 0.0.58 会话命名存储升级")
     source.add_argument("--thread-reasoning-effort", action="store_true", help="预检或恢复 Thread 思考强度列升级")
+    source.add_argument("--thread-deletion", action="store_true", help="预检或恢复子 Thread 删除的控制库 v29→v30 升级")
     source.add_argument("--pending-delete-control", action="store_true", help="预检或恢复待收尾删除的旧会话控制库升级")
+    source.add_argument("--thread-notices", action="store_true", help="预检或恢复 rollout v41→v42 提示确认升级")
     args = parser.parse_args()
     if args.preview:
         workspace = args.workspace.expanduser().resolve(strict=True)
-        if args.pending_delete_control:
+        if args.thread_notices:
+            plan = preview_thread_notices(workspace)
+        elif args.pending_delete_control:
             plan = preview_pending_delete_controls(workspace)
+        elif args.thread_deletion:
+            plan = preview_thread_deletion(workspace)
         elif args.thread_reasoning_effort:
             plan = preview_thread_reasoning_effort(workspace)
         elif args.session_naming:
@@ -953,6 +1015,6 @@ if __name__ == "__main__":
                                          request_budget_index=args.request_budget_index, replay_header_index=args.replay_header_index,
                                          turnless_execution_index=args.turnless_execution_index,
                                          workspace_copy=args.workspace_copy, session_naming=args.session_naming,
-                                         thread_reasoning_effort=args.thread_reasoning_effort,
-                                         pending_delete_control=args.pending_delete_control)
+                                         thread_reasoning_effort=args.thread_reasoning_effort, thread_deletion=args.thread_deletion,
+                                         pending_delete_control=args.pending_delete_control, thread_notices=args.thread_notices)
     print(json.dumps(result, ensure_ascii=False))

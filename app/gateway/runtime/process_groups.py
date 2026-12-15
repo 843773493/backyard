@@ -122,28 +122,39 @@ def _capture_posix_group_leader_start_marker(pid: int) -> ProcessStartMarker | N
     return identity.process_start_marker
 
 
+def _posix_group_leader_is_alive(
+    pid: int, leader_start_marker: ProcessStartMarker | None
+) -> bool:
+    leader = (
+        _read_linux_process_identity(pid)
+        if sys.platform == "linux"
+        else _read_posix_process_identity(pid)
+    )
+    if leader is None:
+        return False
+    if (
+        leader.process_group_id != pid
+        or leader.process_session_id != pid
+        or leader.process_start_marker != leader_start_marker
+    ):
+        raise RuntimeError(f"owned group 的 leader 已被替换: pid={pid}")
+    return leader.state not in {"Z", "X", "x"}
+
+
 def _posix_group_is_alive(
     pid: int, leader_start_marker: ProcessStartMarker | None
 ) -> bool:
+    if _posix_group_leader_is_alive(pid, leader_start_marker):
+        return True
+    try:
+        os.killpg(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError as error:
+        raise RuntimeError(
+            f"核实 owned group 是否存活失败: pid={pid}: {error}"
+        ) from error
     if sys.platform != "linux":
-        leader = _read_posix_process_identity(pid)
-        if leader is not None:
-            if (
-                leader.process_group_id != pid
-                or leader.process_session_id != pid
-                or leader.process_start_marker != leader_start_marker
-            ):
-                raise RuntimeError(f"owned group 的 leader 已被替换: pid={pid}")
-            if leader.state not in {"Z", "X", "x"}:
-                return True
-        try:
-            os.killpg(pid, 0)
-        except ProcessLookupError:
-            return False
-        except PermissionError as error:
-            raise RuntimeError(
-                f"核实 owned group 是否存活失败: pid={pid}: {error}"
-            ) from error
         for member_pid, member_state in _posix_process_group_members(pid):
             if member_state in {"Z", "X", "x"}:
                 continue
@@ -165,24 +176,6 @@ def _posix_group_is_alive(
                 )
             return True
         return False
-    leader = _read_linux_process_identity(pid)
-    if leader is not None:
-        if (
-            leader.process_group_id != pid
-            or leader.process_session_id != pid
-            or leader.process_start_marker != leader_start_marker
-        ):
-            raise RuntimeError(f"owned group 的 leader 已被替换: pid={pid}")
-        if leader.state not in {"Z", "X", "x"}:
-            return True
-    try:
-        os.killpg(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError as error:
-        raise RuntimeError(
-            f"核实 owned group 是否存活失败: pid={pid}: {error}"
-        ) from error
     for entry in os.listdir("/proc"):
         if not entry.isdecimal():
             continue

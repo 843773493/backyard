@@ -45,7 +45,6 @@ from app.core.session_catalog_store.creation_envelope import (
 )
 from app.core.session_control_store import ThreadCreationRecord
 from app.core.session_control_store.contracts import ThreadSelection
-from app.core.session_control_thread_catalog.search import read_thread_name_page
 from app.core.shielded_cleanup import run_sync_shielded
 from app.core.thread_creation import (
     ThreadCreationAbortedError,
@@ -95,10 +94,6 @@ from app.services.infrastructure.rollout_context.checkpoint.fork_source import (
 )
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
-)
-from app.services.infrastructure.rollout_context.fork.numbering import (
-    allocate_fork_title,
-    next_fork_number,
 )
 from app.services.infrastructure.rollout_context.fork.source_capture import (
     IncompleteForkSourceCaptureError,
@@ -169,27 +164,6 @@ class SessionContextForkService:
     def _creation_key(idempotency_key: str) -> str:
         return "fork-" + hashlib.sha256(idempotency_key.encode()).hexdigest()
 
-    def _source_labels(
-        self, session_id: str, thread_id: str, request: SessionForkRequest | None = None,
-    ) -> tuple[str, str, str]:
-        resolver = self._session_service.path_resolver
-        thread_node = resolver.resolve_thread_node(session_id, thread_id)
-        node = resolver.catalog_store.get_node(session_id)
-        with self._threads.for_owner_session(session_id, read_only=True) as owner, owner.control_store.read_transaction():
-            control = owner.control_store
-            selection = control.get_thread_selection(thread_id)
-            rows, _ = read_thread_name_page(
-                control.connection, after_thread_id=None, limit=1, scope="all",
-                only_thread_ids=(thread_id,), main_title=node.display_name,
-            )
-        source_title = rows[0].title or thread_id
-        if request is None:
-            return source_title, f"{source_title}-{next_fork_number(thread_node)}", selection.agent_id
-        default_title = allocate_fork_title(
-            thread_node, request.idempotency_key, source_title, reset=request.reset_fork_number,
-        )
-        return source_title, request.title or default_title, selection.agent_id
-
     async def source_point(
         self, *, session_id: str, thread_id: str | None = None,
         turn_id: str | None = None, item_id: str | None = None,
@@ -224,7 +198,7 @@ class SessionContextForkService:
                     tail_segments=(parent.node_id,),
                 )
         async with self._session_service.session_read_admission(session_id):
-            source_title, title, source_agent_id = await run_sync_shielded(self._source_labels, session_id, thread_id)
+            source_title, title, source_agent_id = await run_sync_shielded(self._threads.branch_labels, session_id, thread_id)
         return SessionForkSourcePointDTO(
             source_uri=source_uri,
             source_view_id=point.source_view_id, source_view_revision=point.source_view_revision,
@@ -618,8 +592,9 @@ class SessionContextForkService:
         )
         # 来源先分配，远端握手重试也消费同一份回执。目标发布失败时允许留下空号。
         async with self._session_service.session_write_admission(source_session_id):
-            source_title, display_title, source_agent_id = await run_sync_shielded(
-                self._source_labels, source_session_id, source_thread_id, request,
+            source_title, default_title, source_agent_id = await run_sync_shielded(
+                self._threads.branch_labels, source_session_id, source_thread_id,
+                operation_key=request.idempotency_key, reset=request.reset_fork_number,
             )
         return {
             "request": request.model_dump(mode="json"),
@@ -633,7 +608,7 @@ class SessionContextForkService:
                 "capture_owner": "local",
             },
             "source_point": asdict(point) if point is not None else None,
-            "display_title": display_title,
+            "display_title": request.title or default_title,
             "source_agent_id": source_agent_id, "goal_snapshot": goal_snapshot,
             "source_title": source_title,
             **task_definitions,
@@ -867,7 +842,7 @@ class SessionContextForkService:
                         source_view_id=context.view_id, anchor_item_id=context.item_id,
                         anchor_mode=context.anchor_mode, mode=context.mode,
                         target_container_uri=thread_resource_uri(self._session_service.workspace_id, session_id, parent_thread_id),
-                        creation_kind="new_child_thread", title=str(collaboration_member["title"]),
+                        creation_kind="new_child_thread", title=collaboration_member["title"],
                     )
                 else:
                     owner = self._checkpointer.forks.source.resolve_thread_owner(session_id, parent_thread_id)
@@ -882,13 +857,13 @@ class SessionContextForkService:
                         source_view_id=point.source_view_id, source_view_revision=point.source_view_revision,
                         anchor_item_id=point.anchor_item_id, mode=context.mode,
                         target_container_uri=thread_resource_uri(self._session_service.workspace_id, session_id, parent_thread_id),
-                        creation_kind="new_child_thread", title=str(collaboration_member["title"]),
+                        creation_kind="new_child_thread", title=collaboration_member["title"],
                     )
                 intent = await self._new_intent(request, session_id, parent_thread_id)
             return await self._create_context_child(
                 service=service, key=key, target_session_id=session_id, intent=intent,
                 delivery_request_id=None, session_metadata=session_metadata,
-                delegation_id=key, collaboration_member=collaboration_member,
+                delegation_id=key, collaboration_member={**collaboration_member, "title": intent["display_title"]},
             )
 
     async def _create_context_child(

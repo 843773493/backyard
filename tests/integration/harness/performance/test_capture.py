@@ -12,6 +12,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from boxteam_process_runtime import bounded_command_args
 
 from tests.harness.performance.observers import (
     observe_http,
@@ -34,7 +35,7 @@ def test_external_sampling_survives_busy_process_and_keeps_exit_evidence(capture
     directory = context.artifacts_dir / "busy-capture"
     directory.mkdir()
     child, _ = spawn_logged_process(
-        [sys.executable, str(Path.cwd() / "app/runtime" / ("windows_job.py" if sys.platform == "win32" else "posix_job.py")),
+        [*bounded_command_args(Path.cwd()),
          "--memory-limit-kb", "262144", "--timeout-seconds", "0.6", "--", sys.executable,
          "-c", "allocation = bytearray(8 * 1024 * 1024)\nwhile True: pass"],
         cwd=Path.cwd(), env=os.environ.copy(), artifacts_dir=directory, log_name="busy",

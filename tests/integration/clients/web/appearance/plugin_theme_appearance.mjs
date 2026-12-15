@@ -1179,8 +1179,8 @@ try {
   await page.getByRole('menuitem', { name: /已安装版本|Installed Versions/ }).click({ delay: 160 });
   const versionsPicker = page.locator('.quick-input-widget');
   await expect(versionsPicker).toBeVisible();
-  await versionsPicker.locator('input').fill(input.initialVersion);
-  await page.keyboard.press('Enter');
+  await versionsPicker.getByText('历史内置版本…', { exact: true }).click();
+  await versionsPicker.locator('.monaco-list-row').filter({ hasText: input.initialVersion }).click();
   const retiredDetails = page.locator('.service-plugin-editor[data-package-id="boxteam.alpine-lake"]');
   await expect(retiredDetails).toBeVisible();
   await expect(retiredDetails.locator('[data-plugin-runtime-value]')).toHaveText(/未选用主题|Theme Not Selected/);

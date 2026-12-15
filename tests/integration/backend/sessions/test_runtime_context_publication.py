@@ -98,12 +98,13 @@ async def test_runtime_priority_is_explicit_and_preserved_by_real_admission(
     jobs = case.container.job_service
     await jobs.control_thread_advancement(session_id, thread_id, action="pause", expected_execution_id=None)
     for source_id, background in (("goal:only-a-name", False), ("renamed-owner", True)):
+        association = {"task_id": "task-explicit", "task_revision": 7, "task_check_only": False}
         message = internal_message_factory.build(kind="checkpoint_reminder", control="等待队列，不请求模型",
-            metadata={"task_id": "task-explicit", "task_revision": 7, "task_check_only": False})
+            metadata=association if context_mode == "event" else {"task_id": "belongs-to-state-body"})
         accepted = await case.container.session_orchestrator.submit_runtime_event(
             session_id, message, thread_id=thread_id, source_id=source_id,
             idempotency_key=source_id, background=background, context_mode=context_mode,
-            task_trigger="persistent_task",
+            task_trigger="persistent_task", state_dispatch_metadata=association,
         )
         record = case.container.checkpointer.execution_queue_record(session_id, thread_id, accepted.job_id)
         assert record.phase == "queued" and record.input.background is background
@@ -113,7 +114,7 @@ async def test_runtime_priority_is_explicit_and_preserved_by_real_admission(
         retried = await case.container.session_orchestrator.submit_runtime_event(
             session_id, message, thread_id=thread_id, source_id=source_id,
             idempotency_key=source_id, background=background, context_mode=context_mode,
-            task_trigger="persistent_task",
+            task_trigger="persistent_task", state_dispatch_metadata=association,
         )
         assert retried.job_id == accepted.job_id
     assert case.call_count(session_id, thread_id) == 0

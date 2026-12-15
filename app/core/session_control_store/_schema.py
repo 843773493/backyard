@@ -58,9 +58,10 @@ from app.core.session_control_thread_catalog.thread_catalog import (
 from app.core.session_control_thread_owner_binding.thread_owner_binding import (
     THREAD_OWNER_BINDINGS_TABLE_DDL,
 )
-from app.core.sqlite_state import load_sql
+from app.core.sqlite_state import _execute_migration_sql, load_sql
 
 from .migrations.v25_sqlite_to_v26_sqlite import add_collaboration_columns
+from .migrations.v29_sqlite_to_v30_sqlite import THREAD_DELETE_SCHEMA
 
 
 class SchemaInitMixin:
@@ -81,6 +82,7 @@ class SchemaInitMixin:
                 self._connection.execute(load_sql(
                     "app.core.session_control_thread_catalog", "migrations/thread_catalog_revision_title.sql",
                 ))
+                _execute_migration_sql(self._connection, THREAD_DELETE_SCHEMA)
             self._require_thread_catalog_graph_binding_columns()
             self._connection.execute(LIFECYCLE_FENCE_TABLE_DDL)
             self._connection.execute(_THREAD_CREATION_RECORDS_TABLE_DDL)

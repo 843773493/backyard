@@ -57,6 +57,7 @@ from app.schemas.internal_v2.session import (
 )
 from app.schemas.internal_v2.session_navigation.copy_scope import WorkspaceCopyProgress
 from app.schemas.internal_v2.session_navigation.operations import NavigationSnapshotDTO
+from app.schemas.internal_v2.thread_notices import ThreadNoticeState
 from app.schemas.internal_v2.tool_test import ToolTestRunDTO, ToolTestUnconfirmedDTO
 from app.schemas.internal_v2.trace import TraceEventDTO
 from app.schemas.internal_v2.turn import TranscriptContextNoticesDTO
@@ -98,6 +99,7 @@ SSE_EVENT_MODELS: dict[str, type[BaseModel]] = {
         WorkspaceCopyProgress,
         WorkspaceResourceChangesDTO,
         UserQuestionSummaryDTO,
+        ThreadNoticeState,
         WorkspaceFileChangeBatchDTO,
         SseErrorDTO,
         PersistentTaskListDTO,

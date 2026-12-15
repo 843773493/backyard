@@ -14,6 +14,7 @@ from app.core.workspace_identity import validate_workspace_id
 from app.services.business.agent_service import AgentService
 from app.services.business.agent_tool_settings.service import AgentToolSettingsService
 from app.services.business.browser_resources.owner import BrowserResourceOwner
+from app.services.business.communication.thread_notices import ThreadNoticeService
 from app.services.business.communication.user_questions import UserQuestionService
 from app.services.business.compaction_policy_catalog_service import (
     CompactionPolicyCatalogService,
@@ -107,6 +108,7 @@ class _AppContainerProtocol(Protocol):
     agent_execution_service: AgentExecutionService
     message_service: MessageService
     user_question_service: UserQuestionService
+    thread_notice_service: ThreadNoticeService
     attachment_blob_store: AttachmentBlobStore
     runtime_service: WorkspaceRuntimeLifecycleService
     goal_service: SessionGoalService
@@ -312,6 +314,10 @@ def get_node_debug_service(request: HTTPConnection) -> NodeDebugService:
 
 def get_user_question_service(request: Request) -> UserQuestionService:
     return get_workspace_container(request).user_question_service
+
+
+def get_thread_notice_service(request: Request) -> ThreadNoticeService:
+    return get_workspace_container(request).thread_notice_service
 
 
 def get_message_service(request: Request) -> MessageService:

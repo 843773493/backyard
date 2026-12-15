@@ -142,8 +142,8 @@ Gateway 与 Workspace SHALL（必须）分别维护独立于 Job 分区事件总
 对于 schema 中合法但尚未登记的字段，默认策略 MUST（必须）是 `restart_workspace` 或 `restart_gateway`，由配置域选择对应的安全默认值，而不是即时应用；`restart_required` 只允许作为结果/状态，不得作为策略名称。不属于 schema 的字段仍按 schema 错误拒绝。
 
 #### Scenario: 精确路径覆盖
-- **WHEN** 同时存在 `runtime.agent` 与 `runtime.agent.run.mode` 策略
-- **THEN** `runtime.agent.run.mode` 使用更具体的路径策略，其他 `runtime.agent` 子路径继续使用父级策略
+- **WHEN** 同时存在 `runtime.agent` 与 `runtime.agent.run.timeout_seconds` 策略
+- **THEN** `runtime.agent.run.timeout_seconds` 使用更具体的路径策略，其他 `runtime.agent` 子路径继续使用父级策略
 
 #### Scenario: 数组元素身份未声明
 - **WHEN** 未声明 identity key 的数组任意元素发生变化
@@ -208,6 +208,14 @@ SQLite 升级 SHALL 在锁内核版本，备份包含已提交 WAL；有序链�
 #### Scenario: 旧外观设置退役
 - **WHEN** 旧 Gateway 外观仍为原默认主题 warm 且无自定义主题
 - **THEN** 在保留原始备份后自动移除已退役字段；非默认值或自定义主题保留原件，并在停旧和首次写入前要求用户决定
+
+#### Scenario: 0.0.76 Gateway 与 Workspace 一起升级
+- **WHEN** 旧 Gateway 的配置或冻结快照仍包含原会话历史和内置 Skill 组默认值，且 Workspace 使用受支持的 v6 配置
+- **THEN** 同一升级计划备份原件，退休 Gateway 默认值并迁移 Workspace 配置。旧 Gateway 的自定义值在首次写入前阻断升级并报告字段位置
+
+#### Scenario: 来源编辑在升级前已导入
+- **WHEN** 来源文件及其 SQLite 层已经物化，原候选尚未应用就执行受支持的升级
+- **THEN** 迁移保留原候选与幂等键，并推进已核实的来源及 active 基线。用户可用同一请求继续应用原候选；迁移后另行改写来源仍触发冲突
 
 #### Scenario: 用户批准的空旧资源账本
 - **WHEN** 明确目标工作区存在精确空 records／leases 的旧 resources.json

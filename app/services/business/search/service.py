@@ -39,9 +39,9 @@ class SearchProviderReadError(RuntimeError):
                 detail += f", filename2={error.filename2!r}"
         super().__init__(detail)
 
-    def detail(self) -> dict[str, str]:
+    def detail(self) -> dict[str, str | bool]:
         return {"owner": "search_provider", "code": "provider_read_failed", "provider_id": self.provider_id,
-                "category": self.category, "operation": self.operation, "message": str(self)}
+                "category": self.category, "operation": self.operation, "message": str(self), "retryable": True}
 
 
 class SearchRegistration:

@@ -61,18 +61,14 @@ def terminate_process(
         return
 
     children: list[psutil.Process] = owned_children if owned_children is not None else []
-    server_processes: list[psutil.Process] = []
     if sys.platform == "win32" and not already_exited:
         try:
             # venv 启动器可能先于实际服务器退出；停止前冻结归属，不能等父进程消失后再查。
             owner = psutil.Process(process.pid)
-            server_processes = owner.children()
             children.extend(child for child in owner.children(recursive=True) if child not in children)
         except psutil.NoSuchProcess:
-            if not stdin_eof:
-                process.wait(timeout=timeout_seconds)
-                unregister_test_process(process)
-                return
+            # 启动器与捕获发生竞态，仍须结算此前已捕获的句柄。
+            pass
     if force and sys.platform == "win32":
         # 崩溃恢复场景明确要求硬终止整棵已持有的进程树。
         for child in reversed(children):
@@ -106,12 +102,10 @@ def terminate_process(
         finally:
             if stdin_eof and process.stdin is not None:
                 process.stdin.close()
-    if stdin_eof or already_exited:
-        server_processes = children
-    if server_processes:
+    if children:
         # 正常关闭时启动器退出不代表服务器已释放监听端口，等待已持有的子进程。
         _, alive = psutil.wait_procs(
-            server_processes,
+            children,
             timeout=max(0, deadline - time.monotonic()) if stdin_eof and not force else timeout_seconds,
         )
         if alive:

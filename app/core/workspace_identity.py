@@ -255,6 +255,7 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="只读取既有身份；缺失时直接失败，不初始化目录或 UUID",
     )
+    parser.add_argument("--allow-missing", action="store_true", help="只读查询时用空行表示身份尚未初始化")
     parser.add_argument("--check-mount-access", action="store_true", help="先核对新挂载所需目录的访问条件")
     root_options = parser.add_mutually_exclusive_group(required=True)
     root_options.add_argument(
@@ -269,6 +270,8 @@ def main(argv: list[str] | None = None) -> int:
         help="从标准输入读取 Workspace 根目录 JSON 数组",
     )
     args = parser.parse_args(argv)
+    if args.allow_missing and not args.read_only:
+        parser.error("--allow-missing 只能用于 --read-only")
     workspace_roots = (
         tuple(args.workspace_root)
         if args.workspace_root is not None
@@ -280,7 +283,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.check_mount_access:
         for root in workspace_roots:
             check_workspace_mount_access(root)
-    print("\n".join(identity_reader(root) for root in workspace_roots))
+    if args.allow_missing:
+        print("\n".join(_read_existing_workspace_id(workspace_identity_path(root)) or "" for root in workspace_roots))
+    else:
+        print("\n".join(identity_reader(root) for root in workspace_roots))
     return 0
 
 

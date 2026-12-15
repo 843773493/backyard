@@ -13,6 +13,9 @@ import logging
 from typing import TYPE_CHECKING
 
 from app.core.shielded_cleanup import run_sync_shielded
+from app.services.infrastructure.node_debug.session.thread_owner import (
+    resolve_node_debug_owner,
+)
 
 if TYPE_CHECKING:
     from app.services.infrastructure.node_debug.process.claim_runtime import (
@@ -110,25 +113,26 @@ class NodeDebugLifecycleEntryMixin:
     async def drain_session(self, session_id: str, *, thread_id: str | None = None) -> None:
         """统一停止流程排空 catalog 调试 owner，可限制到精确 Thread。
 
-        调用方已关闭执行准入并持有 SessionLifecycleGate exclusive；删除时
-        catalog 已进入 ``deleting``。这里不重入普通 mutation admission，
-        从 Session control thread catalog 读取
-        main 与已发布 child owners，逐一验证 catalog 路径、停止在册 runtime，
-        并结清各自的 durable launch claim。任何 ``reconcile_required``
-        或残留 active claim 都向上抛错，让共享删除流保持源目录和 deleting
-        record，禁止伪成功；不扫描物理 thread 目录，也不凭 PID/端口猜测 owner。
+        调用方已关闭目标准入。Session 范围从 catalog 枚举 main 和 child，
+        Thread 范围只解析指定 owner。逐一停止在册 runtime 并结清 durable
+        launch claim；未核实的终态或残留 claim 由原操作收口。
         """
         if self._session_store is None:
             raise RuntimeError(
-                "删除 Session 前排空 Node 调试 owner 需要 catalog resolver: "
+                "排空 Node 调试 owner 需要 catalog resolver: "
                 f"session_id={session_id}"
             )
         # 连接的打开、读取、关闭和路径核对留在同一 worker；取消也先结算再释放删除 gate。
-        owners = await run_sync_shielded(self._session_store.session_thread_owners, session_id)
+        if thread_id is None:
+            owners = await run_sync_shielded(self._session_store.session_thread_owners, session_id)
+        else:
+            target = await run_sync_shielded(
+                resolve_node_debug_owner, self._session_store.path_resolver,
+                session_id=session_id, thread_id=thread_id,
+            )
+            owners = (target.key,)
         # TODO(5.4)：原生I/O抢占、不合作取消及整次排空期限仍须单独核实。
         for owner in owners:
-            if thread_id is not None and owner[1] != thread_id:
-                continue
             async with self._owner_lock(owner):
                 # 删除重试可以重新向原插件核实旧 claim；不能仅凭本地未知状态放行。
                 decision = await self._lifecycle.reconcile_persisted_claim(owner, stop=True)

@@ -9,10 +9,10 @@ import os
 import re
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
+from boxteam_process_runtime import bounded_command_args
 
 from app.core.workspace_identity import read_workspace_id
 from tests.harness.python.web_workbench import (
@@ -73,8 +73,7 @@ async def test_complete_backend_group_confirmation_and_runtime_actions(
         "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
     }
     temporary = case.context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp"
-    supervisor = case.context.project_root / "app/runtime" / ("windows_job.py" if os.name == "nt" else "posix_job.py")
-    command = [sys.executable, str(supervisor), "--memory-limit-kb", "4194304", "--timeout-seconds", "420",
+    command = [*bounded_command_args(case.context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "420",
         "--", "bun", "tests/integration/clients/web/managed_backend_runtime.mjs"]
     with chromium_temporary_environment(temporary) as temporary_environment:
         process = await asyncio.to_thread(

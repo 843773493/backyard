@@ -2,7 +2,8 @@ import { createRuntimeLogger } from "@boxteam/plugin-sdk/logging";
 import { stat } from "node:fs/promises";
 import path from "node:path";
 
-const logger = createRuntimeLogger("terminal", "terminal.terminalSession");
+const logger = createRuntimeLogger("terminal", "terminal.terminalSession")
+  .withContext({ workspace_id: process.env.BOXTEAM_WORKSPACE_ID });
 
 export function recordTerminalFailure(error, ...diagnostics) {
   try {

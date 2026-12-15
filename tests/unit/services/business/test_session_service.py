@@ -146,6 +146,20 @@ class TestSessionService:
         return receipt
 
     @pytest.mark.asyncio
+    async def test_message_stream_retirement_allows_session_writes(self):
+        session_id = (await self.service.create(SessionCreateRequest(title="过程回收"))).session_id
+        holder = self.service.message_stream_retirement_holder
+
+        async with self.service.message_stream_retirement_admission(session_id):
+            async with asyncio.timeout(2), self.service.session_write_admission(session_id):
+                self.service.assert_session_active(session_id)
+            async with holder.lock_for(session_id, wait=False) as deletion:
+                assert not deletion.acquired
+
+        async with holder.lock_for(session_id, wait=False) as deletion:
+            assert deletion.acquired
+
+    @pytest.mark.asyncio
     async def test_create_session(self):
         request = SessionCreateRequest(title="Test Session")
         session = await self.service.create(request)

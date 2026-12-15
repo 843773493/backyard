@@ -23,6 +23,7 @@ import {
 } from "./runtime-release-assets.mjs";
 import { downloadPinnedPosixPython, downloadPinnedPosixNode } from "./pinned-archive-download.mjs";
 import { copyApplicationSources, writeApplicationNodeManifest } from "./application-sources.mjs";
+import { buildProcessRuntime } from "../../scripts/build-process-runtime.mjs";
 import { stageBundledPlugins } from "./bundled-plugins.mjs";
 import { buildComponentRelease } from "./component-release.mjs";
 import { finalizePythonStaging } from "./python-staging.mjs";
@@ -245,6 +246,7 @@ async function main() {
   const applicationRoot = path.join(runtimePackageRoot, "application");
   mkdirSync(applicationRoot, { recursive: true });
   copyApplicationSources(projectRoot, applicationRoot, { nativeBrowserWindow: !isMac });
+  buildProcessRuntime({ projectRoot, outputRoot: applicationRoot });
   // 内建 SQLite 不导出 C 符号；探针只使用连接注入的 SQLite extension API。
   run("cc", [
     isMac ? "-dynamiclib" : "-shared", "-fPIC", "-O2", "-Wall", "-Wextra", "-Werror",
@@ -269,7 +271,6 @@ async function main() {
   installNodeDependencies(applicationRoot, nodeExecutable);
   const pluginBuild = {
     projectRoot, nodeExecutable, bunExecutable, uvExecutable, pythonExecutable,
-    nodeGypEntrypoint: path.join(projectRoot, "node_modules/node-gyp/bin/node-gyp.js"),
     target: {
       os: isMac ? "macos" : "linux", architecture: process.arch,
       system_baseline: isMac ? `macos-${run("sw_vers", ["-productVersion"], { capture: true })}` : `glibc-${nodeRuntime.glibc}`,

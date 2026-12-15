@@ -54,7 +54,8 @@ async def test_main_agent_leaves_question_without_waiting_and_child_has_no_tool(
         await service.create(session, child.thread_id, question_id="child-question", markdown="child",
             model_call_id="child-call", turn_id=None)
     await service.delete(session, thread, page.items[0].question_id)
-    assert (await subscription.next()).event is True
+    removed = (await subscription.next()).event
+    assert removed.deleted_id == page.items[0].question_id and removed.count == 0
     channel.unsubscribe(subscription)
     service.events.remove_channel_if_unused(channel.name)
     assert (await service.summary(session, thread)).count == 0

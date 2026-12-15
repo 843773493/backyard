@@ -212,8 +212,8 @@ export function observeWorkspaceFileTransfers(port: number, workspace: string, o
   };
 }
 
-export function controlWorkspaceUpload(port: number, workspace: string, operation: string, action: "pause" | "cancel") {
-  return request<TransferReceipt>(port, workspace, `/${operation}/${action}`, { method: "POST" });
+export function controlFileTransfer(port: number, workspace: string, operationId: string, action: "pause" | "cancel") {
+  return request<TransferReceipt>(port, workspace, `/${operationId}/${action}`, { method: "POST" });
 }
 
 export async function sendWorkspaceUpload(port: number, workspace: string, entries: readonly WorkspaceUploadEntry[],
@@ -221,30 +221,28 @@ export async function sendWorkspaceUpload(port: number, workspace: string, entri
   retryPath?: string): Promise<WorkspaceFileOperationReceipt> {
   const files = [];
   for (const entry of entries) files.push(await uploadManifest(entry));
-  const client_id = fileTransferClientId();
-  const body = { client_id, files };
+  const clientId = fileTransferClientId();
   if (directoryQuery) {
     const receipt = await request<WorkspaceFileOperationReceipt>(port, workspace, `?${directoryQuery}`, {
-      method: "POST", body: JSON.stringify({ ...body, intent }),
+      method: "POST", body: JSON.stringify({ client_id: clientId, files, intent }),
     });
     if (receipt.state !== "receiving" && receipt.state !== "paused") return receipt;
   }
-  return sendRecordedUpload<WorkspaceFileOperationReceipt>(port, workspace, intent.client_operation_id, entries, body,
+  return sendRecordedUpload<WorkspaceFileOperationReceipt>(port, workspace, intent.client_operation_id, entries, files, clientId,
     { resume: !directoryQuery, retryPath });
 }
 
 type UploadManifest = Awaited<ReturnType<typeof uploadManifest>>;
 
 async function sendRecordedUpload<T extends TransferReceipt>(port: number, workspace: string, operationId: string,
-  entries: readonly WorkspaceUploadEntry[], body: { files: UploadManifest[]; client_id: string },
+  entries: readonly WorkspaceUploadEntry[], files: UploadManifest[], clientId: string,
   { resume, retryPath, signal }: { resume: boolean; retryPath?: string; signal?: AbortSignal }): Promise<T> {
   signal?.throwIfAborted();
   const base = "/" + operationId;
-  const { files } = body;
-  const { sender } = await request<{ sender: string }>(port, workspace, base + "/claim", {
-    method: "POST", body: JSON.stringify({ ...body, resume, retry_path: retryPath }),
+  const { sender: senderToken } = await request<{ sender: string }>(port, workspace, base + "/claim", {
+    method: "POST", body: JSON.stringify({ client_id: clientId, files, resume, retry_path: retryPath }),
   });
-  const headers = { "X-BoxTeam-Upload-Sender": sender };
+  const headers = { "X-BoxTeam-Upload-Sender": senderToken };
   try {
     signal?.throwIfAborted();
     for (const [index, entry] of entries.entries()) {
@@ -262,8 +260,8 @@ async function sendRecordedUpload<T extends TransferReceipt>(port: number, works
             "Content-Type": "application/octet-stream", "X-BoxTeam-Upload-Hash": hash },
           body: entry.file.slice(offset, offset + width), signal, timeoutMs: LONG_UPLOAD_REQUEST_MS,
         });
-        const { confirmed } = unwrapApiData(await response.json() as APIResponse<{ confirmed: string }>);
-        if (confirmed !== hash) throw new Error("目标没有确认本次发送的分片");
+        const { confirmed: confirmedChunkHash } = unwrapApiData(await response.json() as APIResponse<{ confirmed: string }>);
+        if (confirmedChunkHash !== hash) throw new Error("目标没有确认本次发送的分片");
       }
     }
     return await request<T>(port, workspace, base + "/complete", {
@@ -293,16 +291,16 @@ export async function sendAttachmentTransfer(port: number, workspace: string, op
   const entry = { file, name: file.name, relativePath: file.name };
   const manifest = await uploadManifest(entry, signal);
   beforeWrite?.();
-  const client_id = fileTransferClientId();
+  const clientId = fileTransferClientId();
   if (target) {
     const receipt = await request<AttachmentTransferReceipt>(port, workspace, "/attachments", {
-      method: "POST", body: JSON.stringify({ operation_id: operationId, client_id, file: manifest,
+      method: "POST", body: JSON.stringify({ operation_id: operationId, client_id: clientId, file: manifest,
         content_type: file.type || "application/octet-stream", result_key: target.resultKey, session_id: target.sessionId, thread_id: target.threadId }),
     });
     if (receipt.state !== "receiving" && receipt.state !== "paused") return receipt;
   }
   return sendRecordedUpload<AttachmentTransferReceipt>(port, workspace, operationId, [entry],
-    { files: [manifest], client_id }, { resume: !target, signal });
+    [manifest], clientId, { resume: !target, signal });
 }
 
 export function transferWorkspaceFileToDraft(port: number, workspace: string, operationId: string,

@@ -35,8 +35,6 @@
   .workspace-file-preview-toolbar .workspace-preview-meta { display: none; }
 }
 
-.composer-read-only, .composer-connection-status { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 4px 8px; color: var(--bt-text-muted); }
-.composer-read-only > button, .composer-connection-status > button { margin-inline-start: auto; }
 
 .native-thread-layout.browser-maximized > .native-thread-conversation { display: none; }
 .native-thread-layout.browser-maximized > .native-thread-browser { flex-grow: 1 !important; border-left: 0; }

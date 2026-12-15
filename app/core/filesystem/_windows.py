@@ -3,11 +3,26 @@
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Iterator
 from contextlib import contextmanager
 from functools import cache
 from pathlib import Path
 from typing import BinaryIO
+
+_INVALID_COMPONENT_CHARACTERS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+_RESERVED_DEVICE_NAME = re.compile(r"(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³])")
+
+
+def validate_portable_path_component(name: str) -> None:
+    """校验产品新生成的单个文件名或目录名，使其也能在 Windows 使用。"""
+    if (
+        not name
+        or name.endswith((".", " "))
+        or _INVALID_COMPONENT_CHARACTERS.search(name)
+        or _RESERVED_DEVICE_NAME.fullmatch(name.partition(".")[0].rstrip(" ").upper())
+    ):
+        raise ValueError(f"文件名或目录名不符合跨平台命名约定: {name!r}")
 
 
 def native_io_path(path: Path) -> Path:

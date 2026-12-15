@@ -28,7 +28,7 @@ async def test_real_retirement_failure_keeps_committed_config_and_reports_cleanu
     async with http_schema_endpoint_factory("old") as old, http_schema_endpoint_factory("new") as new:
         new.definitions.write_text(json.dumps({"probe": {"type": "object"}, "new_connection": {"type": "object"}}))
         path = case.mount.workspace_root / ".boxteam/workspace.jsonc"
-        payload = {"config_version": 6, "extends": "builtin:workspace", "settings": {"workspace": {
+        payload = {"config_version": 7, "extends": "builtin:workspace", "settings": {"workspace": {
             "mcp": {"servers": {"schema": {"enabled": True, "transport": "streamable_http", "url": old.url}}},
         }}}
         servers = payload["settings"]["workspace"]["mcp"]["servers"]
@@ -94,7 +94,7 @@ async def test_real_process_exit_recovers_commit_boundary_and_replays_http_event
     async with http_schema_endpoint_factory("old") as old, http_schema_endpoint_factory("new") as new:
         new.definitions.write_text(json.dumps({"probe": {"type": "object"}, "new_connection": {"type": "object"}}))
         path = case.mount.workspace_root / ".boxteam/workspace.jsonc"
-        payload = {"config_version": 6, "extends": "builtin:workspace", "settings": {"workspace": {
+        payload = {"config_version": 7, "extends": "builtin:workspace", "settings": {"workspace": {
             "mcp": {"servers": {"schema": {"enabled": True, "transport": "streamable_http", "url": old.url}}},
         }}}
         servers = payload["settings"]["workspace"]["mcp"]["servers"]

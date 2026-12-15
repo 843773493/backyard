@@ -155,7 +155,7 @@ export async function main(args, { onReady } = {}) {
     if (invalidDoctorArgs.length > 0) {
       throw new Error(`未知 doctor 参数: ${invalidDoctorArgs.join(", ")}`);
     }
-    const report = buildDoctorReport({ runtime, boxteamHome });
+    const report = await buildDoctorReport({ runtime, boxteamHome });
     printDoctorReport(npmSelection ? { ...report, npm: npmSelection } : report, {
       json: effectiveArgs.includes("--json"),
     });
@@ -189,7 +189,7 @@ export async function main(args, { onReady } = {}) {
     if (effectiveArgs[0] !== "issue-federation-token") {
       throw new Error("未知 gateway 子命令；当前支持 issue-federation-token");
     }
-    const output = issueFederationToken({
+    const output = await issueFederationToken({
       runtime,
       environment: {
         ...environment,
@@ -213,7 +213,7 @@ export async function main(args, { onReady } = {}) {
     const instance = await acquireLauncherInstance({ boxteamHome, runtime });
     if (!instance.owned) throw new Error("本地服务正在启动或运行；请停止服务后再执行 config init");
     try {
-      const bootstrap = initializeUserConfiguration({
+      const bootstrap = await initializeUserConfiguration({
         runtime, environment: { ...environment, BOXTEAM_HOME: boxteamHome },
         args: effectiveArgs.includes("--force") ? ["--force"] : [],
       });
@@ -263,7 +263,7 @@ export async function main(args, { onReady } = {}) {
       environment.BOXTEAM_SERVICE_LOG_PATH = serviceLog.path;
     }
     launcherLogger.info(`日志: ${serviceLog.path}`);
-    const bootstrap = initializeUserConfiguration({
+    const bootstrap = await initializeUserConfiguration({
       runtime,
       args: ["--gateway-startup"],
       environment: {

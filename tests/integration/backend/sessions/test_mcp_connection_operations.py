@@ -40,7 +40,7 @@ async def observe(client: httpx.AsyncClient, operation_id: str, statuses: set[st
 def configured_case(recovery_case: RecoveryCase):
     def configure(secure, sibling) -> RecoveryCase:
         (recovery_case.mount.workspace_root / ".boxteam/workspace.jsonc").write_text(json.dumps({
-            "config_version": 6, "extends": "builtin:workspace", "settings": {"workspace": {"mcp": {"servers": {
+            "config_version": 7, "extends": "builtin:workspace", "settings": {"workspace": {"mcp": {"servers": {
             "schema": {"enabled": True, "transport": "streamable_http", "url": sibling.url},
             "secure": secure.configuration(),
         }}}}}), encoding="utf-8")

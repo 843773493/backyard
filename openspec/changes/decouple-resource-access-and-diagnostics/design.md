@@ -26,6 +26,10 @@
 
 每条链只传递原 owner 的公开结果。沿用原资源 URI、VS Code 工作副本、Gateway 路由、会话生命周期锁与只读诊断入口。模型使用原上下文封存，工具测试使用原运行，目录复制使用原批次。插件管理、镜像选择、分片传输和持久格式迁移各有现行合同。
 
+### 联邦业务错误透传
+
+Workspace 的原 HTTP adapter 给出可公开的业务错误，包含适用的状态、代码、机器原因和详情。联邦 Workspace port 核对请求 ID 和响应信封，将原结果装入现有联邦错误信封，移除通用 HTTP port 按路径和领域错误代码重写业务结果的分支。现有联邦分类可用于区分目标拒绝、本层传输故障或路由失效，授权与资源存在性披露仍按原合同执行。上下文版本冲突保留期望版本、实际版本及原因，响应脱敏和有界提取复用既有机制。 [Workspace 版本冲突](../../../app/api/errors.py#L34) · [联邦转换](../../../app/gateway/federation/workspace_port.py#L246) · [统一错误合同](../../specs/failure-reporting/spec.md#requirement-gateway-及跨进程传输不得重新猜测下游错误)
+
 ## Decisions
 
 1. **按原工作副本绑定连接。** 显式打开从本次动作捕获入口 Gateway 与精确连接，归一化保留同一捕获结果。搜索结果的路由只随该结果送到打开动作。以 Code OSS 按 URI 共用的工作副本为边界，存活期复用已有绑定，显式切换沿原关闭、重开和脏稿确认流程。文件 Provider 的读、写、重读冲突及监听共同使用这一绑定。Git 比较在原输入侧捕获同一路由，并让需要合并的在途比较请求共享该目标。独立恢复时重新验证原有选择，无法唯一定位时进入原连接选择流程。持久资源 URI 和工作副本标识继续使用稳定资源归属。[上游工作副本](../../../reference_repo/vscode/src/vs/workbench/services/textfile/common/textFileEditorModelManager.ts#L342) · [跨端路由](../../../docs/architecture/cross-end-routing.md)
@@ -69,6 +73,10 @@
 
 - `mark_operation_dispatched()` 在调用外部服务之前写入 `dispatching`，表示本次操作已落下派发意图，后续不能直接释放占用。用 `record_operation_dispatch_intent()` 表示这个写入时点。调用方确认原回执或确认请求未发出后，沿同一个 `finish_operation_dispatch()` 解除保护。可用 `release_lease` 标明其中可选的释放动作。[账本写入](../../../app/services/infrastructure/external_resource_leases/ledger.py#L223) · [实际派发边界](../../../app/services/business/workspace_resources/operations.py#L34)
 - `acquire_operation()` 的 `turn_stream_id` 参数也接收管理操作、Fork、调试和 MCP 的持有者标识。调用参数及局部变量用 `holder_id`，原账本列 `turn_stream_id` 与索引继续承载同一值。实际 Turn 结束处仍可用 `turn_stream_id` 标明该调用持有者的来源。`operation_id` 继续标识这一次操作，`lease_id` 继续定位占用记录。[账本入口](../../../app/services/infrastructure/external_resource_leases/ledger.py#L198) · [资源管理调用](../../../app/services/business/workspace_resources/owner.py#L1152) · [调试调用](../../../app/services/infrastructure/node_debug/process/claim_runtime.py#L231)
+
+### 联邦通信等待的传输与授权期限
+
+来源 Workspace 按原业务规则冻结 `wait`，从同一预算产生本次联邦传输所需的显式期限。Gateway 复用现有联邦 deadline 及 grant 绑定，分别核对传输上限与执行所需的授权期限，保留时钟偏差余量、撤权及返回前的授权复核。入口与目标 Gateway 共享类型化的协议期限，移除各自索引 `body.query.deadline` 后换算的路径。Workspace 继续按冻结的单调时钟／UTC 合同裁决等待超时。终态恢复沿原等待身份和授权执行，传输余量或重连不会延长等待。 [原等待预算](../../../app/services/business/communication/wait.py#L138) · [入口计算](../../../app/gateway/federation/router.py#L136) · [目标授权](../../../app/gateway/federation/rpc.py#L821)
 
 ## Risks / Trade-offs
 

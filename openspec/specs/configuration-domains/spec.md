@@ -361,6 +361,8 @@ Gateway 新建工作区模板 SHALL 使用 plugins.workspace_defaults.entries，
 
 工作区创建 owner SHALL 在原创建 intent 冻结当时模板 revision 与条目，经原 Workspace writer 初始化该新工作区独立配置，再向 Gateway 交付已认证非秘密绑定；Gateway 不读写 .boxteam。原创建重试复用冻结输入，模板修改只影响之后新建工作区。已有工作区重新注册／挂接／启动不应用模板，不新增动态继承或第二创建账本。
 
+本机目录首次初始化 Workspace 身份时 SHALL 应用创建模板，目录本身可以早已存在。原 Workspace writer 保留来源已显式声明的插件绑定，包括空数组。
+
 模板提交、创建冻结／引用交接与包删除 SHALL 复用原安装互斥边界，交接完成后由工作区绑定接替 intent 引用，不先释放后创建引用，也不等对方先释放造成循环。卸载仅检查原实例、active／pending 绑定、模板／未结清 intent 和未完成读取／使用 lease；来源无法确认则拒绝该次卸载并说明，不新增全局引用追踪或后台巡检，不为检查启动 Backend。
 
 #### Scenario: 当前工作区和以后新建默认值独立

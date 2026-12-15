@@ -268,6 +268,10 @@ class TeamCoordinationService:
     async def recent_membership_changes(self, session_id: str, team_id: str) -> list[TeamEventDTO]:
         return await run_sync_shielded(self._store.recent_events, session_id, team_id, membership_only=True)
 
+    @property
+    def prepare_thread_departure(self):
+        return self._boards.prepare_thread_departure
+
     async def get_board(self, *, requester_session_id: str, requester_thread_id: str, team_id: str) -> TeamBoardDTO:
         return await run_sync_shielded(self._boards.get_for_member, session_id=requester_session_id, thread_id=requester_thread_id, team_id=team_id)
 

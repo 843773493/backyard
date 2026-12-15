@@ -153,7 +153,9 @@ def navigation_case(tmp_path: Path) -> tuple[ResourceNavigation, Path, str]:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     (tmp_path / "out/native").mkdir(parents=True)
-    (tmp_path / "out/native/ripgrep").symlink_to(Path.cwd() / "out/native/ripgrep", target_is_directory=True)
+    for component in ("ripgrep", "process-runtime"):
+        native = Path("out/native") / component
+        (tmp_path / native).symlink_to(Path.cwd() / native, target_is_directory=True)
     owner = ResourceNavigation(workspace_root=workspace, workspace_id=WORKSPACE_ID,
         project_root=tmp_path, file_paths=WorkspaceFilePaths(
             workspace=workspace, workspace_id=WORKSPACE_ID, bindings=None,

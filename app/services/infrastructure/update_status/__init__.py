@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from app.core.config_migration_guard import require_settled_config_migration
@@ -31,6 +31,9 @@ from app.services.infrastructure.external_resource_leases.database import (
 )
 from app.services.infrastructure.external_resource_leases.database import (
     preview_schema_version as preview_resource_ledger,
+)
+from app.services.infrastructure.message_stream_index import (
+    ACTIVITY_INDEX_SCHEMA_VERSION,
 )
 from app.services.infrastructure.workspace_files.store import (
     WORKSPACE_FILES_SCHEMA_VERSION,
@@ -65,6 +68,7 @@ def preview_settled_config(config_paths: Sequence[Path]) -> str:
 
 def build_workspace_update_registry(
     *, workspace_root: Path, sessions_root: Path, config_paths: Sequence[Path] = (),
+    preview_message_stream_activity: Callable[[], int | None] | None = None,
 ) -> UpdateRegistry:
     """登记配置屏障、工作区状态库与会话目录库；依赖表达既有启动顺序。"""
     registry = UpdateRegistry()
@@ -119,5 +123,14 @@ def build_workspace_update_registry(
         preview=_settled(lambda: preview_catalog_version(catalog_database_path(sessions_root)), SessionCatalogStore.SCHEMA_VERSION),
         depends_on=(CONFIG_UNIT_OWNER,),
     ))
+    if preview_message_stream_activity is not None:
+        registry.register(UpdateUnit(
+            owner_id="message_stream_activity",
+            tier="schema",
+            resource="session",
+            target=str(ACTIVITY_INDEX_SCHEMA_VERSION),
+            preview=_settled(preview_message_stream_activity, ACTIVITY_INDEX_SCHEMA_VERSION),
+            depends_on=("session_catalog",),
+        ))
     registry.validate()
     return registry

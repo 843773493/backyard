@@ -34,14 +34,6 @@ TERMINAL_JOB_STATUSES = frozenset(
     }
 )
 
-# 回退／重试的失败轮次只认这两个码（取消不算失败），不决定其他排队项的去留。
-FAILED_JOB_STATUSES = frozenset(
-    {
-        JobStatus.failed,
-        JobStatus.timed_out,
-    }
-)
-
 ACTIVE_JOB_STATUSES = frozenset(
     {
         JobStatus.running,

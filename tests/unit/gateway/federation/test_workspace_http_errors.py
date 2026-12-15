@@ -1,4 +1,4 @@
-"""工作区 HTTP port 的失败只投影稳定事实，原始响应保留诊断。"""
+"""工作区 HTTP port 验证响应身份及披露范围，保留 owner 已公开的错误。"""
 
 from __future__ import annotations
 
@@ -9,13 +9,8 @@ from collections.abc import Awaitable, Callable
 import httpx
 import pytest
 
-from app.abstractions.session_context import (
-    SessionContextCursorError,
-    SessionContextSearchBudgetError,
-    SessionContextSearchPatternError,
-)
 from app.domain.communication_observation import (
-    OBSERVATION_ERROR_CODES,
+    RemoteObservationError,
     observation_error_code,
 )
 from app.protocol.federation import (
@@ -27,6 +22,7 @@ from app.schemas.internal_v2.communication import CommunicationAcceptanceRequest
 from tests.unit.gateway.test_federation_workspace_port import (
     REQUEST_ID,
     TARGET_SESSION,
+    TARGET_THREAD,
     WORKSPACE_ID,
     _HTTPContext,
 )
@@ -53,8 +49,12 @@ def http_invocation(
     entrypoint: str, http_context: _HTTPContext, read_body: dict[str, object],
 ) -> Callable[[], Awaitable[object]]:
     if entrypoint == "catalog":
-        http_context.data = {"request_id": REQUEST_ID, "data": {"items": [{"session_id": TARGET_SESSION}]}}
-        return lambda: http_context.catalog.local_session_workspaces(TARGET_SESSION)
+        http_context.data = {"request_id": REQUEST_ID, "data": {
+            "workspace_id": WORKSPACE_ID, "session_id": TARGET_SESSION, "main_thread_id": TARGET_THREAD,
+        }}
+        return lambda: http_context.port.discover_local_sessions(
+            gateway_id="gateway_source", workspace_id=None, session_id=TARGET_SESSION,
+        )
     if entrypoint == "main":
         return lambda: http_context.port.resolve_main_thread(
             gateway_id=read_body["target"]["gateway_id"], workspace_id=WORKSPACE_ID, session_id=TARGET_SESSION,
@@ -109,21 +109,26 @@ async def test_workspace_connection_error_preserves_type_cause_and_original_retr
         return await original(client, method, url, **kwargs)
 
     monkeypatch.setattr(httpx.AsyncClient, "request", request)
-    expected_type = FederationError if entrypoint == "catalog" else failure_type
+    expected_type = FederationError if entrypoint in {"catalog", "send"} else failure_type
     with pytest.raises(expected_type) as caught:
         await http_invocation()
-    assert len(failures) == 1 and caught.value.__cause__ is failures[0]
+    assert len(failures) == 1
+    projected = caught.value.__cause__ if entrypoint in {"catalog", "send"} else caught.value
+    assert projected is not None and projected.__cause__ is failures[0]
     assert native_path in str(failures[0])
-    public = str(caught.value)
+    public = str(projected)
     assert native_path not in public and "private" not in public
     assert f"request_id={REQUEST_ID}" in public and f"error_type={failure_type.__name__}" in public
     assert any(record.exc_info and record.exc_info[1] is failures[0] for record in caplog.records)
     if entrypoint == "catalog":
         assert caught.value.code == FEDERATION_SESSION_MAIN_UNAVAILABLE
-        assert "stage=catalog_request" in public and "private" not in json.dumps(caught.value.to_wire())
+        assert "stage=connection" in public and "private" not in json.dumps(caught.value.to_wire())
     else:
-        assert type(caught.value) is failure_type and caught.value.request is failures[0].request
+        assert isinstance(projected, failure_type) and projected.request is failures[0].request
         assert "stage=connection" in public
+        if entrypoint == "send":
+            assert caught.value.code == FEDERATION_SESSION_MAIN_UNAVAILABLE
+            assert caught.value.detail == {"delivery": "unconfirmed", "cause_type": failure_type.__name__}
     rejected = False
     assert await http_invocation() is not None
     assert sent[0] == sent[1]
@@ -187,105 +192,54 @@ async def test_workspace_invalid_success_json_preserves_raw_cause_and_request(
     )
 
 
-@pytest.mark.parametrize("code", sorted(OBSERVATION_ERROR_CODES))
-async def test_workspace_observation_rejection_keeps_exact_registered_owner_code(
-    http_context: _HTTPContext, read_body: dict[str, object], native_path: str,
-    http_replies: list[httpx.Response], code: str, caplog: pytest.LogCaptureFixture,
+async def test_workspace_observation_rejection_keeps_owner_result(
+    http_context: _HTTPContext, read_body: dict[str, object],
 ) -> None:
+    detail = {**RemoteObservationError("read-snapshot-invalid").to_wire(), "owner": "communication_observation"}
     http_context.status = 409
-    http_context.data = {"request_id": REQUEST_ID, "detail": {"code": code, "message": native_path}}
+    http_context.error_disclosure = "public"
+    http_context.data = {"request_id": REQUEST_ID, "detail": detail}
     with pytest.raises(FederationError) as caught:
         await http_context.port.execute(
             operation="read", target=read_body["target"], body=read_body, origin="gateway_source", timeout=5,
         )
     assert caught.value.code == FEDERATION_TARGET_OWNER_REJECTED
-    assert caught.value.detail == {"owner": "communication_observation", "code": code}
-    assert observation_error_code(caught.value.to_wire()) == code
-    assert "private" not in json.dumps(caught.value.to_wire())
-    assert any(http_replies[0].text[:2000] in record.getMessage() for record in caplog.records)
+    assert caught.value.detail == {**detail, "workspace_status": 409}
+    assert observation_error_code(caught.value.to_wire()) == "read-snapshot-invalid"
 
 
-@pytest.mark.parametrize("owner,path,status", [
-    ("fork_source_capture", "/api/v1/sessions/fork-transfer", 409),
-    ("resource_file_operations", "/api/v1/resources/navigation", 400),
-])
-@pytest.mark.parametrize("identity", ["valid", "body_drift", "header_drift"])
-async def test_workspace_named_rejection_requires_original_request_identity(
-    http_context: _HTTPContext, owner: str, path: str, status: int, identity: str,
-) -> None:
-    # 本地翻译层把具名 owner 的正文透传，具体字段校验仍由原消费者负责。
-    detail = {
-        "owner": owner,
-        "code": "fork_source_capture_incomplete" if owner == "fork_source_capture" else "output_limit_exceeded",
-        "action": "capture",
-    }
-    http_context.status = status
-    http_context.data = {"request_id": REQUEST_ID if identity != "body_drift" else "other", "detail": detail}
-    http_context.header_request_id = REQUEST_ID if identity != "header_drift" else "other"
-    with pytest.raises(FederationError) as caught:
-        await http_context.port._request(
-            workspace_id=WORKSPACE_ID, method="POST", path=path, origin="gateway_source", body={},
-        )
-    if identity == "valid":
-        assert caught.value.code == FEDERATION_TARGET_OWNER_REJECTED and caught.value.detail == detail
-    else:
-        assert caught.value.code == FEDERATION_SESSION_MAIN_UNAVAILABLE and caught.value.detail == {}
-        assert "request_id 漂移" in caught.value.message
-    request, = http_context.requests
-    assert request.headers["X-Request-ID"] == REQUEST_ID
-    assert request.headers["X-BoxTeam-Communication-Origin"] == "gateway_source"
-
-
-@pytest.mark.parametrize("path,status,detail,code,owner_detail", [
-    ("/api/v1/context/read", 403, "unshared", "target_not_resolvable", {}),
-    ("/api/v1/context/search", 404, "missing", "target_not_resolvable", {}),
-    ("/api/v1/resources/navigation", 403, "unshared", "target_not_resolvable", {}),
-    ("/api/v1/context/read", 400, {"code": "unsupported_view"}, FEDERATION_TARGET_OWNER_REJECTED, {"owner": "resource_uri_resolver", "code": "unsupported_view"}),
-    ("/api/v1/context/search", 409, {"code": "snapshot_changed"}, FEDERATION_TARGET_OWNER_REJECTED, {"owner": "context_revision", "code": "snapshot_changed"}),
-    ("/api/v1/context/search", 400, SessionContextSearchPatternError("原正则解析器拒绝").detail(), FEDERATION_TARGET_OWNER_REJECTED,
-     SessionContextSearchPatternError("原正则解析器拒绝").detail()),
-    ("/api/v1/context/search", 400, SessionContextSearchBudgetError("原字符预算不足").detail(), FEDERATION_TARGET_OWNER_REJECTED,
-     SessionContextSearchBudgetError("原字符预算不足").detail()),
-    ("/api/v1/context/read", 400, SessionContextCursorError("position_out_of_bounds", "原读取分页器拒绝").detail(), FEDERATION_TARGET_OWNER_REJECTED,
-     SessionContextCursorError("position_out_of_bounds", "原读取分页器拒绝").detail()),
-    ("/api/v1/context/search", 400, SessionContextCursorError("query_mismatch", "原搜索分页器拒绝").detail(), FEDERATION_TARGET_OWNER_REJECTED,
-     SessionContextCursorError("query_mismatch", "原搜索分页器拒绝").detail()),
-    (f"/api/v1/sessions/{TARGET_SESSION}/communication-observations", 409, {"code": "read-snapshot-invalid"}, FEDERATION_TARGET_OWNER_REJECTED, {"owner": "communication_observation", "code": "read-snapshot-invalid"}),
-])
 @pytest.mark.parametrize("identity", ["valid", "body_drift", "header_drift", "body_missing"])
-async def test_workspace_semantic_rejection_requires_original_request_identity(
-    http_context: _HTTPContext, path: str, status: int, detail: object,
-    code: str, owner_detail: dict[str, object], identity: str,
+@pytest.mark.parametrize(("disclosure", "status", "expected_code"), [
+    ("hidden", 403, "target_not_resolvable"),
+    ("hidden", 404, "target_not_resolvable"),
+    (None, 418, FEDERATION_SESSION_MAIN_UNAVAILABLE),
+    ("public", 418, FEDERATION_TARGET_OWNER_REJECTED),
+    ("public", 500, FEDERATION_SESSION_MAIN_UNAVAILABLE),
+])
+async def test_workspace_rejection_requires_owner_disclosure_and_original_request_identity(
+    http_context: _HTTPContext, identity: str, disclosure: str | None, status: int, expected_code: str,
 ) -> None:
+    detail = {"owner": "new_owner", "code": "new_rejection", "reason": "new_reason",
+              "message": "文件操作失败 /report/log.txt", "facts": {"original": 3}}
     http_context.status = status
+    http_context.error_disclosure = disclosure
     http_context.data = {"request_id": REQUEST_ID if identity != "body_drift" else "other", "detail": detail}
     if identity == "body_missing":
         del http_context.data["request_id"]
     http_context.header_request_id = REQUEST_ID if identity != "header_drift" else "other"
     with pytest.raises(FederationError) as caught:
         await http_context.port._request(
-            workspace_id=WORKSPACE_ID, method="POST", path=path, origin="gateway_source", body={},
+            workspace_id=WORKSPACE_ID, method="POST", path="/api/v1/future-operation", origin="gateway_source", body={},
         )
-    if identity == "valid":
-        assert caught.value.code == code and caught.value.detail == owner_detail
-    else:
+    if identity != "valid":
         assert caught.value.code == FEDERATION_SESSION_MAIN_UNAVAILABLE and caught.value.detail == {}
-        assert "request_id 漂移" in caught.value.message
-
-
-@pytest.mark.parametrize("field,value", [
-    ("owner", "another_owner"), ("code", "another_code"), ("reason", "another_reason"),
-])
-@pytest.mark.parametrize("error_type", [SessionContextSearchPatternError, SessionContextSearchBudgetError])
-async def test_context_input_rejection_does_not_upgrade_unregistered_owner_detail(
-    http_context: _HTTPContext, field: str, value: str, error_type,
-) -> None:
-    http_context.status = 400
-    http_context.data = {"request_id": REQUEST_ID, "detail": {
-        **error_type("原查询拒绝").detail(), field: value,
-    }}
-    with pytest.raises(FederationError) as caught:
-        await http_context.port._request(
-            workspace_id=WORKSPACE_ID, method="POST", path="/api/v1/context/search", origin="gateway_source", body={},
-        )
-    assert caught.value.code == FEDERATION_SESSION_MAIN_UNAVAILABLE and caught.value.detail == {}
+        assert "错误信封或请求身份无效" in caught.value.message
+    else:
+        assert caught.value.code == expected_code
+        if expected_code == FEDERATION_TARGET_OWNER_REJECTED:
+            assert caught.value.detail == {**detail, "workspace_status": status}
+        else:
+            assert caught.value.detail == {}
+            assert "/report/log.txt" not in caught.value.message
+    request, = http_context.requests
+    assert request.headers["X-Request-ID"] == REQUEST_ID

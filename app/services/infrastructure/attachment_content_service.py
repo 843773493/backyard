@@ -13,7 +13,11 @@ import mimetypes
 import shutil
 import subprocess
 import tempfile
+import time
+from io import BytesIO, TextIOWrapper
 from pathlib import Path
+
+from boxteam_process_runtime import process_supervisor_path, spawn_owned_process
 
 from app.core.execution_identity import get_current_gateway_id
 from app.core.filesystem import native_io_path
@@ -261,22 +265,22 @@ def _extract_video_frame_data_urls(
             "3",
             frame_pattern.name,
         ]
+        deadline = time.monotonic() + VIDEO_FRAME_TIMEOUT_SECONDS
         try:
-            result = subprocess.run(
-                command,
-                check=False,
-                capture_output=True,
-                text=True,
-                timeout=VIDEO_FRAME_TIMEOUT_SECONDS,
-                cwd=temp_path,
+            process = spawn_owned_process(
+                process_supervisor_path(Path.cwd()), command, cwd=temp_path,
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                startup_timeout=VIDEO_FRAME_TIMEOUT_SECONDS,
             )
-        except subprocess.TimeoutExpired as error:
+            code, stdout, stderr = process.capture(timeout=max(0, deadline - time.monotonic()))
+        except (TimeoutError, subprocess.TimeoutExpired) as error:
             raise RuntimeError(
                 f"视频附件 {attachment_name!r} 抽帧在 "
-                f"{VIDEO_FRAME_TIMEOUT_SECONDS} 秒内未完成，已终止"
+                f"{VIDEO_FRAME_TIMEOUT_SECONDS} 秒内未完成"
             ) from error
-        if result.returncode != 0:
-            detail = result.stderr.strip() or result.stdout.strip() or "无 ffmpeg 输出"
+        if code != 0:
+            with TextIOWrapper(BytesIO(stderr)) as err, TextIOWrapper(BytesIO(stdout)) as out:
+                detail = err.read().strip() or out.read().strip() or "无 ffmpeg 输出"
             raise RuntimeError(f"视频附件 {attachment_name!r} 抽帧失败: {detail}")
 
         frame_paths = sorted(temp_path.glob("frame-*.jpg"))

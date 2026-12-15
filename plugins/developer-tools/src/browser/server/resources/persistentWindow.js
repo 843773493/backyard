@@ -1,20 +1,23 @@
-import { execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { lstat, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createConnection } from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { promisify } from "node:util";
+import { createInterface } from "node:readline";
+import { setTimeout as delay } from "node:timers/promises";
 import { chromium } from "playwright";
 import { browserLaunchOptions } from "../browserRuntime.js";
+import { loadPluginProcessRuntime } from "../../../processRuntime.js";
 
-const runFile = promisify(execFile);
-async function requireSecretService() {
-  const call = (object, method, ...parameters) => runFile("gdbus", [
-    "call", "--session", "--timeout", "3", "--dest", "org.freedesktop.secrets",
-    "--object-path", object, "--method", method, ...parameters,
-  ], { timeout: 4000 });
+async function requireSecretService(spawnOwnedProcess) {
+  const call = async (object, method, ...parameters) => {
+    const command = await spawnOwnedProcess([
+      "gdbus", "call", "--session", "--timeout", "3", "--dest", "org.freedesktop.secrets",
+      "--object-path", object, "--method", method, ...parameters,
+    ], { stdin: "ignore", startupTimeout: 4000 });
+    return await command.capture({ timeout: 4000 });
+  };
   const alias = await call("/org/freedesktop/secrets", "org.freedesktop.Secret.Service.ReadAlias", "default");
   const collection = alias.stdout.match(/objectpath '(\/[^']*)'/)?.[1];
   if (!collection || collection === "/") throw new Error("目标 Linux 账户没有默认 Secret Service 凭据库");
@@ -22,15 +25,21 @@ async function requireSecretService() {
   if (state.stdout.trim() !== "(<false>,)") throw new Error("请先解锁目标 Linux 账户的凭据库");
 }
 
-async function stopDisplay(child, exited) {
-  if (child.pid && child.exitCode === null && child.signalCode === null) {
-    child.kill("SIGTERM");
-    const deadline = setTimeout(() => child.kill("SIGKILL"), 2000);
-    try {
-      await exited;
-    } finally {
-      clearTimeout(deadline);
-    }
+async function stopDisplay(display) {
+  const waiting = new AbortController();
+  display.terminate();
+  const grace = setTimeout(() => display.kill(), 2000);
+  try {
+    const outcome = await Promise.race([
+      display.exited,
+      delay(5000, null, { signal: waiting.signal }),
+    ]);
+    if (!outcome) throw new Error(`Linux 私有图形服务退出未确认: pid=${display.pid}`);
+    if (outcome.error) throw outcome.error;
+  } finally {
+    clearTimeout(grace);
+    waiting.abort();
+    display.closeOwner();
   }
 }
 
@@ -40,8 +49,9 @@ export async function launchPersistentWindow(profile) {
       code: "browser_window_requires_linux",
     });
   }
+  const spawnOwnedProcess = await loadPluginProcessRuntime();
   try {
-    await requireSecretService();
+    await requireSecretService(spawnOwnedProcess);
   } catch (cause) {
     throw Object.assign(new Error("持久浏览器需要目标主机提供可用、已解锁的 Secret Service；不会改用明文保存", { cause }), {
       code: "browser_window_requires_unlocked_secret_service",
@@ -54,28 +64,40 @@ export async function launchPersistentWindow(profile) {
   const authority = path.join(directory, "authority");
   const socket = path.join(directory, "rfb.sock");
   let display;
-  let exited;
+  let displayFinished = false;
   try {
     // Xorg Xauthority 的 FamilyWild 记录。实际显示号由 X server 原子分配。
     await writeFile(authority, Buffer.concat([
       Buffer.from("ffff0000000000124d49542d4d414749432d434f4f4b49452d310010", "hex"),
       randomBytes(16),
     ]), { mode: 0o600 });
-    display = spawn("Xtigervnc", [
-      "-displayfd", "3", "-auth", authority, "-nolisten", "tcp",
+    const started = performance.now();
+    display = await spawnOwnedProcess(["Xtigervnc",
+      "-displayfd", "1", "-auth", authority, "-nolisten", "tcp",
       "-rfbport", "-1", "-rfbunixpath", "rfb.sock", "-rfbunixmode", "0600",
       "-SecurityTypes", "None", "-AlwaysShared", "-geometry", "1280x800", "-depth", "24",
-    ], { cwd: directory, stdio: ["ignore", "ignore", "inherit", "pipe"] });
-    // close 总在退出或 spawn 失败后发出；错误由 displayfd 的启动等待向调用方交付。
-    exited = new Promise(resolve => display.once("close", resolve));
-    const timeout = AbortSignal.timeout(5000);
-    const [data] = await Promise.race([
-      once(display.stdio[3], "data", { signal: timeout }),
-      once(display, "close", { signal: timeout }).then(([code]) => {
-        throw new Error(`Linux 私有图形服务在就绪前退出: exit=${code}`);
-      }),
-    ]);
-    const number = data.toString("ascii").trim();
+    ], { cwd: directory, stdin: "ignore", stderr: "inherit", startupTimeout: 5000 });
+    const exited = display.exited.then(outcome => {
+      displayFinished = true;
+      return outcome;
+    });
+    const lines = createInterface({ input: display.stdout });
+    const remaining = Math.max(0, Math.ceil(started + 5000 - performance.now()));
+    const readiness = new AbortController();
+    const signal = AbortSignal.any([readiness.signal, AbortSignal.timeout(remaining)]);
+    let number;
+    try {
+      [number] = await Promise.race([
+        once(lines, "line", { signal }),
+        exited.then(({ code, signal: exitSignal, error }) => {
+          throw error ?? new Error(`Linux 私有图形服务在就绪前退出: exit=${code ?? exitSignal}`);
+        }),
+      ]);
+    } finally {
+      readiness.abort();
+      lines.close();
+      display.stdout.resume();
+    }
     if (!/^\d+$/.test(number) || !(await lstat(socket)).isSocket()) {
       throw new Error("原生窗口未交付有效的私有显示与 RFB socket");
     }
@@ -90,21 +112,27 @@ export async function launchPersistentWindow(profile) {
       context,
       connect: () => createConnection(socket),
       exited,
-      displayExited: () => display.exitCode !== null || display.signalCode !== null,
+      displayExited: () => displayFinished,
       async close() {
         // Chromium 自己结清资料并退出后才拆显示，不以 socket 断开替代进程关闭。
         try {
           await context.close();
         } finally {
-          await stopDisplay(display, exited);
+          await stopDisplay(display);
           await rm(directory, { recursive: true, force: true });
         }
       },
     };
   } catch (error) {
-    if (display) await stopDisplay(display, exited);
+    if (display) {
+      try {
+        await stopDisplay(display);
+      } catch (cleanupError) {
+        throw new AggregateError([error, cleanupError], "持久浏览器启动及私有显示退出均失败", { cause: error });
+      }
+    }
     await rm(directory, { recursive: true, force: true });
-    if (error.code === "ENOENT" && error.syscall === "spawn Xtigervnc") {
+    if (error.code === "ENOENT" && error.path === "Xtigervnc") {
       throw Object.assign(new Error("目标 Linux 主机缺少可运行的 Xtigervnc", { cause: error }), {
         code: "browser_window_requires_tigervnc",
       });

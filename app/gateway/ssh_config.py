@@ -4,11 +4,11 @@ import glob
 import os
 import re
 import shlex
-import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
 from app.core.failures import report_failure
+from app.gateway.ssh_command import capture_ssh_command
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,13 +89,7 @@ def _collect_host_aliases(config_path: Path, visited: set[Path]) -> list[str]:
 
 
 def _effective_ssh_options(alias: str) -> dict[str, list[str]]:
-    ssh_config_result = subprocess.run(
-        ["ssh", "-G", alias],
-        capture_output=True,
-        text=True,
-        timeout=10,
-        check=False,
-    )
+    ssh_config_result = capture_ssh_command(["ssh", "-G", alias])
     if ssh_config_result.returncode != 0:
         detail = (
             f"解析 SSH Host {alias} 失败: "

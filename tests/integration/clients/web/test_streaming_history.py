@@ -7,10 +7,10 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
+from boxteam_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
@@ -43,8 +43,7 @@ def test_streaming_history(
         extra_env={"BOXTEAM_WEB_ASSETS": str(assets), "BOXTEAM_SERVICE_LOG_PATH": str(log_file),
                    "LITELLM_LOCAL_MODEL_COST_MAP": "true"},
     )
-    supervisor = context.project_root / "app/runtime" / ("windows_job.py" if os.name == "nt" else "posix_job.py")
-    command = [sys.executable, str(supervisor), "--memory-limit-kb", "4194304", "--timeout-seconds", "115",
+    command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "115",
                "--", "node", "tests/integration/clients/web/streaming_history.mjs"]
     try:
         with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temp:

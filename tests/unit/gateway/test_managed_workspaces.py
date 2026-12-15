@@ -12,6 +12,7 @@ from fastapi import FastAPI, HTTPException
 from app.core.trace_middleware import TraceMiddleware
 from app.core.workspace_identity import (
     load_or_create_workspace_id,
+    read_workspace_id,
     workspace_identity_path,
 )
 from app.gateway.auth import (
@@ -31,6 +32,7 @@ from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceTarget
 from app.gateway.routes import federation, workspaces_lifecycle, workspaces_managed
 from app.gateway.routes._shared import get_registry, get_workspace_runtime_controller
 from app.gateway.runtime.controller import GatewayWorkspaceRuntimeController
+from app.gateway.runtime.local_workspace import ManagedBackendStartup
 from app.gateway.runtime.managed_backend import ManagedBackendOwner
 from app.gateway.runtime.service_plugins.runtime import GatewayPluginRuntime
 from app.gateway.runtime.workspace import WorkspaceRuntime
@@ -54,6 +56,8 @@ def creation_boundary(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     boundary = CreationBoundary()
     backend_id = "00000000-0000-4000-8000-000000000001"
     monkeypatch.setattr("app.gateway.registry.runtime.resolve_backend_workspace_id", lambda *_, **__: backend_id)
+    monkeypatch.setattr("app.gateway.registry.runtime.find_backend_workspace_id",
+        lambda _, root: read_workspace_id(root) if workspace_identity_path(root).is_file() else None)
 
     async def validate(*_, **__):
         if boundary.fail_validation and boundary.error is not None:
@@ -72,7 +76,7 @@ def creation_boundary(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         owner.unpublished_runtimes[member.workspace_id] = runtime
         if boundary.error is not None:
             raise boundary.error
-        return replace(owner.contract, backend_url="http://127.0.0.1:42000"), {member.workspace_id: runtime}
+        return ManagedBackendStartup(replace(owner.contract, backend_url="http://127.0.0.1:42000"), {member.workspace_id: runtime}, {})
 
     original_start = GatewayWorkspaceRuntimeController.start_managed_backend
 
@@ -487,7 +491,7 @@ async def test_create_and_remove_direct_managed_workspace_preserves_directory(
             backend_owner=owner, workspace_id=member.workspace_id,
         )
         owner.unpublished_runtimes[member.workspace_id] = runtime
-        return contract, {member.workspace_id: runtime}
+        return ManagedBackendStartup(contract, {member.workspace_id: runtime}, {})
     async def listed(**_):
         return []
     async def bindings_valid(*_, **__):
@@ -683,17 +687,20 @@ async def test_remote_management_request_forwards_federation_and_request_ids(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("directory_exists", [False, True], ids=["new-directory", "existing-directory"])
 async def test_creation_keeps_frozen_template_after_failed_start_and_cold_reload(
-    creation_registry, creation_boundary, creation_inputs, tmp_path, controlled_controller_factory,
+    creation_registry, creation_boundary, creation_inputs, tmp_path, controlled_controller_factory, directory_exists,
 ):
     config, plugins = creation_inputs
     binding = {"package_id": "probe.frozen", "plugin_id": "debug", "package_version": "1", "enabled": False}
     config.config = GatewayConfig(revision="revision-v1", payload={"plugins": {"workspace_defaults": {"entries": [binding]}}})
     creation_boundary.error = RuntimeError("controlled start failure")
     root = tmp_path / "frozen-project"
+    if directory_exists:
+        root.mkdir()
     with pytest.raises(RuntimeError, match="controlled start failure"):
         await create_direct_managed_workspace(registry=creation_registry, project_root=tmp_path,
-            controller=controlled_controller_factory(creation_registry), root_path=str(root), name=None, create_directory=True,
+            controller=controlled_controller_factory(creation_registry), root_path=str(root), name=None, create_directory=not directory_exists,
             request_id="create-frozen", config=config, plugins=plugins)
     target, = creation_registry.targets()
     frozen = target.plugin_creation
@@ -721,7 +728,8 @@ async def test_cancelled_identity_creation_finishes_registration_with_original_t
     entered, release = Event(), Event()
     root = tmp_path / "cancelled-create"
 
-    def identity(*_, **__):
+    def identity(*_, prepare_new, **__):
+        prepare_new()
         root.mkdir()
         entered.set()
         if not release.wait(5):

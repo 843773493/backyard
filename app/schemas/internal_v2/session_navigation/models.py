@@ -3,8 +3,13 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field
 
+from app.schemas.canonical_params import (
+    CanonicalSessionId,
+    CanonicalThreadId,
+    CanonicalWorkspaceId,
+)
 from app.schemas.internal_v2.session import SessionDTO
 
 
@@ -43,6 +48,12 @@ class SessionCatalogVersionDTO(BaseModel):
     workspace_id: str
     catalog_revision: int = Field(ge=0)
     projection_revision: str
+
+
+class SessionCatalogDiscoveryDTO(BaseModel):
+    workspace_id: CanonicalWorkspaceId
+    session_id: CanonicalSessionId
+    main_thread_id: CanonicalThreadId | None
 
 
 class SessionCatalogPageDTO(BaseModel):

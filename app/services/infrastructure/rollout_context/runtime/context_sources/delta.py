@@ -13,7 +13,6 @@ from app.domain.itemized.epoch.prefix_epoch import (
 )
 from app.services.infrastructure.rollout_context.runtime.context_sources.models import (
         ContextSourceDelta,
-        ContextSourceSnapshot,
 )
 from app.services.infrastructure.rollout_context.runtime.context_sources.state import (
         SourceState,
@@ -71,6 +70,8 @@ class SourceDeltaMixin:
                 kind=kind,
                 selection_sequence=state.selection_sequence,
                 control_revision=state.persisted_state_revision,
+                update_key=(f"{state.selection_sequence}:{state.persisted_state_revision}"
+                            if state.descriptor is not None and state.descriptor.replaces_retained_history else None),
             )
 
 
@@ -81,22 +82,6 @@ def _source_update_content(
     return source_unified_diff(
         before, after, fromfile=f"{name}@{previous_revision}", tofile=f"{name}@{revision}",
     ) or after
-
-
-def frozen_source_delta(
-    source: ContextSourceSnapshot, previous_content: str | None, update_key: str,
-) -> ContextSourceDelta:
-    """已冻结来源沿用 CSM 的正文更新编码，无须另设追踪控制行。"""
-    descriptor = source.descriptor
-    content = source.content if previous_content is None else _source_update_content(
-        descriptor.name, source.applied_revision, source.revision, previous_content, source.content,
-    )
-    return ContextSourceDelta(
-        source_id=descriptor.source_id, source_kind=descriptor.source_kind, source_name=descriptor.name,
-        revision=source.revision, previous_revision=source.applied_revision, content=content,
-        content_hash=_revision(content), kind="activation" if source.applied_revision is None else "delta",
-        update_key=update_key,
-    )
 
 
 def index_source_frames(
@@ -141,5 +126,5 @@ def _revision(content: str) -> str:
 
 __all__ = [
     "SourceDeltaMixin", "_adopt_restored_baseline", "_revision",
-    "frozen_source_delta", "index_source_frames",
+    "index_source_frames",
 ]

@@ -24,6 +24,8 @@
 
 沿用 `adopt-copyparty-for-workspace-files` 的锁定 copyparty 和 `--no-fpool`、up2k 缺片核实、私有暂存、联邦中继与 Trace。Gateway 管理进程、路由及字节代理，目标 Backend 的产品入口按固定业务身份授权，每次写请求在进入底层前复核适用权限。分片接收期间不持有目录发布锁、Session 删除锁或草稿写锁；交付时进入相应 owner 的既有边界并复核权限、可用性和目标代次。附件 owner 受理时核对现有名称及 30 MiB 每文件限制，底层把实际接收限制在获准清单及各分片声明的字节内。
 
+由 Gateway 文件传输入口解释操作并声明代理所需的授权、请求体传输属性、超时及私有接收服务接线。Gateway 核验当前联邦授予并继续持有接收进程、凭据、连接与租约；通用代理消费已确定的规则。文件传输入口解释握手、分片、完成、取消以及附件来源与结果凭证，保留现有路由、入口契约和撤权复核时机。目标 Backend 按传输任务、主体、会话与原资源准入处理发布及结果认领。 [Gateway 文件传输入口](../../../app/gateway/server/file_transfer_proxy.py)
+
 | 目标 | 交付与完成凭证 |
 | --- | --- |
 | 工作区目录 | 使用原排他发布与目录 revision。将已核实的暂存交给原文件操作 owner，保留普通文件操作 ID、逐项回执、冲突和效果待核实语义。 |
@@ -48,6 +50,11 @@ Composer 与原位编辑复用同一浏览器发送源和任务控制。上传�
 ### 5. 附件下载使用已有文件下载交接
 
 显式下载请求携带会话和附件的身份，由目标附件 owner 验证两者关系并解析已保存原件的 URI。在建立下载绑定和取用绑定时分别复查适用授权与原件归属，复用既有会话附件的读取准入。Workspace 下载 owner 使用该 URI 获取名称、MIME 与读取占用，Gateway 负责绑定当前同源短期地址并流式交接。浏览器只记录交接结果，在同一个面板呈现。查看历史附件、预览或加载缩略图沿现有读取语义，只有显式下载原件才创建交接。存量引用的原件定位沿已有权威附件解析入口处理。
+
+### 客户端区分传输任务、发送权和确认字节
+
+- `controlWorkspaceUpload()` 同时控制普通文件、服务器源和附件传输。用 `controlFileTransfer()` 表达原暂停／取消入口，调用方统一用 `operationId` 定位任务。[控制入口](../../../src/clients/web/src/api/workspaceFileTransfers.ts#L215) · [共同面板](../../../src/clients/workbench/src/panels/fileTransferView.tsx#L362)
+- 分片发送中的 `client_id` 是发起端标识，`sender` 是本次认领返回的发送凭据。客户端局部变量分别使用 `clientId` 和 `senderToken`。读取单片的 `confirmed` 时用 `confirmedChunkHash`，读取进度累计字节时用 `confirmedBytes`。HTTP 字段、请求头和事件继续沿用现有合同。[分片发送](../../../src/clients/web/src/api/workspaceFileTransfers.ts#L238) · [进度投影](../../../src/clients/web/src/api/workspaceFileTransfers.ts#L79)
 
 ## Risks / Trade-offs
 

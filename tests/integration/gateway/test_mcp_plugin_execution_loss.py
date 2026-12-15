@@ -48,15 +48,27 @@ async def test_backend_loss_keeps_plugin_and_never_replays_original_call(
     artifacts = case.context.artifacts_dir
     definitions, receipts = artifacts / "definitions.json", artifacts / "receipts.jsonl"
     definitions.write_text('{"probe":{"type":"object"},"second":{"type":"object"}}', encoding="utf-8")
+    server = Path.cwd() / "tests/support/mcp/schema_server.py"
+    server_args = [str(server), str(definitions), str(receipts)]
+    if boundary == "inflight":
+        # Server 会因 stdin EOF 自行离开，真正的回归是仍在运行的非交互后代。
+        launcher = artifacts / "stdio_server_with_child.py"
+        launcher.write_text(
+            "import runpy, subprocess, sys\n"
+            "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(90)'], "
+            "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+            "sys.argv.pop(0)\n"
+            "runpy.run_path(sys.argv[0], run_name='__main__')\n",
+            encoding="utf-8",
+        )
+        server_args.insert(0, str(launcher))
     await install_plugin_async(lambda path, payload: case.client.post(path, json=payload),
         gateway_id=case.gateway_id, path=str(prepared_mcp_stdio_package))
     await _publish(case, {"plugins": {
         "runtime": {"entries": [{"package_id": "boxteam.mcp-stdio", "package_version": case.package_version,
             "plugin_id": "stdio", "enabled": True}]},
         "configuration": {"values": {"boxteam.mcp-stdio": {"stdio": {
-            "command": sys.executable,
-            "args": [str(Path.cwd() / "tests/support/mcp/schema_server.py"),
-                str(definitions), str(receipts)], "cwd": str(Path.cwd()),
+            "command": sys.executable, "args": server_args, "cwd": str(Path.cwd()),
         }}}},
     }}, f"loss-enable-{boundary}")
     original_plugin = await _plugin(case, state="ready")
@@ -165,7 +177,8 @@ async def test_backend_loss_keeps_plugin_and_never_replays_original_call(
     if boundary == "inflight":
         process = psutil.Process(original_plugin["instance"]["process_id"])
         children = process.children(recursive=True)
-        assert children, "真实 stdio Server 必须由插件持有"
+        sleeper, = [child for child in children if "import time; time.sleep(90)" in child.cmdline()]
+        assert process_is_alive(sleeper)
         process.kill()
         failed = await _plugin(case, state="failed")
         assert failed["binding"]["enabled"] is True
@@ -209,6 +222,7 @@ async def test_backend_loss_keeps_plugin_and_never_replays_original_call(
         await wait_for_job_done(case.client, resumed_job, max_attempts=60)
         plugin_crash = {"failed": failed, "replacement": replacement, "catalog": replacement_catalog,
             "old_route_status": rejected.status_code, "old_children": [owned.pid for owned in children],
+            "stubborn_child": sleeper.pid,
             "new_job": resumed_job}
     actual = [json.loads(line) for line in receipts.read_text().splitlines()]
     assert [row["arguments"] for row in actual if not row.get("cancelled")] == ([

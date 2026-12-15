@@ -16,12 +16,17 @@ from pydantic import Secret
 from app.api.deps import workspace_control_scope
 from app.container import AppContainer
 from app.core.execution_identity import require_current_gateway_id
+from app.schemas.gateway.plugin_installation import PluginCleanupVersion
 from app.schemas.gateway.plugin_private_inputs import (
     PluginParameterDelivery,
     PluginParameterDeliveryRequest,
 )
 from app.schemas.gateway.service_plugin_workspace import (
     WorkspacePluginCreation,
+    WorkspacePluginOwnerIdentity,
+    WorkspacePluginPackageReferences,
+    WorkspacePluginPrepareApproval,
+    WorkspacePluginPrepareAuthorization,
     WorkspacePluginSnapshot,
 )
 from app.schemas.internal_v2.common import APIResponse
@@ -33,6 +38,7 @@ from app.services.infrastructure.config.source_document import (
     parse_source_text,
     set_source_value,
 )
+from app.services.infrastructure.config.state import ConfigConflictError
 from configs.plugin_parameters import plugin_parameters
 from configs.plugin_versions import BUNDLED_PLUGIN_VERSION, resolve_plugin_version
 
@@ -41,6 +47,18 @@ router = APIRouter(
     include_in_schema=False,
     dependencies=[Depends(verify_local_control_request), Depends(verify_runtime_control_token)],
 )
+
+
+def workspace_plugin_owner_identity(
+    request: Request, container: Annotated[AppContainer, Depends(workspace_control_scope)],
+) -> WorkspacePluginOwnerIdentity:
+    require_current_gateway_id("Workspace 插件配置交付")
+    backend_id = getattr(request.app.state, "backend_id", None)
+    backend_generation = os.environ.get("BOXTEAM_BACKEND_GENERATION")
+    if not isinstance(backend_id, str) or not backend_id or not backend_generation:
+        raise HTTPException(503, "Backend 插件配置 owner 身份尚未就绪")
+    return WorkspacePluginOwnerIdentity(workspace_id=container.workspace_id, backend_id=backend_id,
+                                        backend_generation=backend_generation)
 
 
 @router.post("/parameters", response_model=APIResponse[PluginParameterDelivery])
@@ -73,29 +91,51 @@ async def workspace_plugin_parameters(
 
 @router.get("/bindings", response_model=APIResponse[WorkspacePluginSnapshot])
 async def workspace_plugin_bindings(
-    request: Request,
     request_id: Annotated[str, Depends(get_request_id)],
     container: Annotated[AppContainer, Depends(workspace_control_scope)],
+    identity: Annotated[WorkspacePluginOwnerIdentity, Depends(workspace_plugin_owner_identity)],
 ) -> APIResponse[WorkspacePluginSnapshot]:
-    require_current_gateway_id("Workspace 插件绑定交付")
-    backend_id = getattr(request.app.state, "backend_id", None)
-    backend_generation = os.environ.get("BOXTEAM_BACKEND_GENERATION")
-    if not isinstance(backend_id, str) or not backend_id or not backend_generation:
-        raise HTTPException(status_code=503, detail="Backend 插件绑定 owner 身份尚未就绪")
     config_service = container.config_service
     with config_service.publication_lock:
         active = config_service.get_snapshot()
         bindings, referenced_bindings = config_service.get_workspace_plugin_binding_snapshot()
         snapshot = WorkspacePluginSnapshot(
             parameters=plugin_parameters(active.to_dict()),
-            workspace_id=container.workspace_id,
-            backend_id=backend_id,
-            backend_generation=backend_generation,
+            **identity.model_dump(),
             revision=active.revision,
             bindings=bindings,
             referenced_bindings=referenced_bindings,
         )
     return APIResponse(data=snapshot, request_id=request_id)
+
+
+@router.post("/authorize-preparation", response_model=APIResponse[WorkspacePluginPrepareApproval])
+def authorize_workspace_plugin_preparation(
+    payload: WorkspacePluginPrepareAuthorization,
+    request_id: Annotated[str, Depends(get_request_id)],
+    container: Annotated[AppContainer, Depends(workspace_control_scope)],
+    identity: Annotated[WorkspacePluginOwnerIdentity, Depends(workspace_plugin_owner_identity)],
+) -> APIResponse[WorkspacePluginPrepareApproval]:
+    if payload.operation.binding.workspace_id != container.workspace_id:
+        raise HTTPException(409, "插件候选准备与工作区归属不符")
+    try:
+        container.config_service.authorize_workspace_plugin_preparation(payload)
+    except ConfigConflictError as error:
+        raise HTTPException(409, str(error)) from error
+    return APIResponse(data=WorkspacePluginPrepareApproval(**identity.model_dump(), operation=payload.operation),
+                       request_id=request_id)
+
+
+@router.post("/package-references", response_model=APIResponse[WorkspacePluginPackageReferences])
+def workspace_plugin_package_references(
+    versions: list[PluginCleanupVersion],
+    request_id: Annotated[str, Depends(get_request_id)],
+    container: Annotated[AppContainer, Depends(workspace_control_scope)],
+    identity: Annotated[WorkspacePluginOwnerIdentity, Depends(workspace_plugin_owner_identity)],
+) -> APIResponse[WorkspacePluginPackageReferences]:
+    references = container.config_service.get_workspace_plugin_package_references(versions)
+    return APIResponse(data=WorkspacePluginPackageReferences(**identity.model_dump(), references=references),
+                       request_id=request_id)
 
 
 @router.post("/initialize", response_model=APIResponse[bool])

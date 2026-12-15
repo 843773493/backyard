@@ -404,7 +404,11 @@ async def test_disabled_sealed_call_commits_failure_and_releases_qualification_b
         path = root / ".boxteam/workspace.jsonc"
         payload = read_jsonc_object(path)
         mcp_servers(payload)["schema"] = {"enabled": True, "transport": "streamable_http", "url": endpoint.url}
-        payload["settings"]["workspace"]["context"] = {"resource_activation": {"overrides": {"mcp_tool_catalog": boundary}}}
+        settings = payload["settings"]["workspace"]
+        settings["context"] = {"resource_activation": {"overrides": {"mcp_tool_catalog": boundary}}}
+        # 自动定义可精确核对目标。分组摘要有上限，新增默认工具组可能把该组排在摘要之外。
+        policies = settings.setdefault("tooling", {}).setdefault("policy_rules", {}).setdefault("by_tool", {})
+        policies["mcp__schema__probe"] = {"model_visible": True}
         path.write_text(json.dumps(payload), encoding="utf-8")
         async with main.lifespan(main.app) as _main_lifespan_state:
             await _main_lifespan_state["after_http_startup"]()
@@ -448,8 +452,9 @@ async def test_disabled_sealed_call_commits_failure_and_releases_qualification_b
                 assert followup[:len(initial)] == initial
                 old, = _wire_guidance(initial)
                 assert old.representation == "full"
-                previous_navigation = json.loads(old.body)["navigation"]
-                assert any(entry["group"] == "mcp:schema" for entry in previous_navigation)
+                previous_guidance = json.loads(old.body)
+                previous_tools = previous_guidance["automatic_definitions"]
+                assert any(entry["tool_name"] == "mcp__schema__probe" for entry in previous_tools)
                 next_call, = plan_tool_loop(replay, first, session_id, thread_id, f"next-{marker}", invoke=False)
                 next_job = await start_workspace_message(first, session_id, "工具目录现状")
                 await asyncio.wait_for(asyncio.shield(next_job.task), 30)
@@ -471,7 +476,10 @@ async def test_disabled_sealed_call_commits_failure_and_releases_qualification_b
                 assert any(ref.source_identity == MCP_GUIDANCE_SOURCE_ID and ref.revision == old.revision
                            for ref in update.replaces)
                 updated = json.loads(apply_source_unified_diff(old.body, update.body))
-                assert updated["navigation"] == [entry for entry in previous_navigation if entry["group"] != "mcp:schema"]
+                assert updated["automatic_definitions"] == [
+                    entry for entry in previous_tools if entry["tool_name"] != "mcp__schema__probe"
+                ]
+                assert all(entry["group"] != "mcp:schema" for entry in updated["navigation"])
                 if boundary == "model_call":
                     replay_call, = plan_tool_loop(replay, first, session_id, thread_id, f"replay-{marker}", invoke=False)
                     async with httpx.AsyncClient(

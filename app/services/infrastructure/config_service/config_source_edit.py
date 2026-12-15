@@ -209,7 +209,8 @@ class ConfigSourceEditMixin:
                         fanout_generation = generation
         graph = service._candidate_source_graph
         paths = {graph.source_keys[uri]: path for uri, path in graph.source_locations.items()}
-        details = {key: (service._source_identity(path)[1], index)
+        locations = service._source_locations()
+        details = {key: (service._source_identity(path, locations=locations)[1], index)
                    for index, key in enumerate(source_payloads) if key in paths
                    for path in [paths[key]]}
         details[service._RUNTIME_OVERRIDE_CONFIG_KEY] = ("runtime_override", len(details))
@@ -297,13 +298,15 @@ class ConfigSourceEditMixin:
                     request.expected_active_revision, request.expected_active_digest)
         if accepted is not None and accepted.source_edit is not None:
             intent = accepted.source_edit
-            target_revision = (request.base_layer_revision or 0) + (request.base_layer_digest != intent["file_digest"])
-            allowed_layers = {(request.base_layer_revision, request.base_layer_digest), (target_revision, intent["file_digest"])}
-            allowed_files = {request.base_file_digest, intent["file_digest"]}
+            base_revision, base_digest = intent["base_layer_revision"], intent["base_layer_digest"]
+            target_revision = (int(base_revision) if isinstance(base_revision, int) else 0) + (base_digest != intent["file_digest"])
+            allowed_layers = {(base_revision, base_digest), (target_revision, intent["file_digest"])}
+            allowed_files = {intent["base_file_digest"], intent["file_digest"]}
             if intent.get("stage") == "imported":
                 allowed_layers = {(target_revision, intent["file_digest"])}
                 allowed_files = {intent["file_digest"]}
-            if baseline[0] in allowed_files and baseline[1:3] in allowed_layers and baseline[3:] == expected[3:]:
+            if (baseline[0] in allowed_files and baseline[1:3] in allowed_layers
+                    and baseline[3:] == (intent["expected_active_revision"], intent["expected_active_digest"])):
                 return file
         elif baseline == expected:
             return file
@@ -507,11 +510,13 @@ class ConfigSourceEditMixin:
             previous=previous, candidate=candidate, candidate_id=request.idempotency_key,
             gateway_id=gateway_id,
         )
-        intent: dict[str, object] = {"gateway_id": gateway_id, "workspace_id": request.workspace_id,
+        intent: dict[str, object] = pending.source_edit if pending is not None else {
+                  "gateway_id": gateway_id, "workspace_id": request.workspace_id,
                   "source_key": source_key, "request_digest": request_digest, "file_digest": sha256(text.encode("utf-8")).hexdigest(),
                   "stage": "accepted", "base_file_digest": request.base_file_digest,
                   "base_layer_revision": request.base_layer_revision, "base_layer_digest": request.base_layer_digest,
                   "expected_active_revision": request.expected_active_revision, "expected_active_digest": request.expected_active_digest}
+        assert intent is not None
 
         def save() -> bool:
             # 锁只协调同一来源 writer；原生编辑仍通过紧邻 replace 的文件快照 CAS 拒绝。

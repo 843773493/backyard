@@ -1,5 +1,5 @@
 .configuration-entity-content { position: relative;
-  height: 100%; overflow: auto; padding: 8px 24px 24px; box-sizing: border-box;
+  height: 100%; overflow: auto; padding: 8px 16px 24px; box-sizing: border-box;
   color: var(--bt-text-body); container-type: inline-size;
 }
 :is(.configuration-entity-content,.configuration-test-popover,.configuration-source-inheritance) button {
@@ -41,7 +41,7 @@
 .configuration-entity-columns article > button { margin-right: 8px; margin-bottom: 8px; }
 .configuration-entity-columns article p { margin: 4px 0 8px; line-height: 1.4; overflow-wrap: anywhere; }
 .configuration-entity-content[data-definition-kind=providers] > .configuration-entity-columns {
-  grid-template-columns: clamp(150px, 25%, 226px) minmax(0, 1fr); gap: 24px; max-width: 1100px;
+  grid-template-columns: clamp(168px, 26%, 248px) minmax(0, 1fr); gap: 18px; max-width: 1100px;
 }
 .configuration-entity-content[data-definition-kind=providers] .configuration-definition-selector {
   position: sticky; top: 0; align-self: start; min-width: 0; display: grid; gap: 8px;
@@ -52,7 +52,7 @@
 }
 .configuration-entity-content[data-definition-kind=providers] .configuration-definition-selector > nav > button {
   width: 100%; max-width: none; display: grid; align-items: center;
-  grid-template-columns: minmax(0, 1fr) auto; gap: 1px 6px;
+  grid-template-columns: minmax(0, 1fr) auto; gap: 3px 6px; padding: 8px 10px;
 }
 .configuration-definition-selector > nav > button > small { grid-column: 1; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .configuration-definition-selector > nav > button > .codicon { grid-column: 2; grid-row: 1 / span 2; }
@@ -156,7 +156,7 @@
   color: var(--bt-input-foreground); background: var(--bt-input-background); border: 1px solid var(--bt-input-border, transparent); }
 .configuration-entity-columns .configuration-provider-search { margin: 0; }
 .configuration-entity-columns .configuration-model-list { display: flex; flex-direction: column; flex-wrap: nowrap;
-  width: 100%; max-height: 190px;
+  width: 100%; max-height: 136px;
   border-block: 1px solid var(--bt-settings-divider, var(--bt-widget-border)); margin-block: 6px; }
 .configuration-entity-columns .configuration-model-list button { display: flex; flex-direction: row; align-items: center; gap: 8px; flex-shrink: 0; width: 100%; max-width: 100%; }
 .configuration-model-list button strong { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -328,6 +328,7 @@
 }
 .configuration-agents .configuration-entity-columns { grid-template-columns: minmax(125px, 0.85fr) minmax(0, 2.4fr); gap: 16px; }
 .configuration-agent-sidebar { min-width: 0; }
+.configuration-agent-sidebar .configuration-directory-heading { margin-bottom: 8px; }
 .configuration-agent-sidebar nav button {
   flex-direction: row; align-items: center; justify-content: space-between; gap: 6px; min-height: 28px;
 }
@@ -378,3 +379,24 @@
   color: inherit; background: transparent; cursor: pointer;
 }
 .configuration-model-picker .configuration-catalog-results > p { margin: 6px; }
+
+.configuration-directory-heading { font-size: 12px; font-weight: 600; color: var(--bt-text-muted); }
+.configuration-entity-content .configuration-jump-models {
+  background: transparent; color: var(--bt-link-foreground); border: 0; padding: 0 4px; white-space: nowrap;
+}
+.configuration-entity-content .configuration-jump-models:enabled:hover {
+  background: transparent; color: var(--bt-link-active-foreground); text-decoration: underline;
+}
+.configuration-entity-columns nav button[aria-pressed=true] { box-shadow: inset 2px 0 var(--bt-focus-border); }
+.configuration-entity-columns nav button[aria-pressed=true] strong { font-weight: 600; }
+.configuration-entity-columns nav button:hover small { color: inherit; }
+.configuration-entity-columns .configuration-connection-section > h3,
+.configuration-entity-columns .configuration-section-heading > h3 { font-size: 15px; margin: 4px 0 6px; }
+.configuration-entity-columns .configuration-definition-heading h2 { font-size: 16px; }
+.configuration-models-section:focus-visible { outline: 1px solid var(--bt-focus-border); outline-offset: -1px; }
+.configuration-entity-columns .configuration-model-list button { min-height: 30px; }
+.configuration-model-detail { border-inline-start: 2px solid var(--bt-settings-divider); padding-inline-start: 12px; }
+@container (max-width: 400px) {
+  .configuration-entity-content[data-definition-kind=providers] .configuration-definition-heading { flex-wrap: wrap; }
+  .configuration-entity-content[data-definition-kind=providers] .configuration-definition-heading h2 { flex-basis: 100%; }
+}

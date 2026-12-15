@@ -6,9 +6,10 @@ import hashlib
 import os
 import shutil
 import subprocess
-import sys
 import tarfile
 from pathlib import Path
+
+from boxteam_process_runtime import bounded_command_args
 
 
 def snapshot_workbench_sources(project_root: Path, runtime: Path) -> tuple[Path, dict[str, object]]:
@@ -35,8 +36,7 @@ def snapshot_workbench_sources(project_root: Path, runtime: Path) -> tuple[Path,
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(project_root / name, destination)
         untracked_hashes[name] = hashlib.sha256(destination.read_bytes()).hexdigest()
-    supervisor = project_root / "app/runtime" / ("windows_job.py" if os.name == "nt" else "posix_job.py")
-    protected = [sys.executable, str(supervisor), "--memory-limit-kb", "4194304", "--timeout-seconds", "90", "--"]
+    protected = [*bounded_command_args(project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "90", "--"]
     # App SDK 和 UI 必须由快照的 Bun workspace 解析，前端第三方依赖沿用已安装的各自锁定树。
     subprocess.run(
         [*protected, "bun", "install", "--frozen-lockfile", "--ignore-scripts"],

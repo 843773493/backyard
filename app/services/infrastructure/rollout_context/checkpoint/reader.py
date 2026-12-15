@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Iterable, Mapping
+from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Literal
@@ -19,6 +19,7 @@ from app.services.infrastructure.rollout_context.storage.catalog.item_reader imp
     inspect_item_metadata,
 )
 from app.services.infrastructure.rollout_context.storage.catalog.message_search import (
+    message_search_anchor_ordinal,
     message_search_candidates,
     tool_result_metadata,
 )
@@ -180,11 +181,21 @@ class RolloutContextReader:
         self, snapshot: RolloutReadSnapshot, chain: ContextChain, *,
         lower_ordinal: int, limit: int, deadline: float, item_id: str | None = None,
         category: Literal["message", "tool_result"] = "message",
+        upper_ordinal: int | None = None, reverse: bool = False, scopes: Sequence[str] = (),
     ) -> list[tuple[int, str, str, int]]:
         return message_search_candidates(
             self._storage.storage._snapshot_connection(snapshot), self.context_view_id(chain),
             lower_ordinal=lower_ordinal, limit=limit, deadline=deadline, item_id=item_id,
-            category=category,
+            category=category, upper_ordinal=upper_ordinal, reverse=reverse, scopes=scopes,
+        )
+
+    def read_message_search_anchor(
+        self, snapshot: RolloutReadSnapshot, chain: ContextChain, *,
+        item_id: str | None, turn_id: str | None,
+    ) -> int | None:
+        return message_search_anchor_ordinal(
+            self._storage.storage._snapshot_connection(snapshot), self.context_view_id(chain),
+            item_id=item_id, turn_id=turn_id,
         )
 
     def inspect_item_metadata(self, snapshot: RolloutReadSnapshot, chain: ContextChain, *,

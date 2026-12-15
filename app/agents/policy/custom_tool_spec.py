@@ -6,7 +6,10 @@ from dataclasses import dataclass
 
 from boxteam_plugin_sdk.tool_ui import ToolUi
 
-from app.agents.builtin_tool_registry import resolve_builtin_tool_factory
+from app.agents.builtin_tool_registry import (
+    TEAM_TOOL_FACTORIES,
+    resolve_builtin_tool_factory,
+)
 from app.agents.policy.tool_groups import TERMINAL_EXTENSION_TOOL_IDS
 from app.domain.skill_frontmatter import (
     SKILL_NAME_PATTERN,
@@ -163,6 +166,12 @@ def parse_custom_tool_specs(
     return tuple(parsed)
 
 
+_PRODUCT_EXTENSION_FACTORIES = {
+    **{tool_id: f"app.agents.tools.terminal:create_{tool_id}_tool" for tool_id in TERMINAL_EXTENSION_TOOL_IDS},
+    **TEAM_TOOL_FACTORIES,
+}
+
+
 def resolve_agent_custom_tool_specs(
     raw_specs: Iterable[object],
     *,
@@ -170,16 +179,13 @@ def resolve_agent_custom_tool_specs(
 ) -> tuple[ParsedCustomToolSpec, ...]:
     """合并用户的扩展工具声明和产品提供的固定扩展工具。"""
     configured = parse_custom_tool_specs(raw_specs, context=context)
-    conflicts = {spec.name for spec in configured}.intersection(TERMINAL_EXTENSION_TOOL_IDS)
+    conflicts = {spec.name for spec in configured}.intersection(_PRODUCT_EXTENSION_FACTORIES)
     if conflicts:
-        raise ValueError(f"{context} 不能重新声明由终端提供的工具: {', '.join(sorted(conflicts))}")
-    terminal_specs = tuple(
-        ParsedCustomToolSpec(
-            name=tool_id, factory_path=f"app.agents.tools.terminal:create_{tool_id}_tool", options={},
-        )
-        for tool_id in TERMINAL_EXTENSION_TOOL_IDS
+        raise ValueError(f"{context} 不能重新声明产品固定扩展工具: {', '.join(sorted(conflicts))}")
+    return configured + tuple(
+        ParsedCustomToolSpec(name=tool_id, factory_path=factory, options={}, tool_id=tool_id)
+        for tool_id, factory in _PRODUCT_EXTENSION_FACTORIES.items()
     )
-    return configured + terminal_specs
 
 
 def _stripped_string(value: object, *, field: str) -> str:

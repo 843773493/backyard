@@ -457,6 +457,21 @@ class SessionCatalogOperationsService:
             generation=generation,
         )
 
+    def covering_delete_receipt(self, session_id: str) -> NavigationMutationReceiptDTO | None:
+        """按被冻结的 Session 范围读取原导航删除的已提交结算事实。"""
+        with self._store.read_transaction() as connection:
+            parent = self._store.find_operation_replay_delete(self._workspace_id, session_id, connection=connection)
+            if parent is None:
+                return None
+            operation = self._queue.find_delete_operation_in(
+                connection, workspace_id=self._workspace_id, operation_id=parent.subtree_delete_idempotency_key,
+            )
+            if operation is None:
+                return None
+            if operation.result_node_id != parent.root_node_id or operation.settlement is None:
+                raise RuntimeError(f"父删除 journal 和导航结算不一致: {operation.operation_id}")
+            return self._to_receipt(operation)
+
     async def changes(self) -> AsyncIterator[NavigationSnapshotDTO]:
         """每次已提交写入发布当前读快照，包含后续 settlement 的唤醒。"""
         async with aclosing(self._store.changes()) as changes:

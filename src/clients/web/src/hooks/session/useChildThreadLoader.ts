@@ -36,6 +36,7 @@ export function useChildThreadLoader({
   sessionId,
   enabled,
   teamsOnly = false,
+  reportThreadId,
 }: {
   apiPort: number;
   workspaceId: string | null;
@@ -43,13 +44,14 @@ export function useChildThreadLoader({
   /** 所属编辑器可见时才观察；面板关闭时只加载团队入口。 */
   enabled: boolean;
   teamsOnly?: boolean;
+  reportThreadId?: string;
 }): ChildThreadSnapshot & {
   refresh: (options?: { silent?: boolean }) => Promise<void>;
 } {
   const [snapshot, setSnapshot] = useState(EMPTY_SNAPSHOT);
   const requestIdRef = useRef(0);
   const ownerKey = sessionId ? `${apiPort}::${sessionScopeKey(workspaceId, sessionId)}` : null;
-  const view = useMemo(() => ({ ownerKey, enabled, teamsOnly }), [ownerKey, enabled, teamsOnly]);
+  const view = useMemo(() => ({ ownerKey, enabled, teamsOnly, reportThreadId }), [ownerKey, enabled, teamsOnly, reportThreadId]);
   const currentView = useRef(view);
   currentView.current = view;
 
@@ -70,7 +72,7 @@ export function useChildThreadLoader({
       }));
 
       try {
-        const result = await listChildThreads(apiPort, sessionId, workspaceId, teamsOnly);
+        const result = await listChildThreads(apiPort, sessionId, workspaceId, teamsOnly, reportThreadId);
         // 只有仍然最新的请求才能落地；会话已切换时丢弃过期响应。
         if (requestIdRef.current !== requestId || currentView.current !== view) {
           return;
@@ -98,7 +100,7 @@ export function useChildThreadLoader({
         }));
       }
     },
-    [apiPort, ownerKey, sessionId, workspaceId, enabled, teamsOnly, view],
+    [apiPort, ownerKey, sessionId, workspaceId, enabled, teamsOnly, reportThreadId, view],
   );
 
   useEffect(() => {

@@ -53,6 +53,8 @@ test("复制清单保留内容与源树，并过滤全部 Python 字节码缓存
   const files = [
     ["LICENSE", Buffer.from("BoxTeam MIT License")],
     ["app/agent.py", Buffer.from("Agent 中文正文\n")],
+    ["packages/process-runtime/bindings/python/boxteam_process_runtime.py", Buffer.from("# 用户侧进程绑定\n")],
+    ["packages/process-runtime/bindings/node/process-runtime.mjs", Buffer.from("// Node 进程绑定\n")],
     ["app/nested/运行逻辑 文件.py", Buffer.from([0, 1, 254, 255])],
     ["app/nested/compiled.pyc", Buffer.from("ignored app bytecode")],
     ["app/nested/__pycache__/cached.pyc", Buffer.from("ignored app cache")],
@@ -111,7 +113,8 @@ test("复制清单保留内容与源树，并过滤全部 Python 字节码缓存
       !relative.startsWith("plugins/") && !relative.endsWith(".test.js"),
     )
     .map(([relative, contents]) => ({
-      path: relative,
+      path: relative === "packages/process-runtime/bindings/python/boxteam_process_runtime.py"
+        ? "boxteam_process_runtime.py" : relative,
       contents: Buffer.from(contents).toString("base64"),
     }))
     .sort((left, right) => left.path.localeCompare(right.path));

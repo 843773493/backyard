@@ -7,12 +7,12 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 import time
 from pathlib import Path
 
 import commentjson
 import pytest
+from boxteam_process_runtime import bounded_command_args
 
 from app.core.resource_uri import parse_resource_uri
 from app.gateway.federation.ports import principal_ref_for_gateway
@@ -146,8 +146,7 @@ async def test_skill_management_commands_use_gateway_and_workspace_owners(
         "path": str(assets), "main_sha256": hashlib.sha256(main_asset.read_bytes()).hexdigest(),
     }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     result_path = context.artifacts_dir / "skill-management-result.json"
-    supervisor = context.project_root / "app/runtime" / ("windows_job.py" if os.name == "nt" else "posix_job.py")
-    command = [sys.executable, str(supervisor), "--memory-limit-kb", "4194304",
+    command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304",
         "--timeout-seconds", "180", "--", "node", "tests/integration/clients/web/skill_management.mjs"]
     with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
         completed = await asyncio.to_thread(subprocess.run, command, cwd=context.project_root,

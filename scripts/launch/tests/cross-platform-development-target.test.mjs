@@ -1312,7 +1312,7 @@ describe("平台 adapter 边界", () => {
     expect(script).toContain(".boxteams-dev");
     expect(script).toContain(".boxteams");
     expect(script).toContain("开发服务端口已被占用");
-    expect(script).toContain("bun install --force --frozen-lockfile");
+    expect(script).toContain("bun install --frozen-lockfile");
     expect(script).toContain("BOXTEAM_SERVICE_LOG_PATH");
   });
 
@@ -1328,7 +1328,7 @@ describe("平台 adapter 边界", () => {
     expect(script).toContain("开发服务端口已被占用");
     expect(script).toContain('"$venv_version" != "$system_version"');
     expect(script).toContain('rm -rf -- "$repository/.venv"');
-    expect(script).toContain("bun install --force --frozen-lockfile");
+    expect(script).toContain("bun install --frozen-lockfile");
     expect(script).toContain('BOXTEAM_SERVICE_LOG_PATH="$log_file"');
     expect(script).toContain("$target_home/.boxteams-dev");
     expect(script).toContain("$target_home/.boxteams");

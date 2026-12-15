@@ -9,7 +9,6 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import cast
@@ -18,6 +17,7 @@ from uuid import uuid4
 import commentjson
 import httpx
 import pytest
+from boxteam_process_runtime import bounded_command_args
 
 from app.core.resource_uri import file_uri_child, parse_resource_uri
 from app.core.workspace_identity import read_workspace_id
@@ -109,8 +109,7 @@ async def test_composer_uploads_before_send_and_replaces_reference_on_replay(att
         "BOXTEAM_BROWSER_RESULT_PATH": str(context.artifacts_dir / "preupload.json"),
         "BOXTEAM_BROWSER_SCREENSHOT_PATH": str(context.artifacts_dir / "preupload.png"),
     }
-    supervisor = context.project_root / "app/runtime" / ("windows_job.py" if sys.platform == "win32" else "posix_job.py")
-    command = [sys.executable, str(supervisor), "--memory-limit-kb", "4194304", "--timeout-seconds", "240", "--",
+    command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "240", "--",
                "bun", "tests/integration/clients/web/attachment_uploads.mjs"]
     with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
         process = await asyncio.to_thread(subprocess.run, command, cwd=context.project_root,
@@ -218,8 +217,7 @@ async def test_attachment_directory_shortcut_and_derived_edit_survive_web_reload
         "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
     }
     temporary = context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp"
-    supervisor = context.project_root / "app/runtime" / ("windows_job.py" if sys.platform == "win32" else "posix_job.py")
-    command = [sys.executable, str(supervisor), "--memory-limit-kb", "4194304", "--timeout-seconds", "220", "--",
+    command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "220", "--",
                "bun", "tests/integration/clients/web/attachment_directory.mjs"]
     with chromium_temporary_environment(temporary) as temporary_environment:
         process = await asyncio.to_thread(subprocess.run,

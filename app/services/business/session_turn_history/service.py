@@ -1,7 +1,7 @@
 """协调 rollout-backed 会话历史与活动 Job 状态。"""
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 
 from app.abstractions.job_service import JobServiceProtocol
 from app.abstractions.session_read import SessionThreadReaderProtocol
@@ -57,11 +57,13 @@ class SessionTurnHistoryService:
         session_service: SessionThreadReaderProtocol,
         job_service: JobServiceProtocol,
         trace_event_store: TraceEventStore,
+        history_loading: Callable[[], HistoryLoadingConfig],
     ) -> None:
         self._checkpointer = checkpointer
         self._session_service = session_service
         self._job_service = job_service
         self._trace_event_store = trace_event_store
+        self._history_loading = history_loading
 
     async def transcript_version(self, session_id: str, thread_id: str) -> TranscriptHistoryVersionDTO:
         async with self._session_service.session_read_admission(session_id):
@@ -96,7 +98,6 @@ class SessionTurnHistoryService:
         session_id: str,
         *,
         thread_id: str | None = None,
-        history_loading: HistoryLoadingConfig | None = None,
     ) -> SessionTurnBootstrapDTO:
         async with self._session_service.session_read_admission(session_id):
             session = await self._session_service.get(session_id)
@@ -114,7 +115,7 @@ class SessionTurnHistoryService:
                 self._checkpointer.bootstrap_history,
                 session_id,
                 thread_id,
-                policy=history_loading,
+                policy=self._history_loading(),
             )
             pending = await self._job_service.list_pending_summaries(
                 session_id,
@@ -169,7 +170,6 @@ class SessionTurnHistoryService:
         request: TurnHistoryLoadRequest,
         *,
         thread_id: str | None = None,
-        history_loading: HistoryLoadingConfig | None = None,
     ) -> TurnHistoryPageDTO:
         async with self._session_service.session_read_admission(session_id):
             thread_id = await self._session_service.resolve_main_thread(session_id) if thread_id is None else await self._session_service.resolve_thread(session_id, thread_id)
@@ -181,7 +181,7 @@ class SessionTurnHistoryService:
                 session_id,
                 thread_id,
                 request,
-                policy=history_loading,
+                policy=self._history_loading(),
             )
             return page.model_copy(update={"thread_id": thread_id})
 

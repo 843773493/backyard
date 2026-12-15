@@ -56,8 +56,9 @@ export async function verifyThreadActionAvailability({ page, first, owner, api, 
   const composer = pane.getByTestId("composer-input");
   const send = pane.getByTestId("composer-send");
   const attach = pane.locator("#attachButton");
-  const unavailable = pane.locator(".composer-connection-status");
-  const lock = pane.locator(".composer-read-only");
+  const unavailable = pane.locator('[data-status-section="availability"]:not(:has(.codicon-lock))');
+  const lock = pane.locator('[data-status-section="availability"]:has(.codicon-lock)');
+  const availabilityDetails = pane.locator('[data-status-panel="availability"]');
   const archive = pane.locator(`article[data-thread-id="${child}"] .child-thread-main`);
   const archiveMenu = page.getByRole("menuitem", { name: "归档 Thread", exact: true });
   const draft = "停机后保留并可编辑的独立草稿";
@@ -88,7 +89,7 @@ export async function verifyThreadActionAvailability({ page, first, owner, api, 
   await expect(send).toHaveAttribute("aria-disabled", "true");
   await expect(attach).toBeDisabled();
   // Workbench 原生菜单持有断线前的回调，当前入口仍必须拦住实际 PUT。
-  await archiveMenu.click();
+  await archiveMenu.click({ delay: 150 });
   await expect(archiveMenu).toBeHidden();
   await composer.fill(draft);
   await composer.press("Enter");
@@ -108,7 +109,8 @@ export async function verifyThreadActionAvailability({ page, first, owner, api, 
   try {
     const started = await testControl({ action: "process", name: "b", operation: "start" });
     assert.notEqual(started.after_pid, killed.before_pid);
-    const retry = unavailable.getByRole("button", { name: "重试同步" });
+    if (await unavailable.isVisible() && await unavailable.getAttribute("aria-expanded") === "false") await unavailable.click();
+    const retry = availabilityDetails.getByRole("button", { name: "重试同步" });
     await expect.poll(async () => wire.count() > 0 || await retry.isVisible(), { timeout: 30_000 }).toBe(true);
     if (await retry.isVisible()) await retry.click();
     await expect.poll(wire.count, { timeout: 25_000 }).toBeGreaterThan(0);
@@ -129,9 +131,10 @@ export async function verifyThreadActionAvailability({ page, first, owner, api, 
   wire.hold(frame => frame.thread_id === child && frame.archived_at != null);
   try {
     await archive.click({ button: "right" });
+    await expect(archiveMenu).toBeEnabled();
     const [response] = await Promise.all([
       page.waitForResponse(response => response.request().method() === "PUT" && new URL(response.url()).pathname === path + "/archival"),
-      archiveMenu.click(),
+      archiveMenu.click({ delay: 150 }),
     ]);
     assert.equal(response.status(), 200, await response.text());
     assert.equal((await response.json()).data.operation.state, "running");
@@ -141,7 +144,8 @@ export async function verifyThreadActionAvailability({ page, first, owner, api, 
   } finally { wire.release(); }
   await expect(lock).toContainText("Thread 已归档");
   await expect(composer).toBeHidden();
-  await lock.getByRole("button", { name: "恢复 Thread", exact: true }).click();
+  if (await lock.getAttribute("aria-expanded") === "false") await lock.click();
+  await availabilityDetails.getByRole("button", { name: "恢复 Thread", exact: true }).click();
   await expect(composer).toHaveValue(draft);
   await expect(send).toBeEnabled();
 
@@ -167,7 +171,7 @@ export async function verifyThreadActionAvailability({ page, first, owner, api, 
     await page.evaluate(resource => globalThis.workbench.commands.executeCommand("_workbench.open", resource),
       `boxteam://${local.gatewayId}/workspace/${local.workspaceId}/resources/session/${localSession}/threads/${localThread}`);
     await expect.poll(() => heldLocal).toBe(true);
-    await expect(localPane.getByText("正在恢复会话…", { exact: true })).toBeVisible();
+    await expect(localPane.locator('[data-status-section="availability"]')).toHaveText("正在恢复会话…");
     await expect(localPane.getByTestId("composer-input")).toHaveCount(0);
   } finally {
     localRead.resolve();

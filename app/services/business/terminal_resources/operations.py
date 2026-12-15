@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from contextlib import AbstractContextManager, nullcontext
 from typing import TYPE_CHECKING
 
-from app.abstractions.terminal.resources import TerminalSnapshot
+from app.abstractions.terminal.resources import (
+    IndependentTerminalCommand,
+    TerminalSnapshot,
+)
 from app.abstractions.workspace_resources import (
     ResourceRequestNotDispatched,
     RetentionScope,
@@ -15,6 +19,7 @@ from app.services.business.workspace_resources.facts import (
     resource_projection,
 )
 from app.services.business.workspace_resources.operations import (
+    OPERATION_ADMISSION_WAIT_SECONDS,
     ResourceOperations,
     resource_operation_dispatch,
 )
@@ -31,13 +36,16 @@ class TerminalOperations(ResourceOperations):
         self, *, retention_scope: RetentionScope, title: str,
         agent_id: str | None = None, cwd: str | None = None,
         cols: int = 100, rows: int = 30,
+        independent: IndependentTerminalCommand | None = None,
     ) -> TerminalSnapshot:
         self._assert_open()
         if retention_scope not in {"thread", "workspace"}:
             raise ValueError(f"Terminal 保留范围无效: {retention_scope}")
+        if independent is not None and retention_scope != "workspace":
+            raise ResourceRequestNotDispatched("独立后台命令必须使用工作区保留范围")
         terminal = await self._owner._create(
             operation=self, retention_scope=retention_scope, title=title,
-            agent_id=agent_id, cwd=cwd, cols=cols, rows=rows,
+            agent_id=agent_id, cwd=cwd, cols=cols, rows=rows, independent=independent,
         )
         return terminal
 
@@ -51,8 +59,18 @@ class TerminalOperations(ResourceOperations):
             session_id=self._thread.session_id, thread_id=self._thread.thread_id,
         )
 
-    async def read_terminal(self, terminal_id: str) -> TerminalSnapshot:
-        return await self._call(terminal_id, lambda: self._owner._transport.read_terminal(terminal_id))
+    async def read_terminal(
+        self, terminal_id: str, *,
+        observe_wait: Callable[[float], AbstractContextManager[None]] | None = None,
+    ) -> TerminalSnapshot:
+        transport = self._owner._transport
+        # 一次读取可在轮询窗口边界返回，准入和消费输出的请求各有原预算。
+        registration = (
+            observe_wait(OPERATION_ADMISSION_WAIT_SECONDS + transport.request_timeout_seconds)
+            if observe_wait is not None else nullcontext()
+        )
+        with registration:
+            return await self._call(terminal_id, lambda: transport.read_terminal(terminal_id))
 
     async def write_terminal(
         self, *, terminal_id: str, data: str, source: str = "agent", command: str | None = None,

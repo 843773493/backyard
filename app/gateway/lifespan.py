@@ -11,7 +11,7 @@ import sys
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager
 from functools import partial
-from typing import cast
+from typing import Literal, cast
 
 import httpx
 from boxteam_plugin_sdk.lifecycle import LifetimeScope
@@ -71,7 +71,6 @@ from app.gateway.federation.store import (
 )
 from app.gateway.federation.workspace_port import (
     FederationSpokeDirectory,
-    WorkspaceCatalogPort,
     WorkspaceSessionMainPort,
 )
 from app.gateway.plugins.installation import PluginInstallations
@@ -94,6 +93,7 @@ from app.gateway.runtime.logging_consumer import (
     logging_progress_recorder,
 )
 from app.gateway.runtime.port_forwarding import PortForwardManager
+from app.gateway.runtime.process_lifecycle import wait_process_exit
 from app.gateway.runtime.process_logs import ProcessLogStore
 from app.gateway.runtime.service_plugins.runtime import plugin_runtime_lifespan
 from app.gateway.runtime.skill_sources import GatewaySkillSourceOwner
@@ -268,16 +268,23 @@ async def _lifespan_owned(
         runtime_config_provider=read_runtime_snapshot,
     )
     runtime_generation_record = None
-    registry_preserve_policy: Callable[[], bool] = lambda: startup_handoff
+    pending_promotion_committed = False
+    preserve_runtime_for_handoff: Callable[[], bool] = lambda: startup_handoff
+
+    def runtime_preservation() -> Literal["none", "adopted", "all"]:
+        if not preserve_runtime_for_handoff():
+            return "none"
+        return "adopted" if startup_handoff and not pending_promotion_committed else "all"
 
     async def close_registry() -> None:
-        preserve_runtime_for_handoff = registry_preserve_policy()
+        preserve = runtime_preservation()
         await run_sync_shielded(
             registry.close,
-            preserve_workspace_backends=preserve_runtime_for_handoff,
+            preserve_workspace_backends=preserve == "all",
+            detach_adopted_managed_processes=preserve == "adopted",
         )
         if (
-            preserve_runtime_for_handoff
+            preserve == "all"
             and runtime_generation_record is not None
             and runtime_generation_record.state == "active"
         ):
@@ -374,7 +381,7 @@ async def _lifespan_owned(
             )
         return preserve_handoff
 
-    registry_preserve_policy = should_preserve_for_handoff
+    preserve_runtime_for_handoff = should_preserve_for_handoff
 
     def observation_processes() -> Iterator[tuple[str, int]]:
         yield "gateway", os.getpid()
@@ -406,7 +413,7 @@ async def _lifespan_owned(
             workspace_root=registry.local_workspace_root,
             payload=lambda: gateway_config_reload.config.payload,
             revision=lambda: gateway_config_reload.config.revision,
-            preserve=should_preserve_for_handoff,
+            preserve=runtime_preservation,
         ) as service_plugins,
         RuntimeObservation(
             instance_id=runtime_instance_id,
@@ -435,7 +442,6 @@ async def _lifespan_owned(
         app.state.plugin_installations = plugin_installations
         app.state.external_http_client = external_http_client
         workspace_plugin_bindings = WorkspacePluginBindings(registry, service_plugins)
-        listener_scope.register(workspace_plugin_bindings.close, label="workspace-plugin-bindings")
         app.state.workspace_plugin_bindings = workspace_plugin_bindings
         retention = BundledPackageRetention(
             load_bundled_plugin_versions(), config_reload=gateway_config_reload, registry=registry,
@@ -475,10 +481,10 @@ async def _lifespan_owned(
             policy_store=federation_policy,
             control_store=federation_control,
             signing_key=load_or_create_signing_key(_gateway_root()),
-            catalog=WorkspaceCatalogPort(http_client=app.state.http_client),
             session_main=WorkspaceSessionMainPort(
                 http_client=app.state.http_client, inventory_provider=federation_inventory,
                 skill_source_owner=skill_source_owner, search_service=app.state.search_service,
+                registry=registry,
             ),
             credential_store=app.state.federation_credential_store,
             spoke_directory=FederationSpokeDirectory(provider=lambda: registered_spokes(registry)),
@@ -497,15 +503,6 @@ async def _lifespan_owned(
             )
         )
         _refresh_federation_workspace_ports(app.state.federation_rpc_service, registry)
-        port_forward_manager = PortForwardManager(
-            registry=registry,
-            storage_path=_gateway_root() / "port-forwards.json",
-            log_dir=get_runtime_log_root(),
-        )
-        app.state.port_forward_manager = port_forward_manager
-        lifetime_scope.register(port_forward_manager.close, label="port-forward-manager")
-        await port_forward_manager.restore()
-
         async def reconcile_runtime_dependents() -> None:
             await upload_processes.reconcile({
                 target.workspace_id for target in registry.targets()
@@ -527,7 +524,6 @@ async def _lifespan_owned(
             connection_drain_timeout_seconds=(
                 gateway_config.gateway_process_connection_drain_timeout_seconds
             ),
-            default_skill_groups=gateway_config.default_workspace_skill_groups,
         )
         app.state.workspace_runtime_controller = runtime_controller
         runtime_config_consumers = GatewayRuntimeConfigConsumers(
@@ -604,6 +600,8 @@ async def _lifespan_owned(
                 raise ExceptionGroup("Gateway 通道 owner 未完整关闭", errors)
 
         listener_scope.register(close_channels, label="channels")
+        # 交接会使用通道贡献入口，结清后才关闭通道观察。
+        listener_scope.register(workspace_plugin_bindings.close, label="workspace-plugin-bindings")
         listener_scope.register(app.state.federation_channel_owner.stop, label="federation-channels")
         listener_scope.register(catalog_search.stop, label="catalog-search")
         # 配置应用会验收目录消费者，须在目录关闭之前排空。
@@ -615,21 +613,21 @@ async def _lifespan_owned(
         )
         default_target = registry.local_default_workspace()
         default_workspace_id = default_target.workspace_id if default_target is not None else ""
-        active_workspace_id = registry.active_workspace
+        active_workspace_key = registry.active_workspace
         active_workspace_target = (
-            registry.resolve(active_workspace_id)
-            if active_workspace_id is not None and registry.has_target(active_workspace_id)
+            registry.resolve(active_workspace_key)
+            if active_workspace_key is not None and registry.has_target(active_workspace_key)
             else None
         )
         logger.info(
-            "Gateway 启动恢复计划: active_workspace_id=%s, target=%s, managed=%s, "
+            "Gateway 启动恢复计划: active_workspace_key=%s, workspace_id=%s, managed=%s, "
             "desired_running=%s, has_runtime=%s",
-            active_workspace_id,
+            active_workspace_key,
             active_workspace_target.workspace_id if active_workspace_target else None,
             active_workspace_target.managed if active_workspace_target else None,
             active_workspace_target.desired_running if active_workspace_target else None,
             (
-                registry.has_runtime(active_workspace_target.workspace_id)
+                registry.has_runtime(active_workspace_target.key)
                 if active_workspace_target is not None
                 else None
             ),
@@ -698,7 +696,6 @@ async def _lifespan_owned(
             sorted(managed_runtime_restore_tasks),
         )
         pending = None
-        pending_promotion_committed = False
         pending_consumer_result: GatewayRuntimeConsumerApplyResult | None = None
         try:
             await app.state.federation_channel_owner.start()
@@ -763,6 +760,25 @@ async def _lifespan_owned(
                     raise RuntimeError("Gateway pending 启动缺少 registry CAS 基线")
                 pending_revision = pending.pending_revision
                 loaded_source = "pending"
+            wait_for_previous_gateway = None
+            if startup_handoff and intent is not None and intent.old_generation is not None:
+                previous_gateway = gateway_state.get_gateway_runtime_generation(generation_id=intent.old_generation)
+                if previous_gateway is None or previous_gateway.process_id in {None, os.getpid()}:
+                    raise RuntimeError("Gateway 换代缺少旧端口转发 owner 的进程身份")
+                assert previous_gateway.process_id is not None
+                wait_for_previous_gateway = partial(
+                    wait_process_exit, previous_gateway.process_id, started_by=previous_gateway.created_at.timestamp(),
+                )
+            port_forward_manager = PortForwardManager(
+                registry=registry,
+                storage_path=_gateway_root() / "port-forwards.json",
+                log_dir=get_runtime_log_root(),
+                wait_for_previous_owner=wait_for_previous_gateway,
+            )
+            listener_scope.register(port_forward_manager.close, label="port-forward-manager")
+            app.state.port_forward_manager = port_forward_manager
+            if wait_for_previous_gateway is None:
+                await port_forward_manager.restore()
             runtime_generation_record = gateway_state.record_gateway_runtime_generation(
                 generation_id=startup_generation,
                 process_id=os.getpid(),
@@ -979,6 +995,9 @@ async def _lifespan_owned(
                     pending_consumer_result = None
                 if startup_candidate_ref:
                     await gateway_config_reload.start()
+                if wait_for_previous_gateway is not None:
+                    # Launcher 先切换入口再关闭前代；候选就绪不能等前代退出。
+                    listener_scope.start_task(port_forward_manager.restore, label="port-forward-handoff")
                 listener_ready.set()
                 startup_phase = "finished"
 
@@ -1002,11 +1021,14 @@ async def _lifespan_owned(
                 except BaseException as error:  # noqa: BLE001 - Backend 原 owner 仍须继续退出。
                     errors.append(error)
                 try:
-                    if not should_preserve_for_handoff():
+                    preserve = runtime_preservation()
+                    if preserve != "all":
                         # Backend 清理资源仍经 Gateway；监听与插件必须存活到实际退出。
                         async with registry.backend_topology_lock:
                             for owner in registry.backend_owners():
                                 async with owner.lock:
+                                    if preserve == "adopted" and owner.adopted:
+                                        continue
                                     try:
                                         await run_sync_shielded(owner.close)
                                     except BaseException as error:  # noqa: BLE001 — 全部原 owner 退出后汇总清理失败。

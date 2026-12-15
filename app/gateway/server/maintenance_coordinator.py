@@ -12,8 +12,9 @@ from dataclasses import dataclass
 from typing import Literal
 
 from app.core.failures import bounded_failure_text
+from app.schemas.update_status import MaintenancePauseResultDTO, MaintenanceUnitDTO
 
-MaintenanceTaskState = Literal["idle", "pending", "running", "failed", "paused"]
+MaintenanceTaskState = Literal["current", "pending", "running", "error", "paused"]
 
 DEFAULT_ROUND_BUDGET_SECONDS = 20.0
 
@@ -52,41 +53,42 @@ class MaintenanceCoordinator:
         task.triggered = True
         self._wake.set()
 
-    def pause(self) -> None:
-        self._paused = True
+    def set_paused(self, paused: bool) -> MaintenancePauseResultDTO:
+        self._paused = paused
+        if not paused:
+            self._wake.set()
+        return self.status()
 
-    def resume(self) -> None:
-        self._paused = False
-        self._wake.set()
-
-    def retry(self, owner_id: str) -> None:
+    def retry(self, owner_id: str) -> MaintenanceUnitDTO:
         """失败任务不自动重试；只有显式重试才清除错误并重新排队。"""
         task = self._tasks[owner_id]
+        if self._state(task) != "error":
+            raise ValueError("维护任务当前不可重试")
         task.last_error = None
-        task.triggered = True
-        self._wake.set()
+        self.schedule(owner_id)
+        return self._unit(task)
 
-    @property
-    def paused(self) -> bool:
-        return self._paused
+    def status(self) -> MaintenancePauseResultDTO:
+        return MaintenancePauseResultDTO(
+            units=[self._unit(task) for task in self._tasks.values()],
+            paused=self._paused, pause_action="resume" if self._paused else "pause",
+        )
 
-    def statuses(self) -> dict[str, dict[str, object]]:
-        return {
-            owner_id: {
-                "state": self._state(task), "runs": task.runs,
-                "last_error": task.last_error, "last_result": task.last_result,
-            }
-            for owner_id, task in self._tasks.items()
-        }
+    def _unit(self, task: MaintenanceTask) -> MaintenanceUnitDTO:
+        state = self._state(task)
+        return MaintenanceUnitDTO(
+            owner_id=task.owner_id, tier="content", resource="gateway",
+            state=state, error=task.last_error, can_retry=state == "error",
+        )
 
     def _state(self, task: MaintenanceTask) -> MaintenanceTaskState:
         if self._running == task.owner_id:
             return "running"
         if task.last_error is not None:
-            return "failed"
+            return "error"
         if task.triggered:
             return "paused" if self._paused else "pending"
-        return "idle"
+        return "current"
 
     async def run(self) -> None:
         """唯一调度循环；暂停期间不开始新任务，运行中的任务跑到安全边界结束。"""

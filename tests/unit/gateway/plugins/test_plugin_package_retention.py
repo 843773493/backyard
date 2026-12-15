@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
 
 import pytest
 
@@ -15,6 +14,7 @@ from app.gateway.server.maintenance_coordinator import (
     MaintenanceCoordinator,
     MaintenanceTask,
 )
+from app.schemas.gateway.plugin_installation import PluginCleanupVersion
 
 PACKAGE_ID = "boxteam.bundled.demo"
 CURRENT = "0.2.0"
@@ -35,7 +35,6 @@ class _RetentionDependencies:
             release_uninstalled=lambda package_id, version: self.released.append((package_id, version)),
         )
         self.workspace_plugin_bindings = SimpleNamespace(
-            referenced_bindings=list,
             read_references=self._read_references,
         )
         self.gateway_config_reload = SimpleNamespace(
@@ -55,8 +54,8 @@ class _RetentionDependencies:
     def _guard(self) -> _Guard:
         return _Guard(self)
 
-    async def _read_references(self) -> list[Any]:
-        return []
+    async def _read_references(self, versions: list[PluginCleanupVersion]) -> dict[tuple[str, str], list[str]]:
+        return {}
 
 
 class _Guard:
@@ -147,25 +146,28 @@ async def test_collect_failure_is_visible_and_waits_for_explicit_retry(
     state = _RetentionDependencies(bundled_store)
     retention = state.retention()
     coordinator = MaintenanceCoordinator()
-    coordinator.register(MaintenanceTask(OWNER_ID, retention.run_once))
+    task = MaintenanceTask(OWNER_ID, retention.run_once)
+    coordinator.register(task)
 
     state.failures_remaining = 1
     coordinator.schedule(OWNER_ID)
     assert await coordinator.run_round(budget_seconds=5.0) is False
-    failed = coordinator.statuses()[OWNER_ID]
-    assert (failed["state"], failed["runs"], failed["last_result"]) == ("failed", 0, None)
-    assert "配置锁不可用" in str(failed["last_error"])
+    failed = coordinator.status().units[0]
+    assert (failed.state, task.runs, task.last_result) == ("error", 0, None)
+    assert failed.can_retry
+    assert "配置锁不可用" in str(failed.error)
     assert _historical_root(bundled_store).is_dir()
 
     coordinator.schedule(OWNER_ID)
     assert await coordinator.run_round(budget_seconds=5.0) is False
-    assert coordinator.statuses()[OWNER_ID]["state"] == "failed"
-    assert coordinator.statuses()[OWNER_ID]["runs"] == 0
+    assert coordinator.status().units[0].state == "error"
+    assert task.runs == 0
     assert _historical_root(bundled_store).is_dir()
 
     coordinator.retry(OWNER_ID)
     assert await coordinator.run_round(budget_seconds=5.0) is False
-    recovered = coordinator.statuses()[OWNER_ID]
-    assert (recovered["state"], recovered["runs"], recovered["last_error"]) == ("idle", 1, None)
-    assert recovered["last_result"] == "removed 1 of 1"
+    recovered = coordinator.status().units[0]
+    assert (recovered.state, task.runs, recovered.error) == ("current", 1, None)
+    assert not recovered.can_retry
+    assert task.last_result == "removed 1 of 1"
     assert not _historical_root(bundled_store).exists()

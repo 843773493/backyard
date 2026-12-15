@@ -2,11 +2,7 @@
 
 from __future__ import annotations
 
-import asyncio
-import json
-import logging
-from collections.abc import Coroutine
-from dataclasses import replace
+from collections.abc import Awaitable, Callable
 
 from boxteam_plugin_sdk.request_context import (
     reset_current_request_id,
@@ -20,16 +16,12 @@ from app.core.execution_identity import (
     reset_current_gateway_id,
     set_current_gateway_id,
 )
-from app.core.failures import bounded_failure_text
-from app.core.job_event_bus import EventType
 from app.core.key_lock_pool import KeyLockPool
 from app.core.session_control_store import ThreadExecutionIntent
 from app.core.session_control_store.contracts import ThreadSelection
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
 from app.domain.itemized.execution_admission import TurnExecutionIdentity
 from app.domain.itemized.execution_queue import ExecutionQueueInput
-from app.prompting import PromptSection, internal_message_factory
-from app.schemas.event import Event
 from app.services.business.session_service import SessionService
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
@@ -47,24 +39,18 @@ from app.services.orchestration.initial_execution_binding_worker import (
 from app.services.orchestration.owner_thread_creation_factory import (
     OwnerThreadCreationFactory,
 )
-from app.services.orchestration.runtime_source_dispatcher import RuntimeSourceDispatcher
-
-logger = logging.getLogger(__name__)
 
 
 class ThreadInitialExecutionService:
     def __init__(self, *, factory: OwnerThreadCreationFactory, sessions: SessionService,
                  saver: RolloutCheckpointSaver, jobs: JobServiceProtocol,
-                 dispatcher: RuntimeSourceDispatcher) -> None:
+                 settle_terminal: Callable[[str, str], Awaitable[None]]) -> None:
         self._factory = factory
         self._sessions = sessions
         self._saver = saver
         self._jobs = jobs
-        self._dispatcher = dispatcher
+        self._settle_terminal = settle_terminal
         self._locks = KeyLockPool()
-        self._tasks: set[asyncio.Task[None]] = set()
-        self._error: BaseException | None = None
-        self._closed = False
 
     @property
     def binder(self) -> InitialExecutionBinder:
@@ -136,7 +122,7 @@ class ThreadInitialExecutionService:
                 target = InitialExecutionBindingTarget(intent=intent, execution_binding_id=intent.execution_binding_id, job_id=intent.job_id)
                 outcome = self._saver.runtime_execution_outcome(session_id, intent.thread_id, intent.execution_binding_id)
                 if outcome != "unknown":
-                    await self._report(intent.session_id, intent.job_id)
+                    await self._settle_terminal(intent.session_id, intent.job_id)
                     continue
                 binding, frozen, selection = self._binding(target)
                 gateway_token = set_current_gateway_id(frozen.gateway_id)
@@ -158,96 +144,3 @@ class ThreadInitialExecutionService:
         for node in nodes:
             if node.state == "active":
                 await self.bind_owner(node.node_id)
-
-    async def on_event(self, event: Event) -> None:
-        if event.type not in {EventType.JOB_COMPLETED, EventType.JOB_FAILED, EventType.JOB_CANCELLED} or self._closed:
-            return
-        payload = event.payload.model_dump()
-        session_id = payload.get("session_id")
-        if isinstance(session_id, str):
-            self._spawn(self._report(session_id, event.job_id))
-
-    def _spawn(self, coroutine: Coroutine[object, object, None]) -> None:
-        task = asyncio.create_task(coroutine)
-        self._tasks.add(task)
-        task.add_done_callback(self._finished)
-
-    def _finished(self, task: asyncio.Task[None]) -> None:
-        self._tasks.discard(task)
-        if not task.cancelled() and task.exception() is not None:
-            self._error = task.exception()
-            logger.error("child initial execution 回报失败", exc_info=(type(self._error), self._error, self._error.__traceback__))
-
-    async def _report(self, session_id: str, job_id: str) -> None:
-        with self._factory.for_owner_session(session_id) as thread_owner:
-            control = thread_owner.control_store
-            intent = control.find_initial_execution_intent_by_job_id(job_id)
-            if intent is None or intent.initial_state != "running":
-                return
-            record = control.get_thread_creation_record(intent.creation_idempotency_key)
-            frozen = frozen_thread_seed(record)
-            if record.task_reference is None:
-                raise RuntimeError("delegated child 缺少冻结 parent thread address")
-            parent = json.loads(record.task_reference)
-            outcome = self._saver.runtime_execution_outcome(session_id, intent.thread_id, intent.execution_binding_id)
-            if outcome == "unknown":
-                return
-            content, provenance = self._saver.execution_output(session_id, intent.thread_id, intent.execution_binding_id)
-            failure = (
-                None if outcome in {"completed", "completed_empty"}
-                else self._terminal_failure(session_id, intent.thread_id, intent.job_id)
-            )
-            message = internal_message_factory.build(
-                kind="generated_session_result",
-                control=(
-                    "这是当前会话内 child thread 的执行结果。按任务结果继续处理；"
-                    "outcome 为 failed 时 failure 给出失败原因，不得把空结果当作已完成。"
-                ),
-                sections=(PromptSection("control_context", {"outcome": outcome, "failure": failure}),
-                          PromptSection("generated_session_result", content)),
-                display_content=(
-                    "委派任务已结束，正在处理返回结果。" if failure is None
-                    else f"委派任务失败：{failure['message']}"
-                ),
-                display_provenance=replace(provenance, delegation_id=record.delegation_id),
-            )
-            gateway_token = set_current_gateway_id(frozen.gateway_id)
-            request_token = set_current_request_id(frozen.request_id)
-            try:
-                await self._dispatcher.submit(
-                    session_id, parent["parent_thread_id"], message,
-                    source_id=f"subagent:{record.delegation_id}:result",
-                    idempotency_key=f"subagent-result:{intent.admission_idempotency_key}",
-                    task_trigger="follow_up",
-                )
-            finally:
-                reset_current_request_id(request_token)
-                reset_current_gateway_id(gateway_token)
-
-    def _terminal_failure(self, session_id: str, thread_id: str, job_id: str) -> dict[str, str] | None:
-        """子执行失败时读取原终态 failure，避免父线程只看到空结果、没有原因。"""
-        try:
-            admission = self._saver.execution_admission_for_job(
-                session_id, thread_id=thread_id, job_id=job_id,
-            )
-            terminal = self._saver.execution_terminal_result(admission)
-        except (KeyError, ValueError):
-            # 准入尚未提交时不伪造原因；outcome 仍会如实告诉父线程执行失败。
-            return None
-        failure = None if terminal is None else terminal.failure
-        if not isinstance(failure, dict):
-            return None
-        code, message = failure.get("code"), failure.get("message")
-        if not isinstance(code, str) or not isinstance(message, str):
-            return None
-        return {
-            "code": bounded_failure_text(code, max_bytes=128),
-            "message": bounded_failure_text(message),
-        }
-
-    async def stop(self) -> None:
-        self._closed = True
-        while self._tasks:
-            await asyncio.gather(*tuple(self._tasks), return_exceptions=True)
-        if self._error is not None:
-            raise BaseExceptionGroup("child execution 回报失败", [self._error])

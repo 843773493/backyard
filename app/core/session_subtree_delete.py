@@ -203,6 +203,7 @@ class SessionSubtreeDeleteService:
             )
         self._session_drain_callback = session_drain_callback
         self._session_drain_holders: tuple[OperationHolderGate, ...] = ()
+        self._drain_thread_deletions: Callable[[str], Awaitable[None]] | None = None
         self._fork_retention_release_callback: Callable[[str], Awaitable[None]] | None = None
         self._fork_child_abort_callback: Callable[[str, ThreadCreationRecord], Awaitable[bool]] | None = None
         self._key_locks = KeyLockPool()
@@ -244,6 +245,8 @@ class SessionSubtreeDeleteService:
         self._session_drain_callback = callback
         self._session_drain_holders = holders
 
+    def bind_thread_deletion_drain(self, callback: Callable[[str], Awaitable[None]]) -> None:
+        self._drain_thread_deletions = callback
 
     def resolve_operation_replay_node(self, session_id: str, *, now: datetime) -> Path:
         """删除 journal 的精确定点只读窗口，调用方还须核完整 operation preimage。"""
@@ -502,6 +505,8 @@ class SessionSubtreeDeleteService:
             # 首次排空等待包含 retention/creation 的 holder 与 gate；
             # 观察点必须先于这些等待，且此时尚未持有任何排空锁。
             await observe_phase(idempotency_key, "deletion.drain_waiting/" + session_id)
+            if self._drain_thread_deletions is not None:
+                await self._drain_thread_deletions(session_id)
             # retention saga 自己按 target→source→target 取单个 gate；此处
             # 不能先持 target gate，否则 source 阶段会形成双 Session gate。
             if self._fork_retention_release_callback is not None:

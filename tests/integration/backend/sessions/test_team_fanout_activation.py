@@ -34,6 +34,7 @@ from app.domain.itemized.execution_admission import TurnExecutionIdentity
 from app.domain.itemized.hashing import sha256_jcs
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.domain.itemized.resource_activation import ResourceActivationPolicySnapshot
+from app.domain.itemized.runtime_wakeup import runtime_source_operation_digest
 from app.prompting import PromptSection, internal_message_factory
 from app.schemas.internal_v2.job import JobDispatchSnapshotDTO
 from app.schemas.internal_v2.message import MessageRunAccepted
@@ -46,6 +47,7 @@ from app.services.business.resource_derivations.team import (
     TEAM_LEDGER_SOURCE_ID,
     TEAM_RESOURCE_IDS,
     TeamFacetLoader,
+    team_facet_payload,
 )
 from app.services.business.session_service import SessionService
 from app.services.business.team.service import TeamCoordinationService
@@ -78,7 +80,13 @@ from app.services.orchestration.resource_activation import (
     ResourceActivationError,
 )
 from app.services.orchestration.runtime_source_dispatcher import RuntimeSourceDispatcher
-from app.services.orchestration.team.fanout_service import TeamFanoutService
+from app.services.orchestration.team.fanout_service import (
+    TEAM_CONTEXT_SOURCES,
+    TeamFanoutService,
+)
+from tests.integration.backend.sessions.rollout_context._channel_version_fixtures import (
+    create_legacy_team_observations,
+)
 from tests.support.catalog_session_bundle import seed_catalog_session_bundle
 from tests.unit.services.business.session_service_test_support import (
     SessionServiceConfigStub,
@@ -96,7 +104,6 @@ from app.core.workspace_identity import load_or_create_workspace_id
 from app.core.session_control_store import SessionControlStore
 from app.services.business.session_service import SessionService
 from app.services.business.team.service import TeamCoordinationService
-from app.services.infrastructure.rollout_context.checkpoint.saver import RolloutCheckpointSaver
 from app.services.infrastructure.session_trace.store import TraceEventStore
 from app.services.orchestration.owner_thread_creation_factory import OwnerThreadCreationFactory
 from app.services.orchestration.team.fanout_service import TeamFanoutService
@@ -107,25 +114,23 @@ workspace=Path(workspace)
 root=workspace/".boxteam/sessions"
 with fixture_catalog_scope(),workspace_context(load_or_create_workspace_id(workspace),workspace):
     resolver=get_session_path_resolver(root)
-    saver=RolloutCheckpointSaver(root)
     sessions=SessionService(config_service=SessionServiceConfigStub(),trace_event_store=TraceEventStore(sessions_dir=root),
         workspace_id=resolver.workspace_id,path_resolver=resolver,creation_service=get_session_creation_service(root))
     factory=OwnerThreadCreationFactory(sessions_root=root,workspace_id=resolver.workspace_id,path_resolver=resolver)
-    fanout=TeamFanoutService(factory=factory,sessions=sessions,saver=saver,dispatcher=None,publication_lock=RLock())
+    fanout=TeamFanoutService(factory=factory,sessions=sessions,dispatcher=None,publication_lock=RLock())
     with factory.for_owner_session(session) as owner:
         record=owner.control_store.list_collaboration_fanouts(pending_only=True)[-1]
-    if mode=="zero":
-        saver.receive_team_source_observation=lambda *args,**kwargs: os._exit(81)
-    else:
-        finish=SessionControlStore.finish_collaboration_delivery
-        count=0
-        def receipt(self,*args,**kwargs):
-            global count
-            finish(self,*args,**kwargs)
-            count+=1
-            if count==(1 if mode=="partial" else len(record.recipients)):
-                os._exit(82)
-        SessionControlStore.finish_collaboration_delivery=receipt
+    finish=SessionControlStore.finish_collaboration_delivery
+    count=0
+    def receipt(self,*args,**kwargs):
+        global count
+        if mode=="zero":
+            os._exit(81)
+        finish(self,*args,**kwargs)
+        count+=1
+        if count==(1 if mode=="partial" else len(record.recipients)):
+            os._exit(82)
+    SessionControlStore.finish_collaboration_delivery=receipt
     asyncio.run(fanout.reconcile(session))
 raise AssertionError("fanout退出注入未命中")
 '''
@@ -150,12 +155,12 @@ async def team_case(request):
         current_model_plan_id="default")
     with workspace_context(workspace_id, workspace):
         resolver = get_session_path_resolver(sessions_root)
-        saver = RolloutCheckpointSaver(sessions_root)
+        saver = RolloutCheckpointSaver(sessions_root, frozen_context_sources=TEAM_CONTEXT_SOURCES)
         sessions = SessionService(config_service=SessionServiceConfigStub(), trace_event_store=TraceEventStore(sessions_dir=sessions_root),
                                   workspace_id=workspace_id, path_resolver=resolver, creation_service=get_session_creation_service(sessions_root))
         factory = OwnerThreadCreationFactory(sessions_root=sessions_root, workspace_id=workspace_id, path_resolver=resolver)
         lock = RLock()
-        fanout = TeamFanoutService(factory=factory, sessions=sessions, saver=saver, dispatcher=RejectDispatcher(), publication_lock=lock)
+        fanout = TeamFanoutService(factory=factory, sessions=sessions, dispatcher=RejectDispatcher(), publication_lock=lock)
         store = TeamStore(factory=factory, write_admission=sessions.session_write_admission)
         with factory.for_owner_session(SESSION) as thread_owner:
             control = thread_owner.control_store
@@ -272,7 +277,7 @@ async def test_archive_reconciles_original_wakeup_without_later_dispatch(team_ca
     await case.fanout.start()
     assert await case.fanout.dispatch(SESSION, revision) is None
     assert all(item.available for item in subscribe(case, thread=child)[0].snapshots())
-    assert (revision in {row[0] for row in observation_rows(case, child)}) == delivered_before_archive
+    assert (revision in delivered_revisions(case, child)) == delivered_before_archive
 
 
 def subscribe(case, *, thread=None, fanout=None):
@@ -326,38 +331,42 @@ async def test_leaving_team_withdraws_active_membership_without_changing_delegat
     ]
 
 
-def observation_rows(case, thread):
-    index = case.saver._storage.storage.index_path(SESSION, "", thread_id=thread)
-    with sqlite3.connect(index.as_uri() + "?mode=ro", uri=True) as connection:
-        return connection.execute("SELECT ledger_revision,event_hash,facet_hashes_json FROM team_source_observations ORDER BY ledger_revision").fetchall()
+def delivered_revisions(case, thread):
+    return [record.ledger_revision for record in case.control.list_collaboration_fanouts()
+            if any(item.thread_id == thread and item.state == "delivered" for item in record.recipients)]
 
 
 @pytest.mark.asyncio
 async def test_schema27_receipts_preserve_frozen_facets_after_explicit_upgrade(team_case):
     case = team_case
-    await create_member(case, "migration-member")
+    child = await create_member(case, "migration-member")
     await case.fanout.reconcile(SESSION)
-    expected = observation_rows(case, case.main)
+    record = case.control.get_collaboration_fanout(delivered_revisions(case, case.main)[-1])
+    payload = json.loads(record.payload_json)
+    expected = json.dumps({
+        facet: sha256_jcs(team_facet_payload(payload, thread_id=case.main, facet=facet))
+        for facet in TEAM_FACETS
+    }, sort_keys=True, separators=(",", ":"))
+    for member in payload["members"]:
+        assert member["child_thread_id"] == child
+        member["task_seed"] = case.control.get_collaboration_member(member["delegation_id"]).task_seed
+        del member["team_id"]
     storage = case.saver._storage.storage
+    storage.initialize(SESSION, "", thread_id=case.main)
     with sqlite3.connect(storage.index_path(SESSION, "", thread_id=case.main)) as connection:
-        connection.execute("ALTER TABLE team_source_observations RENAME COLUMN facet_hashes_json TO payload_json")
-        for revision, _event_hash, _hashes in expected:
-            payload = json.loads(case.control.get_collaboration_fanout(revision).payload_json)
-            for member in payload["members"]:
-                member["task_seed"] = case.control.get_collaboration_member(member["delegation_id"]).task_seed
-                del member["team_id"]
-            connection.execute("UPDATE team_source_observations SET payload_json=? WHERE ledger_revision=?",
-                               (json.dumps(payload), revision))
+        assert connection.execute("SELECT 1 FROM sqlite_schema WHERE name='team_source_observations'").fetchone() is None
+        create_legacy_team_observations(connection)
+        connection.execute("INSERT INTO team_source_observations VALUES (?,?,?,?,?)",
+                           (SESSION, case.main, record.ledger_revision, record.event_hash, json.dumps(payload)))
         connection.execute("UPDATE database_meta SET schema_version=27")
         connection.execute("UPDATE schema_migrations SET to_version=27,migration_name='rollout_sqlite_v27',migration_checksum=? WHERE from_version=0",
                            (hashlib.sha256(b"rollout_sqlite_v27").hexdigest(),))
-    case.saver = RolloutCheckpointSaver(case.root)
     case.saver._storage.storage.migrate_schema(case.main, session_id=SESSION, to_version=28,
         migration_name="team_observations_027_028", migration_sql=TEAM_OBSERVATIONS_MIGRATION_SQL)
-    assert observation_rows(case, case.main) == expected
-    for revision, event_hash, _hashes in expected:
-        case.saver.require_team_source_observation(SESSION, case.main, ledger_revision=revision,
-            event_hash=event_hash, payload_json=case.control.get_collaboration_fanout(revision).payload_json)
+    with sqlite3.connect(storage.index_path(SESSION, "", thread_id=case.main)) as connection:
+        assert connection.execute("SELECT ledger_revision,event_hash,facet_hashes_json FROM team_source_observations").fetchall() == [
+            (record.ledger_revision, record.event_hash, expected),
+        ]
 
 
 def admission(case, ordinal):
@@ -386,38 +395,34 @@ def prepare(case, active, frozen, key, wire):
 async def test_partial_fanout_cold_restart_only_recovers_pending_and_rejects_old_token(team_case, monkeypatch):
     case = team_case
     children = [await create_member(case, name) for name in ("one", "two")]
-    original = case.saver.receive_team_source_observation
+    original = SessionControlStore.finish_collaboration_delivery
     calls = Counter()
 
-    def fail_one(session_id, thread_id, **kwargs):
+    def fail_one(control, revision, thread_id, **kwargs):
         calls[thread_id] += 1
         if thread_id == children[0]:
-            original(session_id, thread_id, **kwargs)
-            raise OSError("observation 已提交但 delivery receipt 前失败")
-        original(session_id, thread_id, **kwargs)
+            raise OSError("投递回执提交失败")
+        original(control, revision, thread_id, **kwargs)
 
-    monkeypatch.setattr(case.saver, "receive_team_source_observation", fail_one)
+    monkeypatch.setattr(SessionControlStore, "finish_collaboration_delivery", fail_one)
     with pytest.raises(ExceptionGroup, match="部分投递失败"):
         await case.fanout.reconcile(SESSION)
     records = case.control.list_collaboration_fanouts(pending_only=True)
     assert records and all(any(item.thread_id == children[0] and item.error for item in row.recipients) for row in records)
     tokens = {record.ledger_revision: case.control.get_lease(record.lease_id).fencing_token for record in records}
-    first_observations = observation_rows(case, children[0])
-    monkeypatch.setattr(case.saver, "receive_team_source_observation", original)
-    recovered = TeamFanoutService(factory=case.factory, sessions=case.sessions, saver=case.saver, dispatcher=RejectDispatcher(), publication_lock=case.lock)
+    first_delivered = set(delivered_revisions(case, children[0]))
+    monkeypatch.setattr(SessionControlStore, "finish_collaboration_delivery", original)
+    recovered = TeamFanoutService(factory=case.factory, sessions=case.sessions, dispatcher=RejectDispatcher(), publication_lock=case.lock)
     await recovered.start()
     try:
         assert case.control.list_collaboration_fanouts(pending_only=True) == ()
-        assert observation_rows(case, children[0]) == first_observations
+        assert set(delivered_revisions(case, children[0])) == first_delivered | set(tokens)
         assert all(item.available for item in subscribe(case, thread=children[0], fanout=recovered)[0].snapshots())
         for row in records:
             with pytest.raises(RuntimeError, match="lease/token"):
                 case.control.finish_collaboration_delivery(row.ledger_revision, children[0], fencing_token=tokens[row.ledger_revision], outcome="delivered")
         for child in children:
-            assert case.saver._storage.checkpoints.read_context_source_control_states(SESSION, thread_id=child) == ()
-            with sqlite3.connect(case.saver._storage.storage.index_path(SESSION, "", thread_id=child)) as connection:
-                assert connection.execute("SELECT count(*) FROM item_catalog").fetchone()[0] == 0
-                assert connection.execute("SELECT count(*) FROM executions").fetchone()[0] == 0
+            assert not case.saver._storage.storage.index_path(SESSION, "", thread_id=child).exists()
     finally:
         await recovered.stop()
 
@@ -469,7 +474,7 @@ async def test_required_unready_revision_blocks_dispatch_and_ready_without_sourc
         await coordinator(case, registry).freeze_execution(admission=admission(case, 1),
             policy=ResourceActivationPolicySnapshot(default_boundary="turn", boundaries={}))
     await case.fanout.reconcile(SESSION)
-    assert max(revision for revision, _hash, _payload in observation_rows(case, case.main)) == latest
+    assert max(delivered_revisions(case, case.main)) == latest
     frozen = await coordinator(case, registry).freeze_execution(admission=case.saver.execution_admission(SESSION, thread_id=case.main,
         execution_id=case.saver.execution_for_turn(SESSION, thread_id=case.main, turn_id="turn-1")),
         policy=ResourceActivationPolicySnapshot(default_boundary="turn", boundaries={}))
@@ -621,7 +626,7 @@ async def test_real_fanout_uses_versioned_graph_loaders_and_accepted_inputs_only
         assert descriptor.loader_version == TeamFacetLoader.version
     (case.context.artifacts_dir / "team-loader-actual.json").write_text(json.dumps({
         "loader_calls": calls,
-        "observations": observation_rows(case, case.main),
+        "delivered_revisions": delivered_revisions(case, case.main),
         "snapshots": [{"resource_id": snapshot.resource_id, "revision": snapshot.revision,
                        "generation": snapshot.generation, "payload": snapshot.payload,
                        "source_lineage": snapshot.source_lineage} for snapshot in registry.snapshots()],
@@ -645,7 +650,7 @@ async def test_tail_guidance_seal_and_restart_keep_old_item_bytes_and_independen
     with sqlite3.connect(index) as connection:
         before = connection.execute("SELECT * FROM item_catalog ORDER BY item_sequence").fetchall()
         source_count = connection.execute("SELECT count(*) FROM context_source_control_states").fetchone()[0]
-    assert source_count == 0
+    assert source_count == len(TEAM_FACETS)
     await commit_board(case, name="未seal中间变化")
     await commit_board(case, name="只激活最新变化")
     await case.fanout.reconcile(SESSION)
@@ -655,7 +660,7 @@ async def test_tail_guidance_seal_and_restart_keep_old_item_bytes_and_independen
     with sqlite3.connect(index) as connection:
         after = connection.execute("SELECT * FROM item_catalog ORDER BY item_sequence").fetchall()
         assert after[:len(before)] == before
-        assert connection.execute("SELECT count(*) FROM context_source_control_states").fetchone()[0] == 0
+        assert connection.execute("SELECT count(*) FROM context_source_control_states").fetchone()[0] == len(TEAM_FACETS)
     assert after == before
     second_assembly = case.saver.get_context_assembly(SESSION, case.main, assembly_id=second["assembly_id"])
     first_frames = first_assembly.seal_binding.prefix.state.frames
@@ -714,14 +719,14 @@ async def test_process_exit_after_zero_partial_all_delivery_recovers_same_origin
     assert len(pending) == {"zero": 3, "partial": 2, "all": 0}[mode]
     assert interrupted.state == "pending"
     counts = Counter()
-    receive = case.saver.receive_team_source_observation
+    receive = SessionControlStore.finish_collaboration_delivery
 
-    def observed(session_id, thread_id, **kwargs):
+    def observed(control, revision, thread_id, **kwargs):
         counts[thread_id] += 1
-        receive(session_id, thread_id, **kwargs)
+        receive(control, revision, thread_id, **kwargs)
 
-    monkeypatch.setattr(case.saver, "receive_team_source_observation", observed)
-    recovered = TeamFanoutService(factory=case.factory, sessions=case.sessions, saver=case.saver, dispatcher=RejectDispatcher(), publication_lock=case.lock)
+    monkeypatch.setattr(SessionControlStore, "finish_collaboration_delivery", observed)
+    recovered = TeamFanoutService(factory=case.factory, sessions=case.sessions, dispatcher=RejectDispatcher(), publication_lock=case.lock)
     await recovered.start()
     try:
         assert set(counts) == pending
@@ -731,7 +736,7 @@ async def test_process_exit_after_zero_partial_all_delivery_recovers_same_origin
         assert finished.state == "completed"
         assert case.control.get_lease(record.lease_id).state == "completed"
         for thread in (case.main, *children):
-            assert sum(row[0] == revision for row in observation_rows(case, thread)) == 1
+            assert delivered_revisions(case, thread).count(revision) == 1
         with pytest.raises(RuntimeError, match="lease/token"):
             case.control.finish_collaboration_delivery(revision, case.main, fencing_token=old_token, outcome="delivered")
     finally:
@@ -801,7 +806,7 @@ async def test_original_wakeup_receipt_recovers_without_second_admission_or_job(
         await service.assign_task(requester_session_id=SESSION, requester_thread_id=case.main,
             team_id=case.board.team_id, assignee_thread_id=case.main, title=f"无关任务{index}", description="不触发通知",
             phase="test", cycle=1, depends_on_task_ids=[], start_assignee=False)
-    recovered = TeamFanoutService(factory=case.factory, sessions=case.sessions, saver=case.saver,
+    recovered = TeamFanoutService(factory=case.factory, sessions=case.sessions,
         dispatcher=dispatcher, publication_lock=case.lock)
     fresh_store = TeamStore(factory=case.factory, write_admission=case.sessions.session_write_admission)
     fresh = TeamCoordinationService(store=fresh_store, session_service=case.sessions, fanout=recovered,
@@ -859,7 +864,7 @@ async def test_cancel_registered_assignment_withdraws_original_wakeup_on_recover
         raise OSError(errno.EIO, "来源接收方写入不可用")
 
     with monkeypatch.context() as unavailable:
-        unavailable.setattr(case.saver, "receive_team_source_observation", blocked_delivery)
+        unavailable.setattr(SessionControlStore, "finish_collaboration_delivery", blocked_delivery)
         cancelled = await service.control_task(
             session_id=SESSION, thread_id=case.main, team_id=case.board.team_id, task_id=task.task_id,
             action="cancel", expected_execution_id=None,
@@ -943,7 +948,7 @@ async def test_cancelling_queued_team_continuation_releases_original_pause(team_
     async with asyncio.timeout(5), asyncio.TaskGroup() as tasks, jobs.thread_input_admission(SESSION, child):
         following = tasks.create_task(dispatcher.submit(SESSION, child,
             internal_message_factory.build(kind="checkpoint_reminder", control="同 Thread 的另一条运行时通知"),
-            source_id="other-notice", idempotency_key="other-notice"))
+            source_id="other-notice", idempotency_key="other-notice", task_trigger="follow_up"))
         await dispatch_entered.wait()
         # 只提交继续准入，复现进程退出时尚未打开暂停门的持久状态。
         resumed_job_id = await dispatcher.resume_execution(await queue.pause_state(SESSION, child))
@@ -967,7 +972,7 @@ async def test_cancelling_queued_team_continuation_releases_original_pause(team_
                 tool_set=ToolSetSnapshot(selection_revision=sha256_jcs({}), tools=()))
         selected = {ref.ref_id for ref in plan.refs}
         assert f"item-{original_record.input.message_id}" in selected
-        resume_hint = f"item-resume-{dispatcher._digest(SESSION, child, pause.pause_id)}"
+        resume_hint = f"item-resume-{runtime_source_operation_digest(SESSION, child, pause.pause_id)}"
         assert resume_hint not in selected
     finally:
         await jobs.stop_session_jobs(SESSION, thread_id=child, delete_records=False)
@@ -983,17 +988,17 @@ async def test_recipient_native_failure_retains_pending_identity_and_recovers_on
     await case.fanout.reconcile(SESSION)
     revision = await commit_board(case, name="固定失败与恢复身份")
     original = case.control.get_collaboration_fanout(revision)
-    receive = case.saver.receive_team_source_observation
+    receive = SessionControlStore.finish_collaboration_delivery
     calls = Counter()
 
-    def fail_one(session_id, thread_id, **kwargs):
+    def fail_one(control, revision, thread_id, **kwargs):
         calls[thread_id] += 1
         if thread_id == child:
             raise native_team_failure
-        receive(session_id, thread_id, **kwargs)
+        receive(control, revision, thread_id, **kwargs)
 
     with monkeypatch.context() as fault:
-        fault.setattr(case.saver, "receive_team_source_observation", fail_one)
+        fault.setattr(SessionControlStore, "finish_collaboration_delivery", fail_one)
         with pytest.raises(ExceptionGroup) as caught:
             await case.fanout.reconcile(SESSION)
     assert caught.value.exceptions == (native_team_failure,)
@@ -1009,20 +1014,20 @@ async def test_recipient_native_failure_retains_pending_identity_and_recovers_on
         assert "private" not in "\n".join(cold.connection.iterdump())
     assert any(record.exc_info and record.exc_info[1] is native_team_failure for record in caplog.records)
     assert next(item for item in failed.recipients if item.thread_id == case.main).state == "delivered"
-    assert {thread for thread in (case.main, child) if any(row[0] == revision for row in observation_rows(case, thread))} == {case.main}
+    assert {thread for thread in (case.main, child) if revision in delivered_revisions(case, thread)} == {case.main}
 
-    def retry(session_id, thread_id, **kwargs):
+    def retry(control, revision, thread_id, **kwargs):
         calls[thread_id] += 1
-        receive(session_id, thread_id, **kwargs)
+        receive(control, revision, thread_id, **kwargs)
 
     with monkeypatch.context() as retrying:
-        retrying.setattr(case.saver, "receive_team_source_observation", retry)
+        retrying.setattr(SessionControlStore, "finish_collaboration_delivery", retry)
         await case.fanout.reconcile(SESSION)
     finished = case.control.get_collaboration_fanout(revision)
     assert (finished.lease_id, finished.payload_json, finished.event_hash) == (original.lease_id, original.payload_json, original.event_hash)
     assert finished.state == "completed" and all(item.state == "delivered" and item.error is None for item in finished.recipients)
     assert calls == Counter({child: 2, case.main: 1})
-    assert all(sum(row[0] == revision for row in observation_rows(case, thread)) == 1 for thread in (case.main, child))
+    assert all(delivered_revisions(case, thread).count(revision) == 1 for thread in (case.main, child))
 
 
 

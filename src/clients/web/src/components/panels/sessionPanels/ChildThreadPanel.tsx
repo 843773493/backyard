@@ -12,6 +12,7 @@ import type { useChildThreadConversation } from "../../../hooks/sessionTurnHisto
 import ChildThreadConversation from "./ChildThreadConversation";
 import type { ChildThreadForkPoint } from "./ChildThreadConversation";
 import { useChatItemMenu, type ChatItemMenuAction } from "../../chat/itemContextMenu";
+import TooltipButton from "../../overlays/TooltipButton";
 import ChildThreadTeamCard, { isUnsettledTeamTask, type ChildThreadTeamActions } from "./ChildThreadTeamCard";
 
 /** child thread 在列表中的图标；用分支语义表达“从 owner 会话派生”。 */
@@ -34,7 +35,7 @@ export default function ChildThreadPanel({
   onRefresh,
   onOpenMainThread,
   onOpenThread,
-  onForkFromThread, onArchiveThread, archiveButton,
+  onForkFromThread, onArchiveThread, onDeleteThread, onDeleteSession, archiveButton,
   teamFilter = "all",
   onTeamFilterChange,
   onCreateTeam,
@@ -58,6 +59,8 @@ export default function ChildThreadPanel({
   onOpenMainThread: () => void;
   onOpenThread: (thread: ChildThreadSummary) => void;
   onArchiveThread?: (threadId: string) => Promise<void>;
+  onDeleteThread?: (threadId: string, title: string) => Promise<void>;
+  onDeleteSession?: () => Promise<void>;
   archiveButton?: React.ReactNode;
   onForkFromThread?: (threadId: string, point: ChildThreadForkPoint) => void;
   teamFilter?: string;
@@ -81,6 +84,7 @@ export default function ChildThreadPanel({
     if (selectedThreadId) onForkFromThreadRef.current?.(selectedThreadId, point);
   }, []);
   const membership = new Map(teams.flatMap(team => team.members.map(member => [member.thread_id, team] as const)));
+  const isMainCurrent = mainThreadId !== null && mainThreadId === activeThreadId;
   const unassignedThreads = threads.filter(thread => !membership.has(thread.thread_id));
   const filter = teamFilter === "unassigned" || teams.some(team => team.team_id === teamFilter) ? teamFilter : "all";
   const showTeamFilter = onTeamFilterChange && (teams.length > 0 || filter === "unassigned");
@@ -124,7 +128,7 @@ export default function ChildThreadPanel({
   }
 
   const handleCopyThreadId = (threadId: string) => {
-    void copyTextToClipboard(threadId)
+    return copyTextToClipboard(threadId)
       .then(() => {
         setNoticeError(false);
         setNotice(t("child.copied", threadId));
@@ -136,6 +140,17 @@ export default function ChildThreadPanel({
         );
       });
   };
+
+  function threadActions(threadId: string, canFork: boolean): ChatItemMenuAction[] {
+    return [
+      ...(onForkFromThread && canFork ? [{
+        id: "forkThread", label: t("child.fork"), tooltip: t("child.fork"),
+        run: () => onForkFromThread(threadId, {}),
+      }] : []),
+      { id: "copyThreadId", label: t("resources.copyId"), tooltip: t("child.copyId", threadId),
+        run: () => handleCopyThreadId(threadId) },
+    ];
+  }
 
   async function submitTeam(name: string) {
     if (!onCreateTeam || creatingTeam) return;
@@ -230,30 +245,33 @@ export default function ChildThreadPanel({
               data-thread-id={mainThreadId ?? undefined}
             >
               <div className="child-thread-row">
-                <button
+                <ChildThreadRowButton
                   type="button"
                   className="child-thread-main button-with-icon"
                   onClick={() => {
                     if (mainThreadId) onOpenMainThread();
                   }}
                   disabled={!mainThreadId}
-                  title={t("child.openMain")}
+                  tooltip={isMainCurrent ? `${t("child.openMain")}\n${t("child.currentThread")}` : t("child.openMain")}
+                  actions={mainThreadId ? () => [...threadActions(mainThreadId, true),
+                    ...(onDeleteSession ? [{ id: "deleteSession", label: t("navigation.sessions.permanentlyDelete"), tooltip: t("navigation.sessions.permanentlyDelete"), run: onDeleteSession }] : []),
+                  ] : undefined}
                   aria-label={t("child.openMain")}
-                  aria-current={mainThreadId === activeThreadId ? "page" : undefined}
+                  aria-current={isMainCurrent ? "page" : undefined}
                 >
                   <span
                     className="child-thread-icon codicon codicon-home"
                     aria-hidden="true"
                   />
                   <span className="child-thread-copy">
-                    <strong title={t("child.mainDescription")}>{t("child.main")}</strong>
+                    <strong>{t("child.main")}</strong>
                   </span>
-                  <span className="child-thread-status child-thread-status-running">
-                    {mainThreadId !== null && mainThreadId === activeThreadId
-                      ? t("child.currentThread")
-                      : t("child.main")}
-                  </span>
-                </button>
+                  {isMainCurrent ? (
+                    <span className="child-thread-status child-thread-status-running">
+                      <span className="child-thread-status-label">{t("child.currentThread")}</span>
+                    </span>
+                  ) : null}
+                </ChildThreadRowButton>
               </div>
             </article>
           ) : null}
@@ -268,8 +286,32 @@ export default function ChildThreadPanel({
             const isCurrent = thread.thread_id === activeThreadId;
             const team = membership.get(thread.thread_id);
             const archive = thread.archive_operation;
-            const archiveStatus = archive?.state === "running" ? archive.error_detail ?? t("thread.archive.stopping")
-              : archive?.state === "rejected" ? archive.error_detail ?? t("thread.archive.failed") : null;
+            const statusLabel = archive?.state === "running" ? t("thread.archive.stopping")
+              : archive?.state === "rejected" ? t("thread.archive.failed") : childThreadStatusLabel(thread.status);
+            const status = archive?.state === "running" ? "pending" : archive?.state === "rejected" ? "failed" : thread.status;
+            const title = thread.title ?? thread.thread_id;
+            const subtitle = [team?.name, thread.subagent_type ?? thread.role, formatDateTime(thread.created_at)]
+              .filter(Boolean).join(" · ");
+            const hasReport = Boolean(thread.report_turn_id && thread.report_status && thread.report_status !== "unknown");
+            const unreadReport = hasReport && conversation.isUnread(thread);
+            const reportLabel = t(unreadReport ? "child.newReport" : "child.report");
+            const runtime = thread.runtime;
+            const tooltip = [
+              t("child.openConversation", title),
+              subtitle,
+              statusLabel,
+              archive?.error_detail,
+              runtime && [
+                { cold: t("child.runtime.cold"), loading: t("child.runtime.loading"), resident: t("child.runtime.resident"),
+                  unloading: t("child.runtime.unloading") }[runtime.residency],
+                runtime.cold_eligible ? t("child.runtime.eligible") : "",
+                runtime.last_activity_at ? t("child.lastActivity", formatDateTime(runtime.last_activity_at)) : "",
+                runtime.idle_deadline ? t("child.idleDeadline", formatDateTime(runtime.idle_deadline)) : "",
+              ].filter(Boolean).join(" · "),
+              ...(runtime?.blockers.map(blocker => blocker.reason) ?? []),
+              thread.admission_state || thread.collaboration_state
+                ? t("child.admission", thread.admission_state ?? t("child.unknown"), thread.collaboration_state ?? t("child.unknown")) : null,
+            ].filter(Boolean).join("\n");
             return (
               <article
                 key={thread.thread_id}
@@ -282,65 +324,41 @@ export default function ChildThreadPanel({
                   <ChildThreadRowButton
                     type="button"
                     className="child-thread-main button-with-icon"
-                    actions={archive?.state !== "running" && (onMembershipChange || onArchiveThread) ? () => [
-                      ...membershipActions(thread.thread_id),
-                      ...(onArchiveThread ? [{ id: "archiveThread", label: t("thread.archive.archiveThread"), tooltip: t("thread.archive.archiveThread"),
-                        run: () => onArchiveThread(thread.thread_id) }] : []),
-                    ] : undefined}
+                    actions={() => [
+                      ...threadActions(thread.thread_id, archive?.state !== "running"),
+                      ...(archive?.state === "running" ? [] : [
+                        ...membershipActions(thread.thread_id),
+                        ...(onArchiveThread ? [{ id: "archiveThread", label: t("thread.archive.archiveThread"), tooltip: t("thread.archive.archiveThread"),
+                          run: () => onArchiveThread(thread.thread_id) }] : []),
+                        ...(onDeleteThread ? [{ id: "deleteThread", label: t("thread.deletion.action"), tooltip: t("thread.deletion.action"),
+                          run: () => onDeleteThread(thread.thread_id, title) }] : []),
+                      ]),
+                    ]}
                     onMenuVisibility={visible => setMenuOrder(visible ? visibleThreads.map(item => item.thread_id) : null)}
                     aria-current={isCurrent ? "page" : undefined}
                     onClick={() => onOpenThread(thread)}
-                    title={archiveStatus ?? t("child.openConversation", thread.title ?? thread.thread_id)}
+                    tooltip={tooltip}
                   >
                     <span
                       className={`child-thread-icon codicon ${CHILD_THREAD_ICON}`}
                       aria-hidden="true"
                     />
                     <span className="child-thread-copy">
-                      <strong>{thread.title ?? thread.thread_id}</strong>
-                      <small title={team?.name}>
-                        {team && `${team.name} · `}{thread.subagent_type ?? thread.role ?? "child thread"} · {formatDateTime(thread.created_at)}
-                      </small>
+                      <strong>{title}</strong>
                     </span>
                     <span
-                      className={`child-thread-status ${childThreadStatusClass(thread.status)}`}
+                      className={`child-thread-status ${childThreadStatusClass(status)}`}
                     >
-                      {archive?.state === "running" ? t("thread.archive.stopping")
-                        : archive?.state === "rejected" ? t("thread.archive.failed") : childThreadStatusLabel(thread.status)}
+                      <span className="child-thread-status-label">{statusLabel}</span>
                     </span>
                   </ChildThreadRowButton>
-                  {onForkFromThread ? <button type="button" className="child-thread-copy-id" onClick={() => onForkFromThread(thread.thread_id, {})} aria-label={t("child.fork")} title={t("child.fork")}>
-                    <span className="codicon codicon-git-branch" aria-hidden="true" />
-                  </button> : null}
-                  <button
-                    type="button"
-                    className="child-thread-copy-id"
-                    onClick={() => handleCopyThreadId(thread.thread_id)}
-                    title={t("child.copyId", thread.thread_id)}
-                    aria-label={t("child.copyId", thread.thread_id)}
-                  >
-                    <span className="codicon codicon-copy" aria-hidden="true" />
-                  </button>
+                  {hasReport ? (
+                    <TooltipButton type="button" className={`resource-icon-button child-thread-report-link${unreadReport ? " is-unread" : ""}`}
+                      aria-label={reportLabel} tooltip={reportLabel} onClick={() => conversation.selectThread(thread.thread_id, "report")}>
+                      <span className="codicon codicon-file" aria-hidden="true" />
+                    </TooltipButton>
+                  ) : null}
                 </div>
-                {thread.runtime ? (
-                  <div className="child-thread-runtime">
-                    {{ cold: t("child.runtime.cold"), loading: t("child.runtime.loading"), resident: t("child.runtime.resident"), unloading: t("child.runtime.unloading") }[thread.runtime.residency]}
-                    {thread.runtime.cold_eligible ? t("child.runtime.eligible") : ""}
-                    {thread.runtime.last_activity_at ? t("child.lastActivity", formatDateTime(thread.runtime.last_activity_at)) : ""}
-                    {thread.runtime.idle_deadline ? t("child.idleDeadline", formatDateTime(thread.runtime.idle_deadline)) : ""}
-                    {thread.runtime.blockers.map((blocker) => <div key={blocker.kind}>{blocker.reason}</div>)}
-                  </div>
-                ) : null}
-                {thread.report_turn_id && thread.report_status && thread.report_status !== "unknown" ? (
-                  <button type="button" className="child-thread-report-link" onClick={() => conversation.selectThread(thread.thread_id, "report")}>
-                    {t(conversation.isUnread(thread) ? "child.newReport" : "child.report")}
-                  </button>
-                ) : null}
-                {thread.admission_state || thread.collaboration_state ? (
-                  <div className="child-thread-job-status">
-                    {t("child.admission", thread.admission_state ?? t("child.unknown"), thread.collaboration_state ?? t("child.unknown"))}
-                  </div>
-                ) : null}
               </article>
             );
           })}
@@ -356,10 +374,10 @@ export default function ChildThreadPanel({
   );
 }
 
-export function ChildThreadRowButton({ actions, onMenuVisibility, ...props }: ComponentProps<"button"> & {
+export function ChildThreadRowButton({ actions, onMenuVisibility, ...props }: ComponentProps<typeof TooltipButton> & {
   actions?: () => ChatItemMenuAction[];
   onMenuVisibility?: (visible: boolean) => void;
 }) {
   const menu = useChatItemMenu(() => actions?.() ?? [], Boolean(actions), undefined, onMenuVisibility);
-  return <button {...props} {...menu} />;
+  return <TooltipButton {...props} {...menu} />;
 }

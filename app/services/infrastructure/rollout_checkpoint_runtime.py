@@ -28,6 +28,9 @@ from app.services.infrastructure.rollout_context.checkpoint.writer import (
 from app.services.infrastructure.rollout_context.runtime.composer import (
     ContextPlanComposer,
 )
+from app.services.infrastructure.rollout_context.runtime.context_sources.activation_context import (
+    FrozenResourceContextSource,
+)
 from app.services.infrastructure.rollout_context.runtime.detail_store import (
     ContextPlanDetailStore,
 )
@@ -51,6 +54,7 @@ class RolloutCheckpointRuntime:
         serde: JsonPlusSerializer | None = None,
         attachment_store: AttachmentBlobStore | None = None,
         tool_outputs: ToolOutputStore | None = None,
+        frozen_context_sources: tuple[FrozenResourceContextSource, ...] = (),
     ) -> None:
         self.sessions_dir = Path(sessions_dir).resolve()
         self._path_resolver = get_session_path_resolver(self.sessions_dir)
@@ -81,6 +85,7 @@ class RolloutCheckpointRuntime:
             history_reader=self.history_reader,
             detail_store=self.context_plan_detail_store,
             attachment_store=attachment_store,
+            frozen_context_sources=frozen_context_sources,
         )
 
     async def prune_context_plan_details(self) -> int:

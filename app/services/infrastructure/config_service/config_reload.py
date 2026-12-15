@@ -222,7 +222,8 @@ class ConfigReloadMixin:
                 await self._prepare_workspace_plugin_candidates(
                     previous=previous, candidate=candidate, candidate_id=pending.candidate_id,
                     gateway_id=str(source_edit["gateway_id"]) if source_edit is not None else None,
-                    apply_id=apply_id, attempt_id=attempt_id, record=record_side_effect,
+                    apply_id=apply_id, attempt_id=attempt_id,
+                    fencing_token=claim.fencing_token if claim is not None else None, record=record_side_effect,
                 )
                 activate = await candidate_applier(previous, candidate, scope, record_side_effect)
                 if not callable(activate):

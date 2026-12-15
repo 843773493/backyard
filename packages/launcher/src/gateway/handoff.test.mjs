@@ -12,6 +12,7 @@ async function observeHandoff(scenario, supervisorUrl, controlUrl, lifetimeUrl, 
   const { default: net } = await import("node:net");
   const { existsSync } = await import("node:fs");
   const { requestGatewayHandoff, superviseGateway, waitForGateway } = await import(supervisorUrl);
+  const { ownedProcessFixture } = await import(new URL("./process-fixture.mjs", supervisorUrl).href);
   const { createGatewaySupervisorControl, gatewaySupervisorControlAddress, requestGatewaySupervisorControl } = await import(controlUrl);
   const { listenServer, closeServer } = await import(lifetimeUrl);
   const { createRuntimeLogger, loadRuntimeLogContract } = await import(loggingUrl);
@@ -79,7 +80,7 @@ async function observeHandoff(scenario, supervisorUrl, controlUrl, lifetimeUrl, 
     onRuntimeLogging(payload) {
       return runtimeLoggingControl(payload, { service: "launcher", token: "fixture-token", contract, logger });
     },
-    spawnImpl(_command, args, options) {
+    spawnProcess([_command, ...args], options) {
       const child = new EventEmitter();
       child.exitCode = null;
       child.signalCode = null;
@@ -134,7 +135,7 @@ async function observeHandoff(scenario, supervisorUrl, controlUrl, lifetimeUrl, 
       const privatePort = Number(args[args.indexOf("--port") + 1]);
       server.once("error", (error) => child.emit("error", error));
       server.listen(privatePort, "127.0.0.1");
-      return child;
+      return ownedProcessFixture(child);
     },
   }).then((value) => ({ value }), (error) => ({ error }));
   async function waitForControl() {

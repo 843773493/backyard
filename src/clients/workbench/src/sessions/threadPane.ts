@@ -20,6 +20,7 @@ import { IThemeService } from '../../upstream/src/vs/platform/theme/common/theme
 import { IStorageService } from '../../upstream/src/vs/platform/storage/common/storage.js';
 import { IEditorService } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 import { ICommandService } from '../../upstream/src/vs/platform/commands/common/commands.js';
+import { IContextKeyService } from '../../upstream/src/vs/platform/contextkey/common/contextkey.js';
 import { Dimension } from '../../upstream/src/vs/base/browser/dom.js';
 import { toAction } from '../../upstream/src/vs/base/common/actions.js';
 import { CancellationToken } from '../../upstream/src/vs/base/common/cancellation.js';
@@ -32,6 +33,7 @@ import { threadOpenOptions, ThreadInput, UnavailableThreadInput } from './thread
 import { threadAttention } from './threadAttention.js';
 import { addDisposableListener } from '../../upstream/src/vs/base/browser/dom.js';
 import { ChatSurface } from './chatView.js';
+import { ThreadFind } from './threadFind.js';
 import { showFileTreeMenu } from '../resources/fileOpenMenu.js';
 import './thread.css';
 import type { LLMRequestLogMatchDTO, TraceMatchDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
@@ -85,6 +87,7 @@ export class ThreadPane extends AbstractEditorWithViewState<ThreadPaneViewState>
   override get minimumHeight(): number { return 220; }
   private root!: HTMLElement;
   private conversation?: ChatSurface;
+  private find?: ThreadFind;
   private current?: ThreadInput;
   private readonly selectionChanged = this._register(new Emitter<IEditorPaneSelectionChangeEvent>());
   readonly onDidChangeSelection = this.selectionChanged.event;
@@ -114,6 +117,7 @@ export class ThreadPane extends AbstractEditorWithViewState<ThreadPaneViewState>
     @ITextResourceConfigurationService configuration: ITextResourceConfigurationService,
     @IEditorService editors: IEditorService,
     @IContextMenuService private readonly menus: IContextMenuService,
+    @IContextKeyService private readonly contextKeys: IContextKeyService,
     @IEditorGroupsService groups: IEditorGroupsService,
     @IInstantiationService instantiation: IInstantiationService,
     @INotificationService private readonly notifications: INotificationService,
@@ -125,6 +129,7 @@ export class ThreadPane extends AbstractEditorWithViewState<ThreadPaneViewState>
   protected override createEditor(parent: HTMLElement): void {
     this.root = document.createElement('section'); this.root.className = 'boxteam-thread';
     parent.append(this.root);
+    this._register(this.contextKeys.createScoped(this.root)).createKey('boxteamThreadFocus', true);
     const acknowledge = (event: Event) => {
       if (event.isTrusted && this.current) threadAttention.acknowledge(this.current.resource.toString());
     };
@@ -133,6 +138,7 @@ export class ThreadPane extends AbstractEditorWithViewState<ThreadPaneViewState>
     this._register(addDisposableListener(this.root, 'wheel', acknowledge, { capture: true, passive: true }));
   }
   override async setInput(input: EditorInput, options: ThreadEditorOptions | undefined, context: IEditorOpenContext, token: CancellationToken): Promise<void> {
+    this.find?.dispose(); this.find = undefined;
     this.conversation?.dispose(); this.conversation = undefined; this.current = undefined;
     await super.setInput(input, options, context, token);
     if (token.isCancellationRequested || this.input !== input) return;
@@ -146,6 +152,7 @@ export class ThreadPane extends AbstractEditorWithViewState<ThreadPaneViewState>
     try { workspaces = presentation?.workspaces ?? (await input.resolveOwner()).workspaces; }
     catch (error) { throw createEditorOpenError(error instanceof Error ? error : String(error), [], { forceMessage: true }); }
     if (token.isCancellationRequested || this.input !== input) return;
+    input.observeModelPlans();
     this.current = input;
     // 来源／资源入口只传部分展示选项，不能因此丢掉同组保存的阅读位置。
     const viewState = { ...this.loadEditorViewState(input, context), ...options?.viewState };
@@ -159,6 +166,11 @@ export class ThreadPane extends AbstractEditorWithViewState<ThreadPaneViewState>
   }
   openThreadQuickPick(): void {
     if (this.current) this.chooseThread(this.current);
+  }
+  openFind(): void {
+    if (!this.current || !this.conversation || !this.isVisible()) return;
+    this.find ??= new ThreadFind(this.root, this.current, this.conversation, this.menus);
+    this.find.show();
   }
 
   private chooseThread(input: ThreadInput, anchor?: HTMLElement, browse?: () => void): void {
@@ -296,11 +308,13 @@ export class ThreadPane extends AbstractEditorWithViewState<ThreadPaneViewState>
   }
 
   protected override setEditorVisible(visible: boolean): void {
+    if (!visible) this.find?.hide();
     super.setEditorVisible(visible); this.conversation?.setVisible(visible);
   }
   override clearInput(): void {
     // 原基类必须在释放 React 与阅读控制器之前取得当前快照。
     super.clearInput();
+    this.find?.dispose(); this.find = undefined;
     this.conversation?.dispose(); this.conversation = undefined; this.current = undefined;
     if (this.root) {
       delete this.root.dataset.workspaceId;

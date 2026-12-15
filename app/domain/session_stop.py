@@ -23,6 +23,13 @@ class SessionStopPolicy(BaseModel):
     goal: Literal["keep", "pause"]
     thread_runtime: Literal["keep", "close"]
 
+    @property
+    def requires_resource_drain(self) -> bool:
+        return any(action != "keep" for action in (
+            self.debug, self.background_task, self.terminal, self.browser,
+            self.collaboration, self.thread_runtime,
+        ))
+
     @model_validator(mode="after")
     def validate_scope(self) -> SessionStopPolicy:
         if self.scope == "thread" and self.collaboration != "keep":

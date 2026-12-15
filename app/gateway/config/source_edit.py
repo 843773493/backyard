@@ -210,12 +210,14 @@ class GatewaySourceEditMixin:
                     request.expected_active_revision, request.expected_active_digest)
         if accepted is not None and accepted.source_edit is not None:
             intent = accepted.source_edit
-            target_revision = (request.base_layer_revision or 0) + (request.base_layer_digest != intent["file_digest"])
-            files = {request.base_file_digest, intent["file_digest"]}
-            layers = {(request.base_layer_revision, request.base_layer_digest), (target_revision, intent["file_digest"])}
+            revision, digest = intent["base_layer_revision"], intent["base_layer_digest"]
+            target_revision = (int(revision) if isinstance(revision, int) else 0) + (digest != intent["file_digest"])
+            files = {intent.get("base_file_digest", request.base_file_digest), intent["file_digest"]}
+            layers = {(revision, digest), (target_revision, intent["file_digest"])}
             if intent.get("stage") == "imported":
                 files, layers = {intent["file_digest"]}, {(target_revision, intent["file_digest"])}
-            if baseline[0] in files and baseline[1:3] in layers and baseline[3:] == expected[3:]:
+            if (baseline[0] in files and baseline[1:3] in layers
+                    and baseline[3:] == (intent["expected_active_revision"], intent["expected_active_digest"])):
                 return file
         elif baseline == expected:
             return file
@@ -226,7 +228,8 @@ class GatewaySourceEditMixin:
     ) -> tuple[str, GatewayConfig]:
         file = self._check_source_edit(source_key, request, accepted)
         original = file.raw_bytes.decode("utf-8") if file.raw_bytes is not None else "{}\n"
-        text = restore_source_text(request.jsonc, original)
+        text = (original if accepted is not None and accepted.source_edit is not None
+                and file.digest == accepted.source_edit["file_digest"] else restore_source_text(request.jsonc, original))
         candidate = self._source_config(overrides={source_key: parse_source_text(text)})
         if not any(source.source_key == source_key for source in candidate.source_details):
             raise ConfigConflictError("Gateway 配置来源已不在候选入口的父链中，请重新读取原目标")
@@ -338,12 +341,13 @@ class GatewaySourceEditMixin:
             raise RuntimeError("Gateway 插件私有输入回收 owner 未装配，拒绝修改来源")
         text, candidate = self._preflight_source_edit(source_key, request, pending)
         verify_stable_config_file(previous_file)
-        intent: dict[str, object] = {
+        intent: dict[str, object] = pending.source_edit if pending is not None else {
             "gateway_id": request.gateway_id, "source_key": source_key, "request_digest": request_digest,
-            "file_digest": sha256(text.encode()).hexdigest(), "stage": "accepted",
+            "file_digest": sha256(text.encode()).hexdigest(), "stage": "accepted", "base_file_digest": request.base_file_digest,
             "base_layer_revision": request.base_layer_revision, "base_layer_digest": request.base_layer_digest,
             "expected_active_revision": request.expected_active_revision, "expected_active_digest": request.expected_active_digest,
         }
+        assert intent is not None
 
         def save() -> bool:
             if before_write is not None:

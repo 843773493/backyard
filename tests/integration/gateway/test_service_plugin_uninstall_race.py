@@ -145,12 +145,16 @@ def test_uninstall_rejects_binding_edit_before_source_save(plugin_uninstall_race
     )
 
     package_archive = _package(context.artifacts_dir / "race.probe.zip")
-    install_plugin(
-        lambda path, body: request("POST", path, body),
-        gateway_id=gateway_id,
-        path=str(package_archive),
-        expected_digest=hashlib.sha256(package_archive.read_bytes()).hexdigest(),
-    )
+
+    def install_probe() -> None:
+        install_plugin(
+            lambda path, body: request("POST", path, body),
+            gateway_id=gateway_id,
+            path=str(package_archive),
+            expected_digest=hashlib.sha256(package_archive.read_bytes()).hexdigest(),
+        )
+
+    install_probe()
 
     source_path = f"/api/v1/workspaces/{workspace_id}/config/sources/workspace_root_mutable_override"
     workspace_headers = {"X-BoxTeam-Workspace-Id": workspace_id}
@@ -172,29 +176,12 @@ def test_uninstall_rejects_binding_edit_before_source_save(plugin_uninstall_race
     }
     request("PUT", source_path, empty_cas, headers={"X-BoxTeam-Workspace-Id": workspace_id}).raise_for_status()
     baseline = request("GET", source_path, headers=workspace_headers).raise_for_status().json()["data"]
-    source_file = workspace / ".boxteam/workspace.jsonc"
-    saved_bytes = source_file.read_bytes()
+    binding = {"package_id": "race.probe", "package_version": "1.0.0", "plugin_id": "probe", "enabled": True}
+    uninstall_body = {"gateway_id": gateway_id, "package_id": "race.probe", "package_version": "1.0.0"}
 
-    request("POST", "/__test/service-plugin-race/arm").raise_for_status()
-    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
-        uninstall = executor.submit(request, "POST", "/api/gateway/service-plugins/uninstall", {
-            "gateway_id": gateway_id,
-            "package_id": "race.probe",
-            "package_version": "1.0.0",
-        }, timeout=75)
-        request("POST", "/__test/service-plugin-race/wait-references", timeout=75).raise_for_status()
-
-        source = request("GET", source_path, headers={"X-BoxTeam-Workspace-Id": workspace_id}).raise_for_status().json()["data"]
-        config = commentjson.loads(source["jsonc"])
-        config["settings"]["workspace"].setdefault("plugins", {})["runtime"] = {"entries": [{
-            "package_id": "race.probe",
-            "package_version": "1.0.0",
-            "plugin_id": "probe",
-            "enabled": True,
-        }]}
-        candidate = {
-            "gateway_id": gateway_id,
-            "workspace_id": workspace_id,
+    def save_payload(source: dict, config: dict, key: str) -> dict[str, object]:
+        return {
+            "gateway_id": gateway_id, "workspace_id": workspace_id,
             "source_key": "workspace_root_mutable_override",
             "jsonc": json.dumps(config, ensure_ascii=False, indent=2),
             "base_file_digest": source["file_digest"],
@@ -202,8 +189,40 @@ def test_uninstall_rejects_binding_edit_before_source_save(plugin_uninstall_race
             "base_layer_digest": source["layer_digest"],
             "expected_active_revision": source["active_revision"],
             "expected_active_digest": source["active_digest"],
-            "idempotency_key": "race-probe-enable-after-uninstall-read",
+            "idempotency_key": key,
         }
+
+    pending_config = commentjson.loads(baseline["jsonc"])
+    settings = pending_config["settings"]["workspace"]
+    settings["plugins"]["runtime"]["entries"] = [binding]
+    settings.setdefault("mcp", {}).setdefault("supervision", {})["sealed_call_timeout_seconds"] = (
+        baseline["effective"]["mcp"]["supervision"]["sealed_call_timeout_seconds"] + 1
+    )
+    pending = request("PUT", source_path, save_payload(baseline, pending_config, "race-probe-pending"),
+                      headers=workspace_headers).raise_for_status().json()["data"]
+    assert pending["edit"]["state"] == "pending_restart", pending["edit"]
+    blocked = request("POST", "/api/gateway/service-plugins/uninstall", uninstall_body)
+    assert blocked.status_code == 409, blocked.text
+    assert f"workspace-configuration:{workspace_id}:probe:candidate:" in blocked.text, blocked.text
+    request("POST", f"/api/v1/config/pending/discard?candidate_ref={pending['status']['candidate_ref']}", {
+        "expected_active_revision": pending["active_revision"], "expected_active_digest": pending["active_digest"],
+    }, headers=workspace_headers).raise_for_status()
+    discarded = request("GET", source_path, headers=workspace_headers).raise_for_status().json()["data"]
+    request("PUT", source_path, save_payload(discarded, config, "race-probe-clear-pending"),
+            headers=workspace_headers).raise_for_status()
+    baseline = request("GET", source_path, headers=workspace_headers).raise_for_status().json()["data"]
+    source_file = workspace / ".boxteam/workspace.jsonc"
+    saved_bytes = source_file.read_bytes()
+
+    request("POST", "/__test/service-plugin-race/arm").raise_for_status()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+        uninstall = executor.submit(request, "POST", "/api/gateway/service-plugins/uninstall", uninstall_body, timeout=75)
+        request("POST", "/__test/service-plugin-race/wait-references", timeout=75).raise_for_status()
+
+        source = request("GET", source_path, headers={"X-BoxTeam-Workspace-Id": workspace_id}).raise_for_status().json()["data"]
+        config = commentjson.loads(source["jsonc"])
+        config["settings"]["workspace"]["plugins"]["runtime"]["entries"] = [binding]
+        candidate = save_payload(source, config, "race-probe-enable-after-uninstall-read")
         config_update = executor.submit(
             request,
             "PUT",
@@ -237,6 +256,18 @@ def test_uninstall_rejects_binding_edit_before_source_save(plugin_uninstall_race
         and package["manifest"]["version"] == "1.0.0"
         for package in inventory.json()["data"]["packages"]
     )
+
+    install_probe()
+    pending = request("PUT", source_path, save_payload(baseline, pending_config, "race-probe-stop-with-pending"),
+                      headers=workspace_headers).raise_for_status().json()["data"]
+    assert pending["edit"]["state"] == "pending_restart", pending["edit"]
+    stop_path = f"/api/gateway/workspaces/{workspace_id}/runtime/stop"
+    request("POST", stop_path, timeout=75).raise_for_status()
+    offline = request("POST", "/api/gateway/service-plugins/uninstall", uninstall_body)
+    assert offline.status_code == 409, offline.text
+    assert f"references-unavailable:workspace-stopped:{workspace_id}" in offline.text, offline.text
+    stopped = request("GET", "/api/gateway/workspaces").raise_for_status().json()["data"]["items"]
+    assert next(item for item in stopped if item["workspace_id"] == workspace_id)["status"] != "ready"
 
 
 def test_uninstall_waits_for_real_skill_read_after_version_switch(

@@ -6,11 +6,18 @@ import sqlite3
 from contextlib import closing
 from dataclasses import asdict
 
+import commentjson
 import pytest
 
 from app.core.path_utils import get_session_path_resolver, workspace_context
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.core.session_control_store import SessionControlStore
+from app.protocol.federation import (
+    FEDERATION_AUTHORIZATION_REVOKED,
+    FEDERATION_SESSION_MAIN_UNAVAILABLE,
+    FEDERATION_TARGET_AMBIGUOUS,
+    FEDERATION_TARGET_NOT_RESOLVABLE,
+)
 from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
     gateway_session_inventory_identity,
     gateway_session_inventory_uri,
@@ -80,6 +87,19 @@ async def test_a04_remote_session_inventory_search_and_durable_read(communicatio
         )
         assert result["items"] and result["returned_chars"] <= 16384
         evidence.append({"read":request, "result":result})
+        if view == "information":
+            request_id = "req_a04_stale_revision"
+            stale = await source.client.post("/api/v1/context/read", json={**request, "revision": "stale-test-revision"},
+                                             headers={"X-Request-ID": request_id})
+            assert stale.status_code == 409, stale.text
+            assert stale.headers["X-Request-ID"] == stale.json()["request_id"] == request_id
+            refusal = stale.json()["detail"]
+            assert refusal["code"] == "federation-target-owner-rejected"
+            detail = refusal["detail"]
+            assert detail["workspace_status"] == 409 and detail["owner"] == "context_revision" and detail["code"] == "snapshot_changed"
+            assert detail["expected_revision"] == "stale-test-revision" and detail["actual_revision"] == result["revision"]
+            assert detail["message"]
+            evidence.append(stale.json())
         if scope == "gateway":
             # Gateway 集合搜索使用分支搜索合同，Workspace 精确查询继续使用原资源接口。
             resource_target = {"gateway_id": target.gateway_id, **{key: request[key] for key in ("resource_identity", "uri", "scope")}}
@@ -134,7 +154,8 @@ async def test_a04_remote_session_inventory_search_and_durable_read(communicatio
         detail = response.json()["detail"]
         if code == "unsupported_view":
             assert detail["code"] == "federation-target-owner-rejected"
-            assert detail["detail"] == {"owner": "resource_uri_resolver", "code": code}
+            assert detail["detail"]["owner"] == "resource_uri_resolver"
+            assert detail["detail"]["code"] == code and detail["detail"]["workspace_status"] == 400
         else:
             assert detail["code"] == code
         assert response.headers["X-Request-ID"] == response.json()["request_id"]
@@ -184,6 +205,73 @@ async def test_a04_remote_session_inventory_search_and_durable_read(communicatio
     assert str(source.workspace) not in serialized and str(target.workspace) not in serialized
     assert "backend_url" not in serialized and "private_key" not in serialized
     (artifacts / "a04-resource-uri-core.json").write_text(serialized + "\n")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("communication_triad", [{
+    "shared_session_ids": (AMBIGUOUS_SESSION,),
+}], indirect=True)
+async def test_federated_discovery_fences_the_target_workspace(communication_triad) -> None:
+    hub, source, target = (communication_triad.nodes[name] for name in ("a", "b", "c"))
+    source_session = await create_session(source.client, "定点发现来源")
+    source_main = await source.client.get(f"/api/v1/sessions/{source_session}/main-thread")
+    source_main.raise_for_status()
+    target_main = await target.client.get(f"/api/v1/sessions/{AMBIGUOUS_SESSION}/main-thread")
+    target_main.raise_for_status()
+    expected_main = target_main.json()["data"]["thread_id"]
+    origin = {"gateway_id": source.gateway_id, "workspace_id": source.workspace_id,
+              "session_id": source_session, "thread_id": source_main.json()["data"]["thread_id"]}
+
+    async def discover(stage: str, **selection):
+        request_id = f"req_discovery_{stage}"
+        response = await source.client.post(
+            "/api/gateway/federation/discovery",
+            json={"source": origin, "session_id": AMBIGUOUS_SESSION, **selection},
+            headers={"X-Request-ID": request_id},
+        )
+        assert response.headers["X-Request-ID"] == response.json()["request_id"] == request_id
+        return response
+
+    ambiguous = await discover("ambiguous")
+    assert ambiguous.status_code == 409, ambiguous.text
+    assert ambiguous.json()["detail"]["code"] == FEDERATION_TARGET_AMBIGUOUS
+
+    missing = await discover("missing", gateway_id=target.gateway_id,
+                             workspace_id=target.workspace_id, session_id=source_session)
+    assert missing.status_code == 409, missing.text
+    assert missing.json()["detail"]["code"] == FEDERATION_TARGET_NOT_RESOLVABLE
+
+    # 将另一个真实 Backend 注册为目标 Gateway 的同机工作区，再注入不可达故障。
+    sibling = await target.client.post("/api/gateway/workspaces/local", json={
+        "root_path": str(hub.workspace), "name": "定点发现故障邻居",
+        "backend_url": f"http://127.0.0.1:{hub.backend.port}",
+    })
+    assert sibling.status_code == 200, sibling.text
+    assert any(item["workspace_id"] == hub.workspace_id for item in sibling.json()["data"]["items"])
+    await asyncio.to_thread(hub.restart_backend, "kill")
+
+    qualified = await discover("qualified", gateway_id=target.gateway_id, workspace_id=target.workspace_id)
+    assert qualified.status_code == 200, qualified.text
+    assert qualified.json()["data"]["main_thread_id"] == expected_main
+    assert qualified.json()["data"]["target"]["workspace_id"] == target.workspace_id
+
+    unavailable = await discover("candidate_failed", gateway_id=target.gateway_id)
+    assert unavailable.status_code == 409, unavailable.text
+    assert unavailable.json()["detail"]["code"] == FEDERATION_SESSION_MAIN_UNAVAILABLE
+
+    config_file = target.gateway_root.parent.parent / "config/gateway.jsonc"
+    config = commentjson.loads(config_file.read_text(encoding="utf-8"))
+    federation = config.setdefault("settings", {}).setdefault("gateway", {}).setdefault("permissions", {}).setdefault("federation", {})
+    federation["rules"] = [{"capability": "discovery", "effect": "deny"}]
+    config_file.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    async with asyncio.timeout(20):
+        while True:
+            revoked = await discover("revoked", gateway_id=target.gateway_id, workspace_id=target.workspace_id)
+            if revoked.status_code == 409:
+                break
+            assert revoked.status_code == 200, revoked.text
+            await asyncio.sleep(0.1)
+    assert revoked.json()["detail"]["code"] == FEDERATION_AUTHORIZATION_REVOKED
 
 
 @pytest.mark.asyncio

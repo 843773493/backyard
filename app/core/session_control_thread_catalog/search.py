@@ -57,7 +57,7 @@ def read_thread_name_page(
                 created_at=datetime.fromisoformat(main["created_at"]),
             ))
     title = "COALESCE(member.title, thread.display_title)"
-    predicates = ["thread.kind = 'child'", "thread.thread_id > ?"]
+    predicates = ["thread.kind = 'child'", "thread.deletion_revision IS NULL", "thread.thread_id > ?"]
     parameters: list[str | int] = [after_thread_id or ""]
     if scope != "all":
         predicates.append("thread.archived_at IS " + ("NOT NULL" if scope == "archived" else "NULL"))

@@ -5,11 +5,11 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 import httpx
 import pytest
+from boxteam_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
@@ -44,9 +44,8 @@ def test_plugin_observation_shares_same_page_and_tracks_replacement(
         with httpx.Client(base_url=base_url, headers=LOCAL_TOKEN_HEADERS, trust_env=False, timeout=30) as client:
             slot = install_stream_plugin(client, context)
             assert slot.instance is not None
-        supervisor = "windows_job.py" if sys.platform == "win32" else "posix_job.py"
         command = [
-            sys.executable, str(context.project_root / "app/runtime" / supervisor),
+            *bounded_command_args(context.project_root),
             "--memory-limit-kb", "4194304", "--timeout-seconds", str(timeout), "--", "bun",
             str(context.test_file.with_name("plugin_realtime_observation.mjs")),
         ]

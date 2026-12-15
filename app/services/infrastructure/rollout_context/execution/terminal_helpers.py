@@ -7,6 +7,7 @@ import sqlite3
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING
 
+from app.domain.itemized.enums import ControlOutcome
 from app.domain.itemized.execution_admission import (
     ExecutionAdmission,
     ExecutionTerminalResult,
@@ -17,6 +18,9 @@ from app.domain.itemized.identity.tool_call_identity import (
     software_tool_operation_id,
 )
 from app.domain.itemized.records import CanonicalItemRecord
+from app.services.infrastructure.rollout_context.storage.catalog.history_scope import (
+    require_historical_scope,
+)
 from app.services.infrastructure.rollout_context.storage.transaction import (
     load_committed_storage_commit,
     strict_non_negative_int,
@@ -123,18 +127,30 @@ def read_terminal_result(
         f"terminal:{turn_id}:{execution_id}:"
         if turn_id is not None else f"internal-terminal:{execution_id}:"
     )
+    loss_key = f"execution-lost:{turn_id}:{execution_id}" if turn_id is not None else None
     row = connection.execute(
         "SELECT commit_id FROM storage_commits WHERE subject_id=? "
         "AND commit_kind='terminal_convergence' AND status='committed' "
         "AND (idempotency_key=?||outcome OR idempotency_key=?) "
         "ORDER BY commit_id DESC LIMIT 1",
-        (subject, prefix, f"execution-lost:{turn_id}:{execution_id}"),
+        (subject, prefix, loss_key),
     ).fetchone()
     if row is None:
         return None
     commit = load_committed_storage_commit(connection, commit_id=row[0])
     metadata = json.loads(commit.metadata_json)
     failure = metadata.get("failure")
+    if failure is None and commit.outcome == ControlOutcome.INTERRUPTED:
+        # 早期超时收尾只保存 interrupted 状态，失败原因仍在同次执行的失联提交。
+        previous = connection.execute(
+            "SELECT commit_id FROM storage_commits WHERE subject_id=? AND idempotency_key IN (?,?) "
+            "AND commit_kind='terminal_convergence' AND status='committed' "
+            "AND outcome='execution_lost' AND commit_id<? ORDER BY commit_id DESC LIMIT 1",
+            (subject, f"{prefix}execution_lost", loss_key, commit.commit_id),
+        ).fetchone()
+        if previous is not None:
+            loss = load_committed_storage_commit(connection, commit_id=previous[0])
+            failure = json.loads(loss.metadata_json).get("failure")
     if failure is not None and (
         not isinstance(failure, dict)
         or not isinstance(failure.get("code"), str)
@@ -144,6 +160,31 @@ def read_terminal_result(
     if commit.outcome in {"completed", "completed_empty"} and failure is not None:
         raise RuntimeError("成功 terminal convergence 不得携带 failure")
     return ExecutionTerminalResult(commit.commit_id, strict_text(commit.outcome, field="terminal outcome"), failure, bool(metadata.get("after_interrupt_requested", False)), metadata.get("interrupt_request_id"))
+
+
+def require_failed_turn_execution(
+    connection: sqlite3.Connection, *, session_id: str, thread_id: str, turn_id: str,
+) -> None:
+    """在已定位该 Turn 的历史快照内核对最近一次执行的原提交。"""
+    row = connection.execute(
+        "SELECT turn.session_id,turn.thread_id,execution.execution_id "
+        "FROM turn_records turn LEFT JOIN executions execution "
+        "ON execution.execution_id=turn.last_execution_id AND execution.turn_id=turn.turn_id "
+        "AND execution.session_id=turn.session_id AND execution.thread_id=turn.thread_id "
+        "AND execution.execution_origin='turn' WHERE turn.turn_id=?",
+        (turn_id,),
+    ).fetchone()
+    if row is None or row[2] is None:
+        raise ValueError(f"目标轮次缺少可确认归属的最近执行: turn_id={turn_id}")
+    turn_session_id, turn_thread_id, execution_id = row
+    require_historical_scope(
+        connection, turn_session_id, turn_thread_id, current_owner=(session_id, thread_id),
+    )
+    terminal = read_terminal_result(connection, execution_id=execution_id, turn_id=turn_id)
+    if terminal is None:
+        raise ValueError(f"目标轮次的最近执行没有已提交终态: execution_id={execution_id}")
+    if terminal.outcome not in {ControlOutcome.FAILED, ControlOutcome.INTERRUPTED, ControlOutcome.EXECUTION_LOST}:
+        raise ValueError("目标轮次不是失败轮次")
 
 
 class RolloutTerminalProjectionMixin:

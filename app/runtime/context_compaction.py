@@ -1032,6 +1032,16 @@ class AgentSummarizationCompactor:
         except Exception as error:  # noqa: BLE001 — 状态通知不能改写原请求的执行结果。
             report_failure(error, detail="压缩状态通知失败")
 
+    def notice_is_failed(self, session_id: str, thread_id: str, source: str) -> bool:
+        task_id, separator, attempt = source.rpartition(":")
+        if not separator or not attempt.isascii() or not attempt.isdecimal():
+            return False
+        handle = self._registry.get_handle(session_id, task_id)
+        return bool(handle is not None and handle.thread_id == thread_id
+                    and handle.task_name == "context_compaction" and handle.status == "failed"
+                    and str(handle.fencing_token) == attempt
+                    and self._saver._storage.compactions.is_manual_task(session_id, thread_id, task_id))
+
     def _progress(self, owner: MutationIntentOwner) -> ThreadCompactionStatusDTO:
         progress = ThreadCompactionStatusDTO(session_id=owner.session_id, thread_id=owner.thread_id, status="idle")
         with self._scope_lock:
@@ -1067,7 +1077,7 @@ class AgentSummarizationCompactor:
         else:
             return progress
         return ThreadCompactionStatusDTO(session_id=owner.session_id, thread_id=owner.thread_id,
-                                         task_id=task_id, status=state, error=error)
+                                         task_id=task_id, status=state, error=error, attempt=handle.fencing_token)
 
     def source_item_ids(self, owner: MutationIntentOwner, *, checkpoint_ns: str = "") -> tuple[str, ...]:
         """只冻结最新用户输入之前的闭合历史；工具配对仍由共同边界 owner 验证。"""

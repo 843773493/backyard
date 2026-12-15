@@ -62,13 +62,13 @@ def test_candidate_preserves_source_schema_precedence(
     user_schema.write_bytes(schema.read_bytes())
     user = directory / "workspace.jsonc"
     user_text = json.dumps({
-        "$schema": schema_reference, "config_version": 6,
+        "$schema": schema_reference, "config_version": 7,
         "extends": "builtin:workspace", "settings": {},
     })
     user.write_text(user_text)
     # 子节点的 schema 引用不取代当前 Workspace owner 的 schema 选择。
     (directory / "workspace_local.jsonc").write_text(json.dumps({
-        "$schema": "local_schema.jsonc", "config_version": 6,
+        "$schema": "local_schema.jsonc", "config_version": 7,
         "extends": "user:workspace", "settings": {},
     }))
     (directory / "local_schema.jsonc").write_text(json.dumps({"not": {}}))

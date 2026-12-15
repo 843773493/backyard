@@ -29,9 +29,9 @@ Python SDK 的受管执行入口 SHALL 在认证后接收 Gateway 提供的 `X-R
 
 ### Requirement: 共用 Bun 依赖准备保持插件包独立构建
 
-Developer Tools 和 Gateway Channels SHALL 使用各自显式声明且可独立取得的共用构建期依赖，沿包内锁文件准备 SDK 及生产依赖。共用实现 SHALL 计入原制品准备的实际输入，复用正常 Bun 缓存并隔离构建凭据。准备过程 MUST NOT 执行通用安装 hook。Developer Tools SHALL 继续为目标 Node ABI 执行受控的 `node-pty` 构建。完整制品通过原 Gateway 校验后 SHALL 可独立安装运行。
+Developer Tools 和 Gateway Channels SHALL 使用各自显式声明且可独立取得的共用构建期依赖，沿包内锁文件准备 SDK 及生产依赖。共用实现 SHALL 计入原制品准备的实际输入，复用正常 Bun 缓存并隔离构建凭据。准备过程 MUST NOT 执行通用安装 hook。Developer Tools SHALL 在已装配目标运行时使用随产品发行的原生监督器创建 PTY。完整制品通过原 Gateway 校验后 SHALL 可独立安装运行。
 
 #### Scenario: 两个插件分别从独立目录准备完整制品
 
 - **WHEN** 各插件仅使用导出的源码、显式声明的构建依赖和目标工具准备制品，共用准备代码或 SDK 制品随后变化
-- **THEN** 两包独立准备成功，变化使相应准备结果失效；未变化时复用完整准备结果。Developer Tools 的原生依赖匹配目标 Node，两包的安装与运行均无需源码 checkout 或 Bun
+- **THEN** 两包独立准备成功，变化使相应准备结果失效；未变化时复用完整准备结果。Developer Tools 使用匹配目标 OS 和架构的产品监督器，两包的安装与运行均无需源码 checkout 或 Bun

@@ -11,6 +11,7 @@ import httpx
 import psutil
 import pytest
 
+from app.core.workspace_identity import load_or_create_workspace_id
 from app.schemas.gateway.service_plugin import PluginSlotStatusDTO
 from tests.support.plugin_package import install_plugin
 from tests.support.workspace_plugin_probe import (
@@ -443,12 +444,19 @@ def test_new_workspace_freezes_defaults_without_changing_existing_workspaces(wor
         template_denied = exchange("POST", "/api/gateway/service-plugins/uninstall", {"gateway_id": gateway_id,
             "package_id": "probe.defaults", "package_version": "1.0.0"})
         assert template_denied.status_code == 409 and "workspace-default" in template_denied.text, template_denied.text
+        original_id = load_or_create_workspace_id(workspaces[0])
         existing_id = create(workspaces[0], "Existing", new=False)
+        assert existing_id == original_id
         assert document(existing_id)["effective"]["plugins"]["runtime"]["entries"] == []
         creation_suffix = f"{context.run_root.name}-{context.runtime_root_for_node(request.node.nodeid).name}"
         new_root = context.workspace_root / f"new-project-{creation_suffix}"
         assert not new_root.exists()
-        new_id = create(new_root, "New", new=True)
+        # 普通添加流程选中已有项目目录，首次初始化身份时也要应用模板。
+        preexisting_directory = request.node.callspec.params["workspace_plugin_case"] == "normal"
+        if preexisting_directory:
+            new_root.mkdir()
+            (new_root / "README.md").write_text("已有项目", encoding="utf-8")
+        new_id = create(new_root, "New", new=not preexisting_directory)
         gate = context.artifacts_dir / "creation.blocked"
         if request.node.callspec.params["workspace_plugin_case"] == "cancelled":
             attempts = [json.loads(line) for line in (context.artifacts_dir / "creation-attempts.jsonl").read_text(encoding="utf-8").splitlines()]
@@ -532,6 +540,8 @@ def test_new_workspace_freezes_defaults_without_changing_existing_workspaces(wor
             assert time.monotonic() < deadline, state
             time.sleep(0.1)
         assert document(new_id)["effective"]["plugins"]["runtime"]["entries"] == [binding]
+        if preexisting_directory:
+            assert (new_root / "README.md").read_text(encoding="utf-8") == "已有项目"
         defaults([]).raise_for_status()
         assert document(new_id)["effective"]["plugins"]["runtime"]["entries"] == [binding]
         assert document(existing_id)["effective"]["plugins"]["runtime"]["entries"] == []

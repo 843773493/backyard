@@ -6,13 +6,13 @@ import { searchModelSourcePaths, transformSearchModel } from './search/searchMod
 import { findSourcePaths, transformFind } from './search/findTransform.mjs';
 import { outlineSourcePaths, transformOutline } from './search/outlineTransform.mjs';
 import { fileDialogSourcePaths, transformFileDialog } from './workspace/fileDialogTransform.mjs';
+import { nativeWorkspaceSourcePaths, transformNativeWorkspace } from './workspace/nativeWorkspaceTransform.mjs';
 import { mcpSourcePaths, transformMcp } from './mcp/mcpTransform.mjs';
 import { extensionBrowserSourcePaths, transformExtensionBrowser } from './extensions/extensionBrowserTransform.mjs';
 import { extensionManagementSourcePaths, transformExtensionManagement, pruneUnusedImportsAndConstants } from './extensions/extensionManagementTransform.mjs';
 import { extensionDocumentSourcePaths, transformExtensionDocuments } from './extensions/extensionDocumentTransform.mjs';
 import { extensionTabsSourcePaths, transformExtensionTabs } from './extensions/extensionTabsTransform.mjs';
 import { extensionLanguageFeaturesSourcePaths, transformExtensionLanguageFeatures } from './extensions/extensionLanguageFeaturesTransform.mjs';
-import { extensionWorkspaceSymbolsSourcePaths, transformExtensionWorkspaceSymbols } from './extensions/extensionWorkspaceSymbolsTransform.mjs';
 import { extensionFileEventsSourcePaths, transformExtensionFileEvents } from './extensions/extensionFileEventsTransform.mjs';
 import { testingExtensionSourcePaths, transformTestingExtensions } from './extensions/testingExtensionTransform.mjs';
 import { chatExtensionCompletionSourcePaths, transformChatExtensionCompletion } from './extensions/chatExtensionCompletionTransform.mjs';
@@ -79,7 +79,6 @@ export const transformedSourcePaths = [...new Set([
   'src/vs/workbench/services/extensionManagement/browser/webExtensionsScannerService.ts',
   'src/vs/workbench/services/configuration/common/configurationCache.ts',
   'src/vs/workbench/services/configuration/browser/configuration.ts',
-  'src/vs/workbench/services/configuration/common/configurationEditing.ts',
   'src/vs/platform/workspaces/common/workspaces.ts',
   'src/vs/platform/languagePacks/browser/languagePacks.ts',
   'src/vs/nls.ts',
@@ -101,13 +100,13 @@ export const transformedSourcePaths = [...new Set([
   ...findSourcePaths,
   ...outlineSourcePaths,
   ...fileDialogSourcePaths,
+  ...nativeWorkspaceSourcePaths,
   ...mcpSourcePaths,
   ...extensionBrowserSourcePaths,
   ...extensionManagementSourcePaths,
   ...extensionDocumentSourcePaths,
   ...extensionTabsSourcePaths,
   ...extensionLanguageFeaturesSourcePaths,
-  ...extensionWorkspaceSymbolsSourcePaths,
   ...pluginDebugSourcePaths,
   ...pluginCommandSourcePaths,
   ...extensionFileEventsSourcePaths,
@@ -248,7 +247,6 @@ if (notification.severity === Severity.Error && (typeof notification.message ===
     contents = transformSettingsEditor(root, path, contents, replaceOnce);
     contents = transformSettingsTreeScope(root, path, contents, replaceOnce);
     contents = transformExtensionTabs(root, path, contents, replaceOnce);
-    contents = transformExtensionWorkspaceSymbols(root, path, contents, replaceOnce);
     contents = transformLocalHistory(root, path, contents, replaceOnce);
     if (path === join(upstream, 'src/vs/platform/languagePacks/browser/languagePacks.ts')) {
       // 浏览器只提供随产物分发的两种语言；不得从 Gallery 查询或下载翻译。
@@ -604,19 +602,16 @@ this._register(toDisposable(workspaceContext.subscribe(() => {
       contents = replaceOnce(contents, 'const content = await (shouldReloadPage', `${options}\nconst content = await (shouldReloadPage`);
     }
     if (path === join(upstream, 'src/vs/workbench/browser/web.main.ts')) {
-      const marker = 'await this.registerIndexedDBFileSystemProviders(environmentService, fileService, logService, loggerService, logsPath);';
-      const cacheSchemes = '[Schemas.file, Schemas.vscodeUserData, Schemas.tmp] /* Cache all non native resources */';
       const closeDatabase = 'this.onWillShutdownDisposables.add(toDisposable(() => indexedDB?.close()));';
-      // 默认虚拟工作区与 vscode-userdata 一样由本地 IndexedDB 提供；额外配置缓存会留下关闭后的异步写入。
-      contents = replaceOnce(contents, marker, `${marker}\nawait installWorkspaceFileSystem(fileService);`);
       const identity = 'const uriIdentityService = new UriIdentityService(fileService);';
       contents = replaceOnce(contents, identity, `${identity}\ninstallBackendFiles(fileService, uriIdentityService);`);
-      contents = replaceOnce(contents, cacheSchemes, '[Schemas.file, Schemas.vscodeUserData, Schemas.tmp, workspaceFolder.scheme]');
+      contents = replaceOnce(contents, 'return UNKNOWN_EMPTY_WINDOW_WORKSPACE;', 'return emptyWindowIdentity();');
+      contents = replaceOnce(contents, 'IWorkspaceContextService, UNKNOWN_EMPTY_WINDOW_WORKSPACE,', 'IWorkspaceContextService,');
       contents = replaceOnce(contents, 'environmentService, fileService);\n\t\tconst workspaceService = new WorkspaceService',
         'environmentService, fileService, logService);\n\t\tconst workspaceService = new WorkspaceService');
       // pagehide 的同步 shutdown 仍会产生延迟日志；数据库连接由浏览器随文档释放，不能提前关闭并中止事务。
       contents = replaceOnce(contents, closeDatabase, '// IndexedDB 连接随浏览器文档释放，保留关闭期间日志和设置写入的机会。');
-      contents = `import { installBackendFiles } from ${JSON.stringify(join(root, 'src/workspace/workspaceFiles.js'))};\nimport { installWorkspaceFileSystem, workspaceFolder } from ${JSON.stringify(join(root, 'src/workspace/filesystem.js'))};\n` + contents;
+      contents = `import { installBackendFiles } from ${JSON.stringify(join(root, 'src/workspace/workspaceFiles.js'))};\nimport { emptyWindowIdentity } from ${JSON.stringify(join(root, 'src/host/code-oss/workspace.js'))};\n` + contents;
     }
     contents = transformFileEditors(root, path, contents, replaceOnce);
     if (path === join(upstream, 'src/vs/workbench/contrib/scm/browser/scmInput.ts')) {
@@ -648,38 +643,11 @@ this._register(toDisposable(workspaceContext.subscribe(() => {
 if (this._cache.peek(textModel.id) === data) this._cache.delete(textModel.id);`);
     }
     if (path === join(upstream, 'src/vs/workbench/services/configuration/browser/configuration.ts')) {
-      contents = `import { isPlaceholderFolder } from ${JSON.stringify(join(root, 'src/workspace/filesystem.js'))};\n` + contents;
-      contents = replaceOnce(contents, 'private readonly settingsResource: URI,', 'private readonly settingsResource: URI | undefined,');
-      contents = replaceOnce(contents, 'this.allResources = [this.settingsResource, ...this.standAloneConfigurationResources.map(([, resource]) => resource)];',
-        'this.allResources = [...(settingsResource ? [settingsResource] : []), ...standAloneConfigurationResources.map(([, resource]) => resource)];');
-      contents = replaceOnce(contents, 'donotResolveSettings ? Promise.resolve([undefined]) : resolveContents([this.settingsResource]),',
-        'donotResolveSettings || !this.settingsResource ? Promise.resolve([undefined]) : resolveContents([this.settingsResource]),');
-      // 占位根仍支持文件和独立的任务配置；旧 settings.json 只保留为文件，不再参与配置合并。
-      contents = replaceOnce(contents, 'const settingsResource = uriIdentityService.extUri.joinPath(this.configurationFolder, `${FOLDER_SETTINGS_NAME}.json`);',
-        'const settingsResource = isPlaceholderFolder(this.workspaceFolder.uri) ? undefined : uriIdentityService.extUri.joinPath(this.configurationFolder, `${FOLDER_SETTINGS_NAME}.json`);');
       // 默认值／scope／信任变化只重解析已加载正文；真实文件变化仍由原 watcher 更新缓存。
       contents = replaceOnce(contents, `const configurationModel = this.folderConfiguration.reparse({ scopes: this.scopes, skipRestricted: this.isUntrusted() });
 \t\tthis.updateCache();
 \t\treturn configurationModel;`,
         'return this.folderConfiguration.reparse({ scopes: this.scopes, skipRestricted: this.isUntrusted() });');
-    }
-    if (path === join(upstream, 'src/vs/workbench/services/configuration/common/configurationEditing.ts')) {
-      contents = `import { isPlaceholderFolder } from ${JSON.stringify(join(root, 'src/workspace/filesystem.js'))};\n` + contents;
-      contents = replaceOnce(contents, 'if (workbenchState === WorkbenchState.FOLDER) {\n\t\t\t\t\treturn workspace.folders[0].toResource(relativePath);',
-        'if (workbenchState === WorkbenchState.FOLDER) {\n\t\t\t\t\tresource = workspace.folders[0].uri;');
-      contents = replaceOnce(contents, `			if (target === EditableConfigurationTarget.WORKSPACE_FOLDER) {
-				if (resource) {
-					const folder = this.contextService.getWorkspaceFolder(resource);
-					if (folder) {
-						return folder.toResource(relativePath);
-					}
-				}
-			}`, `			if (resource) {
-				const folder = this.contextService.getWorkspaceFolder(resource);
-				if (folder && (relativePath !== FOLDER_SETTINGS_PATH || !isPlaceholderFolder(folder.uri))) {
-					return folder.toResource(relativePath);
-				}
-			}`);
     }
     if (path === join(upstream, 'src/vs/workbench/services/configuration/common/configurationCache.ts')) {
       contents = `import { ILogService } from '../../../../platform/log/common/log.js';\n` + contents;
@@ -723,6 +691,7 @@ if (this._cache.peek(textModel.id) === data) this._cache.delete(textModel.id);`)
 \t}\n`;
       contents = replaceOnce(contents, createFolder, '');
     }
+    contents = transformNativeWorkspace(root, path, contents, replaceOnce);
     contents = transformQuickAccess(root, path, contents, replaceOnce);
     if (path === join(upstream, 'src/vs/workbench/browser/parts/compositePart.ts')) {
       contents = replaceOnce(contents,

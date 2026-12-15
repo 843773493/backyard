@@ -12,6 +12,7 @@ from pathlib import Path
 import commentjson
 import httpx
 import pytest
+from boxteam_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
 from tests.support.developer_tools import (
@@ -94,7 +95,7 @@ async def test_packaged_electron_quick_access_stops_runtime_resource(
     result_path = artifacts / "native-runtime-action.json"
     node = shutil.which("node")
     assert node is not None, "Playwright Electron inspector 需要 Node"
-    command = [sys.executable, str(context.project_root / "app/runtime/posix_job.py"),
+    command = [*bounded_command_args(context.project_root),
         "--memory-limit-kb", "4194304", "--timeout-seconds", "180", "--", "xvfb-run", "-a",
         node, "tests/integration/clients/electron/native_runtime_action.mjs"]
     with chromium_temporary_environment(runtime / "native-tmp") as temporary:

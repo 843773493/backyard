@@ -8,7 +8,6 @@ import { getWindow, onWillUnregisterWindow } from '../../upstream/src/vs/base/br
 import { INotificationService } from '../../upstream/src/vs/platform/notification/common/notification.js';
 import { ILogService } from '../../upstream/src/vs/platform/log/common/log.js';
 import { registerWorkbenchContribution2, WorkbenchPhase } from '../../upstream/src/vs/workbench/common/contributions.js';
-import { TITLE_BAR_ACTIVE_FOREGROUND, TITLE_BAR_INACTIVE_FOREGROUND } from '../../upstream/src/vs/workbench/common/theme.js';
 import { installedThemes } from '../extensions/packages/pluginInventory.js';
 import { getPluginThemePreview, onDidChangePluginThemePreview, resolvePluginTheme, pluginThemeAssetUrl } from '../extensions/packages/pluginThemes.js';
 import { watchPluginInventory } from '../../../web/src/api/pluginInventory.js';
@@ -23,10 +22,8 @@ import { isHighContrast } from '../../upstream/src/vs/platform/theme/common/them
 import { IConfigurationService } from '../../upstream/src/vs/platform/configuration/common/configuration.js';
 import { readAppearanceSettings, mergeAppearanceSurfaces, resolveSurfaceMaterial, type AppearanceSettings } from '../../../web/src/theme/appearance.js';
 import { mergeButtonTextures, onAppearanceAssetChanged } from '../../../web/src/theme/buttonTextures.js';
-import { APPEARANCE_SETTING, DEFAULT_BACKGROUND, applyBackground } from '../../../web/src/theme/backgroundImage.js';
-import './pluginTheme.css';
-import './productTheme.css';
-import { resolveColorOverlay } from './colors.js';
+import { APPEARANCE_SETTING, DEFAULT_BACKGROUND } from '../../../web/src/theme/backgroundImage.js';
+import { paintCodeOssAppearance, projectCodeOssColors, publishCodeOssWindowControls } from '../host/code-oss/appearance.js';
 import { readWorkbenchBackground } from './appearanceConfiguration.js';
 import { getTerminalResourceAppearance } from './terminalColors.js';
 import { SceneWallpaper, publishMainSceneStatus, type SceneBackground, type SceneWallpaperStatus } from './sceneWallpaper.js';
@@ -343,7 +340,7 @@ class AppearanceContribution extends Disposable {
       this.colorKey = key;
       this.overlay.clear();
       if (!this.forcedColors.matches) {
-        this.overlay.value = this.themes.registerColorThemeOverlay(base => resolveColorOverlay(base, colors));
+        this.overlay.value = projectCodeOssColors(this.themes, colors);
       }
     }
     const accessible = this.forcedColors.matches || isHighContrast(this.themes.getColorTheme().type);
@@ -354,53 +351,13 @@ class AppearanceContribution extends Disposable {
     }
   }
   private publishWindowControls(container: HTMLElement): void {
-    const document = container.ownerDocument;
-    const window = document.defaultView;
-    if (!window?.boxteamWindowControls) return;
-    const theme = this.themes.getColorTheme();
-    let active = theme.getColor(TITLE_BAR_ACTIVE_FOREGROUND) ?? Color.white;
-    let inactive = theme.getColor(TITLE_BAR_INACTIVE_FOREGROUND) ?? active;
-    if (this.forcedColors.matches) {
-      // 解析当前系统的正文色，保留 Windows 自定义的高对比配色。
-      const probe = document.createElement('span');
-      probe.style.cssText = 'display:none; color:CanvasText; forced-color-adjust:none';
-      container.append(probe);
-      active = inactive = Color.Format.CSS.parse(window.getComputedStyle(probe).color) ?? active;
-      probe.remove();
-    }
-    window.boxteamWindowControls.setSymbolColors(Color.Format.CSS.formatHexA(active), Color.Format.CSS.formatHexA(inactive));
+    publishCodeOssWindowControls(container, this.themes.getColorTheme(), this.forcedColors.matches);
   }
   private paint(container: HTMLElement): void {
-    for (const name of [...container.classList]) {
-      if (name.startsWith('boxteam-theme-')) container.classList.remove(name);
-    }
-    for (const key of Array.from(container.style)) {
-      if (key.startsWith('--boxteam-theme-')) container.style.removeProperty(key);
-    }
-    for (const material of container.querySelectorAll(':scope > .boxteam-theme-corner-material')) material.remove();
     const appearance = this.accessible ? undefined : this.projection;
-    const active = appearance?.active;
-    container.classList.toggle('boxteam-plugin-theme', Boolean(active));
-    container.classList.toggle('boxteam-accessible-colors', this.accessible);
     const auxiliary = container === this.layout.mainContainer ? undefined : this.auxiliaryBackground(container);
     const background = this.accessible ? DEFAULT_BACKGROUND : auxiliary ?? appearance?.background ?? DEFAULT_BACKGROUND;
-    applyBackground(background, container);
-    if (background.image) container.classList.add('boxteam-theme-background');
-    if (!active) {
-      container.style.removeProperty('--bt-surface-background-images');
-      return;
-    }
-    container.style.setProperty('--bt-surface-background-images', 'none');
-    for (const name of appearance.classes) container.classList.add(name);
-    for (const [key, value] of appearance.styles) container.style.setProperty(key, value);
-    if (appearance.classes.has('boxteam-theme-sidebar-mask')) {
-      for (const region of ['primary', 'auxiliary']) {
-        const layer = container.ownerDocument.createElement('div');
-        layer.className = `boxteam-theme-corner-material ${region}`;
-        layer.setAttribute('aria-hidden', 'true');
-        container.append(layer);
-      }
-    }
+    paintCodeOssAppearance(container, this.accessible, background, appearance);
   }
   private disposeAuxiliaryPlayer(container: HTMLElement): void {
     const player = this.auxiliaryPlayers.get(container);

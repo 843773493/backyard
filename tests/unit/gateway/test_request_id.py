@@ -6,12 +6,9 @@ from unittest.mock import MagicMock
 
 import httpx
 import pytest
-from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from starlette.requests import Request
 
-from app.core.history_loading import HistoryLoadingConfig
-from app.gateway.config import GatewayConfig
 from app.gateway.federation.channel_owner import FederationChannelOwner
 from app.gateway.main import app
 from app.gateway.routes._shared import get_registry
@@ -128,32 +125,3 @@ def test_gateway_proxy_does_not_append_second_request_id_on_duplicate_inbound() 
     values = _upstream_request_id_values(_proxy_headers(request, gateway_id="gateway_" + "a" * 32))
 
     assert values == ["req_authoritative"]
-
-
-def test_gateway_proxy_overwrites_inbound_history_policy() -> None:
-    application = FastAPI()
-    request = Request(
-        {
-            "type": "http",
-            "method": "GET",
-            "path": "/api/v1/sessions/session/history",
-            "app": application,
-            "headers": [
-                (b"x-request-id", b"request"),
-                (b"x-boxteam-history-loading", b"{\"anchor_before_turns\":999}"),
-            ],
-        }
-    )
-    request.state.request_id = "req_history_policy"
-    application.state.gateway_config = GatewayConfig(
-        history_loading=HistoryLoadingConfig(
-            anchor_before_turns=4,
-            anchor_after_turns=4,
-        )
-    )
-
-    headers = _proxy_headers(request, gateway_id="gateway_" + "a" * 32)
-
-    assert "999" not in headers["X-BoxTeam-History-Loading"]
-    assert '"anchor_before_turns":4' in headers["X-BoxTeam-History-Loading"]
-    assert '"anchor_after_turns":4' in headers["X-BoxTeam-History-Loading"]

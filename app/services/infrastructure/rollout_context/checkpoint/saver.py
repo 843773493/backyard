@@ -108,11 +108,17 @@ from app.services.infrastructure.rollout_context.checkpoint.runtime.langgraph_ap
 from app.services.infrastructure.rollout_context.checkpoint.writer import (
     RolloutAppendWriter,
 )
+from app.services.infrastructure.rollout_context.execution.thread_notices import (
+    ThreadNoticeStore,
+)
 from app.services.infrastructure.rollout_context.execution.user_questions import (
     UserQuestionStore,
 )
 from app.services.infrastructure.rollout_context.runtime.composer import (
     ContextPlanComposer,
+)
+from app.services.infrastructure.rollout_context.runtime.context_sources.activation_context import (
+    FrozenResourceContextSource,
 )
 from app.services.infrastructure.rollout_context.runtime.detail_store import (
     ContextPlanDetailStore,
@@ -167,10 +173,12 @@ class RolloutCheckpointSaver(
         history_reader: RolloutHistoryReader | None = None,
         detail_store: ContextPlanDetailStore | None = None,
         attachment_store: AttachmentBlobStore | None = None,
+        frozen_context_sources: tuple[FrozenResourceContextSource, ...] = (),
     ) -> None:
         super().__init__(serde=serde)
         self._serde = serde or JsonPlusSerializer()
         self._attachment_store = attachment_store
+        self.frozen_context_sources = frozen_context_sources
         self._storage = storage or RolloutContextStore(
             sessions_dir,
             serde=self._serde,
@@ -182,6 +190,7 @@ class RolloutCheckpointSaver(
             storage=self._storage,
         )
         self.user_questions = UserQuestionStore(self._storage.storage)
+        self.thread_notices = ThreadNoticeStore(self._storage.storage)
         self._context_reader = context_reader or RolloutContextReader(self._storage)
         # 历史 DTO 读取器属于 Saver 内部实现，业务层只依赖本类。
         if history_reader is None:

@@ -52,8 +52,7 @@
   color: var(--bt-accent, inherit);
 }
 
-.maintenance-settings .maintenance-state-error,
-.maintenance-settings .maintenance-state-unavailable {
+.maintenance-settings .maintenance-state-error {
   color: var(--bt-error-foreground, #d13438);
 }
 

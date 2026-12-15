@@ -105,7 +105,7 @@ export class SettingsManagementView extends Disposable {
     this.body.className = 'settings-management-body';
     element.append(this.header, this.body);
     this.toolbar = this._register(new ToolBar(toolbarContainer, menus, {
-      actionViewItemProvider: (action, options) => action.id === 'settings.management.configuration'
+      actionViewItemProvider: (action, options) => action.id.startsWith('settings.management.') || action.id.endsWith('.save')
         ? new ActionViewItem(undefined, action, { ...options, icon: false, label: true }) : undefined,
     }));
     this.surface = this._register(new ReactSurface(this.body, [...productStyles, styles], message => log.error(message)));
@@ -209,7 +209,8 @@ export class SettingsManagementView extends Disposable {
     const pageActions = pages.map(page => action('settings.management.' + page, t(pageTitle[page]),
       page === 'credentials' ? 'shield' : page === 'maintenance' ? 'tools' : 'plug', () => openPage(page)));
     const actions = this.page ? [] : pageActions;
-    const secondary: IAction[] = this.page ? pageActions : [];
+    const secondary: IAction[] = [];
+    if (this.page) actions.push(...pageActions.filter(item => item.id !== 'settings.management.' + this.page));
     if (this.page === 'connections' || this.page === 'credentials') actions.push(action('settings.management.add',
       t(this.page === 'credentials' ? 'gateway.inbound.addDevice' : 'gateway.connection.addSsh'), 'add', () => {
         // 已有连接草稿时回到输入，不把编辑中的连接替换成新增表单。
@@ -279,7 +280,6 @@ export class SettingsManagementView extends Disposable {
     const catalogTarget = compactionCatalogTarget(this.source, this.request, this.page);
     const inlineCatalog = catalogTarget !== undefined;
     this.heading.textContent = t(this.page ? pageTitle[this.page] : settingsCategories.find(category => category.id === this.category)!.label);
-    this.heading.title = this.heading.textContent;
     this.element.style.display = this.paneVisible && (this.page || inlineCatalog || this.toolbar.getItemsLength()) ? '' : 'none';
     this.element.classList.toggle('is-active', !!this.page);
     this.element.classList.toggle('is-inline', inlineCatalog);
@@ -357,8 +357,8 @@ export class SettingsManagementView extends Disposable {
       load={signal => entryGateway
         ? getGatewayMaintenanceStatus(0, { signal })
         : Promise.reject(new Error(t('settings.maintenance.entryOnly')))}
-      pause={entryGateway ? async paused => { await setGatewayMaintenancePaused(0, paused); } : undefined}
-      retry={entryGateway ? async ownerId => { await retryGatewayMaintenanceUnit(0, ownerId); } : undefined} />);
+      pause={entryGateway ? paused => setGatewayMaintenancePaused(0, paused) : undefined}
+      retry={entryGateway ? ownerId => retryGatewayMaintenanceUnit(0, ownerId) : undefined} />);
   }
 
   private renderAppearance(): void {

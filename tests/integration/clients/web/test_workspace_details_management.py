@@ -7,12 +7,12 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 import time
 from pathlib import Path
 
 import commentjson
 import pytest
+from boxteam_process_runtime import bounded_command_args
 
 from app.core.workspace_identity import read_workspace_id, workspace_identity_path
 from tests.harness.python.web_workbench import (
@@ -79,8 +79,7 @@ def test_workspace_details_keep_owner_root_and_removed_data(target_gateway_netwo
     (context.artifacts_dir / "assets.json").write_text(json.dumps({
         "path": str(assets), "main_sha256": hashlib.sha256((assets / "out/main.js").read_bytes()).hexdigest(),
     }) + "\n")
-    supervisor = context.project_root / "app/runtime" / ("windows_job.py" if os.name == "nt" else "posix_job.py")
-    command = [sys.executable, str(supervisor), "--memory-limit-kb", "4194304", "--timeout-seconds", "300",
+    command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "300",
         "--", "bun", "tests/integration/clients/web/workspace_details_management.mjs"]
     with chromium_temporary_environment(context.runtime_root_for_node("browser") / "chromium-tmp") as temporary:
         process = subprocess.run(command, cwd=context.project_root, capture_output=True, text=True, check=False,

@@ -42,7 +42,6 @@ def test_runtime_selects_factory_from_frozen_graph_binding() -> None:
             background_mailbox=MagicMock(),
             job_event_bus=MagicMock(),
             dependency_provider=dependency_provider,
-            mcp_tools=[],
             resource_registry=resource_registry,
             resource_activation=resource_activation,
             skill_catalog=skill_catalog,
@@ -75,8 +74,9 @@ def test_execution_service_passes_frozen_binding_to_runtime() -> None:
         workspace_root=Path("/workspace"),
         session_catalog=MagicMock(),
         residency_tracker=ThreadResidencyTracker(),
-        resource_activation_factory=MagicMock(),
-        team_resource_subscriber=MagicMock(),
+        prepare_thread_resources=MagicMock(),
+        committed_item_observer=MagicMock(),
+        completion_obligation=lambda _agent_id, _metadata: None,
     )
 
     model_plan = {"model_plan_id": "default"}
@@ -91,8 +91,6 @@ def test_execution_service_passes_frozen_binding_to_runtime() -> None:
             execution_overrides={},
             model_visibility_overrides={},
             model_plan=model_plan,
-            include_team_tools=False,
-            mcp_tools=[],
             resource_registry=resource_registry,
             resource_activation=resource_activation,
             skill_catalog=skill_catalog,

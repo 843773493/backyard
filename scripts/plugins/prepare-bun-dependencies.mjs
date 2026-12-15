@@ -15,7 +15,8 @@ export function validateBunLock(root) {
   const manifest = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"));
   const lock = Bun.JSONC.parse(readFileSync(path.join(root, "bun.lock"), "utf8"));
   if (lock.lockfileVersion !== 1 || Object.keys(lock.workspaces ?? {}).length !== 1
-      || JSON.stringify(manifest.dependencies) !== JSON.stringify(lock.workspaces?.[""]?.dependencies)) {
+      || JSON.stringify(manifest.dependencies) !== JSON.stringify(lock.workspaces?.[""]?.dependencies)
+      || JSON.stringify(manifest.patchedDependencies ?? {}) !== JSON.stringify(lock.patchedDependencies ?? {})) {
     throw new Error("插件 package.json 与 Bun 文本锁根依赖不一致");
   }
 }
@@ -28,6 +29,10 @@ export function prepareBunDependencies({ sourceRoot, stage, bunExecutable, sdk }
   mkdirSync(path.dirname(path.join(packageRoot, sdkPath)), { recursive: true });
   cpSync(sdk.archive, path.join(packageRoot, sdkPath));
   const manifest = JSON.parse(readFileSync(path.join(sourceRoot, "package.json"), "utf8"));
+  for (const patch of Object.values(manifest.patchedDependencies ?? {})) {
+    mkdirSync(path.dirname(path.join(packageRoot, patch)), { recursive: true });
+    cpSync(path.join(sourceRoot, patch), path.join(packageRoot, patch));
+  }
   manifest.dependencies["@boxteam/plugin-sdk"] = `file:${sdkPath}`;
   writeFileSync(path.join(packageRoot, "package.json"), JSON.stringify(manifest, null, 2) + "\n");
 

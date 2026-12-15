@@ -43,11 +43,9 @@ try {
   assert.deepEqual(byInstance(diagnostics.processes), byInstance(applied.at(-1).diagnostics));
   const backends = diagnostics.processes.filter((process) => process.service === "backend");
   if (backends.length !== 1 || backends[0].workspace_ids.length !== 2) throw new Error("共享 Backend 未按实例去重");
-  const panel = page.getByTestId("gateway-diagnostics-panel").locator(".gateway-diagnostics-runtime").filter({
-    has: page.locator("summary", { hasText: "进程日志设置" }),
-  });
-  await panel.waitFor({ state: "visible" });
-  await panel.locator("summary").click();
+  const view = page.getByTestId("gateway-diagnostics-panel");
+  await view.getByRole("button", { name: "进程日志设置" }).click();
+  const panel = view.getByRole("region", { name: "进程日志设置" });
   for (const process of diagnostics.processes) {
     const state = process.state;
     const row = panel.locator(":scope > div").filter({ hasText: state.runtime_instance_id });

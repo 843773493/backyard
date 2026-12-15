@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from app.abstractions.internal_message import (
@@ -34,6 +35,7 @@ class SessionMessageOrchestratorProtocol(Protocol):
         context_mode: RuntimeContextMode = "event",
         background: bool = False,
         task_trigger: TaskTrigger,
+        state_dispatch_metadata: Mapping[str, object] | None = None,
     ) -> MessageRunAccepted: ...
 
     def reserve_user_execution_identity(self) -> TurnExecutionIdentity: ...

@@ -7,7 +7,6 @@ import os
 import re
 import shutil
 import subprocess
-import sys
 from collections.abc import Iterator
 from pathlib import Path
 from typing import cast
@@ -17,6 +16,7 @@ from zipfile import ZIP_STORED, ZipFile
 import commentjson
 import psutil
 import pytest
+from boxteam_process_runtime import bounded_command_args
 
 from app.testing.model_stream import build_cassette, chat_completion_frames
 from tests.harness.python.run_context import TestRunContext
@@ -189,8 +189,7 @@ def test_workbench_debug_ui_and_agent_share_plugin_run(
         asgi_app="tests.support.e2e_control.gateway_app:app",
         extra_env={**debug_model.environment, "BOXTEAM_WEB_ASSETS": str(web_workbench_assets)})
     try:
-        supervisor = context.project_root / "app/runtime" / ("windows_job.py" if os.name == "nt" else "posix_job.py")
-        command = [sys.executable, str(supervisor), "--memory-limit-kb", "4194304", "--timeout-seconds", "180", "--",
+        command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "180", "--",
             "bun", "tests/integration/clients/web/debug_plugin_workbench.mjs"]
         with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
             result = subprocess.run(command, cwd=context.project_root, timeout=195, check=False, capture_output=True, text=True,

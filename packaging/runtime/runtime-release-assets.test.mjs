@@ -196,7 +196,6 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
   const nodeExecutable = path.join(runtimePackageRoot, "node", mode === "linux" ? "bin/node" : "node.exe");
   const bunExecutable = path.join(toolchainRoot, "bun");
   const uvExecutable = path.join(toolchainRoot, "uv");
-  const nodeGypEntrypoint = path.join(fixtureRoot, "node_modules/node-gyp/bin/node-gyp.js");
   const expectedTarget = {
     os: mode === "linux" ? "linux" : "windows",
     architecture: "x64",
@@ -306,6 +305,14 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
       },
       writeApplicationNodeManifest() {},
     };
+    else if (specifier === "../../scripts/build-process-runtime.mjs") exports = {
+      buildProcessRuntime({ projectRoot, outputRoot }) {
+        assert.equal(projectRoot, fixtureRoot);
+        assert.equal(outputRoot, path.join(runtimePackageRoot, "application"));
+        const binary = mode === "linux" ? "supervise" : "supervise.exe";
+        write(path.relative(fixtureRoot, path.join(outputRoot, "out/native/process-runtime", binary)), "supervisor fixture");
+      },
+    };
     else if (specifier === "./versions.mjs") exports = { ...await import(new URL(specifier, builderUrl).href), BOXTEAM_VERSION: fixtureVersion };
     else if (specifier === "./windows-python-dependencies.mjs") exports = { installWindowsPythonDependencies() {} };
     else {
@@ -396,6 +403,9 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
   }
   assert.equal(cli.status, 0, String(cli.stderr));
   assert.equal(String(cli.stdout), `${fixtureVersion}\n`);
+  const supervisor = mode === "linux" ? "supervise" : "supervise.exe";
+  assert.equal(fs.readFileSync(path.join(runtimePackageRoot, "application/out/native/process-runtime", supervisor), "utf8"),
+    "supervisor fixture");
   assert.deepEqual(stagedFiles.map(({ path }) => path), ["LICENSE", ...expectedFiles.map(({ path }) => path)]);
   const license = fs.readFileSync(path.join(fixtureRoot, "LICENSE"));
   assert.deepEqual(fs.readFileSync(path.join(launcherPackageRoot, "LICENSE")), license);
@@ -449,7 +459,7 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
     ["mcp-stdio", path.join(runtimePackageRoot, "application/resources/plugins/mcp-stdio.zip")],
   ].map(([name, output]) => [name, {
     projectRoot: fixtureRoot, output, target: expectedTarget, bundled: true,
-    bunExecutable, nodeExecutable, nodeGypEntrypoint, uvExecutable, pythonExecutable,
+    bunExecutable, nodeExecutable, uvExecutable, pythonExecutable,
   }]);
   assert.deepEqual(pluginPackCalls, expectedPluginOptions, "两个预构建 ZIP 必须使用同一目标 runtime 与明确工具路径");
   assert(!buildEvents.some(event => event.includes("node-gyp") || event.includes("subst.exe")),
@@ -465,7 +475,6 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
   for (const [, options] of pluginPackCalls) {
     assert.equal(path.isAbsolute(options.bunExecutable), true);
     assert.equal(path.isAbsolute(options.nodeExecutable), true);
-    assert.equal(path.isAbsolute(options.nodeGypEntrypoint), true);
     assert.equal(path.isAbsolute(options.uvExecutable), true);
     assert.equal(path.isAbsolute(options.pythonExecutable), true);
     assert.equal(fs.readFileSync(options.output, "utf8"), `ZIP fixture\n${JSON.stringify(expectedTarget)}\n`);

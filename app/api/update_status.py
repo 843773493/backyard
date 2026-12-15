@@ -15,7 +15,7 @@ from fastapi import APIRouter, Depends
 from app.api.deps import workspace_control_scope
 from app.container import AppContainer
 from app.schemas.internal_v2.common import APIResponse
-from app.schemas.update_status import MaintenanceStatusDTO, MaintenanceUnitDTO
+from app.schemas.update_status import MaintenanceUnitDTO, WorkspaceUpdateStatusDTO
 from app.services.infrastructure.update_status import build_workspace_update_registry
 
 router = APIRouter(
@@ -25,18 +25,20 @@ router = APIRouter(
 )
 
 
-@router.get("", response_model=APIResponse[MaintenanceStatusDTO])
+@router.get("", response_model=APIResponse[WorkspaceUpdateStatusDTO])
 def workspace_update_status(
     container: Annotated[AppContainer, Depends(workspace_control_scope)],
     request_id: Annotated[str, Depends(get_request_id)],
-) -> APIResponse[MaintenanceStatusDTO]:
+) -> APIResponse[WorkspaceUpdateStatusDTO]:
     registry = build_workspace_update_registry(
         workspace_root=container.workspace_root,
         sessions_root=container.session_catalog.sessions_root,
         config_paths=container.config_service.get_snapshot().source_paths,
+        preview_message_stream_activity=container.message_stream_store.preview_activity_index_upgrade,
     )
     units = [
         MaintenanceUnitDTO(**asdict(status), workspace_id=container.workspace_id)
         for status in registry.statuses()
     ]
-    return APIResponse(data=MaintenanceStatusDTO(units=units), request_id=request_id)
+    return APIResponse(data=WorkspaceUpdateStatusDTO(workspace_id=container.workspace_id, units=units),
+                       request_id=request_id)

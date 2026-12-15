@@ -76,7 +76,11 @@ class UserQuestionStore:
         with self._storage.write_connection(session_id, thread_id) as connection:
             connection.execute("BEGIN IMMEDIATE")
             update = "UPDATE user_questions SET deleted_at=? WHERE deleted_at IS NULL"
+            covered: dict[str, str | int] = {}
             if question_id is None:
+                covered["cleared_through"] = connection.execute(
+                    "SELECT COALESCE(MAX(sequence),0) FROM user_questions",
+                ).fetchone()[0]
                 connection.execute(update, (utc_now_text(),))
             elif (
                 not connection.execute(f"{update} AND question_id=?", (utc_now_text(), question_id)).rowcount
@@ -85,4 +89,6 @@ class UserQuestionStore:
                 raise KeyError(question_id)
             summary = self._summary(connection, session_id, thread_id)
             self._storage._commit_connection(connection)
-            return summary
+            if question_id is not None:
+                covered["deleted_id"] = question_id
+            return summary.model_copy(update=covered)

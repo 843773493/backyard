@@ -1,21 +1,22 @@
-"""真实 Profile／非本地配置与原 IDB 写入屏障的 Integration。"""
+"""真实空窗口 Profile、隔离工作区和旧浏览器文件保留。"""
 
 from __future__ import annotations
 
 import asyncio
-import gzip
-import hashlib
 import json
 import os
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 import httpx
 import pytest
+from boxteam_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
+from tests.harness.python.web_workbench import (
+    source_workbench_assets,
+)
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
 )
@@ -30,77 +31,15 @@ from tests.support.workbench.metadata import (
 from tests.support.workspaces import prepare_default_test_workspace
 
 
-def _asset_fingerprints(assets: Path) -> dict[str, dict[str, str | int]]:
-    fingerprints = {}
-    for path in sorted(assets.rglob("*")):
-        if path.is_file():
-            with path.open("rb") as file:
-                digest = hashlib.file_digest(file, "sha256").hexdigest()
-            fingerprints[path.relative_to(assets).as_posix()] = {
-                "sha256": digest, "bytes": path.stat().st_size,
-            }
-    return fingerprints
-
-
 def _protected_command(context: TestRunContext, command: list[str], seconds: int) -> list[str]:
-    supervisor = context.project_root / "app/runtime" / (
-        "windows_job.py" if sys.platform == "win32" else "posix_job.py"
-    )
-    return [sys.executable, str(supervisor), "--memory-limit-kb", "4194304",
+    return [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304",
             "--timeout-seconds", str(seconds), "--", *command]
 
 
-@pytest.fixture(params=["original", "delayed-cache-write"])
-def configuration_assets(
-    request: pytest.FixtureRequest, web_workbench_assets: Path,
-) -> tuple[str, Path]:
-    context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
-    variant = str(request.param)
-    original = _asset_fingerprints(web_workbench_assets)
-    assets = web_workbench_assets
-    receipt: dict[str, object] = {
-        "variant": variant, "original_assets": str(web_workbench_assets), "original_files": original,
-        "boundary": "正式未插桩资产" if variant == "original" else
-                    "独占资产副本，仅在原 IndexedDBFileSystemProvider.writeFile 插入精确目标屏障",
-    }
-    if variant == "delayed-cache-write":
-        assets = context.runtime_root_for_node(request.node.nodeid) / "instrumented-dist"
-        command = ["node", "tests/integration/clients/web/quick_access/configuration_cache_browser.mjs",
-                   "--prepare-assets", str(web_workbench_assets), str(assets), str(context.artifacts_dir)]
-        supervised = _protected_command(context, command, 60)
-        process = subprocess.run(supervised, cwd=context.project_root, capture_output=True,
-                                 text=True, timeout=75, check=False)
-        (context.artifacts_dir / "asset-preparation.stdout.raw").write_text(process.stdout, encoding="utf-8")
-        (context.artifacts_dir / "asset-preparation.stderr.raw").write_text(process.stderr, encoding="utf-8")
-        receipt.update(preparation_command=command, supervised_command=supervised,
-                       preparation_exit_code=process.returncode)
-        (context.artifacts_dir / "asset-preparation.json").write_text(
-            json.dumps(receipt, ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
-        )
-        assert process.returncode == 0, process.stdout + process.stderr
-    current = _asset_fingerprints(assets)
-    changed = sorted(path for path in original.keys() | current.keys() if original.get(path) != current.get(path))
-    receipt.update(served_assets=str(assets), served_files=current, changed_files=changed)
-    (context.artifacts_dir / "asset-fingerprints.json").write_text(
-        json.dumps(receipt, ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
-    )
-    if variant == "original":
-        assert changed == []
-    else:
-        insertion = json.loads((context.artifacts_dir / "instrumentation.diff.json").read_text(encoding="utf-8"))
-        file = insertion["file"]
-        gzip_file = insertion["gzip_file"]
-        assert changed == ([file, gzip_file] if gzip_file else [file])
-        if gzip_file:
-            assert gzip.decompress((assets / gzip_file).read_bytes()) == (assets / file).read_bytes()
-    return variant, assets
-
-
 @pytest.fixture(autouse=True)
-def metadata_web_assets(
-    monkeypatch: pytest.MonkeyPatch, configuration_assets: tuple[str, Path],
-) -> None:
-    monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(configuration_assets[1]))
+def metadata_web_assets(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> None:
+    assets = source_workbench_assets(request, os.getenv("BOXTEAM_CONFIGURATION_WEB_ASSETS"))
+    monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(assets))
 
 
 async def _owned_data(client: httpx.AsyncClient, path: str, owner: dict[str, str]) -> dict:
@@ -114,13 +53,11 @@ async def _owned_data(client: httpx.AsyncClient, path: str, owner: dict[str, str
 
 
 @pytest.mark.asyncio
-async def test_real_profile_folder_cache_and_normal_close(
+async def test_empty_window_real_profile_and_normal_close(
     request: pytest.FixtureRequest,
-    configuration_assets: tuple[str, Path],
     metadata_case: tuple[httpx.AsyncClient, TestRunContext, Path, ModelStreamReplay],
 ) -> None:
     client, context, workspace, provider = metadata_case
-    variant, _assets = configuration_assets
     chromium = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
     assert chromium, "配置缓存页面验收需要 Chromium"
     runtime = context.runtime_root_for_node(request.node.nodeid)
@@ -130,7 +67,7 @@ async def test_real_profile_folder_cache_and_normal_close(
     )
     (other / ".boxteam/workspace-identity.json").unlink(missing_ok=True)
     shutil.copyfile(workspace / ".boxteam/workspace.jsonc", other / ".boxteam/workspace.jsonc")
-    # 仅准备原来源输入；用户保存、Profile 和派生缓存均由真实产品入口创建。
+    # 两个普通业务文件内容冲突；Workbench 的实际设置只来自 Profile。
     for target, font_size in ((workspace, 17), (other, 23)):
         (target / ".vscode").mkdir(exist_ok=True)
         (target / ".vscode/settings.json").write_text(
@@ -166,7 +103,7 @@ async def test_real_profile_folder_cache_and_normal_close(
         process = await asyncio.to_thread(
             subprocess.run, supervised, cwd=context.project_root,
             env={**os.environ, **temporary, "BOXTEAM_BROWSER_BASE_URL": str(client.base_url).rstrip("/"),
-                 "BOXTEAM_BROWSER_FIXTURE": json.dumps({"variant": variant, "owners": owners}),
+                 "BOXTEAM_BROWSER_FIXTURE": json.dumps({"owners": owners}),
                  "BOXTEAM_BROWSER_RESULT_PATH": str(result_path),
                  "BOXTEAM_BROWSER_SCREENSHOT_PATH": str(context.artifacts_dir / "configuration-cache-browser.png"),
                  "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium},
@@ -180,21 +117,14 @@ async def test_real_profile_folder_cache_and_normal_close(
     assert process.returncode == 0, f"{process.stdout}\n{process.stderr}\n{result_path}"
     result = json.loads(result_path.read_text(encoding="utf-8"))
     assert result["pageErrors"] == []
-    assert result["routeStubs"] == []
     assert result["localSettingsNotDuplicated"] is True
     assert result["profileSettingsIsolated"] is True
-    assert result["folderRoundTrip"] is True
+    assert result["workspaceSettingsIgnored"] is True
+    assert result["sharedWindowBucket"] is True
     assert result["normalCloseReopened"] is True
     assert result["protectedSettingsRetained"] is True
-    expected_a = 20
-    if variant == "delayed-cache-write":
-        assert result["lateWriteKeepsResource"] is True
-        assert result["pendingClose"]["entered"]["path"] == result["folderCaches"]["A"]
-        assert result["pendingClose"]["closedWithWritePending"] is True
-        assert result["pendingClose"]["rebuiltFromOwner"] is True
-        expected_a = 23
-    assert json.loads((workspace / ".vscode/settings.json").read_text())["editor.fontSize"] == expected_a
-    assert json.loads((other / ".vscode/settings.json").read_text())["editor.fontSize"] == 24
+    assert json.loads((workspace / ".vscode/settings.json").read_text())["editor.fontSize"] == 17
+    assert json.loads((other / ".vscode/settings.json").read_text())["editor.fontSize"] == 23
     with provider.control._condition:
         calls = {namespace: count for namespace, count in provider.control._counters.items()
                  if namespace.startswith("model_call/")}

@@ -70,11 +70,11 @@ async def create_direct_managed_workspace(
         raise ValueError("所选工作区资源不是目录")
     if not workspace_root.exists() and not create_directory:
         raise FileNotFoundError("所选工作区目录不存在")
-    # 目录身份由原 CLI 初始化；Gateway 不读取工作区业务配置。
-    new_directory = not workspace_root.exists()
     async with config.mutation_guard():
         frozen = None
-        if new_directory:
+
+        def prepare_new() -> None:
+            nonlocal frozen
             plugins.validate_defaults(config.config.payload)
             frozen = freeze_workspace_plugin_defaults(config.config.payload,
                 intent_id=f"workspace-create-{create_uuid_hex()}", revision=config.config.revision)
@@ -83,6 +83,7 @@ async def create_direct_managed_workspace(
             workspace_id = await asyncio.to_thread(
                 registry.resolve_local_workspace_identity, project_root, workspace_root,
                 create_directory=create_directory,
+                prepare_new=prepare_new,
             )
             if registry.has_target(workspace_id):
                 raise mark_public_failure(

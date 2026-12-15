@@ -3,10 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-import json
-import os
-import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from types import MappingProxyType
@@ -52,34 +49,6 @@ from app.services.infrastructure.resource_platform.sources.skill_source_identity
 from app.services.infrastructure.resource_platform.sources.workspace_file_resources import (
     WorkspaceFileResourceRegistry,
 )
-
-BUNDLED_SKILL_GROUP_PATTERN = re.compile(r"^[a-z][a-z0-9-]{1,63}$")
-
-def resolve_bundled_skill_groups(
-    configured_groups: Sequence[str] | None = None,
-) -> tuple[str, ...]:
-    """解析 Gateway 传入的发行包 Skill 组，并拒绝不安全的路径标识。"""
-    raw_groups: object = configured_groups
-    if configured_groups is None:
-        raw_value = os.environ.get("BOXTEAM_DEFAULT_SKILL_GROUPS")
-        if raw_value is None:
-            return ()
-        try:
-            raw_groups = json.loads(raw_value)
-        except json.JSONDecodeError as error:
-            raise ValueError(
-                "BOXTEAM_DEFAULT_SKILL_GROUPS 必须是 JSON 数组"
-            ) from error
-    if not isinstance(raw_groups, list | tuple):
-        raise TypeError("默认 Skill 组必须是字符串数组")
-    normalized: list[str] = []
-    for group in raw_groups:
-        if not isinstance(group, str) or not BUNDLED_SKILL_GROUP_PATTERN.fullmatch(group):
-            raise ValueError(f"默认 Skill 组 ID 无效: {group!r}")
-        if group in normalized:
-            raise ValueError(f"默认 Skill 组 ID 重复: {group}")
-        normalized.append(group)
-    return tuple(normalized)
 
 
 @dataclass(frozen=True, slots=True)
@@ -176,7 +145,7 @@ def build_workspace_skill_catalog(
     *,
     registry: ResourceRegistry,
     file_registry: WorkspaceFileResourceRegistry,
-    bundled_skill_groups: Sequence[str] | None = None,
+    bundled_skill_groups: tuple[str, ...] = (),
     project_root: Path | None = None,
     gateway_id: str | None = None,
     gateway_sources: GatewaySkillSources | None = None,
@@ -189,7 +158,6 @@ def build_workspace_skill_catalog(
     层覆盖低优先级层,origin provenance 保留在 entry identity 中。
     """
     resolved_workspace_root = workspace_root or get_workspace_root()
-    resolved_groups = resolve_bundled_skill_groups(bundled_skill_groups)
     workspace_id = load_or_create_workspace_id(resolved_workspace_root)
     agents_md_file_uris = ()
     if include_agents_md:
@@ -199,10 +167,10 @@ def build_workspace_skill_catalog(
         "workspace": (resolved_workspace_root / ".boxteam" / "skills", workspace_id, None),
         "workspace-codex": (resolved_workspace_root / CODEX_WORKSPACE_SKILL_ROOT, workspace_id, None),
     }
-    if resolved_groups:
+    if bundled_skill_groups:
         roots["inline"] = (
             (project_root or get_project_root()) / "resources" / "skills",
-            load_distribution_id(), tuple(resolved_groups),
+            load_distribution_id(), bundled_skill_groups,
         )
     directory_ids = {
         layer: file_registry.register_skill_directory(

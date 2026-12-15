@@ -16,4 +16,5 @@
 
 - 未保存面板选择时，默认取本地目标的默认工作区。面板独立保存连接和工作区选择，导航激活与会话焦点不改写它，面板选目标也不激活导航工作区。显隐、标签位置和尺寸沿原生 Workbench 布局存储。显式连接交入口 Gateway 解析。[面板选择](../../src/clients/workbench/src/panels/workspacePanelState.ts) · [跨端路由](cross-end-routing.md)
 - 底部「任务」管理所选工作区的持久任务。Thread 编辑器右侧的「任务」只显示该会话关联项，二者复用同一任务对象和操作。目标与调度由工作区后端维护。[面板注册](../../src/clients/workbench/src/agent.contribution.ts) · [Thread 资源区](../../src/clients/workbench/src/sessions/resourceView.tsx) · [持久任务界面合同](../../openspec/specs/persistent-task-management/spec.md)
+- Composer 上方的状态栏与 Thread 编辑器使用同一来源。Workspace 保存该 Thread 的共享失败确认，经 Gateway 实时订阅交付。展开和阅读位置由客户端持有。留言、待发、任务与审批继续使用原领域操作，MCP 授权从所属工作区读取。[状态栏入口](../../src/clients/web/src/components/composer/ThreadStatusBar.tsx) · [Workspace 确认入口](../../app/api/thread_notices.py)
 - 编辑器位置、分屏和窗口切换属于客户端布局，资源操作继续沿编辑器输入捕获的 owner。新增入口时明确其资源属于会话、Thread、工作区还是 Gateway。[管理导航合同](../../openspec/specs/harness-management-navigation/spec.md)

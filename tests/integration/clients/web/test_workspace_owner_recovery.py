@@ -6,12 +6,12 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 import time
 from pathlib import Path
 
 import commentjson
 import pytest
+from boxteam_process_runtime import bounded_command_args
 
 from app.gateway.federation.ports import principal_ref_for_gateway
 from tests.harness.python.web_workbench import (
@@ -172,8 +172,7 @@ def test_real_workbench_restores_distinct_gateway_owners(
     result_path = context.artifacts_dir / "workspace-owner-result.json"
     screenshot_path = context.artifacts_dir / "workspace-owner-failure.png"
     command = ["node", "tests/integration/clients/web/workspace_owner_recovery.mjs"]
-    supervisor = context.project_root / "app/runtime" / ("windows_job.py" if sys.platform == "win32" else "posix_job.py")
-    guarded = [sys.executable, str(supervisor), "--memory-limit-kb", "4194304", "--timeout-seconds", "255", "--", *command]
+    guarded = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "255", "--", *command]
     with chromium_temporary_environment(context.runtime_root_for_node("browser") / "chromium-tmp") as temporary:
         completed = subprocess.run(
             guarded, cwd=context.project_root, capture_output=True, text=True, timeout=285, check=False,

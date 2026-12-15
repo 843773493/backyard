@@ -677,6 +677,21 @@ test('退避期间取消一项不会再次请求，兄弟订阅继续消费原�
   }
 });
 
+test('浏览器重新上线立即唤醒原实时订阅', async () => {
+  jest.useFakeTimers();
+  let attempts = 0;
+  const finished = runWithRealtimeReconnect(async () => {
+    if (++attempts === 1) throw new RealtimeDisconnectedError('连接断开');
+  });
+
+  await flushMicrotasks();
+  expect(attempts).toBe(1);
+  globalThis.dispatchEvent(new Event('online'));
+  await flushMicrotasks();
+  expect(attempts).toBe(2);
+  await finished;
+});
+
 test('稳定窗口从订阅建立后计时，响应头前等待不能重置预算', async () => {
   jest.useFakeTimers();
   const controller = new AbortController();

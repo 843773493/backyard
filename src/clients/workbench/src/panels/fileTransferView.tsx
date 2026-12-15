@@ -8,7 +8,7 @@ import { revealWorkspaceFileEntry } from '../../../web/src/api/workspaceFilesyst
 import type { RenderPanelToolbar } from '../../../web/src/components/panels/bottomPanel/PanelToolbar.js';
 import { localDownloadHandoffs } from '../../../web/src/utils/fileTransferHost.js';
 import {
-  controlWorkspaceUpload, fileTransferClientId, getWorkspaceFileTransferDetails, isAttachmentTransfer, observeWorkspaceFileTransfers, sendAttachmentTransfer,
+  controlFileTransfer, fileTransferClientId, getWorkspaceFileTransferDetails, isAttachmentTransfer, observeWorkspaceFileTransfers, sendAttachmentTransfer,
   resumeServerFileTransfer, sendWorkspaceUpload, serverFileSourceOwner, type FileTransferView,
 } from '../../../web/src/api/workspaceFileTransfers.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
@@ -354,16 +354,16 @@ export function FileTransferViewPanel({ visible, renderToolbar, hover }: { visib
             const directory = transfer.directory ? displayPath(transfer.directory)
               : `${t('fileTree.transfer.attachment')} · ${transfer.session_id}`;
             const total = transfer.summary?.total ?? files.reduce((sum, file) => sum + file.size, 0);
-            const confirmed = transfer.summary?.confirmed ?? files.reduce((sum, file) => sum + file.confirmed, 0);
-            const bytes = inReceive && total > 0 ? `${formatByteSize(confirmed)} / ${formatByteSize(total)}` : null;
-            const progressText = bytes ? `${bytes} · ${Math.floor(confirmed / total * 100)}%` : null;
+            const confirmedBytes = transfer.summary?.confirmed ?? files.reduce((sum, file) => sum + file.confirmed, 0);
+            const bytes = inReceive && total > 0 ? `${formatByteSize(confirmedBytes)} / ${formatByteSize(total)}` : null;
+            const progressText = bytes ? `${bytes} · ${Math.floor(confirmedBytes / total * 100)}%` : null;
             const direction = t(transfer.server_source ? 'fileTree.transfer.direction.server' : 'fileTree.transfer.direction.upload');
             const destination = `${transfer.workspaceName} · ${directory}`;
             const sourceOwner = open && transfer.server_source ? serverFileSourceOwner(transfer.server_source) : null;
             const sourceName = sourceOwner && choices.find(choice => choice.value === sourceOwner)?.label;
             const tone = state === 'committed' ? 'success' : state === 'paused' || waitingForSource ? 'paused' : transferGroup(transfer);
             const error = problems[key] || receipt.error_detail || (isAttachmentTransfer(receipt) ? null : receipt.items.find(item => item.error)?.error);
-            const control = (action: 'pause' | 'cancel') => runAction(key, () => controlWorkspaceUpload(0, transfer.workspace, receipt.operation_id, action));
+            const control = (action: 'pause' | 'cancel') => runAction(key, () => controlFileTransfer(0, transfer.workspace, receipt.operation_id, action));
             const targetDirectory = transfer.directory;
             const reveal = (directory: string) => runAction(key, () => revealWorkspaceFileEntry(0, directory, transfer.workspace));
             const resume = (retryPath?: string) => runAction(key, () => resumeServerFileTransfer(0, transfer.workspace, receipt.operation_id, retryPath));
@@ -384,7 +384,7 @@ export function FileTransferViewPanel({ visible, renderToolbar, hover }: { visib
                 </div>
                 <div className="transfer-progress">
                   {progressText ? <TransferHint as="div" className="transfer-meter" hint={progressText}>
-                    <progress max={total} value={confirmed} aria-label={t('fileTree.transfer.confirmed')}
+                    <progress max={total} value={confirmedBytes} aria-label={t('fileTree.transfer.confirmed')}
                       aria-valuetext={progressText} tabIndex={0} />
                     <span className="transfer-meter-label" aria-hidden="true">{bytes}</span>
                   </TransferHint>

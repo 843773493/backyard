@@ -13,7 +13,7 @@ REF = ModelReferenceDTO(provider_id="team", model_id="general")
 
 @pytest.fixture
 def model_config() -> dict:
-    return {"config_version": 6, "settings": {
+    return {"config_version": 7, "settings": {
         "network": {"proxy": {"mode": "environment"}},
         "model_options": {"api_mode": {"streaming": True}},
         "workspace": {"agents": {}, "llm": {"providers": {"team": {

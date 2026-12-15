@@ -35,7 +35,7 @@ from configs.installer import install_workspace_configuration
 @pytest.fixture
 def model_definitions() -> dict:
     return {
-        "config_version": 6,
+        "config_version": 7,
         "extends": "builtin:workspace",
         "settings": {"workspace": {"default_agent": "default",
         "llm": {"providers": {"team": {

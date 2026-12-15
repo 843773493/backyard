@@ -31,7 +31,7 @@ import {
 
 import type { GatewayWorkspaceRequestTarget } from "../workspaceIdentity";
 
-import type { SessionThreadDirectoryDTO, ThreadArchiveRequest, ThreadArchiveResultDTO, SessionCreateRequest, SessionCreatedDTO, TeamBoardDTO, TeamCreateRequest, TeamEventDTO } from "../../types/protocol_generated/boxteam/workspace/v2/public";
+import type { SessionThreadDirectoryDTO, ThreadArchiveRequest, ThreadArchiveResultDTO, ThreadDeleteRequest, ThreadDeleteResultDTO, SessionCreateRequest, SessionCreatedDTO, TeamBoardDTO, TeamCreateRequest, TeamEventDTO } from "../../types/protocol_generated/boxteam/workspace/v2/public";
 
 export type CreatedSession = Session & { initial_thread_selection: ThreadSelectionDTO };
 export type SessionCreationOptions = Pick<SessionCreateRequest, "agent_id" | "operation_id">;
@@ -171,8 +171,12 @@ export async function listChildThreads(
   sessionId: string,
   workspaceId?: string | null,
   teamsOnly = false,
+  reportThreadId?: string,
 ): Promise<ChildThreadList> {
-  const query = teamsOnly ? "?teams_only=true" : "";
+  const params = new URLSearchParams();
+  if (teamsOnly) params.set("teams_only", "true");
+  if (teamsOnly && reportThreadId) params.set("report_thread_id", reportThreadId);
+  const query = params.size ? `?${params}` : "";
   return parseChildThreadList(
     unwrapApiData(
       await requestJson<APIResponse<unknown>>(
@@ -368,6 +372,32 @@ export async function setThreadArchived(port: number, workspaceId: string, sessi
     throw new RealtimeProtocolError("Thread 归档回执不属于当前操作");
   }
   return { selection: parseThreadSelection(data.selection, sessionId, threadId), operation: data.operation };
+}
+
+function assertThreadDeletion(data: ThreadDeleteResultDTO, sessionId: string, threadId: string, operationId: string) {
+  if (data.session_id !== sessionId || data.thread_id !== threadId || data.operation_id !== operationId) {
+    throw new RealtimeProtocolError("Thread 删除回执不属于当前操作");
+  }
+  return data;
+}
+
+const threadDeletionPath = (sessionId: string, threadId: string) =>
+  `/api/v1/sessions/${encodeURIComponent(sessionId)}/threads/${encodeURIComponent(threadId)}/deletion`;
+
+export async function deleteThread(port: number, workspaceId: string, sessionId: string, threadId: string,
+  payload: ThreadDeleteRequest): Promise<ThreadDeleteResultDTO> {
+  const data = unwrapApiData(await requestJson<APIResponse<ThreadDeleteResultDTO>>(port, threadDeletionPath(sessionId, threadId),
+    { method: "PUT", headers: workspaceHeader(workspaceId), body: JSON.stringify(payload) }));
+  return assertThreadDeletion(data, sessionId, threadId, payload.operation_id);
+}
+
+export async function readThreadDeletion(port: number, workspaceId: string, sessionId: string, threadId: string,
+  operationId: string, signal: AbortSignal): Promise<ThreadDeleteResultDTO | null> {
+  const query = new URLSearchParams({ operation_id: operationId });
+  const data = unwrapApiDataOrNull(await requestJson<APIResponse<ThreadDeleteResultDTO>>(
+    port, `${threadDeletionPath(sessionId, threadId)}?${query}`, { headers: workspaceHeader(workspaceId), signal },
+  ));
+  return data && assertThreadDeletion(data, sessionId, threadId, operationId);
 }
 
 export function observeThreadSelection(port: number, workspaceId: string, sessionId: string, threadId: string,

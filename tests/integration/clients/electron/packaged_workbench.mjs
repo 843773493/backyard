@@ -36,7 +36,7 @@ const checks = {};
 const appearance = {};
 const imageReads = [];
 const readonlyReads = [], readonlyDocuments = readonlyDocumentProbe(readonlyReads, checks);
-let owner, app, page, delay = false, release = () => {}, failure;
+let owner, app, page, auxiliary, delay = false, release = () => {}, failure;
 let gate = Promise.resolve();
 let proxyOrigin;
 await mkdir(cwd, { recursive: true });
@@ -92,7 +92,9 @@ const chooseTheme = async (target, name, scheme) => {
   await target.locator('.quick-input-widget input').fill(name);
   await target.locator('.quick-input-list .monaco-list-row').filter({ hasText: name }).first().click();
   await command;
-  await expect(target.locator('.monaco-workbench')).toHaveClass(scheme === 'dark' ? /\bvs-dark\b/ : /\bvs\b(?!-dark)/);
+  await expect(target.locator('.monaco-workbench')).toHaveClass({
+    dark: /\bvs-dark\b/, light: /\bvs\b(?!-dark)/, contrast: /\bhc-black\b/,
+  }[scheme]);
 };
 const surfaceColor = target => target.evaluate(node => {
   const style = getComputedStyle(node);
@@ -135,8 +137,9 @@ async function removeResource(target, resource) {
   receipts.push({ path: `${path}/delete`, requestId });
 }
 async function terminalColors(target, frame) {
-  const ansi = frame.locator('.xterm-rows .xterm-fg-1').filter({ hasText: 'ANSI_NATIVE' });
-  const plain = frame.locator('.xterm-rows span').filter({ hasText: 'PLAIN_NATIVE' });
+  const rows = frame.locator('.xterm-rows');
+  const ansi = rows.getByText('ANSI_NATIVE', { exact: true });
+  const plain = rows.getByText('PLAIN_NATIVE', { exact: true });
   await expect(ansi).toBeVisible();
   const readColor = (locator, property) => locator.evaluate((node, name) => getComputedStyle(node).getPropertyValue(name), property);
   const ansiColor = await readColor(ansi, 'color');
@@ -276,10 +279,13 @@ try {
   assert.deepEqual(preferences, { nodeIntegration: false, contextIsolation: true, sandbox: true, webviewTag: false });
   checks.noRendererNode = true;
 
-  const created = page.waitForResponse(response => response.request().method() === 'POST'
-    && new URL(response.url()).pathname === '/api/v1/sessions');
-  await page.getByTitle('新建会话', { exact: true }).click();
-  const createdResponse = await created;
+  const workspaceRow = page.getByTestId(`workspace-node-${JSON.stringify([gatewayId, workspaceId])}`);
+  await workspaceRow.hover();
+  const [createdResponse] = await Promise.all([
+    page.waitForResponse(response => response.request().method() === 'POST'
+      && new URL(response.url()).pathname === '/api/v1/sessions'),
+    workspaceRow.getByRole('button', { name: '新建会话', exact: true }).click(),
+  ]);
   assert.equal(createdResponse.request().headers()['x-boxteam-workspace-id'], workspaceId);
   assert.equal(createdResponse.request().headers()['x-boxteam-target-gateway-id'], gatewayId);
   owner = await payload(createdResponse);
@@ -297,6 +303,30 @@ try {
   await expect(agentMenu).toBeHidden();
   await expect(agent).toBeFocused();
   checks.themeAndOverlay = true;
+  const workbench = page.locator('.monaco-workbench');
+  const choosePreset = async label => {
+    const selection = page.evaluate(() => globalThis.workbench.commands.executeCommand('boxteam.appearance.selectPluginTheme'));
+    await page.locator('.quick-input-widget .quick-input-list').getByText(label, { exact: true }).click();
+    await selection;
+  };
+  const originalBackground = await workbench.evaluate(element => getComputedStyle(element).backgroundImage);
+  await choosePreset('雪山湖泊 · Alpine Lake');
+  await expect(workbench).toHaveClass(/boxteam-plugin-theme/);
+  await expect(workbench).toHaveCSS('background-image', /\/theme-packages\/.*alpine-lake\/background/);
+  await choosePreset('雪峰溪谷 · Snowy Valley');
+  await expect(workbench).toHaveCSS('background-image', /\/theme-packages\/.*snowy-valley\/background/);
+  await chooseTheme(page, 'Dark High Contrast', 'contrast');
+  await expect(workbench).toHaveCSS('background-image', 'none');
+  await agent.click();
+  await expect(agentMenu).toBeVisible();
+  await page.screenshot({ path: join(artifacts, 'native-high-contrast.png') });
+  await page.keyboard.press('Escape');
+  await expect(agent).toBeFocused();
+  await chooseTheme(page, 'Dark Modern', 'dark');
+  await expect(workbench).toHaveCSS('background-image', /\/theme-packages\/.*snowy-valley\/background/);
+  await choosePreset(/^(关闭插件主题|Disable Plugin Theme)$/);
+  await expect(workbench).toHaveCSS('background-image', originalBackground);
+  checks.pluginPresetAndContrast = true;
   const modelCallIds = await testControl({ action: 'plan_model', session_id: owner.session_id,
     thread_id: owner.thread_id, interactions: JSON.parse(required('BOXTEAM_ELECTRON_INTERACTIONS')) });
   assert.equal(modelCallIds.length, 2);
@@ -384,7 +414,7 @@ try {
   const attached = {};
   const resourceIds = new Set();
   for (const [kind, name, iframe] of [
-    ['terminal', '新建终端', '.terminal-panel-frame'],
+    ['terminal', '新建交互终端', '.terminal-panel-frame'],
     ['browser', '新建浏览器', 'iframe.workspace-runtime-preview-frame.browser'],
   ]) {
     if (kind === 'browser') {
@@ -423,7 +453,7 @@ try {
   checks.attachedTheme = true;
   const popup = app.waitForEvent('window');
   await page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.action.copyEditorToNewWindow'));
-  const auxiliary = await popup;
+  auxiliary = await popup;
   const auxiliaryThread = threadSurface(auxiliary);
   const auxiliaryComposer = auxiliaryThread.locator('.new-chat-input-area');
   await expect(auxiliaryComposer).toBeVisible();
@@ -436,8 +466,10 @@ try {
   await expect(terminalFrame.locator('#attach-toggle.is-attached')).toBeAttached();
   await expect.poll(() => surfaceColor(terminalFrame.locator('html'))).toEqual(attached.terminal.dark);
   const terminalInput = terminalFrame.locator('.xterm-helper-textarea');
+  await auxiliary.bringToFront();
   await terminalInput.focus();
-  await terminalInput.pressSequentially("printf '\\033[31mANSI_%s\\033[0m\\nPLAIN_%s\\n\\033[?25h' NATIVE NATIVE; read -r theme_line");
+  await expect(terminalInput).toBeFocused();
+  await terminalInput.pressSequentially("printf '\\033[31mANSI_%s\\033[0m\\nPLAIN_%s\\n\\033[?25h' NATIVE NATIVE; read -r theme_line", { delay: 1 });
   await terminalInput.press('Enter');
   const darkTerminal = await terminalColors(auxiliary, terminalFrame);
   await page.bringToFront();
@@ -488,13 +520,15 @@ try {
   await expect(cachedContent).toHaveJSProperty('disabled', true);
   await expect(cached.locator('.chat-markdown-show-full')).toBeDisabled();
   await expect(cachedContent.locator('button:enabled, input:enabled, textarea:enabled, select:enabled')).toHaveCount(0);
-  const syncStatus = cached.getByRole('button', { name: '同步', exact: true });
-  await expect(cached.locator('button:enabled, input:enabled, textarea:enabled, select:enabled')).toHaveCount(1);
+  const cachedStatus = '正在显示本机历史缓存，后端确认后恢复操作。';
+  const syncStatus = thread.getByTestId('thread-status').getByRole('button', { name: cachedStatus, exact: true });
   await syncStatus.click();
-  const syncDetails = cached.getByRole('region', { name: '同步', exact: true });
-  await expect(syncDetails).toContainText('同步中');
-  await expect(syncDetails).toContainText('正在显示本机历史缓存');
-  await expect(thread.getByTestId('composer-input')).toHaveCount(0);
+  const syncDetails = thread.getByRole('region', { name: cachedStatus, exact: true });
+  await expect(syncDetails).toContainText(cachedStatus);
+  const cachedDraft = `${draft}（同步期间）`;
+  await expect(thread.getByTestId('composer-input')).toHaveValue(draft);
+  await thread.getByTestId('composer-input').fill(cachedDraft);
+  await expect(thread.locator('#sendButton')).toBeDisabled();
   checks.cacheBeforeSync = true;
   checks.cacheReadOnly = true;
   await page.screenshot({ path: join(artifacts, 'native-cached.png') });
@@ -505,7 +539,8 @@ try {
   assert.equal(bootstrap.thread_id, owner.thread_id);
   assert.equal(bootstrap.session.workspace_id, owner.workspace_id);
   await expect(cached).toHaveCount(0);
-  await expect(thread.getByTestId('composer-input')).toHaveValue(draft);
+  await expect(thread.getByTestId('composer-input')).toHaveValue(cachedDraft);
+  await expect(thread.locator('#sendButton')).toBeEnabled();
   await expectRestoredAnswer(thread);
   checks.liveAfterSync = true;
   const restoredResources = (await api(page, '/api/v1/resources')).data.items;
@@ -556,6 +591,10 @@ try {
   release();
   if (failure && page && !page.isClosed()) {
     try { await page.screenshot({ path: join(artifacts, 'native-failure.png') }); }
+    catch (error) { errors.push(error); }
+  }
+  if (failure && auxiliary && !auxiliary.isClosed()) {
+    try { await auxiliary.screenshot({ path: join(artifacts, 'native-auxiliary-failure.png') }); }
     catch (error) { errors.push(error); }
   }
   if (failure) await writeFile(join(artifacts, 'native-diagnostics.json'), JSON.stringify({ error: String(failure),

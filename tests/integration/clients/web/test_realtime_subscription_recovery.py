@@ -7,11 +7,11 @@ import os
 import re
 import shutil
 import subprocess
-import sys
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from boxteam_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
@@ -91,12 +91,8 @@ async def test_realtime_subscription_recovery_through_shared_websocket(
     )
     try:
         browser_command = ["bun", "tests/integration/clients/web/realtime_subscription_recovery.mjs"]
-        supervisor = context.project_root / "app/runtime" / (
-            "windows_job.py" if sys.platform == "win32" else "posix_job.py"
-        )
         supervised_command = [
-            sys.executable,
-            str(supervisor),
+            *bounded_command_args(context.project_root),
             "--memory-limit-kb",
             str(BROWSER_MEMORY_LIMIT_KB),
             "--timeout-seconds",

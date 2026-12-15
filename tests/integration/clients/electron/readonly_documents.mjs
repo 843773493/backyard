@@ -6,11 +6,13 @@ export function readonlyDocumentProbe(reads, checks) {
   let phase = 'startup', target;
   const command = (page, id, ...args) => page.evaluate(({ id, args }) => globalThis.workbench.commands.executeCommand(id, ...args), { id, args });
   const groups = page => page.locator('.editor-group-container');
-  const diff = (page, index) => groups(page).nth(index).locator('.editor-instance .monaco-editor').filter({ visible: true });
+  const diff = (page, index) => groups(page).nth(index)
+    .locator('.monaco-diff-editor :is(.editor.original, .editor.modified) .monaco-editor:visible');
   const source = page => groups(page).nth(0).locator('.editor-instance .monaco-editor').filter({ visible: true });
   const showDiff = async (page, index) => {
     await expect(diff(page, index)).toHaveCount(2);
-    await expect(diff(page, index).last().locator('.view-lines')).toContainText('NATIVE_HISTORY_LINE_01');
+    await expect(diff(page, index).last().locator('.lines-content > .view-lines[role="presentation"]'))
+      .toContainText('NATIVE_HISTORY_LINE_01');
   };
   const showSource = async page => {
     await expect(source(page)).toHaveCount(1);
@@ -40,10 +42,11 @@ export function readonlyDocumentProbe(reads, checks) {
       await expect(groups(page)).toHaveCount(2);
       await showDiff(page, 0); await showDiff(page, 1);
       expect(reads.filter(read => read.phase === phase && read.kind === 'change')).toEqual([]);
-      const input = diff(page, 1).last().getByRole('textbox');
+      // SCM 的修改侧是可编辑工作文件，原始侧才是冻结的比较基线。
+      const input = diff(page, 1).first().getByRole('textbox');
       await input.focus(); await page.keyboard.insertText('NATIVE_UNEXPECTED_CHANGE');
       await showDiff(page, 1);
-      await expect(diff(page, 1).last()).not.toContainText('NATIVE_UNEXPECTED_CHANGE');
+      await expect(diff(page, 1).first()).not.toContainText('NATIVE_UNEXPECTED_CHANGE');
       checks.readonlyDiffShared = true;
       phase = 'open-source';
       await command(page, 'workbench.action.focusFirstEditorGroup');
@@ -53,6 +56,7 @@ export function readonlyDocumentProbe(reads, checks) {
       await source(page).getByRole('textbox').focus(); await page.keyboard.insertText('NATIVE_UNEXPECTED_CHANGE');
       await expect(source(page)).not.toContainText('NATIVE_UNEXPECTED_CHANGE');
       expect(reads.filter(read => read.phase === phase && read.kind === 'source')).toHaveLength(1);
+      await command(page, 'workbench.view.explorer');
       await selectThread(page, target, 0);
       await showDiff(page, 1);
       phase = 'closing';

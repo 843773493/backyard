@@ -1,16 +1,39 @@
 from __future__ import annotations
 
 import os
+import subprocess
+import time
+from io import BytesIO, TextIOWrapper
 from pathlib import Path
+
+from boxteam_process_runtime import process_supervisor_path, spawn_owned_process
+
+from app.core.env import get_project_root
+
+
+def capture_ssh_command(command: list[str], *, timeout: float = 10) -> subprocess.CompletedProcess[str]:
+    deadline = time.monotonic() + timeout
+    process = spawn_owned_process(
+        process_supervisor_path(get_project_root()), command, stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        startup_timeout=timeout,
+    )
+    code, stdout, stderr = process.capture(timeout=max(0, deadline - time.monotonic()))
+    with TextIOWrapper(BytesIO(stdout)) as out, TextIOWrapper(BytesIO(stderr)) as err:
+        return subprocess.CompletedProcess(command, code, out.read(), err.read())
 
 
 def ssh_path_option(name: str, value: str) -> str:
     # OpenSSH 没有字面 ${...} 的转义语法，禁止静默改读环境变量展开后的路径。
     if "${" in value:
         raise ValueError(f"{name} 路径不支持 OpenSSH 环境变量语法: {value}")
-    # TODO: 在原生 Windows OpenSSH 上验证路径转义。
+    if os.name == "nt":
+        value = value.replace("\\", "/")
     escaped = value.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%")
-    return f'{name}="{escaped}"'
+    # Git for Windows 的 OpenSSH 会拒绝不含空白、却额外包了引号的选项值。
+    if '"' in value or any(character.isspace() for character in value):
+        escaped = f'"{escaped}"'
+    return f"{name}={escaped}"
 
 
 def build_ssh_command(

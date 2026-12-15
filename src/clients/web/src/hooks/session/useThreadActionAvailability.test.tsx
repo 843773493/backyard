@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { expect, spyOn, test } from "bun:test";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
+import { HttpRequestError } from "../../api/http";
 import * as sessions from "../../api/session/sessions";
 import { mergeThreadSelection } from "../../state/session/sessions";
 import type { ThreadSelectionDTO } from "../../types/backend";
@@ -77,13 +78,17 @@ test("精确 Thread 仅接受当前观察的有效版本，旧动作不能借新
     expect(value.requireAction("archive")).toEqual(next);
     expect(() => oldAction("archive")).toThrow();
 
-    await act(async () => { observations[1]!.fail(new Error("目标授权已撤销")); });
-    expect(value.connection?.status).toBe("failed");
+    await act(async () => { observations[1]!.fail(new HttpRequestError(403, "Forbidden", "目标授权已撤销", "/selection")); });
+    expect(value.connection?.status).toBe("denied");
+    expect(value.accessDenied).toBe(true);
     expect(value.archive).toBeNull();
-    expect(errors).toEqual(["Error: 目标授权已撤销"]);
+    expect(errors[0]).toContain("目标授权已撤销");
     act(() => value.retry());
     expect(value.connection?.status).toBe("checking");
+    expect(value.accessDenied).toBe(true);
     expect(observations).toHaveLength(3);
+    act(() => observations[2]!.frame(next));
+    expect(value.accessDenied).toBe(false);
   } finally {
     act(() => renderer?.unmount());
     observe.mockRestore();

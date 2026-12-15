@@ -85,7 +85,7 @@ async def test_model_picker_uses_native_controls_and_backend_identity(
         }
         shared_llm["model_plans"] = {"default": {"fallbacks": inherited_fallbacks}}
     user_source.write_text(json.dumps({
-        "config_version": 6, "extends": "builtin:workspace",
+        "config_version": 7, "extends": "builtin:workspace",
         "settings": {"workspace": {"llm": shared_llm}},
         "profiles": {"catalog-base": {"extends": "context:workspace", "settings": {"model_options": options}}},
     }, ensure_ascii=False) + "\n", encoding="utf-8")

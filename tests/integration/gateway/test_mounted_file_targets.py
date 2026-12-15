@@ -143,6 +143,9 @@ async def test_fuzzy_files_query_exact_mount_with_bounded_continuation(
         for name in relative_names:
             (directory / name).write_text(f"mount-{index} {name}", encoding="utf-8")
         (directory / "多行😀.txt").write_bytes(f"🧪 first NEEDLE\r\nsecond Ω owner-{index}\r\n".encode())
+        (directory / ".ignore").write_text(f"owner-{index}.txt\n", encoding="utf-8")
+        for other in range(len(case.roots)):
+            (directory / f"owner-{other}.txt").write_text(f"ignore-proof mount-{index}\n", encoding="utf-8")
         references = await case.data("POST", "/api/v1/workspace/files/references", headers=selection,
                                      json={"paths": [str(directory)]})
         roots.append(references["uris"][0])
@@ -181,13 +184,16 @@ async def test_fuzzy_files_query_exact_mount_with_bounded_continuation(
         original = await case.data("POST", "/api/v1/resources/navigation", headers=selection,
                                    json={"uri": match["uri"], "operation": "read"})
         assert original["content"].endswith(f"owner-{index}\r\n")
-        unsupported = await case.client.post("/api/v1/resources/navigation", headers=selection, json={
-            "uri": root, "operation": "search", "query": "hit", "search_options": {"ignore_mode": "respect"},
-        })
-        assert unsupported.status_code == 400, unsupported.text
-        assert unsupported.headers["X-Request-ID"] == unsupported.json()["request_id"]
-        assert unsupported.json()["detail"]["reason"] == "unsupported_search_option"
+        ignore_results = {}
+        for mode, expected in (("respect", {1 - index}), ("none", {0, 1})):
+            ignored = await case.data("POST", "/api/v1/resources/navigation", headers=selection, json={
+                "uri": root, "operation": "search", "search_mode": "content", "query": "ignore-proof",
+                "search_options": {"ignore_mode": mode, "include_globs": ["owner-*.txt"]},
+            })
+            assert {hit["uri"] for hit in ignored["matches"]} == {f"{root}/owner-{other}.txt" for other in expected}
+            assert all(hit["text"] == f"ignore-proof mount-{index}" for hit in ignored["matches"])
+            ignore_results[mode] = ignored
         evidence.append({"root": root, "first": page, "following": following, "read": read,
-                         "content": content, "original": original, "unsupported": unsupported.json()})
+                         "content": content, "original": original, "ignore_results": ignore_results})
     case.context.write_result("passed", {"fuzzy_queries": evidence,
         "scope": "真实Gateway、共享Backend双挂载与HTTP；没有Quick Access UI、SSH或模型执行。"})

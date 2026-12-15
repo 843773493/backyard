@@ -62,7 +62,7 @@ async def test_failed_file_blocks_new_execution_without_persisting_native_diagno
         {"system_prompt_file": uri} if producer == "R01"
         else {"runtime_identity": {"description_file": uri}}
     )
-    config_path.write_text(json.dumps({"config_version": 6, "extends": "builtin:workspace", "settings": {
+    config_path.write_text(json.dumps({"config_version": 7, "extends": "builtin:workspace", "settings": {
         "workspace": {"agents": {"default": {"instructions": instructions}}},
     }}), encoding="utf-8")
     replay, controller = inprocess_model_replay

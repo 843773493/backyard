@@ -12,26 +12,47 @@ from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Protocol, TextIO
+from typing import TYPE_CHECKING, Protocol, TextIO
 
+import httpx
 from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
+from boxteam_process_runtime import (
+    OwnedProcess,
+    open_linux_process_descriptor,
+    process_supervisor_path,
+    spawn_owned_process,
+)
 
 from app.gateway.runtime.process_groups import (
     ProcessStartMarker,
     _capture_posix_group_leader_start_marker,
     _posix_group_is_alive,
+    _posix_group_leader_is_alive,
     _wait_until_closed,
 )
 from app.gateway.runtime.process_logs import ProcessLogFile, ProcessLogOwnership
 from app.runtime.windows_process import process_working_directory
+
+if TYPE_CHECKING:
+    import psutil
 
 logger = logging.getLogger(__name__)
 
 WindowsProcessStartTimesByPid = dict[int, float]
 
 
-async def wait_process_exit(pid: int) -> None:
+async def wait_process_exit(pid: int, *, started_by: float | None = None) -> None:
     """等待已持有实例的系统退出通知；取消只释放等待，不终止进程。"""
+    def original_process_still_exists() -> bool:
+        if started_by is None:
+            return True
+        import psutil
+
+        try:
+            return psutil.Process(pid).create_time() <= started_by
+        except psutil.NoSuchProcess:
+            return False
+
     if os.name == "nt":
         import pywintypes
         import win32api
@@ -44,7 +65,16 @@ async def wait_process_exit(pid: int) -> None:
             if error.winerror == 87:  # 进程已退出，系统不再提供句柄。
                 return
             raise
-        cancelled = win32event.CreateEvent(None, True, False, None)
+        try:
+            original = original_process_still_exists()
+            if original:
+                cancelled = win32event.CreateEvent(None, True, False, None)
+        except BaseException:
+            win32api.CloseHandle(process)
+            raise
+        if not original:
+            win32api.CloseHandle(process)
+            return
         waiting = asyncio.create_task(asyncio.to_thread(win32event.WaitForMultipleObjects,
             [process, cancelled], False, win32event.INFINITE))
         try:
@@ -75,9 +105,9 @@ async def wait_process_exit(pid: int) -> None:
                 flags=select.KQ_EV_ADD | select.KQ_EV_ONESHOT, fflags=select.KQ_NOTE_EXIT)], 0)
             descriptor = queue.fileno()
         else:
-            from app.runtime.linux_process import open_process_descriptor
-
-            descriptor = open_process_descriptor(pid)
+            descriptor = open_linux_process_descriptor(pid)
+        if not original_process_still_exists():
+            return
         def complete() -> None:
             if not exited.done():
                 exited.set_result(None)
@@ -98,7 +128,7 @@ async def wait_process_exit(pid: int) -> None:
 class LoggedProcessCleanupError(RuntimeError):
     """启动后的回收失败仍携带实际进程和日志句柄，不能仅剩一个 PID。"""
 
-    def __init__(self, process: subprocess.Popen[str], log_file: TextIO):
+    def __init__(self, process: subprocess.Popen[str] | OwnedProcess, log_file: TextIO):
         super().__init__(f"受管进程启动失败且未完成回收: pid={process.pid}")
         self.process = process
         self.log_file = log_file
@@ -263,9 +293,24 @@ class ManagedProcessHandle(Protocol):
     def detach(self) -> None: ...
 
 
+def _request_live_service_shutdown(
+    request: Callable[[], None], is_service_alive: Callable[[], bool]
+) -> bool:
+    if not is_service_alive():
+        return False
+    try:
+        request()
+    except httpx.TransportError:
+        # 服务可能在身份检查之后退出，剩余的原进程组仍须由启动 owner 结清。
+        if is_service_alive():
+            raise
+        return False
+    return True
+
+
 @dataclass(slots=True)
 class ManagedProcess:
-    process: subprocess.Popen[str]
+    process: subprocess.Popen[str] | OwnedProcess
     log_file: object
     shutdown_request: Callable[[], None] | None = field(default=None, repr=False)
     _shutdown_requested: bool = field(default=False, init=False, repr=False)
@@ -283,12 +328,10 @@ class ManagedProcess:
     _service_start_time: float | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
-        if os.name == "posix":
+        if os.name == "nt":
+            self._windows_root_start_time = _windows_process_start_time(self.process.pid)
+        elif not isinstance(self.process, OwnedProcess):
             self._leader_start_marker = _capture_posix_group_leader_start_marker(
-                self.process.pid
-            )
-        elif os.name == "nt":
-            self._windows_root_start_time = _windows_process_start_time(
                 self.process.pid
             )
 
@@ -331,11 +374,14 @@ class ManagedProcess:
     def request_terminate(self) -> None:
         if not self._close_target_is_alive():
             return
-        if self.shutdown_request is not None:
-            if not self._shutdown_requested:
-                self.shutdown_request()
-                self._shutdown_requested = True
+        if self._shutdown_requested:
             return
+        if self.shutdown_request is not None:
+            self._shutdown_requested = _request_live_service_shutdown(
+                self.shutdown_request, self.is_alive
+            )
+            if self._shutdown_requested:
+                return
         try:
             self._terminate_group()
         except ProcessLookupError:
@@ -383,12 +429,16 @@ class ManagedProcess:
 
     def detach(self) -> None:
         """Gateway 重启时放弃进程所有权，不向独立进程组发送信号。"""
+        if isinstance(self.process, OwnedProcess):
+            self.process.release_handoff()
         close = getattr(self.log_file, "close", None)
         if callable(close):
             close()
 
     def _terminate_group(self) -> None:
-        if os.name == "posix":
+        if isinstance(self.process, OwnedProcess):
+            self.process.terminate()
+        elif os.name == "posix":
             os.killpg(self.process.pid, signal.SIGTERM)
         else:
             if self.process.poll() is None:
@@ -401,7 +451,9 @@ class ManagedProcess:
     def _kill_group(self) -> None:
         if not self._close_target_is_alive():
             return
-        if os.name == "posix":
+        if isinstance(self.process, OwnedProcess):
+            self.process.kill()
+        elif os.name == "posix":
             try:
                 os.killpg(self.process.pid, signal.SIGKILL)
             except ProcessLookupError:
@@ -416,6 +468,8 @@ class ManagedProcess:
 
     def _close_target_is_alive(self) -> bool:
         root_alive = self.process.poll() is None
+        if isinstance(self.process, OwnedProcess):
+            return root_alive
         if os.name != "posix":
             if not self._windows_descendants_captured:
                 root_start_time, descendant_start_times = _capture_windows_process_tree(
@@ -436,6 +490,9 @@ class ManagedProcess:
         return not self._group_closed
 
     def _wait_closed(self, timeout_seconds: float) -> None:
+        if isinstance(self.process, OwnedProcess):
+            self.process.wait(timeout=timeout_seconds)
+            return
         deadline = time.monotonic() + timeout_seconds
         self.process.wait(timeout=timeout_seconds)
         # 根 wait 与剩余组成员共用原预算；根退出不能代表同组子进程已退出。
@@ -474,10 +531,13 @@ class AdoptedManagedProcess:
     _windows_descendants_captured: bool = field(default=False, init=False, repr=False)
     _windows_root_pid: int = field(default=0, init=False, repr=False)
     _windows_service_start_time: float | None = field(default=None, init=False, repr=False)
+    _supervisor: psutil.Process | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
         if self.pid <= 0:
             raise ValueError(f"接管进程 PID 必须为正整数: {self.pid}")
+        if self.log_ownership is not None:
+            self._supervisor = self.log_ownership.supervisor_identity()
         if os.name == "posix":
             self._leader_start_marker = _capture_posix_group_leader_start_marker(
                 self.pid
@@ -502,11 +562,14 @@ class AdoptedManagedProcess:
     def request_terminate(self) -> None:
         if not self._close_target_is_alive():
             return
-        if self.shutdown_request is not None:
-            if not self._shutdown_requested:
-                self.shutdown_request()
-                self._shutdown_requested = True
+        if self._shutdown_requested:
             return
+        if self.shutdown_request is not None:
+            self._shutdown_requested = _request_live_service_shutdown(
+                self.shutdown_request, self.is_alive
+            )
+            if self._shutdown_requested:
+                return
         try:
             if os.name == "posix":
                 os.killpg(self.pid, signal.SIGTERM)
@@ -569,7 +632,7 @@ class AdoptedManagedProcess:
                     {self.pid: self._windows_service_start_time}
                 )
             return _windows_process_is_alive(self.pid)
-        return self._close_target_is_alive()
+        return _posix_group_leader_is_alive(self.pid, self._leader_start_marker)
 
     def _windows_root_is_alive(self) -> bool:
         if self._windows_root_start_time is not None:
@@ -583,6 +646,14 @@ class AdoptedManagedProcess:
         return processes
 
     def _close_target_is_alive(self) -> bool:
+        if self._supervisor is not None:
+            import psutil
+
+            try:
+                if self._supervisor.is_running() and self._supervisor.status() != psutil.STATUS_ZOMBIE:
+                    return True
+            except psutil.NoSuchProcess:
+                pass
         if os.name != "posix":
             if not self._windows_descendants_captured:
                 root_start_time, descendant_start_times = _capture_windows_process_tree(
@@ -610,31 +681,52 @@ def _spawn_logged_process(
     cwd: Path | None = None,
     env: dict[str, str] | None = None,
     detached: bool = False,
-) -> subprocess.Popen[str]:
+    owned_by_gateway: bool = False,
+    external_restart: bool = False,
+) -> subprocess.Popen[str] | OwnedProcess:
     process = None
     stage = "prepare_log"
     try:
         child_environment = dict(os.environ if env is None else env)
         child_environment.pop("BOXTEAM_RUNTIME_LOG_SINK", None)
+        child_environment.pop("BOXTEAM_GATEWAY_PROCESS_JOB", None)
+        child_environment.pop("BOXTEAM_LAUNCHER_CONTROL", None)
         if isinstance(log_file, ProcessLogFile):
-            log_file.begin_spawn()
-            child_environment["BOXTEAM_RUNTIME_LOG_SINK"] = json.dumps(log_file.sink)
+            if owned_by_gateway:
+                # 回执未交付时保留原记录，由继承的 flock 确认能否重开。
+                log_file.child_started = True
+            else:
+                log_file.begin_spawn()
+                child_environment["BOXTEAM_RUNTIME_LOG_SINK"] = json.dumps(log_file.sink)
         stage = "spawn"
-        process = subprocess.Popen(
-            command,
-            cwd=process_working_directory(cwd) if os.name == "nt" else cwd,
-            env=child_environment,
-            stdin=subprocess.DEVNULL if detached else None,
-            stdout=log_file,
-            stderr=log_file,
-            text=True,
-            start_new_session=os.name == "posix",
-            creationflags=(subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS)
-            if detached and os.name == "nt" else 0,
-        )
+        windows_breakaway = os.name == "nt" and os.environ.get("BOXTEAM_GATEWAY_PROCESS_JOB") == "1"
+        child_directory = process_working_directory(cwd) if os.name == "nt" else cwd
+        if external_restart:
+            flags = 0
+            if os.name == "nt":
+                flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS
+                if windows_breakaway:
+                    flags |= subprocess.CREATE_BREAKAWAY_FROM_JOB
+            process = subprocess.Popen(
+                command, cwd=child_directory, env=child_environment,
+                stdin=subprocess.DEVNULL, stdout=log_file, stderr=log_file,
+                text=True, start_new_session=os.name == "posix", creationflags=flags,
+            )
+        else:
+            launcher_control = None if owned_by_gateway else os.environ.get("BOXTEAM_LAUNCHER_CONTROL")
+            launcher_pid = None if launcher_control is None else json.loads(launcher_control)["pid"]
+            process = spawn_owned_process(
+                process_supervisor_path(Path.cwd()), command,
+                cwd=child_directory, env=child_environment,
+                stdin=subprocess.DEVNULL if detached or owned_by_gateway else None,
+                stdout=log_file.fileno(), stderr=log_file.fileno(),
+                stable_owner_pid=launcher_pid, windows_breakaway=windows_breakaway and launcher_pid is not None,
+            )
         stage = "bind_log"
-        if isinstance(log_file, ProcessLogFile):
-            log_file.ownership.bind_process(process.pid)
+        if isinstance(log_file, ProcessLogFile) and not owned_by_gateway:
+            log_file.ownership.bind_process(
+                process.pid, supervisor_pid=process.supervisor_pid if isinstance(process, OwnedProcess) else None,
+            )
         return process
     except Exception as error:
         # 只记可执行文件和 cwd，不把命令参数或环境中的凭据复制到日志。
@@ -644,7 +736,7 @@ def _spawn_logged_process(
             if process is not None:
                 ManagedProcess(process=process, log_file=log_file).close()
             else:
-                if isinstance(log_file, ProcessLogFile):
+                if isinstance(log_file, ProcessLogFile) and not owned_by_gateway:
                     log_file.release_ownership()
                 log_file.close()
         except Exception as cleanup_error:

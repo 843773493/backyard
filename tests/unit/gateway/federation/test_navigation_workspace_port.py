@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import httpx
 import pytest
@@ -11,6 +12,7 @@ from app.core.execution_identity import (
     reset_current_gateway_id,
     set_current_gateway_id,
 )
+from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceTarget
 from app.protocol.federation import (
     FEDERATION_SESSION_MAIN_UNAVAILABLE,
     FEDERATION_TARGET_OWNER_REJECTED,
@@ -39,18 +41,38 @@ async def navigation_gateway_context(http_context):
         reset_current_gateway_id(token)
 
 
-@pytest.mark.parametrize("available", [True, False])
-async def test_native_navigation_uses_local_executor_and_preserves_gateway_root(http_context: _HTTPContext, available: bool) -> None:
+@pytest.fixture
+def native_executors(http_context: _HTTPContext, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    registry = GatewayWorkspaceRegistry(storage_path=tmp_path / "targets.json", gateway_id=GATEWAY_ID)
+    monkeypatch.setattr(http_context.port, "_registry", registry)
+    try:
+        yield registry
+    finally:
+        registry.close()
+
+
+@pytest.mark.parametrize("selection", ["default", "explicit", "missing", "none"])
+async def test_native_navigation_uses_local_executor_and_preserves_gateway_root(
+    http_context: _HTTPContext, native_executors: GatewayWorkspaceRegistry, tmp_path: Path, selection: str,
+) -> None:
     native = f"boxteam://gateway/{GATEWAY_ID}/resources/files/01900000000070008000000000000001"
     qualified = native.replace("boxteam://", f"boxteam://{GATEWAY_ID}/")
     target = {"gateway_id": GATEWAY_ID, "uri": qualified}
     body = {"source_gateway_id": "gateway_source", "navigation_target": target,
             "navigation": {"uri": qualified, "operation": "list"}}
     executor_id = "00000000-0000-4000-8000-000000000001"
-    http_context.port.project_workspaces(((WORKSPACE_ID, "http://later.test"),
-                                           (executor_id, "http://native.test")) if available else ())
+    if selection != "none":
+        for workspace_id, host in ((executor_id, "native.test"), (WORKSPACE_ID, "later.test")):
+            native_executors.upsert(WorkspaceTarget(
+                gateway_id=GATEWAY_ID, workspace_id=workspace_id, name=host, backend_url=f"http://{host}",
+                root_path=str(tmp_path / workspace_id), connection_kind="local",
+            ), activate=True)
+    if selection == "explicit":
+        body["workspace_id"] = WORKSPACE_ID
+    if selection == "missing":
+        body["workspace_id"] = "00000000-0000-4000-8000-000000000099"
     http_context.data["data"] = {"node": {"uri": native, "resource_shape": "directory", "operations": ["describe", "list"], "child_path": "file_segments"}}
-    if not available:
+    if selection in {"missing", "none"}:
         with pytest.raises(FederationError) as error:
             await http_context.port.execute(operation="read", target=target, body=body, origin="gateway_source", timeout=2.5)
         assert error.value.code == "target_not_resolvable"
@@ -59,9 +81,10 @@ async def test_native_navigation_uses_local_executor_and_preserves_gateway_root(
     result = await http_context.port.execute(operation="read", target=target, body=body, origin="gateway_source", timeout=2.5)
     assert result["node"]["uri"] == native
     request, = http_context.requests
-    assert request.url.host == "native.test"
-    assert request.headers["X-BoxTeam-Workspace-Id"] == executor_id
+    assert request.url.host == ("later.test" if selection == "explicit" else "native.test")
+    assert request.headers["X-BoxTeam-Workspace-Id"] == (WORKSPACE_ID if selection == "explicit" else executor_id)
     assert json.loads(request.content)["uri"] == native
+    assert all(native_executors.route_reference_counts(target.key) == (0, 0) for target in native_executors.targets())
 
 
 async def test_navigation_calls_fixed_workspace_owner_with_remaining_budget(http_context: _HTTPContext) -> None:
@@ -90,6 +113,7 @@ async def test_navigation_preserves_file_error_only_with_matching_request_identi
     detail = {"owner": "resource_file_operations", "code": "output_limit_exceeded",
               "reason": "scan_limit", "message": "目录扫描达到本次节点上限"}
     http_context.status = 400
+    http_context.error_disclosure = "public"
     http_context.data = {"detail": detail, "request_id": REQUEST_ID if identity != "wrong-body" else "other"}
     if identity == "wrong-header":
         http_context.header_request_id = "other"
@@ -97,7 +121,7 @@ async def test_navigation_preserves_file_error_only_with_matching_request_identi
         await http_context.port.execute(operation="read", target=TARGET, body=BODY, origin="gateway_source", timeout=2.5)
     if identity == "valid":
         assert error.value.code == FEDERATION_TARGET_OWNER_REJECTED
-        assert error.value.detail == detail
+        assert error.value.detail == {**detail, "workspace_status": http_context.status}
     else:
         assert error.value.code == FEDERATION_SESSION_MAIN_UNAVAILABLE
 
@@ -111,6 +135,7 @@ async def test_navigation_distinguishes_owner_missing_from_hidden_resource(
     http_context: _HTTPContext, status: int, detail: dict[str, str], expected: str,
 ) -> None:
     http_context.status = status
+    http_context.error_disclosure = "public" if expected == FEDERATION_TARGET_OWNER_REJECTED else "hidden"
     http_context.data = {"request_id": REQUEST_ID, "detail": detail}
 
     with pytest.raises(FederationError) as error:
@@ -119,7 +144,7 @@ async def test_navigation_distinguishes_owner_missing_from_hidden_resource(
 
     assert error.value.code == expected
     if expected == FEDERATION_TARGET_OWNER_REJECTED:
-        assert error.value.detail == detail
+        assert error.value.detail == {**detail, "workspace_status": http_context.status}
     else:
         assert error.value.detail == {}
 

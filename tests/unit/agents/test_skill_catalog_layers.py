@@ -81,7 +81,6 @@ def layered_workspace(
 ) -> Path:
     """构造 workspace 与 gateway 两层同名/异名 Skill 的隔离环境。"""
     monkeypatch.setenv("BOXTEAM_HOME", str(tmp_path / "boxteam-home"))
-    monkeypatch.delenv("BOXTEAM_DEFAULT_SKILL_GROUPS", raising=False)
     _write_skill(
         tmp_path / "boxteam-home" / "skills",
         "shared",
@@ -137,7 +136,6 @@ def _build(
 async def test_background_catalog_publications_keep_their_frozen_gateway_owner(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv("BOXTEAM_DEFAULT_SKILL_GROUPS", raising=False)
     gateway_b = "gateway_fedcba9876543210fedcba9876543210"
     roots = {FAKE_GATEWAY_ID: tmp_path / "home-a/skills", gateway_b: tmp_path / "home-b/skills"}
     for gateway_id, root in roots.items():

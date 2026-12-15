@@ -38,7 +38,7 @@ type ResourcePanelProps = {
   error: string | null;
   loadedAt: string | null;
   sessionId: string;
-  workspaceId: string | null;
+  workspaceKey: string | null;
   mainThread: ResourceThreadRef | null;
   extensionWindow?: boolean;
   inlinePreview?: boolean;
@@ -81,7 +81,7 @@ type OpenedResource = {
 export default function ResourcePanel(props: ResourcePanelProps) {
   return (
     <ResourcePanelForOwner
-      key={JSON.stringify([props.workspaceId, props.sessionId])}
+      key={JSON.stringify([props.workspaceKey, props.sessionId])}
       {...props}
     />
   );
@@ -93,7 +93,7 @@ function ResourcePanelForOwner({
   error,
   loadedAt,
   sessionId,
-  workspaceId,
+  workspaceKey,
   mainThread,
   extensionWindow = false,
   inlinePreview = false,
@@ -277,7 +277,7 @@ function ResourcePanelForOwner({
   const handleOpenTerminal = (resourceId: string) => {
     if (!mountedRef.current) return;
     const requestId = beginRequest();
-    if (!workspaceId) {
+    if (!workspaceKey) {
       presentNotice(requestId, t("resources.panel.terminalOwnerMissing"));
       return;
     }
@@ -288,7 +288,7 @@ function ResourcePanelForOwner({
   const handleOpenBrowser = (resourceId: string, existingRequestId?: number) => {
     if (!mountedRef.current) return;
     const requestId = existingRequestId ?? beginRequest();
-    if (!workspaceId) {
+    if (!workspaceKey) {
       presentNotice(requestId, t("resources.panel.browserOwnerMissing"));
       return;
     }
@@ -373,7 +373,7 @@ function ResourcePanelForOwner({
         >
           <span className={`codicon codicon-refresh${loading ? " codicon-modifier-spin" : ""}`} aria-hidden="true" />
         </button>
-        {sessionId && workspaceId ? <div ref={createMenuAnchorRef} className="resource-create-control">
+        {sessionId && workspaceKey ? <div ref={createMenuAnchorRef} className="resource-create-control">
           <button
             type="button"
             className="resource-refresh-button resource-create-button"

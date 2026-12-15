@@ -13,6 +13,7 @@
 
 - [x] 3.1 复用 `default_contract.test.mjs`、`search_recovery.mjs` 和 `query_lifecycle.mjs` 的已有装具，调整旧的临时续页失败断言。核对临时超时、游标失效、终态前断流三个边界的候选保留、实际游标、分支与请求 ID。覆盖工作区导航变动造成的失效。
 - [x] 3.2 用真实 Workbench 验证分屏焦点变化、二级选择取消／失效／接管，以及确认后浮层先隐藏的打开链路。完成受影响包的类型检查和 Web 构建。正常本机页读取与打开沿交互总预算记录数据规模、原始样本、适用的 p95/max、请求 ID 和未验证范围。受控断流与正常延迟样本分开。
+- [x] 3.3 迁齐 Workspace provider、搜索 API、Gateway 分支和 Workbench 现有消费者的恢复资格，删除跨域错误码重试清单。用真实搜索入口核对原输入重试、失效游标仅重查受影响分支、不可恢复失败以及 Gateway 自身传输错误。
 
 3.1 行为证据：`out/tests/integration/clients/web/quick_access/test_query_lifecycle/runs/run-08f72c49425a/` 核对真实续页超时、仅 A 重发原游标、B 候选和选中项不变、owner 拒绝失效游标后只重查该分支首屏，以及导航改动后的发现游标拒绝。运行到末尾的 3.2 延迟断言时退出 1，首批可操作 p95 为 556.20ms。正文断流与身份拒绝的两个真实浏览器场景在 `out/tests/integration/clients/web/quick_access/test_text_search_recovery/runs/run-ab2ec9979290/` 退出 0。原生接受与工作区命令的合同用例保存在 `out/tests/temp/2026/11/30/converge_quick_access/artifacts/`。
 

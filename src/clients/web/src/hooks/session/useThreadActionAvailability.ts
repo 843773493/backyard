@@ -1,11 +1,12 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { t } from "../../../../shared/core/i18n/index.js";
+import { HttpRequestError } from "../../api/http";
 import { observeThreadSelection } from "../../api/session/sessions";
 import { mergeThreadSelection } from "../../state/session/sessions";
 import type { ThreadSelectionDTO } from "../../types/backend";
 
-type Confirmation = "checking" | "confirmed" | "disconnected" | "failed";
-export type ThreadAction = "write" | "submit" | "archive" | "childArchive";
+type Confirmation = "checking" | "confirmed" | "disconnected" | "failed" | "denied";
+export type ThreadAction = "write" | "submit" | "archive" | "childArchive" | "delete";
 type ConfirmedSelection = ThreadSelectionDTO & { session_node_revision: number; thread_catalog_revision: number };
 export type RequireThreadAction = (action: ThreadAction) => ConfirmedSelection;
 
@@ -20,19 +21,24 @@ function describe(status: Confirmation, selection: ThreadSelectionDTO | null, ca
   const connection = status === "confirmed" ? null : {
     status,
     message: t(status === "disconnected" ? "thread.connection.disconnected"
-      : status === "failed" ? "thread.connection.failed" : "thread.connection.checking"),
+      : status === "denied" ? "thread.connection.denied"
+        : status === "failed" ? "thread.connection.failed" : "thread.connection.checking"),
   };
   const archived = selection?.session_archived_at ? "session" : selection?.archived_at ? "thread" : null;
   const stopping = [selection?.session_archive_operation, selection?.thread_archive_operation]
     .find(operation => operation?.state === "running");
-  const archive = connection ? null : stopping
+  const deletion = selection?.thread_delete_operation;
+  const deletedMessage = deletion ? deletion.error_detail
+    ?? t(deletion.state === "completed" ? "thread.deletion.completed" : "thread.deletion.deleting") : null;
+  const archive = deletedMessage ? { message: deletedMessage, restore: null } : connection ? null : stopping
     ? { message: stopping.error_detail ?? t("thread.archive.stopping"), restore: null }
     : archived ? { message: t(archived === "session" ? "thread.archive.sessionArchived" : "thread.archive.threadArchived"), restore: archived }
     : null;
   const write = connection?.message ?? archive?.message ?? null;
-  const history = connection?.message ?? (cachedHistory ? t("thread.cache.actionUnavailable") : null);
+  const history = deletedMessage ?? connection?.message ?? (cachedHistory ? t("thread.cache.actionUnavailable") : null);
   const archiveAction = connection?.message ?? (stopping ? archive?.message ?? null : null);
-  return { connection, archived, archive, history, write, submit: write ?? history, archiveAction,
+  return { connection, archived, archive, deletion, history, write, submit: write ?? history, archiveAction,
+    delete: connection?.message ?? (stopping ? archive?.message ?? null : null),
     childArchive: archiveAction ?? (archived === "session" ? t("thread.archive.sessionArchived") : null) };
 }
 
@@ -46,6 +52,8 @@ export function useThreadActionAvailability({
 }) {
   const selected = selection?.session_id === sessionId && selection.thread_id === threadId ? selection : null;
   const [retry, setRetry] = useState(0);
+  const owner = JSON.stringify([workspaceKey, sessionId, threadId]);
+  const [deniedOwner, setDeniedOwner] = useState<string>();
   const scope = useMemo(() => ({
     signal: undefined as AbortSignal | undefined,
     status: "checking" as Confirmation,
@@ -77,16 +85,19 @@ export function useThreadActionAvailability({
       // 重订阅首帧不能用比已观察状态旧的快照恢复写入；等版本也可以重新确认。
       if (hasArchiveRevisions(incoming)
         && (scope.status === "confirmed" || !current || mergeThreadSelection(incoming, current) === incoming)) {
+        setDeniedOwner(previous => previous === owner ? undefined : previous);
         publish("confirmed", mergeThreadSelection(scope.frame, incoming));
       }
     }, () => publish("disconnected")).catch(error => {
       if (!controller.signal.aborted) {
-        publish("failed");
+        const denied = error instanceof HttpRequestError && error.status === 403;
+        if (denied) setDeniedOwner(owner);
+        publish(denied ? "denied" : "failed");
         onError(String(error));
       }
     });
     return () => controller.abort();
-  }, [scope, active, workspaceKey, sessionId, threadId, applySelection, onError]);
+  }, [scope, active, workspaceKey, sessionId, threadId, owner, applySelection, onError]);
 
   const latestSelection = (current: ThreadSelectionDTO | null) =>
     scope.frame ? mergeThreadSelection(current, scope.frame) : current;
@@ -101,6 +112,7 @@ export function useThreadActionAvailability({
   }, [scope]);
   return {
     ...describe(scope.status, latestSelection(selected), cachedHistory),
+    accessDenied: deniedOwner === owner,
     requireAction,
     retry: () => {
       if (!scope.signal || scope.signal.aborted) return;

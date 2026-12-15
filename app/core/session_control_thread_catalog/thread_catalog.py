@@ -571,10 +571,23 @@ class ThreadCatalogMixin:
             "SELECT revision FROM thread_catalog_metadata WHERE id = 1"
         ).fetchone()[0])
 
+    def queue_catalog_scope(self, main_thread_id: str) -> tuple[int, tuple[str, ...]]:
+        """同次读取队列成员及聚合基数，已删除成员的最后贡献保留在基数中。"""
+        self._ensure_open()
+        rows = self._connection.execute(
+            "SELECT thread.thread_id, thread.kind, metadata.revision + metadata.retired_queue_revision "
+            "FROM thread_catalog AS thread CROSS JOIN thread_catalog_metadata AS metadata "
+            "WHERE metadata.id=1 AND thread.deletion_revision IS NULL "
+            "ORDER BY thread.kind DESC, thread.created_at, thread.thread_id",
+        ).fetchall()
+        if not rows or (rows[0][0], rows[0][1]) != (main_thread_id, "main"):
+            raise RuntimeError(f"队列成员与工作区 catalog 冻结的主 Thread 不一致: {main_thread_id}")
+        return rows[0][2], tuple(row[0] for row in rows)
+
     def thread_archive_state(self, thread_id: str) -> sqlite3.Row:
         self._ensure_open()
         row = self._connection.execute(
-            "SELECT kind, archived_at, display_title, EXISTS ("
+            "SELECT kind, archived_at, display_title, deletion_revision, EXISTS ("
             "SELECT 1 FROM thread_archive_operations AS operation "
             "WHERE operation.thread_id = target.thread_id AND operation.state = 'running'"
             ") AS pending FROM thread_catalog AS target WHERE target.thread_id = ?",
@@ -584,10 +597,17 @@ class ThreadCatalogMixin:
             raise KeyError(f"Thread 不存在: {thread_id}")
         return row
 
+    def require_thread_present(self, session_id: str, thread_id: str) -> sqlite3.Row:
+        """精确读入口和新工作准入共用逻辑存在性。"""
+        state = self.thread_archive_state(thread_id)
+        if state["deletion_revision"] is not None:
+            raise SessionArchiveConflictError("thread_deleted", session_id, thread_id, "Thread 已删除")
+        return state
+
     def require_thread_archive_open(
         self, session_id: str, thread_id: str, *, allow_archived: bool = False,
     ) -> sqlite3.Row:
-        state = self.thread_archive_state(thread_id)
+        state = self.require_thread_present(session_id, thread_id)
         if not allow_archived and state["archived_at"] is not None:
             raise SessionArchiveConflictError("thread_archived", session_id, thread_id, "Thread 已归档，请先恢复 Thread")
         if state["pending"]:
@@ -596,7 +616,7 @@ class ThreadCatalogMixin:
 
     def protected_child_thread(self) -> tuple[str, bool] | None:
         row = self._connection.execute(
-            "SELECT thread_id, 1 FROM thread_catalog WHERE kind = 'child' AND archived_at IS NOT NULL "
+            "SELECT thread_id, 1 FROM thread_catalog WHERE kind = 'child' AND archived_at IS NOT NULL AND deletion_revision IS NULL "
             "UNION ALL SELECT thread_id, 0 FROM thread_archive_operations WHERE state = 'running' LIMIT 1"
         ).fetchone()
         return (row[0], bool(row[1])) if row is not None else None
@@ -625,7 +645,8 @@ class ThreadCatalogMixin:
             "SELECT operation.* FROM thread_catalog AS target "
             "JOIN thread_archive_operations AS operation ON operation.sequence = ("
             "SELECT sequence FROM thread_archive_operations WHERE thread_id = target.thread_id "
-            "ORDER BY sequence DESC LIMIT 1) WHERE target.kind = 'child' AND target.archived_at IS NULL",
+            "ORDER BY sequence DESC LIMIT 1) WHERE target.kind = 'child' AND target.archived_at IS NULL "
+            "AND target.deletion_revision IS NULL",
         ).fetchall()
 
     def begin_thread_archive(
@@ -670,13 +691,17 @@ class ThreadCatalogMixin:
                     (datetime.now(UTC).isoformat(), row["thread_id"]),
                 )
 
-    def list_child_thread_rows(self, *, include_archived: bool = True) -> tuple[ChildThreadRow, ...]:
+    def list_child_thread_rows(
+        self, *, include_archived: bool = True, thread_id: str | None = None,
+    ) -> tuple[ChildThreadRow, ...]:
         """精确内部枚举默认包含归档，普通发现显式收窄。"""
         self._ensure_open()
         rows = self._connection.execute(
             "SELECT thread_id, created_at, display_title FROM thread_catalog "
-            "WHERE kind = 'child' AND (? OR archived_at IS NULL) ORDER BY created_at, thread_id",
-            (include_archived,),
+            "WHERE kind = 'child' AND deletion_revision IS NULL AND (? OR archived_at IS NULL)"
+            + (" AND thread_id = ?" if thread_id is not None else "")
+            + " ORDER BY created_at, thread_id",
+            (include_archived,) if thread_id is None else (include_archived, thread_id),
         ).fetchall()
         return tuple(
             ChildThreadRow(
@@ -693,7 +718,7 @@ class ThreadCatalogMixin:
         with self._write_transaction(notify=False):
             updated = self._connection.execute(
                 "UPDATE thread_catalog SET display_title=? WHERE thread_id=? AND kind='child' "
-                "AND archived_at IS NULL AND display_title=? AND display_title IS NOT ? "
+                "AND archived_at IS NULL AND deletion_revision IS NULL AND display_title=? AND display_title IS NOT ? "
                 "AND EXISTS (SELECT 1 FROM thread_creation_records creation WHERE creation.child_thread_id=thread_catalog.thread_id "
                 "AND creation.thread_creation_idempotency_key=? AND creation.state='published' AND creation.purpose='fork' "
                 "AND json_extract(creation.request_intent_json,'$.request.naming_intent')='after_publish') "

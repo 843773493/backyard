@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import logging
 import os
-import subprocess
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -11,7 +10,7 @@ from app.core.filesystem import restrict_private_path_access
 from app.gateway.runtime.process_lifecycle import ManagedProcess, _spawn_logged_process
 from app.gateway.runtime.process_logs import ProcessLogStore
 from app.gateway.service_types import LocalForwardSpec
-from app.gateway.ssh_command import build_ssh_command
+from app.gateway.ssh_command import build_ssh_command, capture_ssh_command
 
 logger = logging.getLogger(__name__)
 
@@ -83,13 +82,7 @@ def _effective_forward_config(
         ssh_config_host=ssh_config_host,
         extra_arguments=["-G"],
     )
-    result = subprocess.run(
-        command,
-        check=False,
-        capture_output=True,
-        text=True,
-        timeout=10,
-    )
+    result = capture_ssh_command(command)
     if result.returncode != 0:
         detail = result.stderr.strip() or result.stdout.strip() or "ssh -G 没有输出"
         raise RuntimeError(f"无法检查 SSH 有效配置: {detail}")
@@ -99,19 +92,24 @@ def _effective_forward_config(
     lines = [f"Host {target}"]
     single_path_options = {"identityfile", "certificatefile", "identityagent", "controlpath",
                            "revokedhostkeys", "securitykeyprovider", "pkcs11provider", "xauthlocation"}
+    has_proxy_jump = False
     for line in result.stdout.splitlines():
         key, _, value = line.partition(" ")
-        if key.lower() in {"host", "localforward", "remoteforward", "dynamicforward"}:
+        option = key.lower()
+        if option in {"host", "localforward", "remoteforward", "dynamicforward"}:
             continue
-        if key.lower() in single_path_options:
+        if option == "proxyjump" and value.lower() != "none":
+            has_proxy_jump = True
+        if option in single_path_options:
             value = '"' + value.replace('"', '\\"') + '"'
         lines.append(f"{key} {value}")
-    # ProxyJump 子 SSH 会继承 -F；只对目标应用快照，跳板机仍读取自己的原配置。
-    lines.append(f"Host * !{target}")
-    system_config = (Path(os.environ["PROGRAMDATA"]) / "ssh/ssh_config"
-                     if os.name == "nt" else Path("/etc/ssh/ssh_config"))
-    for original in (Path.home() / ".ssh/config", system_config):
-        lines.append('Include "' + original.as_posix().replace('"', '\\"') + '"')
+    if has_proxy_jump:
+        # ProxyJump 子 SSH 继承 -F，跳板机仍读取原配置。直连只读取已解析的快照。
+        lines.append(f"Host * !{target}")
+        system_config = (Path(os.environ["PROGRAMDATA"]) / "ssh/ssh_config"
+                         if os.name == "nt" else Path("/etc/ssh/ssh_config"))
+        for original in (Path.home() / ".ssh/config", system_config):
+            lines.append('Include "' + original.as_posix().replace('"', '\\"') + '"')
     return "\n".join(lines) + "\n"
 
 
@@ -206,12 +204,18 @@ def _start_ssh_forward_process(
             restrict_private_path_access(configuration_path, descriptor=stream.fileno())
             stream.write(configuration)
         command = ["ssh", "-F", str(configuration_path), *forward_arguments, "--", ssh_config_host or f"{username}@{host}"]
-        log_file = log_store.open(log_role, log_instance)
+        log_file = log_store.open(log_role, log_instance, inherited_stream=True)
         log_start = os.fstat(log_file.fileno()).st_size if verbose else 0
         # Windows 会保持工作目录句柄。SSH 的配置和日志均属于运行时数据，不能占用安装目录。
-        process = _spawn_logged_process(command, log_file=log_file, cwd=log_dir.resolve() if os.name == "nt" else None)
-    except BaseException:
-        configuration_path.unlink()
+        process = _spawn_logged_process(
+            command, log_file=log_file, cwd=log_dir.resolve() if os.name == "nt" else None,
+            owned_by_gateway=True,
+        )
+    except BaseException as error:
+        try:
+            configuration_path.unlink()
+        except OSError as cleanup_error:
+            error.add_note(f"SSH 转发启动失败后的配置清理失败: {cleanup_error!r}")
         raise
     logger.info(
         "启动 SSH 转发: pid=%s destination=%s forwards=%s log=%s",

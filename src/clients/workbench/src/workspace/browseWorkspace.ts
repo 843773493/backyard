@@ -183,7 +183,8 @@ class WorkspaceBrowser extends Disposable {
     const closed = this.closedRepositories(selectedKey);
     const remaining = closed.filter(repo => !roots.includes(repo.root_uri));
     if (remaining.length !== closed.length) this.storeClosedRepositories(selectedKey, remaining);
-    await this.readStatus?.();
+    // 显式打开仓库时，未启用实时观察的共享快照可能已落后于磁盘。
+    await this.readStatus?.(true);
   }
 
   private storeClosedRepositories(selectedKey: string, repositories: readonly ClosedRepository[]): void {

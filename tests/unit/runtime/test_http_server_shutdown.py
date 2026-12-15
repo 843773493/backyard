@@ -52,6 +52,36 @@ async def test_exit_wakes_server_without_another_tick(server, transport: str) ->
         await asyncio.gather(loop, return_exceptions=True)
 
 
+@pytest.mark.parametrize("stop_during_lifespan", [False, True], ids=["loading-app", "starting-lifespan"])
+async def test_startup_does_not_admit_new_work_after_exit_request(
+    server, monkeypatch: pytest.MonkeyPatch, stop_during_lifespan: bool,
+) -> None:
+    service, draining = server
+    service.started = False
+    activate = AsyncMock()
+    service.lifespan.state["after_http_startup"] = activate
+
+    async def start_lifespan(*, sockets):
+        service.handle_exit(signal.SIGTERM, None)
+        service.started = True
+
+    startup = AsyncMock(side_effect=start_lifespan)
+    monkeypatch.setattr(uvicorn.Server, "startup", startup)
+    if not stop_during_lifespan:
+        service.handle_exit(signal.SIGTERM, None)
+
+    await service.startup()
+    assert service.http_startup_task is None
+    activate.assert_not_awaited()
+    if stop_during_lifespan:
+        startup.assert_awaited_once()
+        await service.shutdown()
+        draining.assert_awaited_once()
+    else:
+        startup.assert_not_awaited()
+        assert not service.started
+
+
 async def test_shutdown_orders_domain_cleanup_before_http_drain(server) -> None:
     service, draining = server
     closing = AsyncMock()

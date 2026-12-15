@@ -17,6 +17,7 @@
 - JSONL item 必须不可变、使用 RFC 8785 JCS；offset/length 必须与唯一权威 commit 状态一致。
 - 失败必须明确报错，不得静默跳过损坏记录。
 - 静态结构与迁移SQL唯一定义在 `migrations/`；Python显式加载并保留事务、条件、版本与参数协调。
+- 旧团队观察表仅供历史迁移；当前初始化和打开不依赖它，已升级原件保留历史表。冻结正文与生效顺序仍由公共来源和 Seal 管理。
 - 新库的 DDL、activation marker 与 owner metadata 沿同一初始化事务发布；后续 schema 片段复用 `execute_atomic_schema_sql`，避免 `executescript` 隐式提交外层事务及逐项落盘。
 
 - 附件引用与系统生成块的消息投影归 checkpoint/projection；基础 storage 不持有附件 projector 或提供转发方法。

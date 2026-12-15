@@ -8,6 +8,7 @@ import hashlib
 import json
 import shutil
 import sqlite3
+import time
 from collections.abc import AsyncIterator
 from contextlib import closing
 from dataclasses import asdict, dataclass, field, replace
@@ -29,7 +30,12 @@ from app.core.resource_uri import parse_resource_uri
 from app.core.session_control_store import SessionControlStore
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
 from app.domain.communication_observation import RemoteObservationError
-from app.protocol.federation import FEDERATION_TARGET_OWNER_REJECTED
+from app.protocol.federation import (
+    FEDERATION_DEADLINE_EXCEEDED,
+    FEDERATION_TARGET_OWNER_REJECTED,
+    WAIT_RELAY_DEADLINE_HEADER,
+    WAIT_RELAY_MARGIN_SECONDS,
+)
 from app.schemas.internal_v2.communication import (
     CommunicationAcceptanceRequest,
     CommunicationObservationRequest,
@@ -133,7 +139,7 @@ class _Transport:
         target = GlobalThreadAddress(GATEWAY, self.sessions.workspace_id, session_id, thread)
         return ResolvedMainTargetBinding(session_id, thread, target)
 
-    async def operation(self, *, operation: str, target: GlobalThreadAddress, body: dict[str, object], timeout=None):
+    async def operation(self, *, operation: str, target: GlobalThreadAddress, body: dict[str, object], wait_budget_seconds=None):
         if self.denied:
             raise PermissionError("authorization_revoked")
         if operation in {"send", "reply"}:
@@ -576,15 +582,13 @@ async def test_real_http_cursor_errors_gateway_source_and_deleted_page(
         direct = await backend.post(f"/api/v1/sessions/{target_id}/communication-observations", json=bad.model_dump(mode="json"))
     case.record("observation-direct-response", direct.json())
     assert direct.status_code == 409, direct.text
-    assert direct.json()["detail"] == {"code": "read-snapshot-invalid", "message": "read-snapshot-invalid", "detail": {}}
+    invalid = {"owner": "communication_observation", "code": "read-snapshot-invalid", "message": "read-snapshot-invalid", "detail": {}}
+    assert direct.json()["detail"] == invalid
     assert direct.headers["X-Request-ID"] == direct.json()["request_id"]
     relayed = await case.client.post("/api/gateway/federation/relay", json={**relay, "body": bad.model_dump(mode="json")})
     assert relayed.status_code == 409
     assert relayed.json()["detail"]["code"] == FEDERATION_TARGET_OWNER_REJECTED
-    assert relayed.json()["detail"]["detail"] == {
-        "owner": "communication_observation",
-        "code": "read-snapshot-invalid",
-    }
+    assert relayed.json()["detail"]["detail"] == {**invalid, "workspace_status": 409}
     assert relayed.headers["X-Request-ID"] == relayed.json()["request_id"]
     monkeypatch.setattr("app.services.infrastructure.gateway_communication_client.get_gateway_local_token", lambda: case.client.headers["X-Local-Token"])
     source_client = GatewayCommunicationClient(gateway_url=f"http://127.0.0.1:{case.gateway.port}", timeout_seconds=10)
@@ -627,26 +631,33 @@ async def test_real_http_cursor_errors_gateway_source_and_deleted_page(
             json=missing_direct_request.model_dump(mode="json"),
         )
     assert missing_direct.status_code == 409, missing_direct.text
-    assert missing_direct.json()["detail"] == {
+    missing = {
+        "owner": "communication_observation",
         "code": "selector_not_found",
         "message": "selector_not_found",
         "detail": {},
     }
+    assert missing_direct.json()["detail"] == missing
     assert missing_direct.headers["X-Request-ID"] == missing_direct.json()["request_id"]
     missing_relay = {
         "operation": "wait",
         "target": missing_selector.model_dump(mode="json")["target"],
         "body": missing_selector.model_dump(mode="json"),
     }
+    expired_transport = await case.client.post(
+        "/api/gateway/federation/relay", json=missing_relay,
+        headers={WAIT_RELAY_DEADLINE_HEADER: str(time.time() - 1)},
+    )
+    assert expired_transport.status_code == 409, expired_transport.text
+    assert expired_transport.json()["detail"]["code"] == FEDERATION_DEADLINE_EXCEEDED
+    assert expired_transport.headers["X-Request-ID"] == expired_transport.json()["request_id"]
     missing_gateway = await case.client.post(
-        "/api/gateway/federation/relay", json=missing_relay
+        "/api/gateway/federation/relay", json=missing_relay,
+        headers={WAIT_RELAY_DEADLINE_HEADER: str(time.time() + WAIT_RELAY_MARGIN_SECONDS + 1)},
     )
     assert missing_gateway.status_code == 409, missing_gateway.text
     assert missing_gateway.json()["detail"]["code"] == FEDERATION_TARGET_OWNER_REJECTED
-    assert missing_gateway.json()["detail"]["detail"] == {
-        "owner": "communication_observation",
-        "code": "selector_not_found",
-    }
+    assert missing_gateway.json()["detail"]["detail"] == {**missing, "workspace_status": 409}
     assert missing_gateway.headers["X-Request-ID"] == missing_gateway.json()["request_id"]
     target_node = await case.session_node(target_id)
     expected_missing = {"error": {"code": "selector_not_found", "message": "selector_not_found", "detail": {}}}
@@ -662,7 +673,8 @@ async def test_real_http_cursor_errors_gateway_source_and_deleted_page(
             lease = store.find_lease_by_operation(lease_identity)
             assert lease is not None and lease.state == "failed"
     missing_replay = await case.client.post(
-        "/api/gateway/federation/relay", json=missing_relay
+        "/api/gateway/federation/relay", json=missing_relay,
+        headers={WAIT_RELAY_DEADLINE_HEADER: str(time.time() + WAIT_RELAY_MARGIN_SECONDS)},
     )
     assert missing_replay.status_code == 409, missing_replay.text
     assert missing_replay.json()["detail"]["code"] == FEDERATION_TARGET_OWNER_REJECTED
@@ -675,6 +687,9 @@ async def test_real_http_cursor_errors_gateway_source_and_deleted_page(
     assert mismatched.json()["detail"]["detail"] == {
         "owner": "communication_observation",
         "code": "read-snapshot-mismatch",
+        "message": "read-snapshot-mismatch",
+        "detail": {},
+        "workspace_status": 409,
     }
     expired = request.model_copy(update={"expires_at": now - timedelta(seconds=1)})
     expired_response = await case.client.post("/api/gateway/federation/relay", json={**relay, "body": expired.model_dump(mode="json")})
@@ -683,6 +698,9 @@ async def test_real_http_cursor_errors_gateway_source_and_deleted_page(
     assert expired_response.json()["detail"]["detail"] == {
         "owner": "communication_observation",
         "code": "operation-retry-expired",
+        "message": "operation-retry-expired",
+        "detail": {},
+        "workspace_status": 409,
     }
     deletion = await submit_navigation_operation(case.client, "delete_session", target_node_id=target_id)
     assert deletion["state"] == "committed", deletion
@@ -695,6 +713,9 @@ async def test_real_http_cursor_errors_gateway_source_and_deleted_page(
     assert rejected.json()["detail"]["detail"] == {
         "owner": "communication_observation",
         "code": "target-deleted",
+        "message": "target-deleted",
+        "detail": {},
+        "workspace_status": 409,
     }
     case.record("observation-http-errors", {"direct": direct.json(), "gateway": relayed.json(), "missing_selector_direct": missing_direct.json(), "missing_selector_gateway": missing_gateway.json(), "missing_selector_replay": missing_replay.json(), "mismatch": mismatched.json(), "expired": expired_response.json(), "deleted": rejected.json()})
 

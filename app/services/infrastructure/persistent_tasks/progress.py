@@ -112,7 +112,8 @@ class TaskProgress:
             self._write_progress(connection, row, state, now)
 
     def account_execution(self, task_id: str, *, job_id: str, tokens: int, elapsed_seconds: int,
-                          settled: bool, now: datetime, evaluation: TaskExecutionReferenceDTO | None = None) -> bool:
+                          settled: bool, now: datetime, evaluation: TaskExecutionReferenceDTO | None = None,
+                          outcome: str | None = None) -> bool:
         with self._transaction() as connection:
             row = self._progress_row(connection, task_id)
             if row["application_type"] != STORED_TASK_APPLICATION_TYPE:
@@ -127,6 +128,11 @@ class TaskProgress:
                 raise RuntimeError("任务用量缺少原执行归属")
             current = account_usage(state, job_id=job_id, tokens=tokens, elapsed_seconds=elapsed_seconds,
                                     close_time=settled, settled=settled)
+            if outcome is not None:
+                accounting = current.accounted_jobs[job_id]
+                current = current.model_copy(update={"accounted_jobs": {
+                    **current.accounted_jobs, job_id: accounting.model_copy(update={"outcome": outcome}),
+                }})
             if current == state:
                 return False
             self._write_progress(connection, row, current, now)

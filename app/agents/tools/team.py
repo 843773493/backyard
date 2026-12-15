@@ -1,12 +1,10 @@
 from __future__ import annotations
 
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 
 from langchain_core.tools import BaseTool, tool
 from pydantic import BaseModel, Field, StrictBool
 
-from app.abstractions.team import TeamCoordinationProtocol
-from app.agents.tool_invocation_context import ToolInvocationContext
 from app.core.execution_admission_context import require_current_execution_admission
 from app.core.job_context import get_current_job_id
 from app.schemas.internal_v2.team import (
@@ -16,6 +14,26 @@ from app.schemas.internal_v2.team import (
     TeamTaskStatus,
     TeamWorkMode,
 )
+
+if TYPE_CHECKING:
+    from app.abstractions.team import TeamCoordinationProtocol
+    from app.agents.custom_tools import CustomToolFactoryContext
+    from app.agents.tool_invocation_context import ThreadRuntimeBinding
+
+
+def _team_service(context: CustomToolFactoryContext) -> TeamCoordinationProtocol:
+    if context.team_service is None:
+        raise RuntimeError("团队工具需要 TeamCoordinationService")
+    return context.team_service
+
+
+def _team_requester(context: CustomToolFactoryContext) -> ThreadRuntimeBinding:
+    binding = context.invocation_context.thread_binding
+    admission = require_current_execution_admission()
+    if binding is None or (binding.session_id, binding.thread_id) != (admission.session_id, admission.thread_id):
+        raise RuntimeError("团队工具缺少与执行准入一致的 Thread 归属")
+    return binding
+
 
 TEAM_COORDINATION_NOTICE = (
     "团队任务采用事件驱动协作：成员完成、阻塞或失败后会更新团队面板，并自动为协调者启动通知 Job。"
@@ -77,47 +95,49 @@ class UpdateTeamTaskInput(TeamTaskIdInput):
     )
 
 
-def create_team_tools(
-    *,
-    session_id: str | None,
-    agent_id: str,
-    team_service: TeamCoordinationProtocol,
-    invocation_context: ToolInvocationContext,
-) -> list[BaseTool]:
-    """创建默认团队协作工具组；所有权限都绑定当前 Session。"""
-    def current_session_id() -> str:
-        binding = invocation_context.thread_binding
-        if binding is None or binding.session_id != session_id:
-            raise RuntimeError("团队工具缺少精确 source thread binding")
-        return binding.session_id
+def create_team_tool(context: CustomToolFactoryContext) -> BaseTool:
+    team_service = _team_service(context)
 
     @tool("create_team", args_schema=TeamCreateRequest)
     async def create_team(name: str) -> dict[str, object]:
-        """以当前 Session 为协调者创建持久化团队任务面板。"""
+        """创建团队，由当前 Session 的主 Thread 协调任务。"""
+        requester = _team_requester(context)
         board = await team_service.create_team(
-            requester_session_id=current_session_id(),
-            requester_thread_id=require_current_execution_admission().thread_id,
+            requester_session_id=requester.session_id,
+            requester_thread_id=requester.thread_id,
             name=name,
         )
         return board.model_dump(mode="json")
+    return create_team
+
+
+def create_list_my_teams_tool(context: CustomToolFactoryContext) -> BaseTool:
+    team_service = _team_service(context)
 
     @tool("list_my_teams")
     async def list_my_teams() -> dict[str, object]:
-        """列出当前 Session 已加入的团队，包括协调和受委派的团队。"""
-        result = await team_service.list_teams(requester_session_id=current_session_id(), requester_thread_id=require_current_execution_admission().thread_id)
+        """列出当前 Thread 已加入的团队，包括协调和受委派的团队。"""
+        requester = _team_requester(context)
+        result = await team_service.list_teams(requester_session_id=requester.session_id, requester_thread_id=requester.thread_id)
         return result.model_dump(mode="json")
+    return list_my_teams
+
+
+def create_get_team_board_tool(context: CustomToolFactoryContext) -> BaseTool:
+    team_service = _team_service(context)
 
     @tool("get_team_board", args_schema=TeamIdInput)
     async def get_team_board(team_id: str) -> dict[str, object]:
         """按 team_id 读取成员 thread_id、角色、任务状态和最近团队事件。"""
+        requester = _team_requester(context)
         board = await team_service.get_board(
-            requester_session_id=current_session_id(),
-            requester_thread_id=require_current_execution_admission().thread_id,
+            requester_session_id=requester.session_id,
+            requester_thread_id=requester.thread_id,
             team_id=team_id,
         )
         payload = board.model_dump(mode="json")
         summaries = await team_service.list_summaries(
-            requester_session_id=board.session_id, requester_thread_id=require_current_execution_admission().thread_id,
+            requester_session_id=board.session_id, requester_thread_id=requester.thread_id,
         )
         summary = next((item for item in summaries if item.team_id == team_id), None)
         if summary is not None:
@@ -126,6 +146,11 @@ def create_team_tools(
                 if (state := states.get(task["task_id"])) is not None:
                     task.update(execution_id=state.execution_id, execution_state=state.execution_state)
         return payload
+    return get_team_board
+
+
+def create_team_member_tool(context: CustomToolFactoryContext) -> BaseTool:
+    team_service = _team_service(context)
 
     @tool("create_team_member")
     async def create_team_member(
@@ -156,14 +181,15 @@ def create_team_tools(
         ] = "read_only",
     ) -> dict[str, object]:
         """创建持久化团队成员 child thread；后续由团队面板自动通知，禁止阻塞轮询等待。"""
+        requester = _team_requester(context)
         parent_job_id = get_current_job_id()
         if not parent_job_id:
             raise RuntimeError("create_team_member 缺少当前 job_id")
-        tool_call_id = invocation_context.require_tool_call_id()
+        tool_call_id = context.invocation_context.require_tool_call_id()
         result = await team_service.create_member(
-            requester_session_id=current_session_id(),
-            requester_thread_id=require_current_execution_admission().thread_id,
-            requester_agent_id=agent_id,
+            requester_session_id=requester.session_id,
+            requester_thread_id=requester.thread_id,
+            requester_agent_id=context.agent_id,
             requester_job_id=parent_job_id,
             requester_tool_call_id=tool_call_id,
             team_id=team_id,
@@ -173,6 +199,11 @@ def create_team_tools(
             work_mode=work_mode,
         )
         return _operation_payload(result)
+    return create_team_member
+
+
+def create_assign_team_task_tool(context: CustomToolFactoryContext) -> BaseTool:
+    team_service = _team_service(context)
 
     @tool("assign_team_task", args_schema=AssignTeamTaskInput)
     async def assign_team_task(
@@ -187,9 +218,10 @@ def create_team_tools(
         plan_reference: str | None = None,
     ) -> dict[str, object]:
         """登记并启动成员任务；完成状态会自动通知协调者，分派后不要阻塞轮询等待。"""
+        requester = _team_requester(context)
         result = await team_service.assign_task(
-            requester_session_id=current_session_id(),
-            requester_thread_id=require_current_execution_admission().thread_id,
+            requester_session_id=requester.session_id,
+            requester_thread_id=requester.thread_id,
             team_id=team_id,
             assignee_thread_id=assignee_thread_id,
             title=title,
@@ -201,16 +233,27 @@ def create_team_tools(
             plan_reference=plan_reference,
         )
         return _operation_payload(result)
+    return assign_team_task
+
+
+def create_control_team_task_tool(context: CustomToolFactoryContext) -> BaseTool:
+    team_service = _team_service(context)
 
     @tool("control_team_task", args_schema=ControlTeamTaskInput)
     async def control_team_task(team_id: str, task_id: str, action: TeamTaskControlAction,
                                 expected_execution_id: str | None) -> dict[str, object]:
         """以团队协调者身份精确暂停、继续、打断或取消已经登记的团队任务。"""
+        requester = _team_requester(context)
         result = await team_service.control_task(
-            session_id=current_session_id(), thread_id=require_current_execution_admission().thread_id,
+            session_id=requester.session_id, thread_id=requester.thread_id,
             team_id=team_id, task_id=task_id, action=action, expected_execution_id=expected_execution_id,
         )
         return result.model_dump(mode="json")
+    return control_team_task
+
+
+def create_update_team_task_tool(context: CustomToolFactoryContext) -> BaseTool:
+    team_service = _team_service(context)
 
     @tool("update_team_task", args_schema=UpdateTeamTaskInput)
     async def update_team_task(
@@ -220,22 +263,14 @@ def create_team_tools(
         summary: str = "",
     ) -> dict[str, object]:
         """更新当前线程负责的任务；重要状态会通过新 Job 通知团队协调者。"""
+        requester = _team_requester(context)
         result = await team_service.update_task(
-            requester_session_id=current_session_id(),
-            requester_thread_id=require_current_execution_admission().thread_id,
+            requester_session_id=requester.session_id,
+            requester_thread_id=requester.thread_id,
             team_id=team_id,
             task_id=task_id,
             status=status,
             summary=summary,
         )
         return result.model_dump(mode="json")
-
-    return [
-        create_team,
-        list_my_teams,
-        get_team_board,
-        create_team_member,
-        assign_team_task,
-        update_team_task,
-        control_team_task,
-    ]
+    return update_team_task

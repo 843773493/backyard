@@ -30,34 +30,32 @@ function visiblePanels(renderer: ReactTestRenderer) {
   return renderer.root.findAllByProps({ role: "region" }).filter(node => !node.props.hidden).map(node => node.props["data-status-panel"]);
 }
 
-test("系统提示折叠后可重开，逐条及清空只隐藏对应提示", () => {
-  const historical = { id: "old-turn", kind: "execution", message: "历史错误" } as const;
-  const latest = { id: "new-turn", kind: "execution", message: "最新错误" } as const;
-  type Notice = NonNullable<ThreadStatusBarProps["systemNotices"]>["selected"];
-  let menu: ChatItemMenuRequest | undefined;
-  const view = (selected: Notice, notices: NonNullable<Notice>[]) =>
-    <ChatItemMenuContext.Provider value={value => { menu = value; }}>
-      <ThreadStatusBar {...props()} systemNotices={{ notices, selected }} />
-    </ChatItemMenuContext.Provider>;
+test("查看历史详情不改变待处理提示，也不能关闭历史项", () => {
+  const historical = { id: "old-turn", kind: "execution", message: "历史错误", sharedId: "execution:old" } as const;
+  const current = { id: "local-error", kind: "execution-control", message: "当前错误" } as const;
   let renderer!: ReactTestRenderer;
-  act(() => { renderer = create(view(historical, [historical, latest])); });
+  act(() => { renderer = create(<ThreadStatusBar {...props()} systemNotices={{ notices: [current], selected: historical }} />); });
   expect(visiblePanels(renderer)).toEqual(["system"]);
-  click(renderer, "system");
-  expect(panel(renderer, "system").props.hidden).toBe(true);
-  expect(renderer.root.findByProps({ "data-status-section": "system" }).props["aria-label"]).toBe("提示 2");
   const trigger = () => renderer.root.findByProps({ "data-status-section": "system" });
-  act(() => trigger().props.onKeyDown({ key: "F10", shiftKey: true, preventDefault() {}, stopPropagation() {} }));
-  expect(menu?.actions.map(action => action.label)).toEqual(["清空全部提示"]);
-  expect(panel(renderer, "system").props.hidden).toBe(true);
-  click(renderer, "system");
-  act(() => panel(renderer, "system").findAllByProps({ "aria-label": "关闭提示" })[0].props.onClick());
-  expect(panel(renderer, "system").findAllByType("p").map(row => row.children)).toEqual([["最新错误"]]);
-  expect(trigger().props["aria-haspopup"]).toBeUndefined();
-  act(() => panel(renderer, "system").findByProps({ "aria-label": "关闭提示" }).props.onClick());
-  expect(renderer.toJSON()).toBeNull();
-  act(() => renderer.update(view({ ...historical }, [historical, latest])));
-  expect(visiblePanels(renderer)).toEqual(["system"]);
+  expect(trigger().props["aria-label"]).toBe("提示 1");
+  expect(panel(renderer, "system").findAllByType("p").map(row => row.children)).toEqual([["历史错误"], ["当前错误"]]);
+  const buttons = panel(renderer, "system").findAllByType("button").filter(button => button.props["aria-label"] === "关闭提示");
+  expect(buttons).toHaveLength(1);
+  act(() => buttons[0].props.onClick());
+  expect(trigger().props["aria-label"]).toBe("提示");
   expect(panel(renderer, "system").findAllByType("p").map(row => row.children)).toEqual([["历史错误"]]);
+  click(renderer, "system");
+  expect(panel(renderer, "system").props.hidden).toBe(true);
+  act(() => renderer.unmount());
+});
+
+test("没有失败原因时只提示一次，详情保留 Job ID", () => {
+  const selected = { id: "timeout", kind: "execution", message: "", jobId: "job_timeout" } as const;
+  let renderer!: ReactTestRenderer;
+  act(() => { renderer = create(<ThreadStatusBar {...props()} systemNotices={{ notices: [], selected }} />); });
+  const status = panel(renderer, "system");
+  expect(status.findByType("p").children).toEqual(["该记录未保存失败详情"]);
+  expect(status.findByType("pre").children).toEqual(["job_id: job_timeout"]);
   act(() => renderer.unmount());
 });
 
@@ -79,25 +77,18 @@ test("运行阶段不生成入口，已确认的执行同步失败归入提示",
   act(() => renderer.unmount());
 });
 
-test("运行操作的未知和失败结果进入提示，正常完成不占用状态栏", () => {
-  const latest = conversation("done");
+test("未绑定权威 Thread 的活动不会创建共享提醒", () => {
+  const latest = { ...conversation("done"), turnId: "turn" };
   const activity = { activity_id: "resource", kind: "resource.operation", scope_ref: "turn",
     cancellable: false, resumable: false, side_effect_policy: "unknown", resource_refs: [], detail_available: true };
-  const view = (status: "completed" | "unknown" | "failed") => <ThreadStatusBar {...props()}
+  const view = (status: "completed" | "failed") => <ThreadStatusBar {...props()}
     conversations={[{ ...latest, messageStream: {
       connectionStatus: "terminal", streamStatus: "completed", lastEventSeq: 4, failure: null, resumable: false,
       activities: [{ ...activity, status, summary: "工作区操作结果待确认" }],
     } }]} />;
   const renderer = create(view("completed"));
   expect(renderer.toJSON()).toBeNull();
-  act(() => renderer.update(view("unknown")));
-  const trigger = () => renderer.root.findByProps({ "data-status-section": "system" });
-  expect(trigger().props.className).toContain("needs-attention");
-  click(renderer, "system");
-  expect(panel(renderer, "system").findAllByType("p").flatMap(node => node.children)).toContain("工作区操作结果待确认");
   act(() => renderer.update(view("failed")));
-  expect(panel(renderer, "system").findAllByType("p").flatMap(node => node.children)).toContain("工作区资源操作 · 处理失败");
-  act(() => renderer.update(view("completed")));
   expect(renderer.toJSON()).toBeNull();
   act(() => renderer.unmount());
 });

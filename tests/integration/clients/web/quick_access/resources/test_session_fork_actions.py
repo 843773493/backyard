@@ -7,13 +7,13 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 from uuid import uuid4
 
 import commentjson
 import httpx
 import pytest
+from boxteam_process_runtime import bounded_command_args
 
 from app.testing.model_stream import build_cassette, chat_completion_frames
 from tests.harness.python.run_context import TestRunContext
@@ -98,12 +98,9 @@ async def test_session_and_thread_fork_actions_keep_the_exact_source(
 
     result_path = context.artifacts_dir / "session-fork-actions-browser.json"
     screenshot_path = context.artifacts_dir / "session-fork-actions-failure.png"
-    supervisor = context.project_root / "app/runtime" / (
-        "windows_job.py" if sys.platform == "win32" else "posix_job.py"
-    )
     command = ["node", "tests/integration/clients/web/quick_access/resources/session_fork_actions.mjs"]
     supervised_command = [
-        sys.executable, str(supervisor), "--memory-limit-kb", "4194304",
+        *bounded_command_args(context.project_root), "--memory-limit-kb", "4194304",
         "--timeout-seconds", "210", "--", *command,
     ]
     async with httpx.AsyncClient(

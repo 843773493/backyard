@@ -40,7 +40,7 @@ async def read_session_catalog(
         try:
             result = catalog.browse_mirror(
                 target, path=["session-catalog", *segments], query=query, request_id=request_id,
-                known_revision=request.headers.get("X-BoxTeam-Catalog-Revision"),
+                known_catalog_view_revision=request.headers.get("X-BoxTeam-Catalog-Revision"),
             )
         except CatalogCursorError as error:
             raise HTTPException(409, detail=error.detail()) from error

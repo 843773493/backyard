@@ -210,7 +210,7 @@ class CommunicationLedgerService:
         self, source: GlobalThreadAddress, target: GlobalThreadAddress, team: TeamCommunicationScope,
         connection: sqlite3.Connection, *, coordinator: bool = False,
     ) -> None:
-        """已持 Session gate；在受理、首次打断和撤回提交处核对同一团队资格。"""
+        """已持 Session gate；核对受理、首次执行准入、控制和撤回的团队资格。"""
         if ((source.gateway_id, source.workspace_id, source.session_id) !=
                 (target.gateway_id, target.workspace_id, target.session_id)):
             raise ValueError("团队通信必须属于当前 Session")

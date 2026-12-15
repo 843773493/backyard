@@ -62,8 +62,8 @@ class BundledPackageRetention:
         self._service_plugins = runtime
         self._skill_source_owner = skill_sources
 
-    async def _configuration_references(self, *, workspace: bool) -> dict[tuple[str, str], list[str]]:
-        """调用方持配置和拓扑锁；同批只读取一次原工作区 owner。"""
+    def _configuration_references(self) -> dict[tuple[str, str], list[str]]:
+        """调用方持配置和拓扑锁，读取当前 Gateway 配置引用。"""
         references: dict[tuple[str, str], list[str]] = defaultdict(list)
         payload = self._gateway_config_reload.config.payload
         for binding in gateway_plugin_bindings(payload):
@@ -79,13 +79,7 @@ class BundledPackageRetention:
         for pending in self._gateway_state.list_pending_config_candidates(config_domain="gateway"):
             for binding in [*gateway_plugin_bindings(pending.payload), *workspace_default_bindings(pending.payload)]:
                 references[binding.package_id, binding.package_version].append(f"candidate:{pending.candidate_id}:{binding.plugin_id}")
-        coordinator = self._workspace_plugin_bindings
-        workspace_bindings = await coordinator.read_references() if workspace else coordinator.referenced_bindings()
-        for binding in workspace_bindings:
-            references[binding.package_id, binding.package_version].append(
-                f"workspace-configuration:{binding.workspace_id}:{binding.plugin_id}")
         return references
-
 
     def _package_references(self, package: InstalledPluginPackage,
                            references: dict[tuple[str, str], list[str]]) -> list[str]:
@@ -98,7 +92,13 @@ class BundledPackageRetention:
         async with self._gateway_config_reload.mutation_guard(), self._registry.backend_topology_lock:
             authorize()
             package = await asyncio.to_thread(owner.packages.installed_metadata, package_id, version)
-            references = await self._configuration_references(workspace=_has_workspace_scope(package))
+            references = self._configuration_references()
+            if _has_workspace_scope(package):
+                workspace_references = await self._workspace_plugin_bindings.read_references([
+                    PluginCleanupVersion(package_id=package_id, package_version=version),
+                ])
+                for key, reasons in workspace_references.items():
+                    references[key].extend(reasons)
             authorize()
             await run_sync_shielded(owner.packages.uninstall, package_id, version,
                 references=self._package_references(package, references))
@@ -157,19 +157,20 @@ class BundledPackageRetention:
                           and (selected is None or _key(pkg) in selected)]
             if automatic and not candidates:
                 return []
-            references: dict[tuple[str, str], list[str]] = {}
+            references = self._configuration_references() if candidates else defaultdict(list)
             reference_failure = None
-            if candidates:
-                if any(_has_workspace_scope(pkg) for pkg in candidates):
-                    try:
-                        async with asyncio.timeout(12):
-                            references = await self._configuration_references(workspace=True)
-                    except _CHECK_ERRORS as error:
-                        # 原 Backend 不可读只阻止工作区作用域包，其他旧包仍可核引用。
-                        reference_failure = f"references-unavailable:{type(error).__name__}: {error}"
-                        references = await self._configuration_references(workspace=False)
+            versions = [PluginCleanupVersion(package_id=pkg.manifest.package_id, package_version=pkg.manifest.version)
+                        for pkg in candidates if _has_workspace_scope(pkg)]
+            if versions:
+                try:
+                    async with asyncio.timeout(12):
+                        workspace_references = await self._workspace_plugin_bindings.read_references(versions)
+                except _CHECK_ERRORS as error:
+                    # 原 Backend 不可读只阻止工作区作用域包，其他旧包仍可核引用。
+                    reference_failure = f"references-unavailable:{type(error).__name__}: {error}"
                 else:
-                    references = await self._configuration_references(workspace=False)
+                    for key, reasons in workspace_references.items():
+                        references[key].extend(reasons)
             result: list[PluginCleanupEntry] = []
             for pkg in candidates if automatic else packages:
                 if authorize:

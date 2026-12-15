@@ -3,7 +3,7 @@ import { t } from "../../../../shared/core/i18n/index";
 import { reconcileMessageSubmissions, submitFrozenMessage } from "../../api/session/sessionMessages";
 import { subscribeBrowserViews } from "../../state/browserViewStore";
 import {
-  loadMessageSubmissions, messageSubmissionKey, rejectMessageSubmission, releaseMessageSubmission, resubmitRejectedMessage,
+  acknowledgeMessageSubmissionFailure, loadMessageSubmissions, messageSubmissionKey, rejectMessageSubmission, releaseMessageSubmission, resubmitRejectedMessage,
   type FrozenMessageSubmission, type MessageSubmissionOwner,
 } from "../../state/messageSubmissions/storage";
 import { errorMessage } from "../../utils/errorMessage";
@@ -180,9 +180,17 @@ export default function MessageSubmissionRecovery({ owner, port, onAccepted, ren
       </div> : null}
     </AnchoredOverlay>
   );
-  const rejected = records.findLast(record => record.state === "rejected");
+  const rejected = records.findLast(record => record.state === "rejected" && !record.failureAcknowledged);
   return render ? <>{render({ rows, attention, feedback,
-    rejection: rejected ? { id: rejected.request.operation_id, kind: "submission", message: rejected.error ?? "" } : undefined })}{menu}</>
+    rejection: rejected ? { id: rejected.request.operation_id, kind: "submission", message: rejected.error ?? "", onDismiss: () => {
+      setLoaded(current => current?.key === key ? { ...current, records: current.records.map(record =>
+        record.request.operation_id === rejected.request.operation_id ? { ...record, failureAcknowledged: true } : record) } : current);
+      void acknowledgeMessageSubmissionFailure(rejected).catch(error => {
+        report(errorMessage(error));
+        setLoaded(current => current?.key === key ? { ...current, records: current.records.map(record =>
+          record.request.operation_id === rejected.request.operation_id ? rejected : record) } : current);
+      });
+    } } : undefined })}{menu}</>
     : rows.length ? <div aria-label={t("composer.submission.label")} className="composer-submission-recovery" role="list">
       {feedback}{rows}{menu}
     </div> : null;

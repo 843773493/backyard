@@ -18,6 +18,7 @@ from app.schemas.gateway.service_plugin import PluginBinding
 from app.schemas.gateway.service_plugin_workspace import (
     WorkspacePluginApplyIdentity,
     WorkspacePluginApplyReceipt,
+    WorkspacePluginPrepareAuthorization,
 )
 from app.schemas.internal_v2.common import APIResponse
 from app.services.infrastructure.config import ConfigSnapshot
@@ -69,7 +70,8 @@ class ConfigWorkspacePluginsMixin:
 
     async def _prepare_workspace_plugin_candidates(
         self, *, previous: ConfigSnapshot, candidate: ConfigSnapshot, candidate_id: str,
-        gateway_id: str | None, apply_id: str, attempt_id: str, record: Callable[[dict[str, object]], None],
+        gateway_id: str | None, apply_id: str, attempt_id: str, fencing_token: str | None,
+        record: Callable[[dict[str, object]], None],
     ) -> None:
         previous_config, candidate_config = previous.to_dict(), candidate.to_dict()
         bindings = workspace_plugin_bindings_for_root(candidate_config, workspace_root=self._workspace_root)
@@ -88,14 +90,33 @@ class ConfigWorkspacePluginsMixin:
             if (original is not None and original.same_execution(binding)
                     and old_parameters.get(package, {}).get(plugin, {}) == parameters):
                 continue
+            if fencing_token is None:
+                raise ConfigConflictError("插件参数替换需要原配置应用权")
             operation = WorkspacePluginApplyIdentity(
                 apply_id=apply_id, attempt_id=attempt_id, candidate_id=candidate_id,
                 candidate_revision=candidate.revision, binding=binding,
             )
             await self._apply_gateway_workspace_plugin_candidate(
-                previous_revision=previous.revision, operation=operation, expected_binding=original,
-                bindings=bindings, parameters={package: {plugin: parameters}}, gateway_id=gateway_id, record=record,
+                operation=operation, fencing_token=fencing_token,
+                parameters={package: {plugin: parameters}}, gateway_id=gateway_id, record=record,
             )
+
+    def authorize_workspace_plugin_preparation(self, authority: WorkspacePluginPrepareAuthorization) -> None:
+        store = self._workspace_state_store
+        if store is None:
+            raise ConfigConflictError("插件候选准备需要原配置存储")
+        operation = authority.operation
+        effects = store.read_authorized_apply_effects(
+            config_domain=self._CONFIG_DOMAIN, apply_id=operation.apply_id,
+            candidate_id=operation.candidate_id, attempt_id=operation.attempt_id,
+            fencing_token=authority.fencing_token.get_secret_value(),
+        )
+        identity = operation.model_dump(mode="json")
+        latest = next((effect for effect in reversed(effects)
+                       if effect.get("resource") == "workspace-plugin-runtime"
+                       and effect.get("operation") == identity), None)
+        if latest is None or latest.get("action") != "candidate-start-intent":
+            raise ConfigConflictError("插件候选没有待执行的原准备意图")
 
     def _cancel_disabled_plugin_preparation(self, candidate: ConfigSnapshot) -> None:
         """关闭只撤销涉及该绑定的未发布准备，结算仍走原 reload／journal。"""
@@ -288,8 +309,7 @@ class ConfigWorkspacePluginsMixin:
         )
 
     async def _apply_gateway_workspace_plugin_candidate(
-        self, *, previous_revision: str, operation: WorkspacePluginApplyIdentity,
-        expected_binding: PluginBinding | None, bindings: list[PluginBinding], parameters: PluginParameters,
+        self, *, operation: WorkspacePluginApplyIdentity, fencing_token: str, parameters: PluginParameters,
         gateway_id: str | None, record: Callable[[dict[str, object]], None],
     ) -> None:
         binding = operation.binding
@@ -311,9 +331,7 @@ class ConfigWorkspacePluginsMixin:
             try:
                 response = await client.post(
                     base_url + "/apply-candidate",
-                    json={"expected_revision": previous_revision, "operation": identity["operation"],
-                          "expected_binding": expected_binding.model_dump(mode="json") if expected_binding else None,
-                          "bindings": [item.model_dump(mode="json") for item in bindings],
+                    json={"operation": identity["operation"], "fencing_token": fencing_token,
                           "parameters": parameters, "delivery": {"values": resolved}},
                     headers=headers,
                 )

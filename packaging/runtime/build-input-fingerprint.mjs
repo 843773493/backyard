@@ -27,10 +27,12 @@ const FIXED_BUILD_INPUTS = Object.freeze([
   "plugins",
   "packages/ui",
   "packages/launcher",
+  "packages/process-runtime",
   "packaging/runtime",
   "packaging/archives",
   "packaging/installers",
   "scripts/install/runtime-postinstall.mjs",
+  "scripts/build-process-runtime.mjs",
   "scripts/plugins",
 ]);
 
@@ -75,6 +77,8 @@ function collectBuildInputPaths(projectRoot, inputPath, entry, inputPaths) {
       GENERATED_DIRECTORY_NAMES.has(child.name) ||
       (child.isDirectory() && inputPath === "sdk/python" && child.name === "build") ||
       (child.isDirectory() && inputPath === "sdk/python/src" && child.name.endsWith(".egg-info")) ||
+      (child.isDirectory() && inputPath === "packages/process-runtime/bindings/python"
+        && (child.name === "build" || child.name.endsWith(".egg-info"))) ||
       (child.isFile() &&
         isUnshippedInstructionOrTest(path.posix.join(inputPath, child.name)))
     ) {

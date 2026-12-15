@@ -21,6 +21,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.domain.session_catalog import NavigationDeleteSettlement
+
 __all__ = [
     "AutoSessionTitleCommand",
     "NavigationEventDTO",
@@ -223,7 +225,6 @@ class NavigationMutationEnqueueRequest(BaseModel):
         return self
 
 
-NavigationDeleteSettlement = Literal["pending", "repair_required", "settled"]
 
 
 class NavigationMutationReceiptDTO(BaseModel):

@@ -133,7 +133,7 @@ class CheckpointForkSource:
     def resolve_thread_owner(self, session_id: str, thread_id: str) -> MutationIntentOwner:
         """从两个权威 catalog 解析精确 Session/thread owner。"""
         resolver = self._storage.storage._path_resolver
-        resolver.resolve_thread_node(session_id, thread_id)
+        resolver.resolve_readable_thread_node(session_id, thread_id)
         return MutationIntentOwner(session_id=session_id, thread_id=thread_id)
 
 
@@ -201,6 +201,8 @@ class CheckpointForkSource:
             self._source_read_admission(source_session_id),
             self._context_reader.read_lease(source_session_id, source_owner.thread_id, checkpoint_ns),
         ):
+            self.resolve_thread_owner(source_session_id, source_owner.thread_id)
+
             def resolve(connection=None):
                 return self._resolve_fork_source(
                     source_session_id=source_session_id, source_thread_id=source_owner.thread_id,

@@ -55,6 +55,10 @@ class OwnerThreadCreationFactoryProtocol(Protocol):
 
     def validate_owner_thread(self, session_id: str, thread_id: str) -> None: ...
 
+    def branch_labels(
+        self, session_id: str, thread_id: str, *, operation_key: str | None = None, reset: bool = False,
+    ) -> tuple[str, str, str]: ...
+
 
 class TaskContextForkProtocol(Protocol):
     """在同一次委派创建中初始化上下文，不先发布 idle fork。"""

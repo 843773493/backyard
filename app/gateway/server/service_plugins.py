@@ -190,20 +190,7 @@ async def apply_workspace_candidate(workspace_id: CanonicalWorkspaceId, candidat
     try:
         if binding.workspace_id != workspace_id:
             raise ValueError("插件参数候选必须属于认证交付的原生工作区")
-        bindings = candidate.bindings
-        if (len({(item.package_id, item.plugin_id) for item in bindings}) != len(bindings)
-                or any(item.workspace_id != workspace_id for item in bindings)):
-            raise ValueError("插件候选绑定必须唯一且属于认证工作区")
-        request.app.state.service_plugins.validate_bindings(
-            [binding], workspace_id=workspace_id, parameters=candidate.parameters,
-            delivered=candidate.delivery.values.get_secret_value(),
-        )
-        parameters = candidate.parameters.get(binding.package_id, {}).get(binding.plugin_id, {})
-        delivered_parameters = candidate.delivery.values.get_secret_value().get(binding.package_id, {}).get(binding.plugin_id, {})
-        result = await request.app.state.workspace_plugin_bindings.apply_candidate(
-            operation=operation, expected_revision=candidate.expected_revision, expected_binding=candidate.expected_binding,
-            parameters=parameters, delivered_parameters=delivered_parameters,
-        )
+        result = await request.app.state.workspace_plugin_bindings.apply_candidate(candidate)
     except WorkspacePluginPrepareUnknown as error:
         raise HTTPException(503, str(error)) from error
     except (ValueError, LookupError, RuntimeError, FileNotFoundError) as error:

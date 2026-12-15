@@ -351,7 +351,7 @@ describe("useSessionMessageStream 有界重连", () => {
     });
     const updates: MessageStreamState[] = [];
     const errors: string[] = [];
-    const stop = observeTranscript(port, { sessionId, threadId, workspaceId: WORKSPACE_KEY }, {
+    const stop = observeTranscript(port, { sessionId, threadId, workspaceRequestKey: WORKSPACE_KEY }, {
       update: state => updates.push(state),
       failure: error => errors.push(error),
     });
@@ -416,7 +416,7 @@ describe("useSessionMessageStream 有界重连", () => {
       return null;
     }
     let renderer!: ReactTestRenderer;
-    const releaseTab = observeTranscript(49_760, { sessionId, threadId, workspaceId: WORKSPACE_KEY }, { newOutput: () => {} });
+    const releaseTab = observeTranscript(49_760, { sessionId, threadId, workspaceRequestKey: WORKSPACE_KEY }, { newOutput: () => {} });
     try {
       await act(async () => { renderer = create(<Harness reloadNonce={0} />); await new Promise(resolve => setTimeout(resolve, 150)); });
       expect(signals).toHaveLength(1);
@@ -481,15 +481,15 @@ describe("useSessionMessageStream 有界重连", () => {
     const sessionId = "ses_same_owner";
     const turnId = "turn_same_owner";
     const mirror = createAppStateMirror(minimalState());
-    for (const workspaceId of ["gateway_a", "gateway_b"]) {
-      mirror.current().sessionsByWorkspace.set(workspaceId, [{ session_id: sessionId, thread_id: "thr_00000000400070008000000000000002" } as NonNullable<AppState["currentSession"]>]);
+    const workspaceKeys = [WORKSPACE_KEY, REMOTE_WORKSPACE_KEY];
+    for (const workspaceKey of workspaceKeys) {
+      mirror.current().sessionsByWorkspace.set(workspaceKey, [{ session_id: sessionId, thread_id: "thr_00000000400070008000000000000002" } as NonNullable<AppState["currentSession"]>]);
     }
     const targets: string[] = [];
     const streamSpy = spyOn(messageStreamApi, "streamThreadTranscript")
-      .mockImplementation(async (_port, _owner, options) => {
-        const workspaceId = _owner.workspaceId;
-        if (!workspaceId) throw new Error("消息流缺少冻结的 Gateway 目标");
-        targets.push(workspaceId);
+      .mockImplementation(async (_port, owner, options) => {
+        if (!owner.workspaceRequestKey) throw new Error("消息流缺少冻结的 Gateway 目标");
+        targets.push(owner.workspaceRequestKey);
         options?.onEvent?.(streamEvent("same_owner", sessionId, turnId, 1, "stream.snapshot", {
           snapshot_seq: 1, stream_status: "completed", agent_loop_status: "completed", current_attempt: 1,
           blocks: [], tool_executions: [], tool_calls: [], model_calls: [], activities: [], resource_refs: [],
@@ -502,12 +502,12 @@ describe("useSessionMessageStream 有界重连", () => {
       return null;
     }
     function Harness(): React.ReactNode {
-      return <><Stream workspaceId="gateway_a" /><Stream workspaceId="gateway_b" /></>;
+      return <><Stream workspaceId={WORKSPACE_KEY} /><Stream workspaceId={REMOTE_WORKSPACE_KEY} /></>;
     }
     const { unmount } = await renderHarness(Harness);
     try {
       await act(async () => { await new Promise((resolve) => setTimeout(resolve, 150)); });
-      expect(targets).toEqual(["gateway_a", "gateway_b"]);
+      expect(targets).toEqual(workspaceKeys);
       const streams = mirror.current().messageStreamsByTurnStream!;
       expect(streams.size).toBe(2);
       for (const workspaceId of targets) {

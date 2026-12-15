@@ -52,7 +52,7 @@ def sealed_snapshot_retry(registry_db):
         )).draft
         snapshot = ContextPlanComposer().assembly(
             plan=plan, session_id=session, thread_id=thread,
-            assembly_id="snapshot-read-once:assembly", turn_id=accepted["turn_id"],
+            assembly_id="snapshot-read-once-assembly", turn_id=accepted["turn_id"],
             execution_id=accepted["initial_execution_id"], provider_version="header-provider",
         )
         options = {

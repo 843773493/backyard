@@ -884,6 +884,8 @@ class ThreadCreationService:
                         session_id=session_id,
                         artifact_manifest=artifact_manifest,
                     )
+                elif record.state == "published":
+                    self._control_store.require_thread_present(session_id, record.child_thread_id)
                 return session_dir, record
 
             async with self._gate.shared(), self._session_gate.exclusive(session_id):

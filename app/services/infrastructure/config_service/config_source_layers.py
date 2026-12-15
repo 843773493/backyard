@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import replace
+from functools import cache
 from hashlib import sha256
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
@@ -131,13 +132,22 @@ class ConfigSourceLayersMixin:
             paths[get_workspace_config_path(self._workspace_root).resolve()] = ("workspace_root_mutable_override", "workspace")
         return paths
 
-    def _source_identity(self, path: Path) -> tuple[str, ConfigSourceLayer]:
-        return self._source_locations().get(path, ("source_" + sha256(str(path).encode()).hexdigest(), "source"))
+    def _source_identity(
+        self, path: Path, *, locations: Mapping[Path, tuple[str, ConfigSourceLayer]] | None = None,
+    ) -> tuple[str, ConfigSourceLayer]:
+        if locations is None:
+            locations = self._source_locations()
+        if path in locations:
+            return locations[path]
+        return "source_" + sha256(str(path).encode()).hexdigest(), "source"
 
-    def _source_uri_for_path(self, path: Path, *, workspace_id: str | None = None) -> str:
-        if path == self._inline_config_path.resolve():
+    def _source_uri_for_path(
+        self, path: Path, *, workspace_id: str | None = None,
+        locations: Mapping[Path, tuple[str, ConfigSourceLayer]] | None = None,
+    ) -> str:
+        key, layer = self._source_identity(path, locations=locations)
+        if layer == "inline":
             return self._inline_source_uri()
-        key, layer = self._source_identity(path)
         workspace_id = workspace_id or self._source_owner_workspace_id
         if layer == "workspace" or self._workspace_root is not None and path.is_relative_to(self._workspace_root):
             if self._workspace_root is None:
@@ -160,22 +170,25 @@ class ConfigSourceLayersMixin:
         known = self._source_locations()
         overrides = self._runtime_config_overrides if runtime_override is None else runtime_override
         inline_path = self._inline_config_path.resolve()
+        owner_id = workspace_id or self._source_owner_workspace_id or (
+            load_or_create_workspace_id(self._workspace_root) if self._workspace_root is not None else user_scope_id()
+        )
 
+        @cache
         def source_uri(path: Path) -> str:
             if frozen_inline_uri is not None and path == inline_path:
                 return frozen_inline_uri
-            return self._source_uri_for_path(path, workspace_id=workspace_id)
+            return self._source_uri_for_path(path, workspace_id=owner_id, locations=known)
 
         return ConfigGraph(
             domain="workspace", version=WORKSPACE_CONFIG_VERSION,
-            owner_id=workspace_id or self._source_owner_workspace_id or (load_or_create_workspace_id(self._workspace_root)
-                if self._workspace_root is not None else user_scope_id()),
+            owner_id=owner_id,
             entry=entry, aliases={"builtin:workspace": self._inline_config_path,
                 "user:workspace": self._get_workspace_config_path(),
                 "user:workspace_local": self._get_workspace_local_config_path()},
             settings_schema={"$ref": "#/$defs/effectiveSettings", "$defs": schema["$defs"]},
             options_schema={"$ref": "#/$defs/effectiveOptions", "$defs": schema["$defs"]},
-            source_uri=source_uri, source_key=lambda path: self._source_identity(path)[0],
+            source_uri=source_uri, source_key=lambda path: self._source_identity(path, locations=known)[0],
             authorize_source=lambda path: ".boxteam" not in path.parts or self._workspace_root is not None
                 and path.is_relative_to(self._workspace_root),
             registered_uris={source_uri(path): path for path in known},
@@ -225,11 +238,12 @@ class ConfigSourceLayersMixin:
                 return frozen_files[path]
             return read_stable_config_file(path)
 
-        paths = {key: path for path, (key, _) in self._source_locations().items()}
+        locations = self._source_locations()
+        paths = {key: path for path, (key, _) in locations.items()}
         current = getattr(self, "_candidate_source_graph", None)
         if current is not None:
             paths.update({current.source_keys[uri]: path for uri, path in current.source_locations.items()})
-        overrides = ({self._source_uri_for_path(paths[source_override[0]]): source_override[1]}
+        overrides = ({self._source_uri_for_path(paths[source_override[0]], locations=locations): source_override[1]}
                      if source_override is not None else None)
         graph = self._build_source_graph(document_overrides=overrides, read_source=read_source)
         self._candidate_source_graph = graph
@@ -245,11 +259,13 @@ class ConfigSourceLayersMixin:
                 self._record_failed_source_read(graph, error)
             raise
         ordered = list(dict.fromkeys([node.location.path for node in scope.chain] + list(graph.dependencies)))
+        source_uris = {path: uri for uri, path in graph.source_locations.items()}
         details = []
         source_configs: dict[Path, dict[str, object]] = {}
         for precedence, path in enumerate(ordered):
-            uri = self._source_uri_for_path(path)
-            key, layer = self._source_identity(path)
+            uri = source_uris[path]
+            key = graph.source_keys[uri]
+            _, layer = self._source_identity(path, locations=locations)
             file = graph.dependencies[path]
             document = cast(dict[str, object], thaw(graph.source_documents[uri]))
             source_configs[path] = document

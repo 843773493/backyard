@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from app.core.workspace_identity import read_workspace_id
@@ -10,7 +10,7 @@ from app.schemas.gateway.service_plugin import PluginBinding
 from configs.plugin_versions import resolve_plugin_version
 
 
-def workspace_plugin_entries(config: Mapping[str, object]) -> list[object]:
+def workspace_plugin_entries(config: Mapping[str, object]) -> Sequence[object]:
     plugins = config.get("plugins", {})
     if not isinstance(plugins, Mapping):
         raise TypeError("plugins 必须是对象")
@@ -18,7 +18,7 @@ def workspace_plugin_entries(config: Mapping[str, object]) -> list[object]:
     if not isinstance(runtime, Mapping):
         raise TypeError("plugins.runtime 必须是对象")
     entries = runtime.get("entries", [])
-    if not isinstance(entries, list):
+    if not isinstance(entries, (list, tuple)):
         raise TypeError("plugins.runtime.entries 必须是数组")
 
     return entries

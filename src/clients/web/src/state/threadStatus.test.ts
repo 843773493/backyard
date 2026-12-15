@@ -24,6 +24,10 @@ test("实时和历史失败都保留原 Job 与公开原因", () => {
   const notice = threadExecutionNotice(history);
   expect(notice).toMatchObject({ jobId: "job_1", message: failure.message, details: failure.details });
   expect(threadExecutionNotice(live)).toEqual(notice);
+  const first = threadExecutionNotice({ ...live, executionId: "first" });
+  const retry = threadExecutionNotice({ ...live, executionId: "retry" });
+  expect(first?.id).toBe("execution:first");
+  expect(retry?.id).toBe("execution:retry");
 });
 
 test("只统计后端已接受的队列，保留后端排队顺序", () => {

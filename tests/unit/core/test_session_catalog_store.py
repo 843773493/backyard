@@ -3050,6 +3050,22 @@ def test_fork_retention_claim_activate_then_release(
     assert store.list_pinned_claims_for_source(ids["s1"]) == []
 
 
+def test_thread_retention_does_not_block_sibling_after_source_is_frozen(store: SessionCatalogStore) -> None:
+    source, target = create_session(store), create_session(store)
+    claim = _create_claim(store, source_session_id=source.node_id, target_session_id=target.node_id)
+    sibling_id = make_thread_id()
+    assert store.blocking_thread_retention_claim(source.node_id, sibling_id) == claim.fork_retention_claim_id
+    store.reserve_fork_source_capture(
+        copy_operation_id="retention/freeze-source", creation_key=None, fork_id=claim.fork_retention_claim_id,
+        source_session_id=source.node_id, source_thread_id=source.main_thread_id,
+        target_session_id=target.node_id, target_thread_id=target.main_thread_id, request={"relationship": "pinned"},
+    )
+    assert store.blocking_thread_retention_claim(source.node_id, sibling_id) is None
+    assert store.blocking_thread_retention_claim(source.node_id, source.main_thread_id) == claim.fork_retention_claim_id
+    store.release_fork_retention_claim(claim.fork_retention_claim_id, "目标 Fork 已删除")
+    assert store.blocking_thread_retention_claim(source.node_id, source.main_thread_id) is None
+
+
 def test_fork_retention_claim_activate_generation_drift_fails_closed(
     store: SessionCatalogStore,
 ) -> None:

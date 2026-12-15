@@ -14,6 +14,7 @@ from pydantic import Field
 from app.abstractions.custom_tool_context import CustomToolConfigProtocol
 from app.abstractions.terminal.resources import (
     TERMINAL_EXECUTION_CAPACITY_CODE,
+    IndependentTerminalCommand,
     TerminalPluginDisabled,
     TerminalRequestError,
 )
@@ -134,12 +135,13 @@ async def _terminal_operation(
 async def _read_pending_output(
     *,
     terminal_client: TerminalOperations,
+    invocation_context: ToolInvocationContext,
     terminal_id: str,
     input_accepted: bool = False,
     known_terminal_status: object = None,
 ) -> tuple[str, dict[str, Any]]:
     try:
-        read = await terminal_client.read_terminal(terminal_id)
+        read = await terminal_client.read_terminal(terminal_id, observe_wait=invocation_context.observe_wait)
     except _TERMINAL_OPERATION_ERRORS as error:
         if known_terminal_status is not None:
             raise _terminal_failure(
@@ -186,9 +188,12 @@ def create_exec_command_tool(
         max_output_tokens: Annotated[int, Field(gt=0)] | None = None,
         shell: str | None = None,
         login: bool = True,
-        retention_scope: Annotated[Literal["thread", "workspace"], Field(
-            description="默认随来源 Thread；仅在明确需要脱离来源 Thread 保留时使用 workspace。"
-        )] = "thread",
+        retention_scope: Annotated[Literal["thread", "workspace"] | None, Field(
+            description="托管模式默认随来源 Thread；独立模式仅支持 workspace。"
+        )] = None,
+        lifetime: Annotated[Literal["managed", "independent"], Field(
+            description="默认由应用托管。independent 启动可跨应用重启的非交互后台命令。"
+        )] = "managed",
     ) -> dict[str, Any]:
         """在目标工作区执行命令。返回 session_id 时，用 write_stdin 继续，不要重复执行。
 
@@ -203,37 +208,45 @@ def create_exec_command_tool(
                 raise ToolException("shell 不能为空")
             if "\x00" in (shell or ""):
                 raise ToolException("shell 不能包含空字符")
+            independent: IndependentTerminalCommand | None = None
+            if lifetime == "independent":
+                if tty or retention_scope == "thread":
+                    raise _terminal_failure(
+                        stage="create", submission="not_dispatched",
+                        error="独立后台命令仅支持工作区范围，不能请求交互 PTY。",
+                    )
+                independent = {"command": cmd, "shell": shell, "login": login}
+            scope = retention_scope or ("workspace" if independent is not None else "thread")
             resolved_yield_time_ms = effective_yield_time_ms(yield_time_ms)
             started_at = monotonic()
             run_id = create_uuid_hex()
             start_marker = f"__BOXTEAM_CMD_START_{run_id}__"
             done_marker = f"__BOXTEAM_CMD_DONE_{run_id}__"
-            terminal_input = _build_terminal_input(
-                command_text=cmd,
-                # cwd 已由 PTY 创建请求设置；这里不能再次 cd，否则相对 workdir
-                # 会从已进入的目录重复拼接（例如 workspace/parry_arena/parry_arena）。
-                working_directory=None,
-                shell_executable=shell,
-                login=login,
-                start_marker=start_marker,
-                done_marker=done_marker,
-            )
-            # TODO: 兼容 Codex 参数；BoxTeam 为保证 session_id 可 attach，底层始终分配 PTY。
-            _ = tty
-            command_input = terminal_input
-            if os.name != "nt":
-                command_input = (
-                    f"printf '\\n{start_marker}\\n'; "
-                    f"{terminal_input}; "
-                    f"__boxteam_rc=$?; "
-                    f"printf '\\n{done_marker}:%s\\n' \"$__boxteam_rc\"\r"
+            command_input = None
+            if independent is None:
+                command_input = _build_terminal_input(
+                    command_text=cmd,
+                    # 创建设置工作目录，PTY 输入不再执行 cd。
+                    working_directory=None,
+                    shell_executable=shell,
+                    login=login,
+                    start_marker=start_marker,
+                    done_marker=done_marker,
                 )
+                if os.name != "nt":
+                    command_input = (
+                        f"printf '\\n{start_marker}\\n'; "
+                        f"{command_input}; "
+                        f"__boxteam_rc=$?; "
+                        f"printf '\\n{done_marker}:%s\\n' \"$__boxteam_rc\"\r"
+                    )
             try:
                 terminal = await terminal_client.create_terminal(
-                    retention_scope=retention_scope,
+                    retention_scope=scope,
                     title=f"{agent_id} terminal",
                     agent_id=agent_id,
                     cwd=workdir.strip() if workdir is not None else None,
+                    **({"independent": independent} if independent is not None else {}),
                 )
             except TerminalPluginDisabled as error:
                 raise _terminal_failure(stage="create", submission="not_dispatched",
@@ -247,57 +260,73 @@ def create_exec_command_tool(
                             error="当前目标工作区终端执行已满，命令未提交。用 list_terminal_sessions 查本 Thread 执行，或请用户从目标工作区终端面板处理。") from error
                     if result["creation_outcome"] == "failed":
                         result["terminal_id"] = error.creation_receipt["resource_id"]
+                    if error.independent_rejection is not None:
+                        raise _terminal_failure(**result, error=error.independent_rejection) from error
                 elif not isinstance(error, ResourceRequestNotDispatched):
                     result["creation_outcome"] = "unknown"
+                    if independent is not None:
+                        result["submission"] = "unknown"
+                        result["operation_id"] = invocation_context.require_tool_call_id()
+                        if isinstance(error, TerminalRequestError) and error.resource_id is not None:
+                            result["terminal_id"] = error.resource_id
+                        raise _terminal_failure(
+                            **result, error="独立命令是否已经启动尚未核实。请查询原执行，勿重复派发。",
+                        ) from error
                 raise _terminal_failure(**result, error=(
                     "命令未提交；终端是否创建尚未核实，请先查询原执行。"
                     if result.get("creation_outcome") == "unknown" else
                     f"命令未提交。{bounded_failure_text(str(error), max_bytes=512)}"
                 )) from error
             terminal_id = str(terminal["terminal_id"])
-            try:
-                await terminal_client.write_terminal(
-                    terminal_id=terminal_id,
-                    data=command_input,
-                    source="agent",
-                    command=cmd,
-                )
-            except _TERMINAL_OPERATION_ERRORS as error:
-                raise _input_failure(terminal_id, error) from error
-            deadline = asyncio.get_running_loop().time() + resolved_yield_time_ms / 1000
+            if command_input is not None:
+                try:
+                    await terminal_client.write_terminal(
+                        terminal_id=terminal_id,
+                        data=command_input,
+                        source="agent",
+                        command=cmd,
+                    )
+                except _TERMINAL_OPERATION_ERRORS as error:
+                    raise _input_failure(terminal_id, error) from error
             output_chunks: list[str] = []
             completion_scan_tail = ""
             # Windows PowerShell 的 int32 退出码最多10位，另留一位给冒号。
             completion_scan_tail_length = len(done_marker) + 11
-            while True:
-                pending_output, latest_terminal = await _read_pending_output(
-                    terminal_client=terminal_client,
-                    terminal_id=terminal_id,
-                    input_accepted=True,
-                )
-                output_chunks.append(pending_output)
-                completion_scan_buffer = completion_scan_tail + pending_output
-                completed_marker_seen = contains_command_completion_marker(
-                    completion_scan_buffer,
-                    done_marker,
-                )
-                completion_scan_tail = completion_scan_buffer[-completion_scan_tail_length:]
-                remaining_seconds = deadline - asyncio.get_running_loop().time()
-                if (
-                    completed_marker_seen
-                    or latest_terminal.get("last_command_status") == "completed"
-                    or latest_terminal["status"] != "running"
-                    or remaining_seconds <= 0
-                ):
-                    break
-                await asyncio.sleep(min(0.25, remaining_seconds))
+            wait_seconds = resolved_yield_time_ms / 1000
+            with invocation_context.observe_wait(wait_seconds):
+                deadline = asyncio.get_running_loop().time() + wait_seconds
+                while True:
+                    pending_output, latest_terminal = await _read_pending_output(
+                        terminal_client=terminal_client,
+                        invocation_context=invocation_context,
+                        terminal_id=terminal_id,
+                        input_accepted=True,
+                    )
+                    output_chunks.append(pending_output)
+                    completion_scan_buffer = completion_scan_tail + pending_output
+                    completed_marker_seen = independent is None and contains_command_completion_marker(
+                        completion_scan_buffer,
+                        done_marker,
+                    )
+                    completion_scan_tail = completion_scan_buffer[-completion_scan_tail_length:]
+                    remaining_seconds = deadline - asyncio.get_running_loop().time()
+                    if (
+                        completed_marker_seen
+                        or latest_terminal.get("last_command_status") == "completed"
+                        or latest_terminal["status"] != "running"
+                        or remaining_seconds <= 0
+                    ):
+                        break
+                    await asyncio.sleep(min(0.25, remaining_seconds))
 
             consumed_output = "".join(output_chunks)
-            raw_output, exit_code = extract_command_output(
-                buffer=consumed_output,
-                start_marker=start_marker,
-                done_marker=done_marker,
-            )
+            raw_output, exit_code = consumed_output, None
+            if independent is None:
+                raw_output, exit_code = extract_command_output(
+                    buffer=consumed_output,
+                    start_marker=start_marker,
+                    done_marker=done_marker,
+                )
             recorded_exit_code = latest_terminal.get("last_command_exit_code")
             if latest_terminal.get("last_command_status") == "completed" and type(recorded_exit_code) is int:
                 exit_code = recorded_exit_code
@@ -353,6 +382,10 @@ def create_write_stdin_tool(
                         raise _input_failure(session_id, error) from error
                     raise _input_failure(session_id, ResourceRequestNotDispatched(str(error))) from error
                 command_status = terminal.get("last_command_status")
+                if terminal.get("lifetime") == "independent":
+                    raise _input_failure(
+                        session_id, ResourceRequestNotDispatched("独立后台命令只支持读取输出，不能写入输入。"),
+                    )
                 if terminal["status"] != "running" or command_status not in {None, "running"}:
                     raise _input_failure(
                         session_id, ResourceRequestNotDispatched("原终端或命令已结束；可按原 ID 读取剩余输出。"),
@@ -362,23 +395,26 @@ def create_write_stdin_tool(
                 except _TERMINAL_OPERATION_ERRORS as error:
                     raise _input_failure(session_id, error) from error
 
-            deadline = asyncio.get_running_loop().time() + resolved_yield_time_ms / 1000
             output_chunks: list[str] = []
-            while True:
-                pending_output, latest_terminal = await _read_pending_output(
-                    terminal_client=terminal_client,
-                    terminal_id=session_id,
-                    input_accepted=bool(chars),
-                )
-                output_chunks.append(pending_output)
-                command_status = latest_terminal.get("last_command_status")
-                waiting = command_status == "running" or (
-                    command_status is None and bool(chars) and not pending_output
-                )
-                remaining_seconds = deadline - asyncio.get_running_loop().time()
-                if latest_terminal["status"] != "running" or not waiting or remaining_seconds <= 0:
-                    break
-                await asyncio.sleep(min(0.25, remaining_seconds))
+            wait_seconds = resolved_yield_time_ms / 1000
+            with invocation_context.observe_wait(wait_seconds):
+                deadline = asyncio.get_running_loop().time() + wait_seconds
+                while True:
+                    pending_output, latest_terminal = await _read_pending_output(
+                        terminal_client=terminal_client,
+                        invocation_context=invocation_context,
+                        terminal_id=session_id,
+                        input_accepted=bool(chars),
+                    )
+                    output_chunks.append(pending_output)
+                    command_status = latest_terminal.get("last_command_status")
+                    waiting = command_status == "running" or (
+                        command_status is None and bool(chars) and not pending_output
+                    )
+                    remaining_seconds = deadline - asyncio.get_running_loop().time()
+                    if latest_terminal["status"] != "running" or not waiting or remaining_seconds <= 0:
+                        break
+                    await asyncio.sleep(min(0.25, remaining_seconds))
 
             consumed_output = "".join(output_chunks)
             output = clean_terminal_delta(consumed_output, latest_terminal)
@@ -471,6 +507,7 @@ def create_kill_terminal_tool(context: CustomToolFactoryContext) -> BaseTool:
                 terminal = stopped["terminal"]
             final_output, terminal = await _read_pending_output(
                 terminal_client=terminal_client,
+                invocation_context=context.invocation_context,
                 terminal_id=session_id,
                 known_terminal_status=terminal["status"],
             )

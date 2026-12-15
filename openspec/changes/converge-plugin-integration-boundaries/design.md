@@ -62,7 +62,7 @@ Workspace 的 Terminal／Browser client 已复用 `GatewayTransportConnection`�
 
 ### 6. 共享 Bun 构建准备
 
-Developer Tools 和 Gateway Channels 共用一个显式声明、在导出包目录中可独立取得的构建期依赖。各包保留自身装配入口与源码锁；共享入口只在暂存目录置入 SDK tarball、更新暂存锁并执行冻结安装，继续隔离凭据、禁用安装 hook 并使用正常 Bun 缓存。共享实现进入现有依赖缓存的实际输入，缓存只复用已完整发布的准备结果。Developer Tools 继续负责目标 Node ABI 的受控 `node-pty` 原生构建。Gateway 按原规则独立校验完整制品，运行制品及运行 SDK 只携带运行依赖。
+Developer Tools 和 Gateway Channels 共用一个显式声明、在导出包目录中可独立取得的构建期依赖。各包保留自身装配入口与源码锁；共享入口只在暂存目录置入 SDK tarball、更新暂存锁并执行冻结安装，继续隔离凭据、禁用安装 hook 并使用正常 Bun 缓存。共享实现进入现有依赖缓存的实际输入，缓存只复用已完整发布的准备结果。Developer Tools 的终端使用随目标产品运行时交付的原生监督器。Gateway 按原规则独立校验完整制品，运行制品及运行 SDK 只携带运行依赖。
 
 ## Risks / Trade-offs
 

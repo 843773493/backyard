@@ -44,7 +44,7 @@ class CheckpointForkRecovery:
             node = catalog.get_node(capture.source_session_id)
             if node.state != "active":
                 raise SessionDeletionPendingError("session_deletion_pending: fork retention source 正在删除")
-            storage.storage.fork_paths.thread_node(capture.source_session_id, capture.source_thread_id)
+            storage.storage._path_resolver.resolve_readable_thread_node(capture.source_session_id, capture.source_thread_id)
             generation = storage.forks._source_lifecycle_generation(capture.source_session_id)
             claim = storage.forks.begin_pinned_fork_retention_claim(
                 claim_id=capture.fork_id, source_session_id=capture.source_session_id,

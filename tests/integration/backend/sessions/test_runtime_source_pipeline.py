@@ -27,6 +27,7 @@ from app import main
 from app.abstractions.job_executor import JobRuntimeStateProtocol
 from app.abstractions.state_conflict import ClientStateConflictError
 from app.agents import middleware_assembly
+from app.agents.builtin_tool_registry import TEAM_TOOL_FACTORIES
 from app.agents.graph_binding import compute_capability_profile_hash
 from app.container import AppContainer
 from app.core import identifier, phase_observer
@@ -220,7 +221,10 @@ class ModelReplayCase:
         event, = [event for event in self.control.events
                   if event["phase"] == "test.tool_result.committed" and event["operation_id"] == call]
         assert event["details"]["item"]["payload"]["tool_call_id"] == call
-        return json.loads(event["details"]["item"]["payload"]["content"])
+        content = event["details"]["item"]["payload"]["content"]
+        if isinstance(content, list):
+            content = content[0]["text"]
+        return json.loads(content)
 
     def write_actual(self, name: str, value: dict[str, object]) -> None:
         (self.artifacts_dir / f"{name}-actual.json").write_text(
@@ -485,6 +489,24 @@ async def _send(case: RuntimeSourceCase | RestartRuntimeSourceCase, session_id: 
     assert response.status_code == 200, response.text
     assert response.headers["X-Request-ID"] == response.json()["request_id"]
     return response.json()["data"]
+
+
+async def _composer_job(case: RuntimeSourceCase, accepted: dict[str, object]) -> dict[str, object]:
+    job_id = accepted["job_id"]
+    if job_id is None:
+        path = (f"/api/v1/sessions/{accepted['session_id']}/threads/{accepted['thread_id']}"
+                f"/message-submissions/{accepted['operation_id']}")
+        async with asyncio.timeout(30):
+            while job_id is None:
+                response = await case.client.get(path)
+                assert response.status_code == 200, response.text
+                receipt = response.json()["data"]["accepted"]
+                assert receipt["message_id"] == accepted["message_id"]
+                job_id = receipt["job_id"]
+                if job_id is None:
+                    await asyncio.sleep(0.05)
+    assert isinstance(job_id, str)
+    return await _job(case, job_id)
 
 
 @pytest.mark.parametrize("source_case", [{"fallback_protocol": "responses"}], indirect=True)
@@ -872,20 +894,31 @@ def _tool_reply(name: str, arguments: dict[str, object], call_id: str) -> dict[s
     }]}
 
 
+def _team_tool_reply(name: str, arguments: dict[str, object], call_id: str) -> dict[str, object]:
+    return _tool_reply("invoke_extension_tool", {"tool_name": name, "arguments": arguments}, call_id)
+
+
 async def _team_child(case: RuntimeSourceCase) -> tuple[dict[str, object], dict[str, object], ThreadExecutionIntent]:
     session_id = await create_session(case.client, "H1-team-core")
     case.control.arm_match("h1-child", "thread.runtime.acquired", {"session_id": session_id, "task_trigger": "seed"})
-    first_call, = await case.plan(session_id, [
-        _tool_reply("create_team", {"name": "H1 同会话团队"}, "call_h1_team"),
+    discovery_call, create_call = await case.plan(session_id, [
+        _tool_reply("search_tools", {"query": "创建团队", "limit": 1}, "call_h1_team_search"),
+        _team_tool_reply("create_team", {"name": "H1 同会话团队"}, "call_h1_team"),
     ])
-    team_call = first_call + ":tool-call:call_h1_team"
+    team_call = create_call + ":tool-call:call_h1_team"
     case.control.arm(team_call, "test.tool_result.committed")
     accepted = await _send(case, session_id, "H1-team-core：创建团队并启动一个成员。")
     try:
         await asyncio.to_thread(case.control.acknowledged, team_call, "test.tool_result.committed")
+        found, = case.tool_result(discovery_call + ":tool-call:call_h1_team_search")["results"]
+        assert found["tool_id"] == "create_team"
+        assert found["input_schema"]["required"] == ["name"]
+        offered = {tool["function"]["name"] for tool in case.request(discovery_call)["tools"]}
+        assert {"search_tools", "invoke_extension_tool"} <= offered
+        assert "create_team" not in offered
         team = case.tool_result(team_call)
         await case.plan(session_id, [
-            _tool_reply("create_team_member", {
+            _team_tool_reply("create_team_member", {
                 "team_id": team["team_id"], "role": "reviewer",
                 "startup_prompt": "private-seed-h1，独立确认成员运行，返回 child-result-h1。",
             }, "call_h1_member"),
@@ -933,18 +966,18 @@ async def test_team_messages_use_exact_backend_inbox_for_both_directions(
         team, = owner.control_store.collaboration_boards()
         team_id = json.loads(team)["team_id"]
     send, _parent_response, parent_receives = await case.plan(session, [
-        _tool_reply("send_message_to_team", {"team_id": team_id, "target_thread_id": child,
+        _team_tool_reply("send_message_to_team", {"team_id": team_id, "target_thread_id": child,
                     "content": "团队协调者发给成员"}, "parent-team-send"),
         {"content": "父执行结束后消费回信"}, {"content": "父执行已收到成员回信"},
     ])
     tool_call = send + ":tool-call:parent-team-send"
     child_send, _member_response = await case.plan(session, [
-        _tool_reply("send_message_to_team", {"team_id": team_id, "target_thread_id": main,
+        _team_tool_reply("send_message_to_team", {"team_id": team_id, "target_thread_id": main,
                     "content": "团队成员发给协调者"}, "child-team-send"),
         {"content": "成员回信已交付"},
     ], thread_id=child)
     accepted = await _send(case, session, "验证同 Session 团队双向通信")
-    await _job(case, accepted["job_id"])
+    await _composer_job(case, accepted)
     parent_receipt = case.tool_result(tool_call)
     child_action = child_send + ":tool-call:child-team-send"
     await _wait_until(lambda: any(event["operation_id"] == child_action and event["phase"] == "test.tool_result.committed"
@@ -975,7 +1008,7 @@ async def test_team_messages_use_exact_backend_inbox_for_both_directions(
 
     monkeypatch.setattr(communication, "_accept", wait_before_accept)
     late_call, completed_call = await case.plan(session, [
-        _tool_reply("send_message_to_team", {"team_id": team_id, "target_thread_id": child,
+        _team_tool_reply("send_message_to_team", {"team_id": team_id, "target_thread_id": child,
                     "content": late_content}, "late-after-rejoin"),
         {"content": "旧成员登记不能用于投递"},
     ])
@@ -987,7 +1020,7 @@ async def test_team_messages_use_exact_backend_inbox_for_both_directions(
             assert changed.status_code == 200, changed.text
     finally:
         release.set()
-    await _job(case, late_job["job_id"])
+    await _composer_job(case, late_job)
     matching, = [event["details"]["item"]["payload"] for event in case.control.events
                  if event["phase"] == "test.tool_result.committed"
                  and event["operation_id"] == late_call + ":tool-call:late-after-rejoin"]
@@ -1089,6 +1122,70 @@ async def test_user_team_message_retries_original_steer_and_queues_while_paused(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("source_case", [{"managed_gateway": True}], indirect=True)
+async def test_queued_team_message_rechecks_membership_before_execution_admission(
+    source_case: RuntimeSourceCase, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    case = source_case
+    assert case.gateway_id is not None
+    case.client.headers["X-BoxTeam-Gateway-Id"] = case.gateway_id
+    _, member, intent = await _team_child(case)
+    session, child = intent.session_id, member["thread_id"]
+    factory = case.container.thread_initial_execution_service._factory
+    with factory.for_owner_session(session) as owner:
+        board, = owner.control_store.collaboration_boards()
+        team_id = json.loads(board)["team_id"]
+
+    dispatcher = case.container.session_communication_service._dispatcher
+    submit = dispatcher.submit
+    binding_started, continue_binding = asyncio.Event(), asyncio.Event()
+
+    async def wait_before_submit(*args, **kwargs):
+        if kwargs.get("task_trigger") == "communication":
+            binding_started.set()
+            await continue_binding.wait()
+        return await submit(*args, **kwargs)
+
+    path = f"/api/v1/sessions/{session}/teams/{team_id}/messages"
+    original = {"target_thread_id": child, "operation_id": f"op_{uuid4().hex}",
+                "content": "原登记下已受理但尚未执行的消息", "delivery": "queue"}
+    with monkeypatch.context() as patch:
+        patch.setattr(dispatcher, "submit", wait_before_submit)
+        try:
+            accepted = await case.client.post(path, json=original)
+            assert accepted.status_code == 200, accepted.text
+            communication_id = accepted.json()["data"]["communication_id"]
+            await asyncio.wait_for(binding_started.wait(), 20)
+            for action in ("leave", "join"):
+                changed = await case.client.post(f"/api/v1/sessions/{session}/teams/{team_id}/members/{child}/{action}")
+                assert changed.status_code == 200, changed.text
+        finally:
+            continue_binding.set()
+
+    with factory.for_owner_session(session) as owner:
+        control = owner.control_store
+        await _wait_until(lambda: control.get_communication_inbox(communication_id).terminal_outcome is not None)
+        cancelled = control.get_communication_inbox(communication_id)
+    assert cancelled.terminal_outcome == "team-membership-changed"
+    assert dispatcher.submitted(session, child, idempotency_key=cancelled.admission_id) is None
+
+    retry = await case.client.post(path, json=original)
+    assert retry.status_code == 200, retry.text
+    assert retry.json()["data"]["communication_id"] == communication_id
+    call, = await case.plan(session, [{"content": "已收到新登记下的消息"}], thread_id=child)
+    fresh = await case.client.post(path, json={**original, "operation_id": f"op_{uuid4().hex}", "content": "当前登记的消息"})
+    assert fresh.status_code == 200, fresh.text
+    new_id = fresh.json()["data"]["communication_id"]
+    with factory.for_owner_session(session) as owner:
+        control = owner.control_store
+        await _wait_until(lambda: control.get_communication_inbox(new_id).state == "execution_bound")
+        bound = control.get_communication_inbox(new_id)
+    await _job(case, bound.job_id)
+    wire = _wire_text(case.request(call)["messages"])
+    assert "当前登记的消息" in wire and original["content"] not in wire
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source_case", [{"managed_gateway": True}], indirect=True)
 async def test_team_controls_share_steer_and_check_membership_at_interrupt_commit(
     source_case: RuntimeSourceCase, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1123,13 +1220,13 @@ async def test_team_controls_share_steer_and_check_membership_at_interrupt_commi
 
     monkeypatch.setattr(interrupt, "interrupt", wait_before_interrupt)
     assign_call, _ = await case.plan(session, [
-        _tool_reply("assign_team_task", {"team_id": team_id, "assignee_thread_id": child, "phase": "test",
+        _team_tool_reply("assign_team_task", {"team_id": team_id, "assignee_thread_id": child, "phase": "test",
                     "title": "团队控制验收", "description": "检查真实的任务绑定和控制资格"}, "assign-control"),
         {"content": "已分派"},
     ])
     try:
         assigned_job = await _send(case, session, "分派测试工作")
-        await _job(case, assigned_job["job_id"])
+        await _composer_job(case, assigned_job)
         assigned = case.tool_result(assign_call + ":tool-call:assign-control")
         task_id = assigned["task"]["task_id"]
         child_job_id = assigned["dispatched_job_id"]
@@ -1138,14 +1235,14 @@ async def test_team_controls_share_steer_and_check_membership_at_interrupt_commi
         target = {"team_id": team_id, "task_id": task_id}
         inspect_call, steer_call, queue_call, _ = await case.plan(session, [
             _tool_reply("inspect_thread_activity", target, "inspect-assignment"),
-            _tool_reply("send_message_to_team", {"team_id": team_id, "target_thread_id": child, "delivery": "steer",
+            _team_tool_reply("send_message_to_team", {"team_id": team_id, "target_thread_id": child, "delivery": "steer",
                         "content": "团队补充沿当前工具批次交付"}, "steer-assignment"),
-            _tool_reply("send_message_to_team", {"team_id": team_id, "target_thread_id": child,
+            _team_tool_reply("send_message_to_team", {"team_id": team_id, "target_thread_id": child,
                         "content": "用于验证撤回资格的排队输入"}, "queue-team-message"),
             {"content": "已交付补充"},
         ])
         steering_job = await _send(case, session, "读取后向原团队执行补充")
-        await _job(case, steering_job["job_id"])
+        await _composer_job(case, steering_job)
         activity = case.tool_result(inspect_call + ":tool-call:inspect-assignment")
         steer = case.tool_result(steer_call + ":tool-call:steer-assignment")
         assert activity["can_steer"] and activity["execution"]["execution_id"] == execution_id
@@ -1161,9 +1258,9 @@ async def test_team_controls_share_steer_and_check_membership_at_interrupt_commi
         assert "团队补充沿当前工具批次交付" in wire and "assigned-read" in wire
 
         command_call, settle_call, _ = await case.plan(session, [
-            _tool_reply("send_message_to_team", {"team_id": team_id, "target_thread_id": child,
+            _team_tool_reply("send_message_to_team", {"team_id": team_id, "target_thread_id": child,
                         "delivery": "interrupt_then_send", "content": "已撤权，不可进入目标"}, "interrupt-assignment"),
-            _tool_reply("update_team_task", {**target, "status": "failed",
+            _team_tool_reply("update_team_task", {**target, "status": "failed",
                         "summary": "等待打断提交期间，协调者提前结清原任务"}, "settle-assignment"),
             {"content": "原团队任务已结算"},
         ])
@@ -1217,7 +1314,7 @@ async def test_team_controls_share_steer_and_check_membership_at_interrupt_commi
             settled = store.get_communication_inbox(communication_id)
             assert settled.terminal_outcome == "interrupt-target-expired"
         case.control.release(final_child_call, model_phase)
-        await _job(case, command["job_id"])
+        await _composer_job(case, command)
         await _job(case, child_job_id)
         sent = case.tool_result(command_call + ":tool-call:interrupt-assignment")
         assert sent["communication_id"] == communication_id
@@ -1594,6 +1691,32 @@ async def test_h1_http_team_child_seed_binder_and_exact_parent_report(source_cas
             "request_input": request, "child_executions": child_executions, "team": board.model_dump(mode="json"),
             "parent_runtime_inputs": parent_inputs, "canonical_report": canonical_report,
             "model_request_count": len(case.requests())})
+
+    # 设置页关闭团队组后，原扩展信封仍在，执行权限由实时工具策略撤销。
+    patched = await case.client.patch("/api/v1/tools/selection", json={
+        "agent_id": "default",
+        "changes": [
+            {"tool_id": tool_id, "execution_enabled": False, "model_visible": False}
+            for tool_id in TEAM_TOOL_FACTORIES
+        ],
+    })
+    assert patched.status_code == 200, patched.text
+    assert all(not item["execution_enabled"] for item in patched.json()["data"])
+    _, _, final_call = await case.plan(session_id, [
+        _tool_reply("search_tools", {"tool_ids": ["create_team"]}, "call_disabled_team_search"),
+        _team_tool_reply("create_team", {"name": "此团队不能创建"}, "call_disabled_team_create"),
+        {"content": "团队工具已禁用"},
+    ])
+    submitted = await _send(case, session_id, "检查关闭后的团队工具。")
+    await _job(case, str(submitted["job_id"]))
+    messages = case.request(final_call)["messages"]
+    results = {msg["tool_call_id"]: _wire_text(msg["content"]) for msg in messages if msg["role"] == "tool"}
+    assert "tool-disabled" in results["call_disabled_team_search"]
+    assert "已被策略禁用" in results["call_disabled_team_create"]
+    current = await case.container.team_service.list_teams(
+        requester_session_id=session_id, requester_thread_id=parent_job["thread_id"],
+    )
+    assert [item.team_id for item in current.items] == [board.team_id]
 
 
 @pytest.mark.asyncio
@@ -2826,12 +2949,12 @@ class RestartRuntimeSourceCase(ModelReplayCase):
                     "admissions": connection.execute(
                         "SELECT execution_id,job_id,admission_idempotency_key,admission_payload_hash FROM executions ORDER BY created_at",
                     ).fetchall(),
-                    "admission_commits": connection.execute(
-                        "SELECT subject_id,idempotency_key,status FROM storage_commits WHERE commit_kind='execution_admission' ORDER BY commit_id",
+                    "acceptance_commits": connection.execute(
+                        "SELECT subject_id,idempotency_key,status FROM storage_commits WHERE commit_kind='acceptance' ORDER BY commit_id",
                     ).fetchall(),
-                    "turns": connection.execute("SELECT turn_id,status FROM turn_records").fetchall(),
-                    "notices": connection.execute(
-                        "SELECT item_id,execution_id FROM item_catalog WHERE semantic_kind='runtime_notice' ORDER BY item_sequence",
+                    "turns": connection.execute("SELECT turn_id,status FROM turn_records ORDER BY turn_ordinal").fetchall(),
+                    "task_inputs": connection.execute(
+                        "SELECT item_id,execution_id FROM item_catalog WHERE semantic_kind='task_input' ORDER BY item_sequence",
                     ).fetchall(),
                     "wakeups": connection.execute(
                         "SELECT source_id,source_item_id,execution_id,job_id,admission_idempotency_key,state,"
@@ -2903,11 +3026,12 @@ async def test_initial_binding_durable_admission_crash_before_bound_recovers_sam
     case = restart_source_case
     session_id = await create_session(case.client, "初始绑定 durable admission 恢复")
     first_call, = await case.plan(session_id, [
-        _tool_reply("create_team", {"name": "初始绑定恢复团队"}, "call_binding_crash_team"),
+        _team_tool_reply("create_team", {"name": "初始绑定恢复团队"}, "call_binding_crash_team"),
     ])
     team_call = first_call + ":tool-call:call_binding_crash_team"
     case.control.arm(team_call, "test.tool_result.committed")
-    catalog = await case.client.get("/api/v1/session-catalog/export")
+    gateway_id = load_or_create_gateway_id(case.workspace.parent / "boxteam-home/state/gateway/identity.json")
+    catalog = await case.client.get("/api/v1/session-catalog/export", headers={"X-BoxTeam-Gateway-Id": gateway_id})
     assert catalog.status_code == 200, catalog.text
     node = next(node for node in catalog.json()["data"]["items"] if node["node_id"] == session_id)
     assert "storage_relative_path" not in node
@@ -2918,7 +3042,7 @@ async def test_initial_binding_durable_admission_crash_before_bound_recovers_sam
         await asyncio.to_thread(case.control.acknowledged, team_call, "test.tool_result.committed")
         team = case.tool_result(team_call)
         await case.plan(session_id, [
-            _tool_reply("create_team_member", {
+            _team_tool_reply("create_team_member", {
                 "team_id": team["team_id"], "role": "reviewer",
                 "startup_prompt": "binding-crash-private-seed，返回任务结果。",
             }, "call_binding_crash_member"),
@@ -2936,13 +3060,15 @@ async def test_initial_binding_durable_admission_crash_before_bound_recovers_sam
         claimed = control.get_initial_execution_intent(intent["admission_idempotency_key"])
         assert (claimed.claim_owner, claimed.claim_generation) == ("initial-execution", 1)
     assert case.call_count(session_id, intent["thread_id"]) == 0
-    assert before["child"]["turns"] == before["child"]["models"] == []
-    assert before["child"]["executions"] == [(intent["execution_binding_id"], "internal", None, "unknown", intent["job_id"])]
+    child_turn_id = f"turn-{intent['execution_binding_id']}"
+    assert [turn[0] for turn in before["child"]["turns"]] == [child_turn_id]
+    assert before["child"]["models"] == []
+    assert before["child"]["executions"] == [(intent["execution_binding_id"], "turn", child_turn_id, "unknown", intent["job_id"])]
     assert len(before["child"]["admissions"]) == 1
     admission = before["child"]["admissions"][0]
     assert admission[:3] == (intent["execution_binding_id"], intent["job_id"], intent["admission_idempotency_key"])
     assert admission[3].startswith("sha256:jcs:v1:") and admission[3] != intent["binding_preimage_hash"]
-    assert before["child"]["admission_commits"] == [(intent["execution_binding_id"], "internal-admission:" + intent["admission_idempotency_key"], "committed")]
+    assert before["child"]["acceptance_commits"] == [(child_turn_id, intent["admission_idempotency_key"], "committed")]
     case.write_actual("initial-binding-before-kill", {"barrier": barrier, "snapshot": before})
 
     child_call, = await case.plan(session_id, [{"content": "binding-crash-child-result"}], thread_id=intent["thread_id"])
@@ -2955,9 +3081,9 @@ async def test_initial_binding_durable_admission_crash_before_bound_recovers_sam
     after = case.snapshot(session_dir)
     assert after["intent"] == {**intent, "state": "bound"}
     assert after["child"]["admissions"] == before["child"]["admissions"]
-    assert after["child"]["admission_commits"] == before["child"]["admission_commits"]
-    assert after["child"]["executions"] == [(intent["execution_binding_id"], "internal", None, "completed", intent["job_id"])]
-    assert after["child"]["turns"] == []
+    assert after["child"]["acceptance_commits"] == before["child"]["acceptance_commits"]
+    assert after["child"]["executions"] == [(intent["execution_binding_id"], "turn", child_turn_id, "completed", intent["job_id"])]
+    assert after["child"]["turns"] == [(child_turn_id, "completed")]
     assert case.call_count(session_id, intent["thread_id"]) == 1
     assert "binding-crash-private-seed" in _wire_text(case.request(child_call)["messages"])
     case.write_actual("initial-binding-after-restart", {"snapshot": after, "job": child_job})
@@ -2981,7 +3107,7 @@ async def test_h6_backend_hard_restart_keeps_child_and_runtime_report_identity(
     main_thread_id = main.json()["data"]["thread_id"]
     case.control.arm_match("h6-child", "thread.initial.admitted_before_bound", {"session_id": session_id})
     first_call, = await case.plan(session_id, [
-        _tool_reply("create_team", {"name": "H6 团队"}, "call_h6_team"),
+        _team_tool_reply("create_team", {"name": "H6 团队"}, "call_h6_team"),
     ])
     team_call = first_call + ":tool-call:call_h6_team"
     case.control.arm(team_call, "test.tool_result.committed")
@@ -2995,7 +3121,7 @@ async def test_h6_backend_hard_restart_keeps_child_and_runtime_report_identity(
         await asyncio.to_thread(case.control.acknowledged, team_call, "test.tool_result.committed")
         team = case.tool_result(team_call)
         _member_call, _final_call, report_call = await case.plan(session_id, [
-            _tool_reply("create_team_member", {
+            _team_tool_reply("create_team_member", {
                 "team_id": team["team_id"], "role": "reviewer", "startup_prompt": "h6-private-seed，返回 h6-child-result。",
             }, "call_h6_member"), {"content": "h6-parent-dispatched"}, {"content": "h6-parent-ack"},
         ])
@@ -3013,21 +3139,30 @@ async def test_h6_backend_hard_restart_keeps_child_and_runtime_report_identity(
     await _job(case, response.json()["data"]["job_id"])
     await asyncio.to_thread(case.control.acknowledged, report_call, "model.response_ready", 45)
     assert "<generated_session_result" in _wire_text(case.request(report_call)["messages"])
-    catalog = await case.client.get("/api/v1/session-catalog/export")
+    gateway_id = load_or_create_gateway_id(case.workspace.parent / "boxteam-home/state/gateway/identity.json")
+    catalog = await case.client.get("/api/v1/session-catalog/export", headers={"X-BoxTeam-Gateway-Id": gateway_id})
     assert catalog.status_code == 200, catalog.text
     node = next(node for node in catalog.json()["data"]["items"] if node["node_id"] == session_id)
     assert "storage_relative_path" not in node
     session_dir = get_session_path_resolver(case.workspace / ".boxteam/sessions").resolve_session_node(session_id)
+    report_execution_id = case.snapshot(session_dir)["parent"]["executions"][-1][0]
+    # Provider 和 Backend 独立消费 start。等原调用登记落盘，再比较重启前后的记录。
+    await _wait_until(lambda: any(
+        model[2] == report_execution_id for model in case.snapshot(session_dir)["parent"]["models"]
+    ))
     before = case.snapshot(session_dir)
     assert before["intent"]["state"] == "bound"
     assert "h6-private-seed" in before["frozen_seed"]
-    assert before["child"]["turns"] == []
-    assert len(before["child"]["executions"]) == 1
-    assert before["child"]["executions"][0][1:4] == ("internal", None, "completed")
-    assert len(before["parent"]["turns"]) == 1 and before["parent"]["turns"][0][1] == "completed"
-    assert len(before["parent"]["notices"]) == len(before["parent"]["wakeups"]) == 1
-    assert before["parent"]["executions"][-1][1:4] == ("internal", None, "unknown")
-    # Provider 已实际开始且必经 assembly 封存；model-start 消费是否已完成不决定派发事实。
+    child_turn_id = f"turn-{before['intent']['execution_binding_id']}"
+    assert before["child"]["turns"] == [(child_turn_id, "completed")]
+    assert before["child"]["executions"] == [(
+        before["intent"]["execution_binding_id"], "turn", child_turn_id, "completed", before["intent"]["job_id"],
+    )]
+    initial_turn, report_turn = before["parent"]["turns"]
+    assert initial_turn[1] == "completed"
+    assert len(before["parent"]["task_inputs"]) == len(before["parent"]["wakeups"]) == 1
+    assert before["parent"]["executions"][-1][1:4] == ("turn", report_turn[0], "unknown")
+    # Provider 已实际开始，assembly 已封存，尚无模型响应结果。
     assert before["parent"]["assemblies"][-1][1:] == ("sealed", None)
     assert all(model[1] == "unknown" for model in before["parent"]["models"]
                if model[2] == before["parent"]["executions"][-1][0])
@@ -3041,8 +3176,9 @@ async def test_h6_backend_hard_restart_keeps_child_and_runtime_report_identity(
         case.write_actual(f"h6-after-{'hard' if hard else 'second'}-restart", after)
         assert after["intent"] == before["intent"] and after["frozen_seed"] == before["frozen_seed"]
         assert after["child"] == before["child"]
-        assert after["parent"]["turns"] == before["parent"]["turns"]
-        assert after["parent"]["notices"] == before["parent"]["notices"]
+        # 丢失的是已启动的 Execution，Turn 保持可供原恢复入口读取的 unknown 状态。
+        assert after["parent"]["turns"] == [initial_turn, (report_turn[0], "unknown")]
+        assert after["parent"]["task_inputs"] == before["parent"]["task_inputs"]
         expected_executions = [*before["parent"]["executions"]]
         expected_executions[-1] = (*expected_executions[-1][:3], "execution_lost", expected_executions[-1][4])
         assert after["parent"]["executions"] == expected_executions

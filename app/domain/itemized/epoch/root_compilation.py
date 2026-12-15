@@ -42,7 +42,7 @@ from app.domain.itemized.hashing import (
 from app.domain.itemized.validation import _non_empty_string
 
 SourcePolicyKey = Literal[
-    "team_coordination", "todo_list", "compact_conversation", "filesystem_rules", "persistent_tasks",
+    "team_coordination", "todo_list", "compact_conversation", "filesystem_rules", "skill_catalog", "persistent_tasks",
     # 已封存 ToolSet 的原 key 仍参与原哈希，不再用于新请求。
     "goal_control",
 ]

@@ -1,6 +1,6 @@
 /** Gateway 升级/维护只读状态（`GET /api/gateway/maintenance/status`）。 */
 
-export type GatewayMaintenanceState = 'current' | 'pending' | 'running' | 'paused' | 'error' | 'unavailable';
+export type GatewayMaintenanceState = 'current' | 'pending' | 'running' | 'paused' | 'error';
 export type GatewayMaintenanceTier = 'artifact' | 'schema' | 'content';
 export type GatewayMaintenanceResource = 'gateway' | 'workspace' | 'session';
 
@@ -16,10 +16,16 @@ export interface GatewayMaintenanceUnit {
   state: GatewayMaintenanceState;
   error: string | null;
   blocked_by: string[];
+  can_retry: boolean;
 }
 
-export interface GatewayMaintenanceStatus {
+export interface GatewayMaintenancePauseResult {
   units: GatewayMaintenanceUnit[];
   /** 自动维护是否被用户暂停；只影响新的后台维护回合。 */
   paused: boolean;
+  pause_action: 'pause' | 'resume' | null;
+}
+
+export interface GatewayMaintenanceStatus extends GatewayMaintenancePauseResult {
+  source_failures: { workspace_id: string; workspace_name: string; error: string }[];
 }

@@ -72,12 +72,12 @@ async function choose(thread, model) {
   await expect(thread.locator('.composer-model-label')).toHaveText(modelLabels[model]);
 }
 const quick = () => page.locator('.quick-input-widget');
+const preference = name => page.locator('.action-list-submenu-panel .action-container').getByText(name, { exact: true });
 async function itemAction(thread, plan, name) {
   if (!await menu().isVisible()) await picker(thread);
   await row(plan).hover();
-  await row(plan).getByRole('button', { name: '方案偏好', exact: true }).click();
-  await quick().getByRole('option', { name, exact: true }).click();
-  await expect(quick()).toBeHidden();
+  await preference(name).click();
+  await expect(menu()).toBeHidden();
 }
 async function current(session) {
   return (await api(`/api/v1/sessions/${session.session_id}/threads/${session.thread_id}/selection`)).data.model_plan_id;
@@ -358,8 +358,8 @@ async function verifyPicker() {
   result.phase = 'agent-change-keeps-session-plan';
   thread = await open(result.sessions[0]);
   await thread.locator('#agentSelectButton').click();
-  await thread.getByRole('menuitemradio').filter({ hasText: 'reviewer' }).click();
-  await expect(thread.locator('.composer-agent-label')).toHaveText('reviewer');
+  await page.locator('.composer-agent-menu').getByRole('button', { name: 'Code Reviewer', exact: true }).click();
+  await expect(thread.locator('.composer-agent-label')).toHaveText('Code Reviewer');
   await expect(thread.locator('.composer-model-label')).toHaveText('备用方案');
   assert.equal(await current(result.sessions[0]), 'backup');
   result.phase = 'native-storage-reload-and-model-settings';
@@ -371,8 +371,7 @@ async function verifyPicker() {
   thread = await open(result.sessions[0]);
   await picker(thread);
   await row('backup').hover();
-  await row('backup').getByRole('button', { name: '方案偏好', exact: true }).click();
-  await expect(quick().getByRole('option', { name: '取消收藏', exact: true })).toBeVisible();
+  await expect(preference('取消收藏')).toBeVisible();
   await page.keyboard.press('Escape');
   if (await menu().isVisible()) await page.keyboard.press('Escape');
   const settingsStarted = performance.now();

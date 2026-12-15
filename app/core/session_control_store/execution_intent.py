@@ -448,15 +448,18 @@ class ExecutionIntentMixin:
         )
 
     def list_initial_execution_intents(
-        self, *, active_threads_only: bool = False,
+        self, *, active_threads_only: bool = False, thread_id: str | None = None,
     ) -> tuple[ThreadExecutionIntent, ...]:
         """只读返回全部 intent（API 投影用；确定性排序）。"""
         self._ensure_open()
         rows = self._connection.execute(
             f"SELECT {_THREAD_EXECUTION_INTENT_COLUMNS} "
-            "FROM thread_execution_intents "
-            + ("WHERE thread_id IN (SELECT thread_id FROM thread_catalog WHERE archived_at IS NULL) " if active_threads_only else "")
-            + "ORDER BY intent_created_at, admission_idempotency_key"
+            "FROM thread_execution_intents WHERE 1"
+            + (" AND thread_id = ?" if thread_id is not None else "")
+            + (" AND thread_id IN (SELECT thread_id FROM thread_catalog WHERE archived_at IS NULL "
+               "AND deletion_revision IS NULL)" if active_threads_only else "")
+            + " ORDER BY intent_created_at, admission_idempotency_key",
+            () if thread_id is None else (thread_id,),
         ).fetchall()
         return tuple(
             self._thread_execution_intent_from_row(row) for row in rows

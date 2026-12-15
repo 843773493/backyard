@@ -1,4 +1,4 @@
-"""原PTY根退出后，显式管理沿原SID核实后代，不重新启动终端。"""
+"""PTY 根自行退出时，原生监督器回收同一会话中的其他作业组。"""
 
 from __future__ import annotations
 
@@ -6,17 +6,12 @@ import asyncio
 import json
 import os
 import sys
-from pathlib import Path
 from uuid import uuid4
 
 import httpx
 import psutil
 import pytest
 
-from tests.harness.python.developer_tools_process import (
-    start_developer_tools_plugin,
-    stop_developer_tools_plugin,
-)
 from tests.harness.python.terminal_state import read_terminal_state
 from tests.support.terminal_runtime.exit_diagnostics import (
     TerminalService,
@@ -29,11 +24,8 @@ from tests.support.terminal_runtime.exit_diagnostics import (
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="真实Linux SID与/proc；不代替其它平台")
 
 
-@pytest.mark.parametrize("cold", [False, True], ids=["same-manager", "cold-manager"])
-@pytest.mark.parametrize("action", ["kill", "delete"])
-async def test_missing_pty_root_still_verifies_original_session_descendants(
-    terminal_service: TerminalService, cold: bool, action: str,
-    prepared_developer_tools_package: Path,
+async def test_native_exit_reaps_original_pty_session_after_root_exit(
+    terminal_service: TerminalService,
 ) -> None:
     run, plugin, url, workspace_id, root, control, tracked = terminal_service
     terminal_id = f"term_{uuid4().hex}"
@@ -44,7 +36,9 @@ signal.signal(signal.SIGTERM, signal.SIG_IGN)
 signal.signal(signal.SIGHUP, signal.SIG_IGN)
 child = os.fork()
 if child == 0:
+    os.setpgid(0, 0)
     while True: signal.pause()
+os.setpgid(child, child)
 Path({str(control / 'workload.pending')!r}).write_text(json.dumps({{'child_pid': child}}))
 Path({str(control / 'workload.pending')!r}).replace({str(control / 'workload.json')!r})
 while not Path({str(control / 'exit-root')!r}).exists(): time.sleep(0.02)
@@ -67,61 +61,28 @@ os._exit(0)
         tracked.append(child)
         identities = [{"pid": process.pid, "created_at": process.create_time()} for process in tracked]
         assert os.getsid(child.pid) == original["process_session_id"]
-        (control / "fail-stop").touch()
-        (control / "fail-worker").touch()
+        assert os.getpgid(child.pid) == child.pid
+        assert os.getpgid(root_process.pid) == root_process.pid
+        assert all(executing(process) for process in tracked)
+        (control / "exit-root").touch()
         state_file = root / ".boxteam/terminal-manager/terminals.sqlite"
         async with asyncio.timeout(8):
             while True:
-                record = read_terminal_state(state_file)["terminals"][0]
-                if record["status"] == "exited" and record["reconciliation_status"] == "unknown" and not executing(worker):
+                record, = read_terminal_state(state_file)["terminals"]
+                if record["status"] == "exited":
                     break
                 await asyncio.sleep(0.02)
-        assert executing(root_process) and executing(child)
-        # 原命令自行退出根进程，保留真实后代；测试不写资源状态或补填恢复身份。
-        (control / "exit-root").touch()
-        async with asyncio.timeout(8):
-            while Path(f"/proc/{root_process.pid}").exists():
-                await asyncio.sleep(0.02)
-        assert executing(child) and os.getsid(child.pid) == original["process_session_id"]
-        before = read_terminal_state(state_file)
-        active_plugin = plugin
-        if cold:
-            stop_developer_tools_plugin(plugin)
-            active_backend = start_developer_tools_plugin(
-                plugin_id="terminal", backend_port=plugin.port, workspace_root=str(root), artifacts_dir=run.artifacts_dir,
-                prepared_package_root=prepared_developer_tools_package,
-            )
-            active_plugin = active_backend
-            client.headers.update(active_plugin.headers)
-        try:
-            observed = await client.get(f"/api/terminals/{terminal_id}")
-            assert observed.status_code == 200, observed.text
-            unknown = observed.json()["data"]
-            assert unknown["pty_worker_pid"] is None and unknown["reconciliation_status"] == "unknown"
-            assert unknown["status"] == "exited" and executing(child)
-            for key in ("os_pid", "process_group_id", "process_session_id", "process_start_time", "created_at", "transport_owner_revision"):
-                assert unknown[key] == original[key]
-            stopped = await (client.post(f"/api/terminals/{terminal_id}/kill", json={}) if action == "kill"
-                             else client.delete(f"/api/terminals/{terminal_id}"))
-            assert stopped.status_code == 200, stopped.text
-            assert stopped.json()["data"]["killed" if action == "kill" else "deleted"] is True
-            final = stopped.json()["data"]["terminal"]
-            assert final["status"] == ("terminated" if action == "kill" else "deleted")
-            assert final["reconciliation_status"] == "verified" and final["pty_worker_pid"] is None
-            assert final["os_pid"] == original["os_pid"] and final["transport_owner_revision"] == 4
-            assert all(not executing(process) for process in tracked)
-            final_record = read_terminal_state(state_file)["terminals"][0]
-            assert all(final[key] == value for key, value in final_record.items())
-            assert len((control / "starts.jsonl").read_text().splitlines()) == 1
-            repeated = await (client.post(f"/api/terminals/{terminal_id}/kill", json={}) if action == "kill"
-                              else client.delete(f"/api/terminals/{terminal_id}"))
-            assert repeated.status_code == 200, repeated.text
-            if action == "kill":
-                assert repeated.json()["data"]["killed"] is False
-            assert read_terminal_state(state_file) != before
-            run.write_result("passed", {"cold": cold, "action": action, "identities": identities,
-                                       "before": unknown, "after": final,
-                                       "scope": "Linux真实PTY根缺失及原SID后代停止；不代Windows、Python lease或无PID创建接管"})
-        finally:
-            if cold:
-                stop_developer_tools_plugin(active_plugin)
+        response = await client.get(f"/api/terminals/{terminal_id}")
+        assert response.status_code == 200, response.text
+        final = response.json()["data"]
+        assert final["status"] == "exited"
+        assert all(not executing(process) for process in tracked)
+        assert final["reconciliation_status"] == "verified" and final["pty_worker_pid"] is None
+        assert final["exit_code"] == 0
+        for key in ("os_pid", "process_group_id", "process_session_id", "process_start_time", "created_at", "transport_owner_revision"):
+            assert final[key] == original[key]
+        assert {key: final[key] for key in record if key != "buffer_dimensions"} == {
+            key: value for key, value in record.items() if key != "buffer_dimensions"
+        }
+        assert len((control / "starts.jsonl").read_text().splitlines()) == 1
+        run.write_result("passed", {"identities": identities, "before": original, "after": final})

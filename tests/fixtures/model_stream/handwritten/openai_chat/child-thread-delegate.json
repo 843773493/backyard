@@ -17,7 +17,7 @@
           "model": "big-pickle",
           "stream": true,
           "message_roles": ["system", "user", "user"],
-          "first_user_is_reminder": false
+          "has_delegated_task": false
         }
       },
       "replay": { "sequence_id": "child-thread-delegate", "step": 0 },
@@ -118,7 +118,7 @@
           "model": "big-pickle",
           "stream": true,
           "message_roles": ["system", "user", "user"],
-          "first_user_is_reminder": true
+          "has_delegated_task": true
         }
       },
       "replay": { "sequence_id": "child-thread-seed", "step": 0 },

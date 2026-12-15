@@ -13,4 +13,4 @@ WORKSPACE_CONFIG_VERSION: Annotated[
     "boxteam.contract-files:workspace_schema.jsonc", "boxteam.contract-files:workspace_inline.jsonc",
     "boxteam.contract-files:migrations/workspace/*.py",
     "boxteam.contract-files:runtime.py",
-] = 6
+] = 7

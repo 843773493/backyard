@@ -32,6 +32,7 @@ import {
   downloadPinnedWindowsNode,
 } from "./pinned-archive-download.mjs";
 import { copyApplicationSources, writeApplicationNodeManifest } from "./application-sources.mjs";
+import { buildProcessRuntime } from "../../scripts/build-process-runtime.mjs";
 import { stageBundledPlugins } from "./bundled-plugins.mjs";
 import {
   beginRuntimeBuild,
@@ -311,6 +312,7 @@ async function main() {
   const applicationRoot = path.join(runtimePackageRoot, "application");
   mkdirSync(applicationRoot, { recursive: true });
   copyApplicationSources(projectRoot, applicationRoot);
+  buildProcessRuntime({ projectRoot, outputRoot: applicationRoot });
   installWindowsPythonDependencies({
     pythonExecutable, outputRoot, runtimePackageRoot, crossBuild, run,
   });
@@ -335,7 +337,6 @@ async function main() {
   installNodeDependencies(applicationRoot, nodeExecutable);
   const pluginBuild = {
     projectRoot, nodeExecutable, bunExecutable, uvExecutable, pythonExecutable,
-    nodeGypEntrypoint: path.join(projectRoot, "node_modules/node-gyp/bin/node-gyp.js"),
     target: {
       os: "windows", architecture: "x64", system_baseline: "windows-10.0.19041",
       node: { version: NODE_RUNTIME_WINDOWS_X64.version, abi: NODE_RUNTIME_WINDOWS_X64.abi },

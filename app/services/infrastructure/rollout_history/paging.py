@@ -247,9 +247,9 @@ class HistoryPageReadMixin(HistoryCursorMixin):
                 else "after"
             )
             default_limit = (
-                configured.anchor_before_turns
+                binding.window_before_turns or configured.anchor_before_turns
                 if is_before
-                else configured.anchor_after_turns
+                else binding.window_after_turns or configured.anchor_after_turns
             )
             limit = self._bounded_limit(request.turns, default_limit)
             lane_active = decoded_cursor is None or decoded_cursor.turn_ordinal is not None

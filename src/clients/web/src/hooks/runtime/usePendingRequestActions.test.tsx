@@ -162,6 +162,26 @@ afterEach(() => {
 });
 
 describe("待处理请求动作的失败补偿", () => {
+  test.each(["opened", "withdrawn"])("撤回回执丢失按原提交终态结算 (%s)", async disposition => {
+    await mount();
+    const threadId = session().thread_id;
+    const pendingPath = `/api/v1/sessions/${SESSION_ID}/pending-requests`;
+    const originalPath = `/api/v1/sessions/${SESSION_ID}/threads/${threadId}/message-submissions/op-a`;
+    route = (path, method) => {
+      if (method === "DELETE") return Response.json({ detail: "响应丢失" }, { status: 502 });
+      if (path === pendingPath) return apiResponse(snapshot("msg_new", "并发新增", 8));
+      if (path === originalPath) return apiResponse({ session_id: SESSION_ID, thread_id: threadId, operation_id: "op-a",
+        status: "accepted", accepted: { session_id: SESSION_ID, thread_id: threadId, operation_id: "op-a",
+          message_id: "msg_a", disposition, delivery: "after_execution", revision: 7 } });
+      throw new Error(`未预期请求: ${method} ${path}`);
+    };
+    const result = actions.removePendingRequest("msg_a", "op-a");
+    if (disposition === "withdrawn") await expect(result).resolves.toBeUndefined();
+    else await expect(result).rejects.toBeInstanceOf(HttpRequestError);
+    expect(calls).toEqual([`DELETE ${pendingPath}/msg_a`, `GET ${pendingPath}`, `GET ${originalPath}`]);
+    expect(currentState.pendingConversations.get(CACHE_KEY)?.map(item => item.conversationId)).toEqual(["msg_new"]);
+  });
+
   test("重排冲突时静默重读完整权威快照", async () => {
     currentThreadId = "thr_018f0000000070008000000000000001";
     await mount();

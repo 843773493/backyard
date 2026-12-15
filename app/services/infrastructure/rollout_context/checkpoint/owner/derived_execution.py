@@ -157,8 +157,9 @@ class DerivedExecutionOwnerMixin:
             initial_tool_set=initial_tool_set if source_assembly_id is None else None,
             bounded_text=bounded_text,
         )
+        # 详情 store 会用 assembly_id 作目录名。带冒号的保留键只用于 SQLite。
         prepared = self._detail_store.prepare(
-            session_id=session_id, thread_id=thread_id, assembly_id=retention_id,
+            session_id=session_id, thread_id=thread_id, assembly_id=f"derived-input-{plan_id}",
             detail_kind="derived_input", retention_class="request_replay", visibility="internal",
             detail=frozen.to_dict(), required=True, sensitive=True, checkpoint_ns=checkpoint_ns,
         )

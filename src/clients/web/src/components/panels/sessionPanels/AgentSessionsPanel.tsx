@@ -206,13 +206,13 @@ export default function AgentSessionsPanel({
     parentNodeId: string | null;
     locationName: string;
   } | null>(null);
-  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchText, setSearchText] = useState<string | null>(null);
+  const searchOpen = searchText !== null;
+  const searchQuery = searchText ?? '';
   const [workspaceAdd, setWorkspaceAdd] = useState<{ parentNodeId?: string } | null>(null);
   const openWorkspaceAdd = useCallback((parentNodeId?: string) => setWorkspaceAdd({ parentNodeId }), []);
-  const [searchQuery, setSearchQuery] = useState('');
-  const searchInput = useRef<HTMLInputElement>(null);
   useEffect(() => {
-    if (catalogReveal) { setSearchOpen(false); setSearchQuery(''); }
+    if (catalogReveal) setSearchText(null);
   }, [catalogReveal]);
   const filterMode = preferences.filterMode;
   const sortMode = preferences.sortMode;
@@ -239,7 +239,7 @@ export default function AgentSessionsPanel({
     };
     onActionsChange({
       createSession: () => onCreateSession(),
-      search: () => { setSearchOpen(true); searchInput.current?.focus(); },
+      search: () => setSearchText(current => current === null ? '' : null),
       addWorkspace: openWorkspaceAdd,
       refresh: () => tree().refresh(),
       collapseAll: () => tree().collapseAll(),
@@ -367,14 +367,13 @@ export default function AgentSessionsPanel({
           {searchOpen ? (
             <label className="sessions-search-box">
               <input
-                ref={searchInput}
                 autoFocus
                 type="search"
                 value={searchQuery}
-                onChange={(event) => setSearchQuery(event.target.value)}
+                onChange={(event) => setSearchText(event.target.value)}
                 placeholder={t('navigation.search.placeholder')}
                 aria-label={t('navigation.search.findSessions')}
-                onKeyDown={event => { if (event.key === 'Escape') { setSearchOpen(false); setSearchQuery(''); } }}
+                onKeyDown={event => { if (event.key === 'Escape') setSearchText(null); }}
               />
             </label>
           ) : null}
@@ -411,7 +410,7 @@ export default function AgentSessionsPanel({
               sessionCatalogOutboxRuntime={sessionCatalogOutboxRuntime}
               sessionCatalogOutboxSnapshot={sessionCatalogOutboxSnapshot}
               onSelectSession={onSelectWorkspaceSession}
-              onCloseSearch={() => { setSearchOpen(false); setSearchQuery(''); }}
+              onCloseSearch={() => setSearchText(null)}
               onPinSession={onPinSession}
               onStatusChange={onStatusChange}
               onOpenDiagnostic={onOpenDiagnostic}

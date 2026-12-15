@@ -6,12 +6,17 @@ import sys
 import tempfile
 import textwrap
 from pathlib import Path
+from typing import TYPE_CHECKING, Annotated
 
 from langchain_core.tools import BaseTool, ToolException, tool
+from pydantic import Field
 
 from app.core.env import get_project_root
 from app.core.path_utils import get_workspace_root
 from app.runtime.native_command import run_native_command
+
+if TYPE_CHECKING:
+    from app.agents.tool_invocation_context import ToolInvocationContext
 
 
 def get_python_executable() -> Path:
@@ -61,7 +66,7 @@ def get_python_executable() -> Path:
 
 
 def create_python_execution_tool(
-    session_id: str | None, agent_id: str = "default"
+    session_id: str | None, agent_id: str = "default", *, invocation_context: ToolInvocationContext,
 ) -> BaseTool:
     """创建用于执行 Python 代码的工具。"""
     del session_id, agent_id
@@ -69,7 +74,8 @@ def create_python_execution_tool(
 
     @tool("python_exec")
     async def python_exec(
-        code: str, timeout_seconds: int = 30
+        code: str,
+        timeout_seconds: Annotated[int, Field(le=600, description="脚本运行超时（秒），上限为 600 秒。")] = 30,
     ) -> dict[str, str | int | None]:
         """使用工作区 .venv 虚拟环境中的 Python 解释器执行 Python 代码。"""
         if not code.strip():
@@ -104,6 +110,7 @@ def create_python_execution_tool(
                 [str(python_executable), str(script_path)],
                 workspace=workspace_root, stdin=b"", environment=env,
                 timeout_seconds=max(0.001, timeout_seconds), capture_timeout=True,
+                observe_wait=invocation_context.observe_wait,
             )
         finally:
             script_path.unlink(missing_ok=True)

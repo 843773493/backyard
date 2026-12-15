@@ -7,13 +7,13 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 from contextlib import ExitStack
 from pathlib import Path
 
 import commentjson
 import httpx
 import pytest
+from boxteam_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import source_workbench_assets
@@ -103,8 +103,7 @@ async def test_persistent_resources_through_real_workbench(
             environment["BOXTEAM_BROWSER_CONTRAST_PORT"] = str(ports.port(22))
         for phase in phases:
             command = ["bun", "tests/integration/clients/web/persistent_resource_lifecycle.mjs", phase]
-            supervisor = project / "app/runtime" / ("windows_job.py" if sys.platform == "win32" else "posix_job.py")
-            supervised_command = [sys.executable, str(supervisor), "--memory-limit-kb", "4194304",
+            supervised_command = [*bounded_command_args(project), "--memory-limit-kb", "4194304",
                                   "--timeout-seconds", "240", "--", *command]
             result = await asyncio.to_thread(
                 subprocess.run,

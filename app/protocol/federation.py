@@ -7,6 +7,11 @@
 
 from __future__ import annotations
 
+# Workspace 的 HTTP adapter 声明拒绝是否允许跨 Gateway 披露。
+WORKSPACE_ERROR_DISCLOSURE_HEADER = "X-BoxTeam-Workspace-Error-Disclosure"
+WAIT_RELAY_DEADLINE_HEADER = "X-BoxTeam-Wait-Relay-Deadline"
+WAIT_RELAY_MARGIN_SECONDS = 10.0
+
 
 class FederationError(Exception):
     """联邦协议错误：``code`` 是稳定合同，``detail`` 供诊断。"""

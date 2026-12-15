@@ -13,8 +13,7 @@ server/
 ├── processes/                    PTY启停协调、操作系统进程与隔离PTY宿主
 │   ├── terminalPtyLifecycle.js    PTY启停、身份核实与失败收尾
 │   ├── terminalEnvironment.js     cwd解析、shell选择与启停诊断
-│   ├── isolatedPtyProcess.js      后端持有的worker句柄与IPC
-│   └── ptyWorker.js               worker内的PTY与逐包背压
+│   └── isolatedPtyProcess.js      产品原生监督器、PTY 流与尺寸
 ├── output/                       输出字节边界、重放与逐连接流控
 │   ├── terminalOutputMultiplexer.js 模型与客户端输出游标、重放和广播
 │   └── terminalUtf8Output.js       UTF-8字节上限、尾部保留与事件切块
@@ -40,7 +39,7 @@ server/
 
 工作区身份校验归`workspaceIdentity.js`；Manager、后端入口与attach静态服务直接引用，不为取得校验函数而加载Session或PTY管理链。该模块只验证显式UUID并读取现有权威身份文件，不创建身份、管理终端或补默认工作区。
 
-`TerminalSession`表示按`terminal_id`定位的Node执行记录，不是聊天会话。`os_pid`是PTY执行根，`pty_worker_pid`是隔离Node宿主，`process_session_id`是操作系统SID/Darwin sess；进程身份、信号和退出确认统一归[processes/](processes/AGENTS.md)，不与资源状态、聊天Session或输出消费状态混用。
+`TerminalSession`表示按`terminal_id`定位的Node执行记录，不是聊天会话。`os_pid`是PTY执行根，`pty_worker_pid`是当前原生监督器，`process_session_id`是操作系统SID/Darwin sess；进程身份、信号和退出确认统一归[processes/](processes/AGENTS.md)，不与资源状态、聊天Session或输出消费状态混用。
 
 传输授权从Manager的一次性grant经WebSocket接线交给Session，内部统一用`TerminalTransportGrant.transportOwnerRevision`表示发放时冻结的owner版本；它不表示模型命令代际、输出sequence或完成事件编号。`expiresAtUnixMs`是授权过期的绝对时刻。公开HTTP字段`owner_revision/expires_at`和状态字段`transport_owner_revision`保持原合同，Node只保存传输所需的版本影子，不成为领域owner。
 
@@ -64,9 +63,9 @@ server/
 
 本地记录的`created_at/started_at/ended_at`是UTC ISO时间。输出事件的`timestamp`是Session接收消息的观察时刻，同次切块共享，重放沿用；顺序始终由`sequence`决定，不能用时间戳或进程启动标记代替。
 
-Session内部用`outputSequence`表示已产生的最后输出，`modelReadThroughOutputSequence`表示模型已读到的位置（包含该条），`commandOutputBaselineSequence`表示命令写入前最后已有的输出。最后者不是该命令的首条输出，也不单独提供唯一命令代际；完成处理按`TerminalCompletionComparison`联合核对事件与基线。公开/落盘字段仍为`sequence/model_output_sequence/command_start_sequence`，完成请求中的`commandStartSequence`沿用同一基线含义，不与worker包号、UI ACK或传输授权版本混用。
+Session内部用`outputSequence`表示已产生的最后输出，`modelReadThroughOutputSequence`表示模型已读到的位置（包含该条），`commandOutputBaselineSequence`表示命令写入前最后已有的输出。最后者不是该命令的首条输出，也不单独提供唯一命令代际；完成处理按`TerminalCompletionComparison`联合核对事件与基线。公开/落盘字段仍为`sequence/model_output_sequence/command_start_sequence`，完成请求中的`commandStartSequence`沿用同一基线含义，不与 UI ACK 或传输授权版本混用。
 
-输出身份分三层理解：processes内的worker按IPC包编号计费与回执，Session另行产生输出`sequence`供UI累计确认，聊天消息ID归业务层。processes不处理UI重放和socket窗口，output不拥有PTY句柄或进程回收。
+监督器与 Node 流处理 PTY 字节传递及背压。Session 产生输出 `sequence` 供 UI 累计确认，聊天消息 ID 归业务层。
 
 输出的字节边界、增量重放与逐连接流控集中在`output/`，见[输出目录约束](output/AGENTS.md)。Session持有PTY事实与输出序号，output管理保留字节及各消费者的游标，协议编码仍只引用`@boxteam/plugin-sdk/terminal-protocol`。
 
@@ -78,7 +77,7 @@ Manager创建在首次等待前登记原容量队尾；关闭先停止新准入�
 
 唯一cwd解析使用异步stat，Manager和Session调用方全部等待同一实现。路径解析、原始诊断及cause、工作区外绝对路径和持久相对表达保持原合同；不另建同步兼容入口。线程池排队不会证明原生文件操作已取消，完整shutdown总期限与未知进程接管仍按OpenSpec后续验收。
 
-cwd检查、PTY启动及启动失败清理的四个诊断出口共用`terminalEnvironment.js`的`recordTerminalFailure`；日志正常返回原错误，writer次错按发生顺序保留原错误和诊断异常。普通文件cwd拒绝仍保留原公开说明且不构造自引用cause；启动／清理双错作为内层原因整体保留。原unknown落盘、进程树停止证明、worker句柄及创建回执顺序保持。
+cwd检查、PTY启动及启动失败清理的四个诊断出口共用`terminalEnvironment.js`的`recordTerminalFailure`；日志正常返回原错误，writer次错按发生顺序保留原错误和诊断异常。普通文件cwd拒绝仍保留原公开说明且不构造自引用cause；启动／清理双错作为内层原因整体保留。原unknown落盘、进程树停止证明、监督器句柄及创建回执顺序保持。
 
 Worker退出诊断也复用同一函数，日志次错延至原进程树停止尝试之后再传播，停止若也失败保留全部原因。原退出失败回调在日志次错时仍广播并等待状态保存，再让未能记录的诊断故障进入既有致命处理器；存储或广播再次失败保留各原异常。正常日志继续沿原后台处理合同，不新增错误队列、状态writer或恢复链；不以本片证明未知进程接管、所有异步事件或整个生命周期的错误闭包。
 
@@ -94,7 +93,7 @@ Session 的 `toRecord()` 是恢复事实的唯一组装入口，供 Manager 落�
 
 `/health`的`terminal_count`直接读取Manager当前资源Map的大小，含仍保留的非运行记录，与列表条目数量同义；它不是活跃PTY进程数。健康计数不生成、排序终端展示快照，也不读取或过滤输出buffer。
 
-就绪前失败已取得原生PID时，Session先保留unknown和原身份，再复用`terminateForRelease`核实整棵进程树、worker退出及终态持久化；全部成功才签正式failed创建回执。停止失败保留原句柄，created/unknown可由原管理kill入口重试；没有PID的created不能伪报已终止，native未交付身份的接管仍为TODO。
+就绪前失败已取得原生PID时，Session先保留unknown和原身份，再等待监督器确认同一托管范围及 PTY 流结清，随后持久化终态；全部成功才签正式failed创建回执。停止失败保留原句柄，created/unknown可由原管理kill入口重试；没有PID的created不能伪报已终止，native未交付身份的接管仍为TODO。
 
 Manager在调用Session.lifecycle.start前先经原writer发布created/unknown意图；就绪后沿原身份捕获和持久化链转为verified。首条意图写入失败时，只有原创建调用确认start尚未派发，才能将同一身份关闭为deleted/verified并签not_created；收尾也写入失败保留unknown与两份原错、不签回执。冷Manager缺少PID不能使用该原调用证明，也不能因缺少就绪记录将资源判为不存在。
 

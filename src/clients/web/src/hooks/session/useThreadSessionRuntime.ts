@@ -130,10 +130,11 @@ export function useThreadSessionRuntime({ owner, seed, active, onSessionCreated,
     window.addEventListener("pagehide", flush);
     return () => { window.removeEventListener("pagehide", flush); flush(); };
   }, [cacheOwner]);
+  const threadExists = !availability.deletion;
   const history = useSessionTurnHistory({
     initialBootstrap: seed.bootstrap,
     resumeLoadedWindow: seed.history?.phase === "ready",
-    apiPort: 0, sessionId: owner.sessionId, threadId: owner.threadId,
+    apiPort: threadExists ? 0 : null, sessionId: owner.sessionId, threadId: owner.threadId,
     workspaceId: requestKey, sessionCacheKey: scopeKey, getCurrentTimeline: getCurrentTurnTimeline,
     reloadNonce: state.sessionHistoryReloadNonce,
     reconcileOnReload: state.sessionHistoryReconcileNonce === state.sessionHistoryReloadNonce, setState,
@@ -152,7 +153,7 @@ export function useThreadSessionRuntime({ owner, seed, active, onSessionCreated,
   });
   const refreshTurnInputs = useCallback((turnId: string) =>
     history.loadTurnDetails([turnId], null, true, ["user", "metadata"]), [history.loadTurnDetails]);
-  const execution = useSessionExecutionSnapshot({ active, apiPort: 0, currentSessionId: owner.sessionId,
+  const execution = useSessionExecutionSnapshot({ active: active && threadExists, apiPort: 0, currentSessionId: owner.sessionId,
     currentThreadId: owner.threadId, currentSessionCacheKey: scopeKey, currentWorkspaceId: requestKey, setState, readState, refreshTurnInputs });
   const canEchoFirstSubmission = useCallback(() => {
     const current = readState().turnTimelinesBySession?.get(scopeKey);
@@ -165,7 +166,7 @@ export function useThreadSessionRuntime({ owner, seed, active, onSessionCreated,
     setStreamReloadNonce(value => value + 1);
   }, [history.refreshTurnHistory, execution.confirmExecutionSnapshot]);
   const { abortCurrentStream } = useSessionEventStream({
-    apiPort: active ? 0 : null, sessionId: owner.sessionId, threadId: owner.threadId,
+    apiPort: active && threadExists ? 0 : null, sessionId: owner.sessionId, threadId: owner.threadId,
     workspaceId: requestKey, observationWorkspaceId: owner.workspaceKey, workspaceRequestTarget: null, sessionCacheKey: scopeKey,
     timelineReady: timeline?.phase === "ready" && timeline.projectionState === "ready",
     initialEventCursor: timeline?.eventCursor ?? null, refreshTurnHistory: history.refreshTurnHistory,
@@ -173,7 +174,7 @@ export function useThreadSessionRuntime({ owner, seed, active, onSessionCreated,
   });
   useSessionMessageStream({
     reloadNonce: streamReloadNonce,
-    apiPort: active && hasHistory.current ? 0 : null, sessionId: owner.sessionId, threadId: owner.threadId,
+    apiPort: active && threadExists && hasHistory.current ? 0 : null, sessionId: owner.sessionId, threadId: owner.threadId,
     reconcileHistory: history.reconcileTranscriptHistory,
     workspaceId: requestKey, observationWorkspaceId: owner.workspaceKey, sessionCacheKey: scopeKey, setState,
   });

@@ -91,15 +91,17 @@ COMPACT_CONVERSATION_SYSTEM_PROMPT = (
 )
 
 TEAM_COORDINATION_SYSTEM_PROMPT = (
-    "Team collaboration is event-driven. After assign_team_task starts another Session, end the "
-    "current response promptly and tell the user the task was dispatched. Do not poll with "
-    "get_team_board, exec_command/sleep, filesystem reads, wait_for_session, or "
-    "collect_background_messages, and do not redo the assignee's review or test yourself. A terminal "
-    "team task update automatically starts a coordinator Job. In that notification Job, call "
-    "get_team_board once and provide one complete result containing team, member Session IDs, task "
-    "status, and conclusion. The notification is emitted only after the board update is persisted, so "
-    "never claim that the team board is pending, stale, or not yet synchronized when the returned board "
-    "contains that update. Even when the user says to wait, use this asynchronous notification flow."
+    "Team collaboration tools are extensions. Use search_tools to find their definitions and "
+    "invoke_extension_tool to call them. When the user asks to create a team, search for the team "
+    "creation tool and call it from the main Thread. Find the member creation and assignment tools "
+    "to add members and dispatch work. The task tool delegates standalone work. "
+    "After a team assignment starts another Thread, end the current response promptly and tell the user "
+    "the task was dispatched. Do not poll the team board or wait with exec_command/sleep, filesystem reads, "
+    "wait_for_session, or collect_background_messages, and do not redo the assignee's review or test "
+    "yourself. A terminal team task update starts a coordinator Job after the board update is persisted. "
+    "In that notification Job, call get_team_board once and report the team, member Thread IDs, task "
+    "status, and conclusion. The notification follows the persisted update, so never claim that the "
+    "team board is pending synchronization. Use this asynchronous notification flow even when the user asks to wait."
 )
 
 

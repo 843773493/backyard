@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 from boxteam_plugin_sdk.failures import bounded_failure_text, failure_message
 from fastapi import HTTPException
 
@@ -18,6 +20,7 @@ from app.core.failures import public_failure_message
 from app.core.session_control_store.contracts import ThreadSelectionChangedError
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
 from app.domain.itemized.execution_steering import SteerTargetExpiredError
+from app.protocol.federation import WORKSPACE_ERROR_DISCLOSURE_HEADER
 
 __all__ = [
     "client_error_message",
@@ -27,15 +30,32 @@ __all__ = [
     "state_conflict_error",
     "state_conflict_http_error",
     "unimplemented_http_error",
+    "workspace_business_error",
     "workspace_error_status",
 ]
 
 
-def session_context_revision_http_error(error: SessionContextRevisionChangedError) -> HTTPException:
+def workspace_business_error(
+    status_code: int, detail: str | Mapping[str, object], *, disclose: bool = True,
+) -> HTTPException:
+    """标记可联邦披露的原业务结果，保留本机 HTTP 响应形状。"""
+    if disclose:
+        if isinstance(detail, str):
+            detail = bounded_failure_text(detail)
+        else:
+            detail = {key: bounded_failure_text(value) if isinstance(value, str) else value
+                      for key, value in detail.items()}
+    return HTTPException(status_code, detail=detail, headers={
+        WORKSPACE_ERROR_DISCLOSURE_HEADER: "public" if disclose else "hidden",
+    })
+
+
+def session_context_revision_http_error(error: SessionContextRevisionChangedError, *, search: bool = False) -> HTTPException:
     """原上下文与统一搜索保留同一版本冲突信封。"""
-    return HTTPException(status_code=409, detail={
+    return workspace_business_error(409, {
         "code": "snapshot_changed", "expected_revision": error.expected_revision,
         "actual_revision": error.actual_revision, "message": str(error),
+        **({"owner": "context_revision", "requery": True} if search else {}),
     })
 
 
@@ -85,7 +105,7 @@ def _state_conflict_http_exception(error: Exception) -> HTTPException:
     if isinstance(error, SessionDeletionPendingError):
         return HTTPException(status_code=409, detail={"code": "session_deletion_pending", "message": message})
     if isinstance(error, SessionArchiveConflictError):
-        return HTTPException(status_code=409, detail={
+        return workspace_business_error(409, {
             "code": error.code, "session_id": error.session_id, "thread_id": error.thread_id,
             "reason": error.reason, "message": message,
         })
@@ -94,7 +114,7 @@ def _state_conflict_http_exception(error: Exception) -> HTTPException:
     if isinstance(error, SteerTargetExpiredError):
         return HTTPException(status_code=409, detail={"code": "steer_target_expired", "reason": error.reason, "message": message})
     if isinstance(error, ForkTargetAgentUnavailableError):
-        return HTTPException(status_code=409, detail={"owner": error.owner, "code": error.code, "message": message})
+        return workspace_business_error(409, {"owner": error.owner, "code": error.code, "message": message})
     return HTTPException(status_code=409, detail=message)
 
 

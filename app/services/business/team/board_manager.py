@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
+from collections.abc import Callable
 from datetime import UTC, datetime
 
 from app.abstractions.internal_message import PreparedInternalMessage
@@ -9,6 +11,7 @@ from app.abstractions.session_subagent import OwnerThreadCreationFactoryProtocol
 from app.abstractions.state_conflict import ClientStateConflictError
 from app.abstractions.team import TeamStoreProtocol
 from app.core.identifier import create_prefixed_id
+from app.core.session_control_store import SessionControlStore
 from app.schemas.internal_v2.team import (
     TeamBoardDTO,
     TeamEventDTO,
@@ -93,6 +96,31 @@ class TeamBoardManager:
                 actor_thread_id=coordinator_thread_id, payload={"thread_id": child_thread_id},
             ))
             return updated
+
+    def prepare_thread_departure(
+        self, control: SessionControlStore, session_id: str, thread_id: str, operation_id: str,
+    ) -> Callable[[sqlite3.Connection], None] | None:
+        with control.read_transaction() as connection:
+            membership = control.team_membership_admission(thread_id, connection=connection)
+            if membership is None:
+                return None
+            team_id = membership["team_id"]
+            (board_json,) = control.collaboration_boards(team_id)
+            board = TeamBoardDTO.model_validate_json(board_json)
+            if (board.session_id, board.team_id) != (session_id, team_id):
+                raise RuntimeError("团队 board 与删除目标归属不符")
+            control.check_team_departure(connection, board.model_dump(mode="json"), thread_id, membership["admission_state"])
+        updated = self._replace_board(board)
+        event = self._event(updated, event_type="member.left", actor_thread_id=board.coordinator_thread_id,
+                            payload={"thread_id": thread_id, "delete_operation_id": operation_id})
+
+        def settle(connection: sqlite3.Connection) -> None:
+            control.commit_collaboration_board(
+                session_id=session_id, team_id=team_id, version=updated.version,
+                board_json=updated.model_dump_json(), event_json=event.model_dump_json(), connection=connection,
+            )
+
+        return settle
 
     async def assign_task(
         self,

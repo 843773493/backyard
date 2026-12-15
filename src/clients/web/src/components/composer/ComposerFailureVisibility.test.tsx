@@ -17,7 +17,7 @@ import Composer from "./Composer";
 import { ComposerDiagnosticsContext } from "./ComposerDiagnosticsContext";
 import { installComposerTestGlobals } from "./composerTestFixtures";
 import type { ComposerTasks } from "./ComposerTaskList";
-import type { ModelPickerRequest } from "../../state/modelPicker";
+import type { ModelPickerRequest } from "../../state/modelPlanState";
 import { conversation } from "../chat/turn/chatTurnTestFixtures";
 
 const WORKSPACE_ID = gatewayWorkspaceKey({ gateway_id: "gateway", workspace_id: "workspace" });

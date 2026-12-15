@@ -119,14 +119,15 @@ class GatewayServiceView extends ViewPane {
           workspaces={snapshot.workspaces} workspaceKey={gatewayWorkspaceKey(workspace)} gatewayConnectionId={target.gateway_connection_id}
           onLoadWorkspace={key => runBackendCommand('loadWorkspace', key)} onUnloadWorkspace={key => runBackendCommand('unloadWorkspace', key)}
           onSafeRestartBackend={key => runBackendCommand('safeRestart', key)} onForceRestartBackend={key => runBackendCommand('forceRestart', key)}
+          onViewLogs={() => void this.commands.executeCommand('boxteam.gateway.diagnostics', target, workspace.workspace_id)
+            .catch(error => this.notifications.error(error))}
           onShowForceRestart={(anchor, run) => this.menus.showContextMenu({
             getAnchor: () => anchor,
             getActions: () => [toAction({ id: managedBackendCommands.forceRestart.id, label: t('gateway.workspace.forceRestartAction'),
               run: () => anchor.isConnected ? run() : undefined })],
           })} /> : workspaceUnavailable;
       } else {
-        body = <>
-          <label className="gateway-service-diagnostics-scope">
+        const scopeControl = <label className="gateway-service-diagnostics-scope">
             <input type="checkbox" checked={workspaceDiagnostics} onChange={event => {
               workspaceDiagnostics = event.currentTarget.checked; this.renderContent();
               if (workspaceDiagnostics && (snapshot.loading || snapshot.error)) {
@@ -134,16 +135,15 @@ class GatewayServiceView extends ViewPane {
               }
             }} />
             {t('gateway.diagnostics.workspaceOnly')}
-          </label>
-          {workspaceDiagnostics && !workspace ? workspaceUnavailable
-            : <GatewayDiagnosticsPanel key={JSON.stringify([scopeKey, workspaceDiagnostics ? workspace?.workspace_id : undefined])}
+          </label>;
+        body = workspaceDiagnostics && !workspace ? <>{scopeControl}{workspaceUnavailable}</>
+            : <GatewayDiagnosticsPanel scopeControl={scopeControl} key={JSON.stringify([scopeKey, workspaceDiagnostics ? workspace?.workspace_id : undefined])}
               apiPort={0} target={{ ...target, workspace_id: workspaceDiagnostics ? workspace?.workspace_id : undefined }}
               onOpenRetention={owner => void this.commands.executeCommand('boxteam.settings.openTarget', { ...target, ...owner },
                 { source_scope: 'gateway' }, { settingsCategory: 'observability' })
                 .catch(error => this.notifications.error(t('gateway.diagnostics.openRetentionFailed', errorSummary(error))))}
               onOpenLog={owner => void this.commands.executeCommand('boxteam.output.openLog', owner)
-                .catch(error => this.notifications.error(t('gateway.diagnostics.openOutputFailed', errorSummary(error))))} />}
-        </>;
+                .catch(error => this.notifications.error(t('gateway.diagnostics.openOutputFailed', errorSummary(error))))} />;
       }
     }
     this.surface.render(<div className="gateway-service-view" data-testid={this.id === runtimeViewId ? gatewayServicePanels.runtime : gatewayServicePanels.diagnostics}>{body}</div>);

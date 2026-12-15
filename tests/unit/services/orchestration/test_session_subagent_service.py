@@ -286,6 +286,7 @@ async def test_delegate_creates_durable_child_thread_with_bound_intent(
         assert member.child_thread_id == accepted.child_thread_id
         assert member.role == "delegated_subagent"
         assert member.subagent_type == "general-purpose"
+        assert member.title == "认证审查员"
         intent = control.get_initial_execution_intent(accepted.admission_idempotency_key)
         assert intent.state == "bound"
         assert intent.execution_binding_id == accepted.execution_binding_id
@@ -312,19 +313,28 @@ async def test_delegate_same_tool_call_retry_converges(
     parent_session: SessionDTO,
     session_subagent_service: SessionSubagentService,
     owner_thread_creation_factory: OwnerThreadCreationFactory,
+    session_catalog_store: SessionCatalogStore,
 ) -> None:
     first = await _delegate_from_parent_session(
-        session_subagent_service, parent_session
+        session_subagent_service, parent_session, title=None,
     )
+    _, fork_title, _ = owner_thread_creation_factory.branch_labels(
+        parent_session.session_id, parent_session.thread_id, operation_key="user-fork",
+    )
+    assert fork_title == "父会话-2"
+    session_catalog_store.rename_node(parent_session.session_id, "改名后的父会话")
     again = await _delegate_from_parent_session(
-        session_subagent_service, parent_session
+        session_subagent_service, parent_session, title=None,
     )
 
     assert again == first
+    _, preview_title, _ = owner_thread_creation_factory.branch_labels(parent_session.session_id, parent_session.thread_id)
+    assert preview_title == "改名后的父会话-3"
     with owner_thread_creation_factory.for_owner_session(
         parent_session.session_id
     ) as thread_owner:
         record = thread_owner.control_store.get_thread_creation_record(first.delegation_id)
+        assert thread_owner.control_store.get_collaboration_member(first.delegation_id).title == "父会话-1"
     assert json.loads(record.task_seed)["request_id"] is None
     assert frozen_thread_seed(record).request_id is None
 

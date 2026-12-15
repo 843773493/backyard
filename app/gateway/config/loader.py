@@ -55,11 +55,9 @@ from .sources import _gateway_persisted_source_details
 from .values import (
     REQUIRED_GATEWAY_CONSUMER_HEALTH_IDS,
     GatewayConfig,
-    _history_loading_config,
     _nested_config_value,
     _positive_integer_config,
     _positive_number_config,
-    _skill_groups_config,
     _workspace_from_validated_config,
 )
 
@@ -272,12 +270,10 @@ def load_gateway_config(
             "connection_drain_timeout_seconds",
             default=2,
         ),
-        default_workspace_skill_groups=_skill_groups_config(raw_gateway_config),
         local_skill_updates=SourceUpdatePolicy.model_validate(
             _nested_config_value(raw_gateway_config, "resources", "skill_sources", "local_updates") or {}
         ),
         skill_sources=validate_skill_sources(_nested_config_value(raw_gateway_config, "resources", "skill_sources", "sources") or []),
-        history_loading=_history_loading_config(raw_gateway_config),
         revision=config_revision(raw_gateway_config),
         schema_path=resolved_schema_path,
         source_paths=tuple(source_paths),

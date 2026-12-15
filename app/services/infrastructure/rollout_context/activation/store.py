@@ -210,7 +210,6 @@ class ResourceActivationStore(ResourceActivationReadMixin):
                 "lineage_detail_ref 必须是 typed DetailRef",
             )
         self._require_execution(connection, snapshot)
-        self._storage.checkpoints.validate_team_activation_observations(connection, snapshot)
         if snapshot.parent is not None:
             parent_row = self._select_existing(
                 connection,

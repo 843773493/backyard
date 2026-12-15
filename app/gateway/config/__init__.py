@@ -36,16 +36,6 @@ from app.core.config_sources import read_stable_config_file as read_stable_confi
 from app.core.config_sources import (
     verify_stable_config_file as verify_stable_config_file,
 )
-from app.core.history_loading import (
-    DEFAULT_ANCHOR_AFTER_TURNS as DEFAULT_ANCHOR_AFTER_TURNS,
-)
-from app.core.history_loading import (
-    DEFAULT_ANCHOR_BEFORE_TURNS as DEFAULT_ANCHOR_BEFORE_TURNS,
-)
-from app.core.history_loading import DEFAULT_ANCHOR_INCLUDE as DEFAULT_ANCHOR_INCLUDE
-from app.core.history_loading import DEFAULT_INITIAL_INCLUDE as DEFAULT_INITIAL_INCLUDE
-from app.core.history_loading import DEFAULT_INITIAL_TURNS as DEFAULT_INITIAL_TURNS
-from app.core.history_loading import HistoryLoadingConfig as HistoryLoadingConfig
 from app.core.path_utils import get_user_config_root as get_user_config_root
 from app.core.path_utils import (
     get_user_gateway_config_path as get_user_gateway_config_path,
@@ -121,12 +111,9 @@ from .values import (
 from .values import ConfiguredRemoteGateway as ConfiguredRemoteGateway
 from .values import GatewayConfig as GatewayConfig
 from .values import GatewayConfigRuntimeApplier as GatewayConfigRuntimeApplier
-from .values import GatewayHistoryLoadingConfig as GatewayHistoryLoadingConfig
-from .values import _history_loading_config as _history_loading_config
 from .values import _nested_config_value as _nested_config_value
 from .values import _positive_integer_config as _positive_integer_config
 from .values import _positive_number_config as _positive_number_config
-from .values import _skill_groups_config as _skill_groups_config
 from .values import _workspace_from_validated_config as _workspace_from_validated_config
 from .values import resolve_gateway_path as resolve_gateway_path
 

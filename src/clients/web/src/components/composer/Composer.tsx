@@ -61,7 +61,7 @@ export const ComposerUserPreferencesContext = React.createContext<ComposerUserPr
 
 function Composer({ threadId, onDraftReady, onReplayTurn, status, readOnly, unavailable }: Pick<ChatTurnHandlers, "onReplayTurn"> & {
   readOnly?: { message: string; action?: { label: string; run: () => void } };
-  unavailable?: { message: string; onRetry?: () => void }; threadId?: string; onDraftReady?: (controller: ComposerDraftController | undefined) => void;
+  unavailable?: { message: string; onRetry?: () => void; accessDenied?: boolean }; threadId?: string; onDraftReady?: (controller: ComposerDraftController | undefined) => void;
   status?: Omit<ThreadStatusBarProps, "submission" | "syncError" | "activeJobId" | "queueEditAction"> }) {
   const reportDiagnostic = useContext(ComposerDiagnosticsContext);
   const preferences = useContext(ComposerUserPreferencesContext);
@@ -655,10 +655,10 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, readOnly, unav
             const conversations = status?.conversations ?? [];
             const failure = (sendFailure?.scope === currentSessionCacheKey ? sendFailure.notice : undefined) ?? submission.rejection;
             const selectedNotice = status?.systemNotices?.selected;
-            const latest = latestThreadExecution(conversations, Boolean(status?.timeline?.hasAfter));
+            const latest = latestThreadExecution(conversations, status?.timeline);
             const latestNotice = latest && threadExecutionNotice(latest);
             const inputMessage = latest?.userMessage;
-            const retryExecution = latestNotice?.recovery && inputMessage && onReplayTurn && !backendBlocked
+            const retryExecution = latestNotice?.recovery && inputMessage && !inputMessage.metadata?.summary && onReplayTurn && !backendBlocked
               && !hasActiveJob && !state.currentActiveJobId ? {
                 noticeId: latestNotice.id,
                 run: () => onReplayTurn(inputMessage.message_id, "retry_failed", inputMessage.content, undefined, inputMessage.attachments),
@@ -667,33 +667,35 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, readOnly, unav
             const controlFailure: ThreadSystemNotice | undefined = executionControls.error ? {
               id: `execution-control:${executionControls.error}`, kind: "execution-control", message: executionControls.error,
             } : undefined;
-            const notices = [failure, latestNotice?.id === selectedNotice?.id ? latestNotice : selectedNotice,
-              latestNotice?.id === selectedNotice?.id ? null : latestNotice,
+            const notices = [failure, latestNotice,
               controlFailure, ...(status?.systemNotices?.notices ?? []), feedback]
               .filter((notice): notice is ThreadSystemNotice => Boolean(notice));
-            return <ThreadStatusBar key={currentSessionCacheKey} {...(readOnly ? undefined : status)}
-              conversations={conversations} timeline={status?.timeline ?? null}
-              backendBlocked={backendBlocked}
-              queueEditAction={!backendBlocked && withdrawQueuedMessage
+            const viewOnly = Boolean(readOnly || status?.historySync?.cached || unavailable?.accessDenied);
+            const statusBlocked = backendBlocked || viewOnly;
+            return <ThreadStatusBar key={currentSessionCacheKey} {...(viewOnly ? undefined : status)}
+              conversations={viewOnly ? [] : conversations} timeline={viewOnly ? null : status?.timeline ?? null}
+              backendBlocked={statusBlocked}
+              availability={readOnly ? { ...readOnly, archived: true } : unavailable ? {
+                message: unavailable.message,
+                action: unavailable.onRetry ? { label: t("thread.connection.retry"), run: unavailable.onRetry } : undefined,
+              } : status?.historySync?.cached ? {
+                message: status.historySync.error ?? t("thread.status.cached"),
+                action: status.historySync.error && status.historySync.onRetry
+                  ? { label: t("thread.connection.retry"), run: status.historySync.onRetry } : undefined,
+              } : undefined}
+              queueEditAction={!statusBlocked && withdrawQueuedMessage
                 ? { run: editQueuedMessage, unavailable: queueEditUnavailable } : undefined}
               active={status?.active ?? true} activeJobId={state.currentActiveJobId}
-              syncError={state.sessionExecutionSyncError} submission={submission}
+              syncError={state.sessionExecutionSyncError} submission={viewOnly ? undefined : submission}
               historySync={status?.historySync}
               onFocusComposer={() => textareaRef.current?.focus({ preventScroll: true })}
               onRetrySync={refreshTurnHistory}
-              systemNotices={{ ...status?.systemNotices, notices, retryExecution,
+              systemNotices={unavailable?.accessDenied ? undefined : viewOnly ? { selected: selectedNotice, onLocate: status?.systemNotices?.onLocate } : {
+                ...status?.systemNotices, notices, selected: selectedNotice, retryExecution,
                 onRefreshExecution: backendBlocked ? undefined : refreshExecutionControls,
                 onInspectContext: currentSessionId && !backendBlocked ? status?.systemNotices?.onInspectContext : undefined,
                 onPickModel: backendBlocked ? undefined : selection.pickModelForNotice }} />;
           }} />
-        {readOnly ? <div className="composer-read-only" role="status">
-          <span className="codicon codicon-lock" aria-hidden="true" />
-          <span>{readOnly.message}</span>
-          {readOnly.action ? <button type="button" className="button-with-icon" onClick={readOnly.action.run}>{readOnly.action.label}</button> : null}
-        </div> : unavailable ? <div className="composer-connection-status">
-          <span role="status">{unavailable.message}</span>
-          {unavailable.onRetry ? <button type="button" className="button-with-icon" onClick={unavailable.onRetry}>{t("thread.connection.retry")}</button> : null}
-        </div> : null}
         <ComposerInput hidden={Boolean(readOnly)} backendBlocked={backendBlocked} inputRef={textareaRef} attachButtonId="attachButton"
           agentButtonId="agentSelectButton" selection={currentSessionId ? selection : undefined}
           input={{

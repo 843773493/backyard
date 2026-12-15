@@ -74,7 +74,7 @@ async def test_navigation_keeps_target_across_activation_reconnect_and_read_fail
     first = await navigate(source, root, "list", limit=1)
     assert first["truncated"] and first["next_cursor"]
     cursor = first["next_cursor"]
-    assert first["entries"][0]["uri"] == root + "/a.txt"
+    sequence = [first["entries"][0]["uri"]]
     pending = asyncio.create_task(navigate(source, uri))
     try:
         entered = artifacts / (target.workspace_id + "-entered.json")
@@ -108,7 +108,8 @@ async def test_navigation_keeps_target_across_activation_reconnect_and_read_fail
     await _wait(lambda: len(_channel(source, target.gateway_id)) == 1
         and _channel(source, target.gateway_id) != channel_before)
     second = await navigate(source, root, "list", limit=1, cursor=cursor)
-    assert second["entries"][0]["uri"] == root + "/b.txt" and second["next_cursor"]
+    assert len(second["entries"]) == 1 and second["next_cursor"]
+    sequence.append(second["entries"][0]["uri"])
     other_root = root.replace(target.gateway_id, other.gateway_id).replace(target.workspace_id, other.workspace_id)
     rejected = await navigate(source, other_root, "list", status=409, limit=1, cursor=cursor)
     assert rejected["code"] == "federation-target-owner-rejected"
@@ -120,7 +121,9 @@ async def test_navigation_keeps_target_across_activation_reconnect_and_read_fail
     assert unavailable["code"] == "federation-session-main-unavailable"
     await asyncio.to_thread(target.restart_backend, "start")
     third = await navigate(source, root, "list", limit=1, cursor=second["next_cursor"])
-    assert third["entries"][0]["uri"] == uri and not third["truncated"]
+    assert len(third["entries"]) == 1 and not third["truncated"]
+    sequence.append(third["entries"][0]["uri"])
+    assert set(sequence) == {root + "/" + filename for filename in names}
     assert (await navigate(other, uri))["content"] == "c OWNER lifecycle-probe.txt"
     unsupported = await navigate(other, uri, "list", status=409)
     assert unsupported["code"] == "target_not_resolvable"

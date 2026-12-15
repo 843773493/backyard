@@ -7,6 +7,7 @@ import TooltipButton, { TooltipText } from "../../overlays/TooltipButton";
 import { copyTextToClipboard } from "../../../utils/clipboard";
 
 interface GatewayBackendRuntimeActions {
+  onViewLogs?: () => void;
   onLoadWorkspace: (workspaceKey: string) => Promise<void>;
   onUnloadWorkspace: (workspaceKey: string) => Promise<void>;
   onSafeRestartBackend: (workspaceKey: string) => Promise<void>;
@@ -16,8 +17,9 @@ interface GatewayBackendRuntimeActions {
 
 export default function GatewayBackendRuntimePanel({
   workspaces, workspaceKey, gatewayConnectionId, onLoadWorkspace, onUnloadWorkspace,
-  onSafeRestartBackend, onForceRestartBackend, onShowForceRestart,
+  onSafeRestartBackend, onForceRestartBackend, onShowForceRestart, onViewLogs,
 }: GatewayBackendRuntimeActions & { workspaces: GatewayWorkspace[]; workspaceKey: string; gatewayConnectionId?: string }) {
+  const [query, setQuery] = useState("");
   const [actionBusy, setActionBusy] = useState(false);
   const [copyError, setCopyError] = useState<string | null>(null);
   const [copiedBackendKey, setCopiedBackendKey] = useState<string>();
@@ -75,16 +77,27 @@ export default function GatewayBackendRuntimePanel({
       const unloadRestricted = selectedWorkspace.system_default || !selectedWorkspace.removable;
       const unloadUnavailable = selectedWorkspace.status !== "ready" && !(routeUnconfirmed && selectedWorkspace.backend_generation);
       const unloadLabel = t("gateway.workspace.unloadAction");
+      const term = associatedWorkspaces.length > 1 ? query.trim().toLowerCase() : "";
+      const visible = associatedWorkspaces.filter(({ id, workspace }) => !term || [id, workspace?.name].some(value => value?.toLowerCase().includes(term)));
       const copied = copiedBackendKey === backendKey;
       const copyLabel = t(copied ? "gateway.connection.copied" : "gateway.runtime.copyDiagnostic");
-      return <article className="gateway-connection-section gateway-runtime-summary" key={backendKey}>
+      return <article className="gateway-runtime-summary" key={backendKey}>
         <header>
           <h2>{t("gateway.control.runtime")}</h2>
           <span className="gateway-runtime-state">
             <span className={`codicon codicon-${backendReady ? "pass" : "circle-outline"}`} aria-hidden="true" />
             {t(routeUnconfirmed ? "resources.status.unknown" : backendReady ? "gateway.runtime.running" : "gateway.runtime.offlineOrError")}
           </span>
+          <TooltipText className="gateway-runtime-workspace-count" tooltip={t("gateway.runtime.backendWorkspacesHint")}>
+            {t(workspacesLoaded ? "gateway.runtime.loadedWorkspaceCount" : "gateway.runtime.associatedWorkspaceCount", associatedWorkspaces.length)}
+          </TooltipText>
+          {associatedWorkspaces.length > 1 && <input type="search" className="gateway-panel-search"
+            aria-label={t("gateway.runtime.search")} placeholder={t("gateway.runtime.search")} value={query}
+            onChange={event => setQuery(event.currentTarget.value)} />}
           <div className="gateway-control-actions gateway-runtime-backend-actions" role="group" aria-label={t("gateway.runtime.backendActions")}>
+            {onViewLogs && <TooltipButton type="button" tooltip={selectedWorkspace.name} onClick={onViewLogs}>
+              <span className="codicon codicon-output" aria-hidden="true" />{t("gateway.runtime.viewLogs")}
+            </TooltipButton>}
             {loadsTogether && !allWorkspacesReady ? <TooltipButton type="button" disabled={actionBusy}
               tooltip={t("gateway.workspace.startBackendDetail")}
               onClick={() => void runRuntimeAction(() => onLoadWorkspace(gatewayWorkspaceKey(representativeWorkspace)))}>
@@ -111,14 +124,13 @@ export default function GatewayBackendRuntimePanel({
               }}><span className={`codicon codicon-${copied ? "check" : "copy"}`} aria-hidden="true" /></TooltipButton>
           </div>
         </header>
-        <p className="gateway-runtime-workspace-count">
-          <TooltipText tooltip={t("gateway.runtime.backendWorkspacesHint")}>
-            {t(workspacesLoaded ? "gateway.runtime.loadedWorkspaceCount" : "gateway.runtime.associatedWorkspaceCount", associatedWorkspaces.length)}
-          </TooltipText>
-        </p>
         <ul className="gateway-runtime-workspaces" aria-label={t("gateway.runtime.backendWorkspaces")}>
-          {associatedWorkspaces.map(({ id, workspace }) => <li key={id} aria-current={id === selectedWorkspace.workspace_id || undefined}>
-            <span>{workspace?.name ?? t("gateway.runtime.unavailableWorkspace")}</span>
+          {!visible.length && <li>{t("gateway.diagnostics.noMatch")}</li>}
+          {visible.map(({ id, workspace }) => <li key={id} aria-current={id === selectedWorkspace.workspace_id || undefined}>
+            <TooltipText className="gateway-runtime-name" tooltip={`${workspace?.name ?? ""} · ${id}`}>{workspace?.name ?? t("gateway.runtime.unavailableWorkspace")}</TooltipText>
+            {id === selectedWorkspace.workspace_id && <small>{t("gateway.runtime.current")}</small>}
+            <span>{t(routeUnconfirmed || !workspace ? "resources.status.unknown" : workspace.status === "ready"
+              ? "gateway.runtime.ready" : workspace.status === "offline" ? "gateway.runtime.offline" : "resources.status.unknown")}</span>
             {id === selectedWorkspace.workspace_id ? <div className="gateway-control-actions" role="group" aria-label={t("gateway.runtime.workspaceActions")}>
               {!loadsTogether ? <TooltipButton type="button" disabled={actionBusy || allWorkspacesReady}
                 tooltip={t("gateway.runtime.loadWorkspaceHint")}

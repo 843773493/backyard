@@ -5,11 +5,11 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from boxteam_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
 from tests.support.paths import chromium_temporary_environment
@@ -74,8 +74,7 @@ async def test_dirty_file_coverage_keeps_other_owner_and_paginated_matches(
     )
     result_path = context.artifacts_dir / "file-coverage.json"
     command = ["bun", "tests/e2e/clients/web/quick_access_file_coverage.mjs"]
-    supervisor = context.project_root / "app/runtime" / ("windows_job.py" if sys.platform == "win32" else "posix_job.py")
-    supervised_command = [sys.executable, str(supervisor), "--memory-limit-kb", "4194304",
+    supervised_command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304",
                           "--timeout-seconds", "150", "--", *command]
     try:
         with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:

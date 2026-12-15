@@ -10,7 +10,7 @@ orchestration/
 ├── persistent_tasks/                    工作区持久任务、手动触发及运行对账
 ├── session_messages.py                  SessionMessageOrchestrator：用户消息准入、幂等接收、Job 派发与内部消息投递
 ├── execution_queue.py                    ExecutionQueueService：聚合 rollout 队列、领取与启动持有权、待处理投影；不另存队列
-├── job_execution_service.py             Job 状态转换、标题触发、step 调用及完成事件；失败归 JobService 结算
+├── job_execution_service.py             Job 状态转换、step 调用及完成事件；失败归 JobService 结算
 ├── agent_execution_service.py           Agent/runtime 组装与复用；把单次执行交给 StepRunner
 ├── execution_step/                       单次 Agent step 的控制循环、重试、终态与端口接线
 │   ├── ports.py                          step 所需的显式依赖与 Agent factory
@@ -30,13 +30,14 @@ orchestration/
 │   └── trace_observer.py                 规范化 block 到 Trace 诊断事件的投影
 ├── initial_execution_binding_worker.py   持久初始执行 intent 的 claim/bind 消费
 ├── thread_initial_execution_service.py   child Thread 初始执行绑定与 dispatch
+├── delegated_result_delivery.py           消费初始执行终态，向原委派 Thread 幂等回报
 ├── owner_thread_creation_factory.py      按操作作用域装配 Thread 创建依赖并显式关闭控制连接
 ├── runtime_source_dispatcher.py           内部 runtime source/wakeup 的准入与恢复派发
 ├── mcp_wait/                              MCP 连接终态观察、原子通知与原 thread 独立执行投递
 ├── thread_residency.py                    runtime admission、generation、blocker 与 idle 回收流程
 ├── thread_residency_state.py               驻留状态、runtime slot、lease 和快照的数据形状
 ├── session_subagent_service.py            Session subagent 委派
-├── session_title_service.py               首条用户消息的标题生成与规范化
+├── session_title_service.py               消费首次有效用户准入与快捷 Fork 发布，生成标题并交原目录提交
 ├── session_turn_replay_service.py         按 Message/Turn 定位、回退上下文并重新派发
 ├── terminal_completion_notification_service.py            Terminal 完成后的执行引导
 ├── workspace_runtime_lifecycle.py         工作区执行启动恢复、Job 准入排空和强制中断
@@ -68,9 +69,10 @@ orchestration/
 - 会话停止在 Job owner 关闭准入期间结算执行，再等待原 holder 并在 Session gate 外排空资源；各 owner 的短写取得原 gate，不能持有等待者结算所需的 gate。每次冻结一份 `runtime.session_stop` 策略。普通停止完成后允许显式新操作，旧队列保留或丢弃；删除前必要排空不可由配置禁用，资源未核实停止时禁止继续数据删除。
 - `execution_queue.py` 的全工作区恢复扫描逐个取得短 topology 准入和 Session read guard，重新核对 catalog active 状态后读取 main/child 队列；guard 覆盖同步读取线程及取消结算，不并持两个 Session 锁。删除排空中的精确 Session 读取沿用调用方已有准入，不重入该锁；原存储故障继续抛出。执行数据由 rollout owner 保存，既有 v5 显式迁移仍经同一 owner 导入。
 - 由装配入口显式传入依赖，通过 owner 的公开操作编排流程。
+- 组合根为每一代 Thread 准备资源注册表、激活协调器和 Skill 目录，并将各来源接入原生命周期。执行器只在图构建后启动已装配的发布，不读取 MCP 发布内部状态。
 - `AgentExecutionService` 只驱动真实执行，不承担工具定义查询或缓存。当前目录由 `business/agent_tool_settings/catalog.py` 独立读取；冻结工具发现继续消费原调用的封存目录，不能用最新管理定义替换。
 - 失败必须立即暴露，不能默认继续。
-- `workspace_runtime_lifecycle.py` 协调工作区执行，不管理 Backend 进程或 SDK 装配。启动恢复在受保护 worker 中耗尽 SQLite Trace 快照，只保留 Job owner 和生命周期 ID；全部历史格式、协议与跨会话归属检查通过后才领取队列、调用恢复端口或写入终态，不用尾部窗口代替完整校验，不另建恢复账本。
+- `workspace_runtime_lifecycle.py` 从已登记 Session、持久准入、队列及原提交终态确定启动恢复范围，校验活跃记录身份后再处理恢复。Trace 的格式预检和诊断正文读取由 `session_trace` owner 负责。
 - 启动恢复在领取执行队列前装载持久 Thread 暂停门；暂停中的丢失执行只结算，不自动续接工具 checkpoint。显式继续由 `runtime_source_dispatcher.py` 按原 pause_id 幂等准入新执行。已有任务 Turn 保留原根及 Turn，恢复提示和队列一起提交；无 Turn 的原执行沿其既有 source 准入。
 - 工具参数流只在累计正文可能以 JSON 对象结束时调用标准 JSON 解析器；不完整、格式无效或非对象的输入仍保留 raw 和未完成标记，不能提前触发工具执行。
 - Terminal完成监控的关闭每次最多观察原任务30秒；到期保留句柄和关闭准入，重入不再次取消原扫描或重启监控。正常轮询中的可重试错误在关闭阶段须交回原异常，不能消耗后返回成功。原结果交回Workspace后才继续后续依赖，不能把观察到期当作扫描已停止或整个shutdown已有硬期限。

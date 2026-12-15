@@ -23,6 +23,8 @@
 
 ## Impact
 
+普通新会话的自动模型命名和本地截字均由命名 owner 消费首次有效用户准入事实。目录提交从 Job 的模型执行路径移出。 [Thread 运行时解耦设计](../decouple-thread-runtime-owners/design.md)
+
 - 配置：工作区配置 schema、统一继承与方案引用校验、模型方案设置页；无独立配置文件。
 - Backend：首条用户活动受理、Fork 发布、历史 owner 的定点读取、派生输入与结果、Session／child Thread 目录写入及原实时变更。
 - Web：两个快捷动作的请求意图、会话树主动命名与原改名交互、名称消费和刷新；Gateway 继续透明路由。

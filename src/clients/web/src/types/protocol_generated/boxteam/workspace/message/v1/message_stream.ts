@@ -664,6 +664,7 @@ export interface Activity {
   completed_seq?: number | undefined;
   started_at: string | undefined;
   completed_at: string | undefined;
+  settled_by_stream_failure?: boolean | undefined;
 }
 
 export interface ResourceRef {
@@ -2308,6 +2309,7 @@ function createBaseActivity(): Activity {
     completed_seq: undefined,
     started_at: undefined,
     completed_at: undefined,
+    settled_by_stream_failure: undefined,
   };
 }
 
@@ -2337,6 +2339,9 @@ export const Activity: MessageFns<Activity> = {
       completed_seq: isSet(object.completed_seq) ? globalThis.Number(object.completed_seq) : undefined,
       started_at: isSet(object.started_at) ? globalThis.String(object.started_at) : undefined,
       completed_at: isSet(object.completed_at) ? globalThis.String(object.completed_at) : undefined,
+      settled_by_stream_failure: isSet(object.settled_by_stream_failure)
+        ? globalThis.Boolean(object.settled_by_stream_failure)
+        : undefined,
     };
   },
 
@@ -2405,6 +2410,9 @@ export const Activity: MessageFns<Activity> = {
     if (message.completed_at !== undefined) {
       obj.completed_at = message.completed_at;
     }
+    if (message.settled_by_stream_failure !== undefined) {
+      obj.settled_by_stream_failure = message.settled_by_stream_failure;
+    }
     return obj;
   },
 
@@ -2434,6 +2442,7 @@ export const Activity: MessageFns<Activity> = {
     message.completed_seq = object.completed_seq ?? undefined;
     message.started_at = object.started_at ?? undefined;
     message.completed_at = object.completed_at ?? undefined;
+    message.settled_by_stream_failure = object.settled_by_stream_failure ?? undefined;
     return message;
   },
 };

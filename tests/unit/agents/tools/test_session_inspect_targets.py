@@ -9,7 +9,10 @@ from __future__ import annotations
 import pytest
 from langchain_core.tools import ToolException
 
-from app.agents.tool_invocation_context import ThreadRuntimeBinding, ToolInvocationContext
+from app.agents.tool_invocation_context import (
+    ThreadRuntimeBinding,
+    ToolInvocationContext,
+)
 from app.agents.tools.session_messaging import create_inspect_thread_tool
 from tests.support.communication.probe import (
     SOURCE_SESSION,
@@ -36,7 +39,6 @@ def inspect_tool(communication_probe, inspect_invocation):
         session_id=SOURCE_SESSION,
         communication_service=communication_probe,
         invocation_context=inspect_invocation,
-        include_team_tools=True,
     )
 
 
@@ -91,18 +93,6 @@ async def test_inspect_invalid_arguments_are_recoverable_tool_errors(
 ):
     with pytest.raises(ToolException, match=message):
         await inspect_tool.ainvoke(arguments)
-    assert communication_probe.calls == []
-
-
-async def test_inspect_member_thread_requires_team_tools(communication_probe, inspect_invocation):
-    tool = create_inspect_thread_tool(
-        session_id=SOURCE_SESSION,
-        communication_service=communication_probe,
-        invocation_context=inspect_invocation,
-        include_team_tools=False,
-    )
-    with pytest.raises(ToolException, match="启用团队协作"):
-        await tool.ainvoke({"target_thread_id": TARGET_THREAD})
     assert communication_probe.calls == []
 
 

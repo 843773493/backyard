@@ -369,11 +369,11 @@ class MessageService:
             )
         return receipt
 
-    def execution_steer(self, session_id: str, thread_id: str, execution_id: str,
+    def get_execution_steer_receipt(self, session_id: str, thread_id: str, execution_id: str,
                          operation_id: str, *, submission_hash: str | None = None) -> ExecutionSteerReceipt | None:
         if self._checkpointer is None:
             raise RuntimeError("补充操作查询缺少 canonical input owner")
-        receipt = self._checkpointer.execution_steer(session_id, thread_id, operation_id)
+        receipt = self._checkpointer.get_execution_steer_receipt(session_id, thread_id, operation_id)
         if receipt is not None and (receipt.execution_id != execution_id or (
             submission_hash is not None and receipt.submission_hash != submission_hash
         )):

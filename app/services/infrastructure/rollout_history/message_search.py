@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.domain.itemized.records import CanonicalItemRecord
 from app.schemas.internal_v2.turn_search import (
+    MessageSearchScope,
     TurnMessageLocationDTO,
     TurnMessageMatchDTO,
     TurnMessageReferenceDTO,
@@ -63,20 +64,27 @@ class _MessageCursor(BaseModel):
     rollout_id: str
     query: str
     category: Literal["message", "tool_result"] = "message"
+    direction: Literal["after", "before"] = "after"
+    scopes: tuple[MessageSearchScope, ...] = ()
     view_id: str | None
     projection_epoch: int
     history_view_revision: int
-    ordinal: int = Field(default=0, ge=0)
-    text_offset: int = Field(default=0, ge=0)
+    ordinal: int | None = Field(default=0, ge=-1)
+    text_offset: int | None = Field(default=0, ge=0)
 
 
 def _cursor(indexed: IndexedHistory, request: TurnMessageSearchRequest) -> _MessageCursor:
     snapshot = indexed.snapshot
+    navigation = request.navigation
+    direction = navigation.direction if navigation else "after"
     current = _MessageCursor(
         session_id=snapshot.session_id, thread_id=snapshot.thread_id,
         rollout_id=indexed.rollout_id, query=request.query, category=request.category, view_id=indexed.view_id,
+        direction=direction, scopes=tuple(sorted(navigation.scopes)) if navigation else (),
         projection_epoch=indexed.projection_epoch,
         history_view_revision=snapshot.manifest.history_view_revision,
+        ordinal=None if direction == "before" else 0,
+        text_offset=None if direction == "before" else 0,
     )
     if request.cursor is None:
         return current
@@ -85,7 +93,7 @@ def _cursor(indexed: IndexedHistory, request: TurnMessageSearchRequest) -> _Mess
         previous = _MessageCursor.model_validate_json(raw)
     except (ValueError, binascii.Error, ValidationError) as error:
         raise InvalidTurnCursorError("消息搜索 cursor 格式无效") from error
-    for field in ("session_id", "thread_id", "rollout_id", "query", "category"):
+    for field in ("session_id", "thread_id", "rollout_id", "query", "category", "direction", "scopes"):
         if getattr(previous, field) != getattr(current, field):
             raise InvalidTurnCursorError("消息搜索 cursor 不属于当前 owner 或查询")
     if previous.projection_epoch != current.projection_epoch or previous.history_view_revision != current.history_view_revision:
@@ -113,21 +121,35 @@ def search_messages(
     budget = budget or MessageSearchBudget.create()
     deadline = budget.deadline
     state = _cursor(indexed, request)
+    reverse = state.direction == "before"
+    initial_offset = None if reverse else 0
+    result_limit = 1 if request.navigation else request.limit
     items: list[TurnMessageMatchDTO] = []
     scanned_items = scanned_bytes = 0
     reason = None
     complete = False
     rows: list[tuple[int, str, str, int]] = []
     if indexed.view_id is not None:
+        anchor = request.navigation.anchor if request.navigation else None
+        if anchor is not None:
+            ordinal = reader.read_message_search_anchor(
+                indexed.snapshot, indexed.chain, item_id=anchor.item_id, turn_id=anchor.turn_id,
+            )
+            if ordinal is None:
+                raise InvalidTurnCursorError("查找起点已不在当前 Thread 的历史视图")
+            state.ordinal = ordinal
+            state.text_offset = anchor.codepoint if anchor.codepoint is not None else initial_offset
         try:
             rows = reader.read_message_search_candidates(
-                indexed.snapshot, indexed.chain, lower_ordinal=state.ordinal,
-                limit=MAX_SEARCH_ITEMS + 1, deadline=deadline,
-                category=request.category,
+                indexed.snapshot, indexed.chain, lower_ordinal=0 if reverse else state.ordinal or 0,
+                upper_ordinal=state.ordinal if reverse else None, reverse=reverse, scopes=state.scopes,
+                limit=MAX_SEARCH_ITEMS + 1, deadline=deadline, category=request.category,
             )
         except TimeoutError:
             reason = "deadline"
     for ordinal, item_id, turn_id, length in rows:
+        if ordinal != state.ordinal:
+            state.ordinal, state.text_offset = ordinal, initial_offset
         if budget.scanned_items >= MAX_SEARCH_ITEMS:
             reason = "scan_limit"
             break
@@ -156,7 +178,7 @@ def search_messages(
                     break
                 scanned_bytes += byte_count
                 budget.scanned_bytes += byte_count
-        offset = state.text_offset if ordinal == state.ordinal else 0
+        offset = len(text) if state.text_offset is None else state.text_offset
         if offset > len(text):
             raise InvalidTurnCursorError("消息搜索 cursor 的正文位置越界")
         state.ordinal, state.text_offset = ordinal, offset
@@ -164,7 +186,7 @@ def search_messages(
             if monotonic() >= deadline:
                 reason = "deadline"
                 break
-            start = text.find(request.query, offset)
+            start = text.rfind(request.query, 0, offset) if reverse else text.find(request.query, offset)
             if start < 0:
                 break
             end = start + len(request.query)
@@ -182,14 +204,14 @@ def search_messages(
                 preview_start_codepoint=preview_start,
                 **(tool_result_identity(item) if request.category == "tool_result" else {}),
             ))
-            offset = end
-            state.text_offset = end
-            if len(items) >= request.limit:
+            offset = start if reverse else end
+            state.text_offset = offset
+            if len(items) >= result_limit:
                 reason = "result_limit"
                 break
         if reason is not None:
             break
-        state.ordinal, state.text_offset = ordinal + 1, 0
+        state.ordinal, state.text_offset = ordinal + (-1 if reverse else 1), initial_offset
     else:
         complete = reason is None
     return TurnMessageSearchResultsDTO(

@@ -4,7 +4,11 @@ import asyncio
 from contextlib import aclosing, suppress
 from typing import Annotated
 
-from boxteam_plugin_sdk.http import get_request_id
+from boxteam_plugin_sdk.http import (
+    get_request_id,
+    verify_local_control_request,
+    verify_runtime_control_token,
+)
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
 
@@ -43,7 +47,10 @@ from app.schemas.internal_v2.config import (
     ConfigPendingHealthProofRequest,
     ConfigPlanModelOptionsDTO,
     ConfigReloadStatusDTO,
+    ConfigRestartCandidateDTO,
     ConfigRestartFailureRequest,
+    ConfigRestartPreparationDTO,
+    ConfigRestartReceiptDTO,
     ConfigSourceDocumentDTO,
     ConfigSourceDTO,
     ConfigSourceEditRequest,
@@ -84,6 +91,10 @@ from app.services.infrastructure.config_service import ConfigService
 from configs.plugin_parameters import plugin_parameters
 
 router = APIRouter(prefix="/config", tags=["config"])
+managed_restart_router = APIRouter(
+    prefix="/config/managed-restart", include_in_schema=False,
+    dependencies=[Depends(verify_local_control_request), Depends(verify_runtime_control_token)],
+)
 
 
 @router.get("/llm/inspection", response_model=APIResponse[ConfigActiveOptionsInspectionDTO], summary="读取已发布模型选项及冻结来源")
@@ -442,27 +453,43 @@ async def save_config_source(
     return APIResponse(data=result, request_id=request_id)
 
 
-@router.get(
-    "/pending/startup-contract",
-    response_model=APIResponse[ConfigStartupContractDTO],
-    summary="获取 Workspace pending 启动契约",
-)
-async def get_pending_startup_contract(
-    candidate_ref: str = Query(..., min_length=1),
-    _: str = Depends(verify_local_token),
-    request_id: str = Depends(get_request_id),
-    config_service: ConfigService = Depends(get_config_service),
-):
+@managed_restart_router.get("", response_model=APIResponse[ConfigRestartPreparationDTO])
+async def prepare_managed_restart(
+    config_service: Annotated[ConfigService, Depends(get_config_service)],
+    request_id: Annotated[str, Depends(get_request_id)],
+) -> APIResponse[ConfigRestartPreparationDTO]:
     try:
-        contract = config_service.get_pending_startup_contract(
-            candidate_ref=candidate_ref
-        )
+        candidate = config_service.prepare_managed_restart()
     except (ConfigConflictError, ValueError) as error:
         raise state_conflict_http_error(error) from error
-    return APIResponse(
-        data=ConfigStartupContractDTO.model_validate(contract),
-        request_id=request_id,
-    )
+    return APIResponse(data=ConfigRestartPreparationDTO(candidate=candidate), request_id=request_id)
+
+
+@managed_restart_router.post("", response_model=APIResponse[ConfigStartupContractDTO])
+async def start_managed_restart(
+    candidate: ConfigRestartCandidateDTO,
+    config_service: Annotated[ConfigService, Depends(get_config_service)],
+    request_id: Annotated[str, Depends(get_request_id)],
+) -> APIResponse[ConfigStartupContractDTO]:
+    try:
+        contract = config_service.start_managed_restart(candidate)
+    except (ConfigConflictError, ValueError) as error:
+        raise state_conflict_http_error(error) from error
+    return APIResponse(data=contract, request_id=request_id)
+
+
+@managed_restart_router.post("/receipt", response_model=APIResponse[ConfigRestartReceiptDTO])
+async def read_managed_restart_receipt(
+    proof: ConfigPendingHealthProofRequest,
+    candidate_ref: Annotated[str, Query(min_length=1)],
+    config_service: Annotated[ConfigService, Depends(get_config_service)],
+    request_id: Annotated[str, Depends(get_request_id)],
+) -> APIResponse[ConfigRestartReceiptDTO]:
+    try:
+        committed = config_service.managed_restart_committed(candidate_ref=candidate_ref, proof=proof)
+    except ConfigConflictError as error:
+        raise state_conflict_http_error(error) from error
+    return APIResponse(data=ConfigRestartReceiptDTO(committed=committed), request_id=request_id)
 
 
 @router.post(

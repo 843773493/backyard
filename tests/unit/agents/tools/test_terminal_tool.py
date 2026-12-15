@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import os
@@ -39,6 +40,7 @@ from app.core.execution_identity import (
     reset_current_gateway_id,
     set_current_gateway_id,
 )
+from app.core.execution_pause import ExecutionPause, bind_execution_pause
 from app.core.resource_uri import resource_display_uri
 from app.core.session_thread_context import session_thread_owner_scope
 from app.core.turn_execution_scope import (
@@ -183,6 +185,8 @@ def test_explicit_terminal_output_budget_can_preserve_full_output() -> None:
 
 
 class _FakeTerminalClient:
+    request_timeout_seconds = 10.0
+
     def __init__(self, root: Path, *, complete_commands: bool = True) -> None:
         self.root = root
         self.created_cwds: dict[str, str] = {}
@@ -345,7 +349,7 @@ def terminal_env(tmp_path: Path) -> Iterator[TerminalEnvironment]:
             reset_current_turn_execution_scope(scope_token)
 
 
-def test_exec_command_schema_matches_codex(terminal_env: TerminalEnvironment) -> None:
+def test_exec_command_schema_advertises_background_lifetime(terminal_env: TerminalEnvironment) -> None:
     tool = create_exec_command_tool(
         session_id=SESSION_A,
         terminal_owner=terminal_env.owner, invocation_context=terminal_env.context,
@@ -362,11 +366,14 @@ def test_exec_command_schema_matches_codex(terminal_env: TerminalEnvironment) ->
         "shell",
         "login",
         "retention_scope",
+        "lifetime",
     }
     assert schema["required"] == ["cmd"]
     assert schema["properties"]["yield_time_ms"]["default"] == 10_000
-    assert schema["properties"]["retention_scope"]["default"] == "thread"
-    assert schema["properties"]["retention_scope"]["enum"] == ["thread", "workspace"]
+    assert schema["properties"]["retention_scope"]["default"] is None
+    assert schema["properties"]["retention_scope"]["anyOf"][0]["enum"] == ["thread", "workspace"]
+    assert schema["properties"]["lifetime"]["default"] == "managed"
+    assert schema["properties"]["lifetime"]["enum"] == ["managed", "independent"]
 
 
 @pytest.mark.asyncio
@@ -574,15 +581,31 @@ async def test_write_stdin_uses_model_session_id_as_terminal_id(terminal_env: Te
 
 
 @pytest.mark.asyncio
-async def test_write_stdin_returns_output_generated_between_tool_calls(terminal_env: TerminalEnvironment) -> None:
+async def test_write_stdin_returns_output_generated_between_tool_calls(
+    terminal_env: TerminalEnvironment, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     client = terminal_env.client
     client.complete_commands = False
+    pause = ExecutionPause()
+    read_deadlines: list[float] = []
+    original_read = client.read_terminal
+
+    async def read_during_wait(terminal_id: str) -> dict[str, Any]:
+        deadline = pause.latest_operation_deadline
+        assert deadline is not None
+        read_deadlines.append(deadline)
+        return await original_read(terminal_id)
+
+    monkeypatch.setattr(client, "read_terminal", read_during_wait)
     exec_tool = create_exec_command_tool(
         session_id=SESSION_A,
         terminal_owner=terminal_env.owner, invocation_context=terminal_env.context,
     )
-    first = await exec_tool.ainvoke({"cmd": "long task", "yield_time_ms": 1})
+    with bind_execution_pause(pause):
+        first = await exec_tool.ainvoke({"cmd": "long task", "yield_time_ms": 1})
     assert first["status"] == "running"
+    assert read_deadlines
+    assert pause.latest_operation_deadline is None
     terminal_id = first["session_id"]
     terminal = client.terminals[terminal_id]
     done_marker = terminal["last_command_done_marker"]
@@ -594,13 +617,74 @@ async def test_write_stdin_returns_output_generated_between_tool_calls(terminal_
         terminal_owner=terminal_env.owner, invocation_context=terminal_env.context,
     )
 
-    completed = await write_tool.ainvoke({"session_id": terminal_id})
+    read_deadlines.clear()
+    earliest_deadline = pause.clock() + 300
+    with bind_execution_pause(pause):
+        completed = await write_tool.ainvoke({"session_id": terminal_id, "yield_time_ms": 300_000})
 
+    assert min(read_deadlines) >= earliest_deadline
+    assert pause.latest_operation_deadline is None
     assert completed["output"] == "轮间输出😀"
     assert completed["exit_code"] == 0
     assert completed["status"] == "success"
     assert "session_id" not in completed
     assert client.terminals[terminal_id]["status"] == "deleted"
+
+
+@pytest.mark.parametrize("continuation", [False, True], ids=["exec_command", "write_stdin"])
+async def test_terminal_wait_protects_output_read_past_poll_window(
+    terminal_env: TerminalEnvironment, monkeypatch: pytest.MonkeyPatch, continuation: bool,
+) -> None:
+    client = terminal_env.client
+    client.complete_commands = False
+    execute = create_exec_command_tool(
+        SESSION_A, terminal_owner=terminal_env.owner, invocation_context=terminal_env.context,
+    )
+    if continuation:
+        running = await execute.ainvoke({"cmd": "read value", "yield_time_ms": 1})
+        tool = create_write_stdin_tool(
+            SESSION_A, terminal_owner=terminal_env.owner, invocation_context=terminal_env.context,
+        )
+        arguments = {"session_id": running["session_id"], "chars": "answer\r", "yield_time_ms": 1}
+    else:
+        tool = execute
+        arguments = {"cmd": "long task", "yield_time_ms": 1}
+
+    pause = ExecutionPause()
+    final_read_started = asyncio.Event()
+    deliver_output = asyncio.Event()
+    original_read = client.read_terminal
+    reads = 0
+
+    async def read(terminal_id: str) -> dict[str, Any]:
+        nonlocal reads
+        reads += 1
+        if reads == 2:
+            client.pending_output[terminal_id] = "最后一次读取的输出\n"
+            result = await original_read(terminal_id)
+            final_read_started.set()
+            await deliver_output.wait()
+            return result
+        return await original_read(terminal_id)
+
+    monkeypatch.setattr(client, "read_terminal", read)
+    started = pause.clock()
+    with bind_execution_pause(pause):
+        task = asyncio.create_task(tool.ainvoke(arguments))
+    try:
+        async with asyncio.timeout(5):
+            await final_read_started.wait()
+            assert pause.clock() >= started + 0.25
+            deadline = pause.latest_operation_deadline
+            assert deadline is not None and deadline > pause.clock() + 1
+            deliver_output.set()
+            result = await task
+        assert "最后一次读取的输出" in result["output"]
+        assert reads == 2
+        assert pause.latest_operation_deadline is None
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
 
 
 @pytest.mark.asyncio
@@ -705,7 +789,10 @@ async def test_terminal_extension_tools_are_scoped_to_owner_session(
         terminal_resource_owner=terminal_env.owner,
         invocation_context=terminal_env.context,
     )
-    specs = resolve_agent_custom_tool_specs([])
+    specs = tuple(
+        spec for spec in resolve_agent_custom_tool_specs([])
+        if spec.name in {"list_terminal_sessions", "kill_terminal"}
+    )
     tools = build_custom_tools(specs, context=factory_context)
     definitions = tools_to_catalog_definitions([
         create_exec_command_tool(

@@ -55,7 +55,7 @@ async def config_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncI
     install_user_configuration(config_root=tmp_path, profile="default", workspace_root=workspace)
     monkeypatch.setenv("TEST_CONFIG_KEY", "test-key")
     payload: dict[str, object] = {
-        "config_version": 6, "extends": "builtin:workspace",
+        "config_version": 7, "extends": "builtin:workspace",
         "settings": {"workspace": {
             "llm": {"model_plans": {"default": {"fallbacks": []}}, "providers": {"primary": {"config_ref": "#/profiles/primary",
                 "models": {"default": {"model": "model-a", "config_ref": "context:provider/primary"}}}}},
@@ -102,7 +102,7 @@ async def source_edit_case(config_case: ConfigCase) -> AsyncIterator[tuple[Confi
     case = config_case
     source = case.workspace / ".boxteam/workspace.jsonc"
     source.write_text("// 原来源注释\n" + json.dumps({
-        "config_version": 6, "extends": "user:workspace_local",
+        "config_version": 7, "extends": "user:workspace_local",
         "settings": {"workspace": {
             "ui": {"auto_summarize": True, "ignored_paths": ["source-only"]},
             "mcp": {"servers": {"private": {"enabled": False, "transport": "streamable_http",
@@ -592,9 +592,7 @@ async def test_failure_state_persists_facts_and_recovers_through_original_owner(
         pending = case.store.get_pending_config_candidate(config_domain="workspace")
         assert pending is not None and pending.candidate_ref is not None
         # 证明由原 coordinator 生成；这里不声称已实际启动另一个 runtime。
-        proof = case.service._pending_restart.build_pending_restart_health_proof(
-            candidate_ref=pending.candidate_ref, pending=pending,
-        )
+        proof = case.service._pending_restart.build_pending_restart_health_proof(pending)
 
         def reject_promotion(**_kwargs: object) -> NoReturn:
             raise original
@@ -641,9 +639,7 @@ async def test_failure_state_persists_facts_and_recovers_through_original_owner(
             await case.service.reload()
         else:
             assert failed.candidate_ref is not None
-            proof = case.service._pending_restart.build_pending_restart_health_proof(
-                candidate_ref=failed.candidate_ref, pending=failed,
-            )
+            proof = case.service._pending_restart.build_pending_restart_health_proof(failed)
             response = await client.post(
                 "/api/v1/config/pending/resolve", params={"candidate_ref": failed.candidate_ref},
                 json=proof, headers={"X-Request-ID": "config-recovered"},

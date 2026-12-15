@@ -6,12 +6,12 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 import commentjson
 import httpx
 import pytest
+from boxteam_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
@@ -50,8 +50,7 @@ async def test_two_clients_steer_same_execution_and_reconnect(
     assert chromium, "补充执行验收需要 Chromium"
     config = commentjson.loads((workspace / ".boxteam/workspace.jsonc").read_text())
     endpoint = config["profiles"]["provider.primary"]["settings"]["model_options"]["endpoint"]
-    supervisor = context.project_root / "app/runtime" / ("windows_job.py" if sys.platform == "win32" else "posix_job.py")
-    command = [sys.executable, str(supervisor), "--memory-limit-kb", "4194304", "--timeout-seconds", "150", "--",
+    command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "150", "--",
                "bun", "tests/integration/clients/web/execution_steering.mjs"]
     result_path = context.artifacts_dir / "execution-steering.json"
     with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:

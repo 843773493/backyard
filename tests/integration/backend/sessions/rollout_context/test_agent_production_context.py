@@ -34,6 +34,7 @@ from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.domain.itemized.resource_activation import ResourceActivationPolicySnapshot
 from app.prompting.validation import parse_root_section
 from app.runtime.agent_runtime import prepare_agent_model
+from app.runtime.network_proxy import ProxyRoutes
 from app.services.infrastructure.events.event_channel_service import EventChannelService
 from app.services.infrastructure.external_resource_leases import (
     ExternalResourceLeaseLedger,
@@ -67,6 +68,7 @@ from app.services.orchestration.resource_activation.contracts import (
     reset_current_execution_resource_activation,
     set_current_execution_resource_activation,
 )
+from configs.network import DirectProxy
 from tests.harness.python.run_context import TestRunContext
 from tests.support.rollout.context_registry import (
     registry_db as registry_db,  # noqa: PLC0414 - 显式注入 pytest fixture
@@ -104,12 +106,12 @@ def factory_context(text_mutations_factory, registry_db, request, monkeypatch):
     registry = ResourceRegistry(
         publication_lock=owner.publication_lock, capture_validator=owner.validate_resource_capture,
     )
-    monkeypatch.setenv("BOXTEAM_DEFAULT_SKILL_GROUPS", "[]")
     coordinator = ResourceActivationCoordinator(
         registry=registry, saver=saver,
         body_store=ResourceActivationBodyStore(saver._storage, saver._detail_store),
     )
     config = MagicMock()
+    config.get_bundled_skill_groups.return_value = ()
     config.get_tool_policy_resolver.return_value = ToolPolicyResolver(
         policy_defaults={}, policy_rules={}, restrictions={},
     )
@@ -126,23 +128,27 @@ def factory_context(text_mutations_factory, registry_db, request, monkeypatch):
     protocol = getattr(request, "param", "chat_completions")
     config.get_revision.return_value = "config:production:1"
     config.get_source_message_grouping.return_value = "aggregate"
+    config.expand_llm_model.side_effect = dict
     config.get_agent_runtime_config.return_value = {
+        "config_revision": "config:production:1",
         "system_prompt": "配置基础说明",
         "runtime_identity_description": "集成测试的路径说明",
         "models": [{
             "provider_id": "fixture", "model_id": "default", "model": "openai/gpt-4.1",
             "api_key": "factory-fixture-key", "endpoint": "http://127.0.0.1:1/v1",
             "custom_llm_provider": "openai",
+            "proxy_routes": ProxyRoutes.from_configuration(DirectProxy()),
             "api_mode": {"protocol": protocol},
         }],
     }
-    model_setup = prepare_agent_model("default", config)
+    model_setup = prepare_agent_model("default", config, lifetime_scope=scope)
     model = model_setup.model
     captured["model"] = model
     tools = [StructuredTool.from_function(
         lambda value: value, name=name, description="受信注册工具",
-    ) for name in ("create_team", "send_session_message")]
+    ) for name in ("send_session_message",)]
     sessions = MagicMock()
+    sessions.fork_branch_context.return_value = None
     sessions.session_context_control_admission.side_effect = lambda *_args, **_kwargs: nullcontext()
     graph = agent_factory.assemble_deep_agent(
         model=model, instruction_producers=model_setup.instruction_producers,

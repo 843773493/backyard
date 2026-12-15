@@ -42,6 +42,8 @@ from configs.maintenance.session_history import (
     SESSION_ARCHIVE_JOURNAL,
     SESSION_NAMING_JOURNAL,
     THREAD_COLLABORATION_JOURNAL,
+    THREAD_DELETION_JOURNAL,
+    THREAD_NOTICES_JOURNAL,
     THREAD_REASONING_EFFORT_JOURNAL,
     TURNLESS_EXECUTION_INDEX_JOURNAL,
     WORKSPACE_COPY_JOURNAL,
@@ -50,6 +52,8 @@ from configs.maintenance.session_history import (
     preview_pending_delete_controls,
     preview_session_archive,
     preview_session_naming,
+    preview_thread_deletion,
+    preview_thread_notices,
     preview_thread_reasoning_effort,
     preview_workspace_copy,
 )
@@ -151,14 +155,17 @@ def prepare_startup_migrations(
         "thread_collaboration": THREAD_COLLABORATION_JOURNAL,
         "workspace_copy": WORKSPACE_COPY_JOURNAL,
         "session_naming": SESSION_NAMING_JOURNAL,
+        "thread_notices": THREAD_NOTICES_JOURNAL,
         "thread_reasoning_effort": THREAD_REASONING_EFFORT_JOURNAL,
+        "thread_deletion": THREAD_DELETION_JOURNAL,
         "pending_delete_control": PENDING_DELETE_CONTROL_JOURNAL,
         "fork_indexes": FORK_INDEX_JOURNAL,
         "replay_header_index": REPLAY_HEADER_INDEX_JOURNAL,
         "turnless_execution_index": TURNLESS_EXECUTION_INDEX_JOURNAL,
     }
     current_history_upgrades: dict[str, list[Path]] = {
-        "workspace_copy": [], "session_naming": [], "thread_reasoning_effort": [], "pending_delete_control": [],
+        "workspace_copy": [], "session_naming": [], "thread_reasoning_effort": [], "thread_deletion": [],
+        "pending_delete_control": [], "thread_notices": [],
     }
     index_recoveries: dict[str, list[Path]] = {key: [] for key in history_journals}
     compatible_roots: list[Path] = []
@@ -189,6 +196,17 @@ def prepare_startup_migrations(
                 index_states["session_naming"] in {None, "completed"}
                 and preview_thread_reasoning_effort(root) is not None
             )
+            thread_deletion_upgrade = index_states["thread_deletion"] in {None, "completed"} and (
+                index_states["thread_reasoning_effort"] in {None, "completed"}
+                and preview_thread_deletion(root) is not None
+            )
+            notice_upgrade = index_states["thread_notices"] in {None, "completed"} and (
+                naming_upgrade or (
+                    not archive_upgrade and not copy_upgrade
+                    and all(value in {None, "completed"} for value in index_states.values())
+                    and preview_thread_notices(root) is not None
+                )
+            )
             delete_control_upgrade = (
                 index_states["pending_delete_control"] in {None, "completed"}
                 and preview_pending_delete_controls(root) is not None
@@ -215,7 +233,9 @@ def prepare_startup_migrations(
                 index_recoveries[key].append(root)
             elif ((key == "workspace_copy" and copy_upgrade) or (key == "session_naming" and naming_upgrade)
                   or (key == "thread_reasoning_effort" and reasoning_upgrade)
-                  or (key == "pending_delete_control" and delete_control_upgrade)):
+                  or (key == "thread_deletion" and thread_deletion_upgrade)
+                  or (key == "pending_delete_control" and delete_control_upgrade)
+                  or (key == "thread_notices" and notice_upgrade)):
                 if index_state == "completed":
                     raise ValueError(f"已完成 {key} 升级的会话目录又变回旧版，须核对原备份: {root}")
                 current_history_upgrades[key].append(root)
@@ -355,12 +375,18 @@ def prepare_startup_migrations(
                 report = migrate_session_history(root, **{key: True})
                 if report is not None:
                     index_reports[key].append(report)
-        # 前序阶段刚发布新目录时，同次启动仍须补齐运行和删除恢复所需的控制库。
-        for key, plan in (
-            ("thread_reasoning_effort", preview_thread_reasoning_effort),
-            ("pending_delete_control", preview_pending_delete_controls),
+        # 冻结的旧索引恢复只结算原计划，其数据版本仍由独立预检裁决。
+        legacy_index_roots = set().union(*(index_recoveries[key] for key in (
+            "fork_indexes", "replay_header_index", "turnless_execution_index",
+        )))
+        # 前序阶段刚发布新目录时，同次启动补齐当前结构。
+        for key, plan, candidates in (
+            ("thread_reasoning_effort", preview_thread_reasoning_effort, roots),
+            ("thread_deletion", preview_thread_deletion, roots),
+            ("pending_delete_control", preview_pending_delete_controls, roots),
+            ("thread_notices", preview_thread_notices, [root for root in dict.fromkeys(recovering) if root not in legacy_index_roots]),
         ):
-            for root in roots:
+            for root in candidates:
                 journal = root / ".boxteam" / history_journals[key]
                 if journal.exists() or plan(root) is None:
                     continue

@@ -178,14 +178,6 @@ def request_scope():
     reset_current_request_id(token)
 
 
-class _Catalog:
-    def __init__(self, mapping: dict[str, tuple[str, ...]]) -> None:
-        self.mapping = mapping
-
-    async def local_session_workspaces(self, session_id: str) -> tuple[str, ...]:
-        return self.mapping.get(session_id, ())
-
-
 class _SessionMain:
     def __init__(
         self,
@@ -196,6 +188,14 @@ class _SessionMain:
         self.mapping = mapping
         self.execute_delay_seconds = execute_delay_seconds
         self.execute_entered = asyncio.Event()
+
+    async def discover_local_sessions(
+        self, *, gateway_id: str, session_id: str, workspace_id: str | None,
+    ) -> dict[str, str]:
+        return {
+            workspace: main for (gateway, workspace, session), main in self.mapping.items()
+            if gateway == gateway_id and session == session_id and workspace_id in {None, workspace}
+        }
 
     async def resolve_main_thread(
         self, *, gateway_id: str, workspace_id: str, session_id: str
@@ -252,7 +252,6 @@ async def _start_gateway(
     *,
     gateway_id: str,
     tmp_path: Path,
-    catalog: _Catalog,
     session_main: _SessionMain,
     role: str,
     spokes: tuple[FederationSpoke, ...] | None = None,
@@ -272,7 +271,6 @@ async def _start_gateway(
         policy_store=policy,
         control_store=control,
         signing_key=load_or_create_signing_key(root),
-        catalog=catalog,
         session_main=session_main,
         credential_store=credential_store,
         spoke_directory=_SpokeDirectory(spokes) if role == "hub" else None,
@@ -506,7 +504,7 @@ async def _spoke_with_hub(tmp_path: Path, **kwargs):
 @pytest.mark.asyncio
 async def test_channel_status_round_trip_over_real_websocket(tmp_path: Path) -> None:
     async with _spoke_with_hub(
-        tmp_path, catalog=_Catalog({}), session_main=_SessionMain({}), role="spoke"
+        tmp_path, session_main=_SessionMain({}), role="spoke"
     ) as (spoke, hub, _root):
         client = await _open_raw(gateway=spoke, hub=hub, token=_issue(spoke, hub=hub))
         async with client:
@@ -538,22 +536,19 @@ async def test_native_handler_failure_and_recovery_over_real_websocket(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     workspace_id = "22222222-2222-4222-8222-222222222222"
-    catalog = _Catalog({SOURCE_SESSION: (workspace_id,)})
-    lookup = catalog.local_session_workspaces
+    main = _SessionMain({("gateway_spoke", workspace_id, SOURCE_SESSION): TARGET_THREAD})
+    lookup = main.discover_local_sessions
     error = PermissionError(13, "目录读取拒绝" + "诊断" * 100, location)
     should_fail = True
 
-    async def local_session_workspaces(session_id: str) -> tuple[str, ...]:
+    async def discover_local_sessions(**target) -> dict[str, str]:
         if should_fail:
             raise error
-        return await lookup(session_id)
+        return await lookup(**target)
 
-    monkeypatch.setattr(catalog, "local_session_workspaces", local_session_workspaces)
-    main = _SessionMain(
-        {("gateway_spoke", workspace_id, SOURCE_SESSION): TARGET_THREAD}
-    )
+    monkeypatch.setattr(main, "discover_local_sessions", discover_local_sessions)
     async with _spoke_with_hub(
-        tmp_path, catalog=catalog, session_main=main, role="spoke"
+        tmp_path, session_main=main, role="spoke"
     ) as (spoke, hub, root):
         client = await _open_raw(gateway=spoke, hub=hub, token=_issue(spoke, hub=hub))
         async with client:
@@ -585,10 +580,9 @@ async def test_native_handler_failure_and_recovery_over_real_websocket(
                         },
                     }
                     assert any(
-                        record.exc_info and record.exc_info[1] is error
+                        record.name == "app.core.failures" and str(error) in record.getMessage()
                         for record in caplog.records
                     )
-                    assert str(error) in caplog.text
                     should_fail = False
                 else:
                     assert response == {
@@ -625,7 +619,7 @@ async def test_native_handler_failure_and_recovery_over_real_websocket(
 @pytest.mark.asyncio
 async def test_ping_is_answered_with_pong(tmp_path: Path) -> None:
     async with _spoke_with_hub(
-        tmp_path, catalog=_Catalog({}), session_main=_SessionMain({}), role="spoke"
+        tmp_path, session_main=_SessionMain({}), role="spoke"
     ) as (spoke, hub, _root):
         client = await _open_raw(gateway=spoke, hub=hub, token=_issue(spoke, hub=hub))
         async with client:
@@ -637,7 +631,7 @@ async def test_ping_is_answered_with_pong(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_unknown_method_returns_explicit_error(tmp_path: Path) -> None:
     async with _spoke_with_hub(
-        tmp_path, catalog=_Catalog({}), session_main=_SessionMain({}), role="spoke"
+        tmp_path, session_main=_SessionMain({}), role="spoke"
     ) as (spoke, hub, _root):
         client = await _open_raw(gateway=spoke, hub=hub, token=_issue(spoke, hub=hub))
         async with client:
@@ -658,7 +652,7 @@ async def test_malformed_frame_closes_channel_with_protocol_error(
     tmp_path: Path,
 ) -> None:
     async with _spoke_with_hub(
-        tmp_path, catalog=_Catalog({}), session_main=_SessionMain({}), role="spoke"
+        tmp_path, session_main=_SessionMain({}), role="spoke"
     ) as (spoke, hub, _root):
         client = await _open_raw(gateway=spoke, hub=hub, token=_issue(spoke, hub=hub))
         await client.send_raw("this-is-not-json")
@@ -670,7 +664,6 @@ async def test_missing_credential_is_closed_with_1008(tmp_path: Path) -> None:
     async with _start_gateway(
         gateway_id="gateway_spoke",
         tmp_path=tmp_path,
-        catalog=_Catalog({}),
         session_main=_SessionMain({}),
         role="spoke",
     ) as spoke:
@@ -685,7 +678,7 @@ async def test_missing_credential_is_closed_with_1008(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_hello_gateway_id_mismatch_is_closed_with_1008(tmp_path: Path) -> None:
     async with _spoke_with_hub(
-        tmp_path, catalog=_Catalog({}), session_main=_SessionMain({}), role="spoke"
+        tmp_path, session_main=_SessionMain({}), role="spoke"
     ) as (spoke, hub, _root):
         websocket = await connect(
             spoke.ws_url,
@@ -734,7 +727,7 @@ async def test_malformed_first_frame_is_closed_with_reason(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     async with _spoke_with_hub(
-        tmp_path, catalog=_Catalog({}), session_main=_SessionMain({}), role="spoke"
+        tmp_path, session_main=_SessionMain({}), role="spoke"
     ) as (spoke, hub, _root):
         token = _issue(spoke, hub=hub)
         credential_path = spoke.root / "credentials" / "federation.json"
@@ -788,13 +781,6 @@ async def test_malformed_first_frame_is_closed_with_reason(
 async def test_valid_grant_returns_bounded_discovery_match(tmp_path: Path) -> None:
     async with _spoke_with_hub(
         tmp_path,
-        catalog=_Catalog(
-            {
-                "ses_019b9dffc29a779e8564d196f78bb0a6": (
-                    "22222222-2222-4222-8222-222222222222",
-                )
-            }
-        ),
         session_main=_SessionMain(
             {
                 (
@@ -840,13 +826,6 @@ async def test_declared_path_must_match_grant_path(tmp_path: Path) -> None:
 
     async with _spoke_with_hub(
         tmp_path,
-        catalog=_Catalog(
-            {
-                "ses_019b9dffc29a779e8564d196f78bb0a6": (
-                    "22222222-2222-4222-8222-222222222222",
-                )
-            }
-        ),
         session_main=_SessionMain(
             {
                 (
@@ -886,13 +865,6 @@ async def test_declared_path_must_match_grant_path(tmp_path: Path) -> None:
 async def test_discovery_hop_limit_is_rejected_loudly(tmp_path: Path) -> None:
     async with _spoke_with_hub(
         tmp_path,
-        catalog=_Catalog(
-            {
-                "ses_019b9dffc29a779e8564d196f78bb0a6": (
-                    "22222222-2222-4222-8222-222222222222",
-                )
-            }
-        ),
         session_main=_SessionMain(
             {
                 (
@@ -933,13 +905,6 @@ async def test_discovery_hop_limit_is_rejected_loudly(tmp_path: Path) -> None:
 async def test_visited_set_recursion_is_rejected(tmp_path: Path) -> None:
     async with _spoke_with_hub(
         tmp_path,
-        catalog=_Catalog(
-            {
-                "ses_019b9dffc29a779e8564d196f78bb0a6": (
-                    "22222222-2222-4222-8222-222222222222",
-                )
-            }
-        ),
         session_main=_SessionMain(
             {
                 (
@@ -980,13 +945,6 @@ async def test_visited_set_recursion_is_rejected(tmp_path: Path) -> None:
 async def test_expired_grant_is_rejected(tmp_path: Path) -> None:
     async with _spoke_with_hub(
         tmp_path,
-        catalog=_Catalog(
-            {
-                "ses_019b9dffc29a779e8564d196f78bb0a6": (
-                    "22222222-2222-4222-8222-222222222222",
-                )
-            }
-        ),
         session_main=_SessionMain(
             {
                 (
@@ -1018,13 +976,6 @@ async def test_forged_grant_is_rejected_by_signature(tmp_path: Path) -> None:
     attacker_root.mkdir(parents=True)
     async with _spoke_with_hub(
         tmp_path,
-        catalog=_Catalog(
-            {
-                "ses_019b9dffc29a779e8564d196f78bb0a6": (
-                    "22222222-2222-4222-8222-222222222222",
-                )
-            }
-        ),
         session_main=_SessionMain(
             {
                 (
@@ -1059,13 +1010,6 @@ async def test_forged_grant_is_rejected_by_signature(tmp_path: Path) -> None:
 async def test_grant_replay_is_rejected(tmp_path: Path) -> None:
     async with _spoke_with_hub(
         tmp_path,
-        catalog=_Catalog(
-            {
-                "ses_019b9dffc29a779e8564d196f78bb0a6": (
-                    "22222222-2222-4222-8222-222222222222",
-                )
-            }
-        ),
         session_main=_SessionMain(
             {
                 (
@@ -1111,13 +1055,6 @@ async def test_grant_replay_is_rejected(tmp_path: Path) -> None:
 async def test_hardening_without_rules_denies_core_capability(tmp_path: Path) -> None:
     async with _spoke_with_hub(
         tmp_path,
-        catalog=_Catalog(
-            {
-                "ses_019b9dffc29a779e8564d196f78bb0a6": (
-                    "22222222-2222-4222-8222-222222222222",
-                )
-            }
-        ),
         session_main=_SessionMain(
             {
                 (
@@ -1153,13 +1090,6 @@ async def test_hardening_without_rules_denies_core_capability(tmp_path: Path) ->
 async def test_deny_rule_returns_authorization_revoked(tmp_path: Path) -> None:
     async with _spoke_with_hub(
         tmp_path,
-        catalog=_Catalog(
-            {
-                "ses_019b9dffc29a779e8564d196f78bb0a6": (
-                    "22222222-2222-4222-8222-222222222222",
-                )
-            }
-        ),
         session_main=_SessionMain(
             {
                 (
@@ -1201,7 +1131,6 @@ async def test_peer_disconnect_fails_in_flight_request(
     async with _start_gateway(
         gateway_id="gateway_spoke_a",
         tmp_path=tmp_path,
-        catalog=_Catalog({}),
         session_main=blocked_main,
         role="spoke",
     ) as spoke:
@@ -1211,7 +1140,6 @@ async def test_peer_disconnect_fails_in_flight_request(
         async with _start_gateway(
             gateway_id="gateway_hub",
             tmp_path=tmp_path,
-            catalog=_Catalog({}),
             session_main=_SessionMain({}),
             role="hub",
             spokes=(

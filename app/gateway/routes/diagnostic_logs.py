@@ -150,7 +150,12 @@ def diagnostic_log_http_error(error: RuntimeLogQueryError) -> HTTPException:
         status = 502
     if error.http_status is not None:
         status = error.http_status
-    return HTTPException(status, detail={"owner": "runtime_log", "code": error.code, "reason": error.reason, "message": str(error)})
+    detail: dict[str, object] = {"owner": "runtime_log", "code": error.code, "reason": error.reason, "message": str(error)}
+    if error.retryable:
+        detail["retryable"] = True
+    if error.requery:
+        detail["requery"] = True
+    return HTTPException(status, detail=detail)
 
 
 @router.post("/api/gateway/diagnostics/query", response_model=APIResponse[GatewayDiagnosticLogQueryResultDTO])

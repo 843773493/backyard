@@ -22,6 +22,18 @@ export function transformSearchEditor(root, path, source, replaceOnce) {
   }
   if (matches(searchEditorSourcePaths[1])) {
     contents = scopeImport('parseSearchEditorScope') + contents;
+    contents = `import { pickSearchEditorSaveTarget } from ${JSON.stringify(join(root, 'src/search/searchEditorSave.js'))};
+import { holdWorkspaceFileConnection } from ${JSON.stringify(join(root, 'src/workspace/workspaceFiles.js'))};
+import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';\n` + contents;
+    contents = replaceOnce(contents, "import { IPathService } from '../../../services/path/common/pathService.js';\n", '');
+    contents = replaceOnce(contents, 'extname, isEqual, joinPath', 'extname, isEqual');
+    contents = replaceOnce(contents, '@IPathService private readonly pathService: IPathService,', '@IQuickInputService private readonly quickInput: IQuickInputService,');
+    contents = replaceOnce(contents, 'override async saveAs(group: GroupIdentifier, options?: ITextFileSaveOptions)', 'override async saveAs(_group: GroupIdentifier, _options?: ITextFileSaveOptions)');
+    contents = replaceOnce(contents, 'this.fileDialogService.pickFileToSave(await this.suggestFileName(), options?.availableFileSystems)',
+      'pickSearchEditorSaveTarget(this.quickInput, this.fileDialogService, await this.suggestFileName())');
+    contents = replaceOnce(contents, 'private async suggestFileName(): Promise<URI>', 'private async suggestFileName(): Promise<string>');
+    contents = replaceOnce(contents, 'return joinPath(await this.fileDialogService.defaultFilePath(this.pathService.defaultUriScheme), searchFileName);', 'return searchFileName;');
+    contents = replaceOnce(contents, 'input.setMatchRanges(this.getMatchRanges());', 'holdWorkspaceFileConnection(input, path);\ninput.setMatchRanges(this.getMatchRanges());');
     // 原结果模型必须由 Input 持有解析器引用，词语高亮等临时消费者才能共享同一生命周期。
     contents = `import { MutableDisposable, type IReference } from '../../../../base/common/lifecycle.js';
 import { ITextModelService, type IResolvedTextEditorModel } from '../../../../editor/common/services/resolverService.js';\n` + contents;
@@ -80,6 +92,17 @@ public tryReadConfigSync(): SearchConfiguration | undefined {`);
   }
   if (matches(searchEditorSourcePaths[4])) {
     contents = `import { ScopedSearchEditor } from ${JSON.stringify(join(root, 'src/search/searchEditor.js'))};\n` + contents;
+    contents = `import { prepareWorkspaceFileRestore, workspaceFileRestoreRoute, type FileRoute } from ${JSON.stringify(join(root, 'src/workspace/workspaceFiles.js'))};\n` + contents;
+    contents = replaceOnce(contents, 'backingUri?: string };', 'backingUri?: string; backingRoute?: FileRoute };');
+    contents = replaceOnce(contents, 'const { modelUri, dirty, config, matchRanges, backingUri } = JSON.parse(serializedEditorInput) as SerializedSearchEditor;',
+      `const { modelUri, dirty, config, matchRanges, backingUri, backingRoute } = JSON.parse(serializedEditorInput) as SerializedSearchEditor;
+const resource = backingUri ? URI.parse(backingUri) : undefined;
+if (resource) prepareWorkspaceFileRestore(resource, backingRoute);`);
+    contents = replaceOnce(contents, 'backupOf: backingUri ? URI.parse(backingUri) : undefined', 'backupOf: resource');
+    contents = replaceOnce(contents, "if (backingUri) {", "if (resource) {");
+    contents = replaceOnce(contents, "fileUri: URI.parse(backingUri)", "fileUri: resource");
+    contents = replaceOnce(contents, 'backingUri: input.backingUri?.toString()', 'backingUri: input.backingUri?.toString(), backingRoute: input.backingUri && workspaceFileRestoreRoute(input.backingUri)');
+    contents = replaceOnce(contents, 'backingUri: backingUri?.toString()', 'backingUri: backingUri?.toString(), backingRoute: backingUri && workspaceFileRestoreRoute(backingUri)');
     contents = replaceOnce(contents, '\n\t\tSearchEditor,\n\t\tSearchEditor.ID,', '\n\t\tScopedSearchEditor,\n\t\tSearchEditor.ID,');
     contents = `import { IModelService } from '../../../../editor/common/services/model.js';
 import { ITextModelService } from '../../../../editor/common/services/resolverService.js';\n` + contents;

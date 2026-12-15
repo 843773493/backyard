@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "reac
 import { t } from "../../../../shared/core/i18n/index.js";
 import { DEFAULT_BACKEND_PORT } from "../../api";
 import { useComposerState } from "../../hooks/app/appContext";
-import { ModelPlanDirectory, observePlanSelection, planSelectionStatus, withPlanSelection } from "../../state/modelPicker";
+import { ModelPlanDirectory, observePlanSelection, planSelectionStatus, withPlanSelection } from "../../state/modelPlanState";
 import { errorMessage } from "../../utils/errorMessage";
 import ComposerAgentControl from "./ComposerAgentControl";
 import ComposerModelControl from "./ComposerModelControl";

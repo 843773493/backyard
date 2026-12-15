@@ -14,7 +14,7 @@ import { IKeybindingService } from '../../../upstream/src/vs/platform/keybinding
 import { INotificationService } from '../../../upstream/src/vs/platform/notification/common/notification.js';
 import { IOpenerService } from '../../../upstream/src/vs/platform/opener/common/opener.js';
 import { PickerQuickAccessProvider, TriggerAction, type Pick } from '../../../upstream/src/vs/platform/quickinput/browser/pickerQuickAccess.js';
-import { DefaultQuickAccessFilterValue, Extensions, IQuickAccessRegistry, type IQuickAccessProviderDescriptor } from '../../../upstream/src/vs/platform/quickinput/common/quickAccess.js';
+import { DefaultQuickAccessFilterValue, Extensions, IQuickAccessRegistry } from '../../../upstream/src/vs/platform/quickinput/common/quickAccess.js';
 import { IQuickInputService, QuickInputHideReason, type IKeyMods, type IQuickPick } from '../../../upstream/src/vs/platform/quickinput/common/quickInput.js';
 import { Registry } from '../../../upstream/src/vs/platform/registry/common/platform.js';
 import { PickerEditorState } from '../../../upstream/src/vs/workbench/browser/quickaccess.js';
@@ -47,7 +47,6 @@ import type { ResourceOpenOptions } from '../../resources/resourceOpener.js';
 import type { ThreadEditorOptions } from '../../sessions/threadPane.js';
 import type { TurnMessageMatchDTO, LLMRequestLogMatchDTO, TraceMatchDTO } from '../../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
 import type { GatewayDiagnosticLogLocateRequest } from '../../../../web/src/types/protocol_generated/boxteam/gateway/v2/public.js';
-import { WorkspaceSymbolsQuickAccess } from './symbolsQuickAccess.js';
 import { COPY_RESOURCE_URI, supportsResourceReference } from '../../resources/resourceActions.js';
 import { sessionActionCommands, type SessionAction } from '../sessionActions.js';
 import { t } from '../../../../shared/core/i18n/index.js';
@@ -206,6 +205,13 @@ export class WorkspaceQuickAccess extends PickerQuickAccessProvider<ResourcePick
     const parsed = this.contentMode || this.category || run.options.filesOnly || resourceLink ? undefined : extractRangeFromFilter(original, ['@']);
     run.range = parsed?.range;
     const filter = parsed?.filter ?? original;
+    if (!this.contentMode && !this.category && !run.options.filesOnly && !run.options.fileSearchDelegate
+      && !run.options.handleAccept && original.startsWith('#')) {
+      run.query?.disposables.dispose();
+      run.query = undefined;
+      run.picker.busy = false;
+      return [{ id: 'workspace-symbols-unavailable', label: t('quickAccess.workspaceSymbolsRemoved') }];
+    }
     if (run.normalized === filter && original !== filter && (!run.options.fileSearchDelegate || !run.picker.busy)) {
       run.query?.publish?.();
       return null;
@@ -291,12 +297,10 @@ export class WorkspaceQuickAccess extends PickerQuickAccessProvider<ResourcePick
     const query: NonNullable<AccessRun['query']> = { disposables: queryDisposables, busy: false };
     run.query = query;
     const queryAlive = () => !queryCancellation.token.isCancellationRequested && this.run === run;
-    const includeSymbols = !this.contentMode && !this.category && !run.options.filesOnly && !run.options.handleAccept
-      && !run.range && this.configuration.getValue<boolean>('search.quickOpen.includeSymbols');
-    let symbolPicks: ResourcePick[] = [], symbolsBusy = Boolean(includeSymbols), branchesBusy = true;
+    let branchesBusy = true;
     let branches: ReturnType<typeof queryFederatedSearchBranches> = [];
     const updateBusy = () => {
-      query.busy = branchesBusy || (!run.range && symbolsBusy);
+      query.busy = branchesBusy;
       if (queryAlive() && !run.symbolMode) run.picker.busy = query.busy;
     };
     const publish = () => {
@@ -310,7 +314,6 @@ export class WorkspaceQuickAccess extends PickerQuickAccessProvider<ResourcePick
           if (branch.requestFailure) items.push(branch.requestFailure);
         }
       }
-      if (includeSymbols && !run.range) items.push({ type: 'separator', label: t('quickAccess.workspaceSymbols') }, ...symbolPicks);
       if (run.symbolMode) {
         if (run.globalPicks) run.globalPicks.items = accepted(items);
       } else this.publish(run, accepted(items));
@@ -338,16 +341,6 @@ export class WorkspaceQuickAccess extends PickerQuickAccessProvider<ResourcePick
         label => { if (queryAlive() && !run.symbolMode) run.picker.placeholder = run.options.placeholder
           ?? (this.contentMode ? t('quickAccess.contentPlaceholder', run.options.contentCategories!.map(searchCategoryLabel).join(t('quickAccess.listSeparator')), label)
             : t('quickAccess.findPlaceholder', run.options.filesOnly ? searchCategoryLabel('文件') : this.category ? searchCategoryLabel(this.category) : t('quickAccess.defaultCategories'), label)); }, this.instantiation, run.loadRoots, run.options.searchRoute);
-      if (includeSymbols) {
-        const provider = queryDisposables.add(this.instantiation.createInstance(WorkspaceSymbolsQuickAccess));
-        void provider.getScopedSymbolPicks(filter, { searchOwners: run.owners }, queryCancellation.token, (picks, busy) => {
-          symbolsBusy = busy;
-          symbolPicks = picks.map((pick, index) => ({ ...pick,
-            id: pick.symbol ? `workspace-symbol:${JSON.stringify([pick.symbol.location.uri.toString(), pick.symbol.location.range, pick.symbol.name, pick.symbol.kind, pick.symbol.containerName])}`
-              : `workspace-symbol-status:${index}:${pick.description ?? pick.label}` }));
-          refresh();
-        }, { skipLocal: true, sourceGroup: run.group, openToken: run.invocation.token, invocation: run.invocation });
-      }
     };
     // 打开时已给定查询就立即发出；后续键入沿原 Anything 的延迟合并连续输入。
     if (this.contentMode || (previousFilter === undefined && filter.length > 0)) search();
@@ -667,8 +660,4 @@ export class WorkspaceQuickAccess extends PickerQuickAccessProvider<ResourcePick
   }
 
   private report(operation: Promise<unknown>): Promise<unknown> { return operation.catch(error => this.notifications.error(error)); }
-}
-
-export function selectDefaultSearchDescriptor(descriptor: IQuickAccessProviderDescriptor): IQuickAccessProviderDescriptor {
-  return { ...descriptor, ctor: WorkspaceQuickAccess, placeholder: t('quickAccess.defaultPlaceholder') };
 }

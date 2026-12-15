@@ -1,6 +1,6 @@
 """联邦只读工作区端口必须跟随 registry 的工作区集合 commit。
 
-回归 F8：新增/移除本地工作区后，联邦冷 catalog 与 session main 端口必须立即
+回归 F8：新增/移除本地工作区后，联邦定点发现和 main Thread 必须立即
 反映新的集合，而不是停留在启动时的快照。
 """
 
@@ -20,7 +20,6 @@ from app.gateway.federation.store import (
     federation_control_database,
 )
 from app.gateway.federation.workspace_port import (
-    WorkspaceCatalogPort,
     WorkspaceSessionMainPort,
 )
 from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceTarget
@@ -48,7 +47,6 @@ def _service(tmp_path: Path, http_client: httpx.AsyncClient) -> FederationRpcSer
             database=federation_control_database(gateway_root=root)
         ),
         signing_key=load_or_create_signing_key(root),
-        catalog=WorkspaceCatalogPort(http_client=http_client),
         session_main=WorkspaceSessionMainPort(http_client=http_client),
         credential_store=FederationCredentialStore(
             storage_path=root / "credentials/federation.json"
@@ -66,12 +64,6 @@ def _local_target(workspace_id: str, backend_url: str, root: Path) -> WorkspaceT
         backend_url=backend_url,
         connection_kind="local",
     )
-
-
-def _catalog_ids(service: FederationRpcService) -> dict[str, str]:
-    port = service.catalog
-    assert isinstance(port, WorkspaceCatalogPort)
-    return dict(port._backend_urls)
 
 
 def _session_main_ids(service: FederationRpcService) -> dict[str, str]:
@@ -96,7 +88,6 @@ def test_commit_observer_tracks_added_and_removed_workspaces(tmp_path: Path, htt
         ),
         activate=False,
     )
-    assert _catalog_ids(service) == {WORKSPACE_ONE: "http://127.0.0.1:41100"}
     assert _session_main_ids(service) == {
         WORKSPACE_ONE: "http://127.0.0.1:41100"
     }
@@ -108,10 +99,9 @@ def test_commit_observer_tracks_added_and_removed_workspaces(tmp_path: Path, htt
         ),
         activate=False,
     )
-    assert sorted(_catalog_ids(service)) == [WORKSPACE_ONE, WORKSPACE_TWO]
+    assert sorted(_session_main_ids(service)) == [WORKSPACE_ONE, WORKSPACE_TWO]
 
     registry.remove((GATEWAY_ID, WORKSPACE_ONE))
-    assert _catalog_ids(service) == {WORKSPACE_TWO: "http://127.0.0.1:41101"}
     assert _session_main_ids(service) == {
         WORKSPACE_TWO: "http://127.0.0.1:41101"
     }
@@ -134,5 +124,4 @@ def test_remote_projection_workspaces_are_not_projected(tmp_path: Path, http_cli
         activate=False,
     )
     _refresh_federation_workspace_ports(service, registry)
-
-    assert _catalog_ids(service) == {WORKSPACE_ONE: "http://127.0.0.1:41100"}
+    assert _session_main_ids(service) == {WORKSPACE_ONE: "http://127.0.0.1:41100"}

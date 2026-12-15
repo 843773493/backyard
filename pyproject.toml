@@ -7,6 +7,7 @@ license = "MIT"
 requires-python = ">=3.11"
 dependencies = [
     "boxteam-plugin-sdk==0.0.61",
+    "boxteam-process-runtime==0.1.0",
     "fastapi>=0.109.0",
     "httpx>=0.27.0",
     "httpx-sse>=0.4.3,<1",
@@ -98,3 +99,4 @@ filterwarnings = [
 
 [tool.uv.sources]
 boxteam-plugin-sdk = { path = "sdk/python", editable = true }
+boxteam-process-runtime = { path = "packages/process-runtime/bindings/python", editable = true }

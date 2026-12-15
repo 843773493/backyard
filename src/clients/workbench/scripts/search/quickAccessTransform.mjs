@@ -1,4 +1,5 @@
 import { join } from 'node:path';
+import { pruneUnusedImportsAndConstants } from '../extensions/extensionManagementTransform.mjs';
 
 export const quickAccessSourcePaths = [
   'src/vs/workbench/services/search/common/queryBuilder.ts',
@@ -11,6 +12,8 @@ export const quickAccessSourcePaths = [
   'src/vs/platform/quickinput/browser/helpQuickAccess.ts',
   'src/vs/workbench/contrib/search/browser/search.contribution.ts',
   'src/vs/workbench/contrib/search/browser/searchQuickAccess.contribution.ts',
+  'src/vs/workbench/contrib/search/browser/searchChatContext.ts',
+  'src/vs/workbench/contrib/chat/browser/actions/chatContextActions.ts',
   'src/vs/workbench/contrib/search/browser/searchView.ts',
   'src/vs/workbench/contrib/search/browser/searchTreeModel/searchModel.ts',
   'src/vs/workbench/contrib/search/browser/searchTreeModel/match.ts',
@@ -96,17 +99,37 @@ export function transformQuickAccess(root, path, contents, replaceOnce) {
         `import { ScopedSearchView } from ${JSON.stringify(join(root, 'src/search/searchView.js'))};`);
       contents = replaceOnce(contents, 'quickAccessRegistry.registerQuickAccessProvider({', 'quickAccessRegistry.registerQuickAccessProvider(selectTextSearchDescriptor({');
       contents = replaceOnce(contents, '\n});\n\n// Configuration', '\n}));\n\n// Configuration');
+      const symbolsSetting = contents.indexOf("\t\t'search.quickOpen.includeSymbols': {");
+      const historySetting = contents.indexOf("\t\t'search.quickOpen.includeHistory': {", symbolsSetting);
+      if (symbolsSetting < 0 || historySetting < 0) throw new Error('缺少固定上游的工作区符号设置');
+      contents = contents.slice(0, symbolsSetting) + contents.slice(historySetting);
       contents = `import { selectTextSearchDescriptor } from ${JSON.stringify(join(root, 'src/search/quickAccess/textQuickAccess.js'))};\n` + contents;
     }
     if (path === join(upstream, 'src/vs/workbench/contrib/search/browser/searchQuickAccess.contribution.ts')) {
-      contents = replaceOnce(contents, 'quickAccessRegistry.registerQuickAccessProvider({\n\tctor: AnythingQuickAccessProvider,',
-        'quickAccessRegistry.registerQuickAccessProvider(selectDefaultSearchDescriptor({\n\tctor: AnythingQuickAccessProvider,');
-      contents = replaceOnce(contents, '\n});\n\nquickAccessRegistry.registerQuickAccessProvider({\n\tctor: SymbolsQuickAccessProvider,',
-        '\n}));\n\nquickAccessRegistry.registerQuickAccessProvider({\n\tctor: SymbolsQuickAccessProvider,');
-      contents = replaceOnce(contents, 'quickAccessRegistry.registerQuickAccessProvider({\n\tctor: SymbolsQuickAccessProvider,',
-        'quickAccessRegistry.registerQuickAccessProvider(selectSymbolSearchDescriptor({\n\tctor: SymbolsQuickAccessProvider,');
-      contents = replaceOnce(contents, "commandId: 'workbench.action.showAllSymbols' }]\n});", "commandId: 'workbench.action.showAllSymbols' }]\n}));");
-      contents = `import { selectDefaultSearchDescriptor } from ${JSON.stringify(join(root, 'src/search/quickAccess/quickAccess.js'))};\nimport { selectSymbolSearchDescriptor } from ${JSON.stringify(join(root, 'src/search/quickAccess/symbolsQuickAccess.js'))};\n` + contents;
+      const symbolRegistration = contents.indexOf('\n\nquickAccessRegistry.registerQuickAccessProvider({\n\tctor: SymbolsQuickAccessProvider,');
+      if (symbolRegistration < 0) throw new Error('缺少固定上游的工作区符号注册');
+      contents = contents.slice(0, symbolRegistration);
+      contents = replaceOnce(contents, 'ctor: AnythingQuickAccessProvider,', 'ctor: WorkspaceQuickAccess,');
+      contents = replaceOnce(contents, 'prefix: AnythingQuickAccessProvider.PREFIX,', "prefix: '',");
+      const placeholder = contents.split('\n').find(line => line.includes("nls.localize('anythingQuickAccessPlaceholder'"));
+      contents = replaceOnce(contents, placeholder, "\tplaceholder: t('quickAccess.defaultPlaceholder'),");
+      contents = replaceOnce(contents, "import { SymbolsQuickAccessProvider } from './symbolsQuickAccess.js';\nimport './searchActionsSymbol.js';\n", '');
+      contents = `import { WorkspaceQuickAccess } from ${JSON.stringify(join(root, 'src/search/quickAccess/quickAccess.js'))};
+import { t } from ${JSON.stringify(join(root, '../shared/core/i18n/index.js'))};
+import { CommandsRegistry } from '../../../../platform/commands/common/commands.js';
+` + contents + `\nCommandsRegistry.registerCommand('workbench.action.showAllSymbols', () => { throw new Error(t('quickAccess.workspaceSymbolsRemoved')); });\n`;
+      contents = pruneUnusedImportsAndConstants(path, contents);
+    }
+    if (path === join(upstream, 'src/vs/workbench/contrib/search/browser/searchChatContext.ts')) {
+      contents = replaceOnce(contents, '\t\tthis._store.add(chatContextPickService.registerChatContextItem(this._store.add(instantiationService.createInstance(SymbolsContextPickerPick))));\n', '');
+      const start = contents.indexOf('class SymbolsContextPickerPick');
+      const end = contents.indexOf('class FilesAndFoldersPickerPick', start);
+      if (start < 0 || end < 0) throw new Error('缺少固定上游的会话符号选择器');
+      contents = pruneUnusedImportsAndConstants(path, contents.slice(0, start) + contents.slice(end));
+    }
+    if (path === join(upstream, 'src/vs/workbench/contrib/chat/browser/actions/chatContextActions.ts')) {
+      contents = replaceOnce(contents, '\t\t\t\tAnythingQuickAccessProvider.PREFIX,\n\t\t\t\tSymbolsQuickAccessProvider.PREFIX,', "\t\t\t\t'',");
+      contents = pruneUnusedImportsAndConstants(path, contents);
     }
     if (path === join(upstream, 'src/vs/workbench/contrib/search/browser/searchView.ts')) {
       contents = replaceOnce(contents, '@IWorkspaceContextService private readonly contextService: IWorkspaceContextService,',
@@ -118,14 +141,16 @@ export function transformQuickAccess(root, path, contents, replaceOnce) {
       contents = replaceOnce(contents, declaration, `${declaration}\npublic ownSearchContext(context: IDisposable): void { this._register(context); }`);
       // 只刷新本代文件分支已交付的原队列，仍拒绝原错误；旧代不能提交到新查询。
       contents = replaceOnce(contents, 'const asyncResults = req.asyncResults;', 'const asyncResults = req.asyncResults;\nconst searchTokenSource = this.currentCancelTokenSource;');
-      contents = replaceOnce(contents, 'this.onSearchError(e, Date.now() - start, false);', `if (workspaceSearchBranchErrors(e) && this.currentCancelTokenSource === searchTokenSource && !callerToken?.isCancellationRequested) {
+      contents = replaceOnce(contents, 'this.onSearchError(e, Date.now() - start, false);', `const branchErrors = workspaceSearchBranchErrors(e);
+if (branchErrors && this.currentCancelTokenSource === searchTokenSource && !callerToken?.isCancellationRequested) {
   this.onSearchCompleted(undefined, Date.now() - start, searchInstanceID, false);
+  withdrawSearchHits(this.searchResult, branchErrors);
 } else {
   this.onSearchError(e, Date.now() - start, false);
 }`);
       // 首次渲染遥测只观察结算；主 asyncResults 仍向调用方传播原拒绝。
       contents = replaceOnce(contents, 'Promise.race([asyncResults, progressEmitterPromise]).finally', 'Promise.race([asyncResults.then(() => undefined, () => undefined), progressEmitterPromise]).finally');
-      contents = `import { workspaceSearchBranchErrors } from ${JSON.stringify(join(root, 'src/search/fileProvider.js'))};\n` + contents;
+      contents = `import { workspaceSearchBranchErrors, withdrawSearchHits } from ${JSON.stringify(join(root, 'src/search/fileProvider.js'))};\n` + contents;
     }
     if (path === join(upstream, 'src/vs/workbench/contrib/search/browser/searchTreeModel/match.ts')) {
       // lcut 允许整词超出长度；有界片段的长前缀不能耗尽额度并隐藏真正命中。

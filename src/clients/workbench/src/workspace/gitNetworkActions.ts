@@ -12,7 +12,6 @@ import { confirmForcePush, confirmSync, gitRefPicks, sanitizeRemoteName } from '
 import { choosePostCloneAction, PostCloneAction } from '../../upstream/extensions/git/src/cloneManager.js';
 import { gitCloneFolder } from '../../upstream/extensions/git/src/git.js';
 import { IViewsService } from '../../upstream/src/vs/workbench/services/views/common/viewsService.js';
-import { IHostService } from '../../upstream/src/vs/workbench/services/host/browser/host.js';
 import { t } from '../../../shared/core/i18n/index.js';
 import { gatewayWorkspaceKey, gatewayWorkspaceOwner, type WorkspaceRouteOwner } from '../../../web/src/api/workspaceIdentity.js';
 import { getWorkspaceFileRoots, resolveWorkspaceFileReferences } from '../../../web/src/api/workspaceFilesystem.js';
@@ -372,7 +371,7 @@ export function registerCloneGitCommands(gitText: (message: string) => string): 
       const picker = accessor.get(IFileDialogService), dialogs = accessor.get(IDialogService);
       const views = accessor.get(IViewsService), progress = accessor.get(IProgressService);
       const notifications = accessor.get(INotificationService);
-      const host = accessor.get(IHostService), configuration = accessor.get(IConfigurationService);
+      const configuration = accessor.get(IConfigurationService);
       const { target, selectedKey, requestKey, gatewayConnectionId } = browser.state;
       if (!target || !selectedKey || !requestKey || !gatewayConnectionId && target.status !== 'ready') throw new Error(t('workbench.files.workspaceMissing'));
       const owner = { ...gatewayWorkspaceOwner(target), gatewayConnectionId };
@@ -408,7 +407,7 @@ export function registerCloneGitCommands(gitText: (message: string) => string): 
         async (message, choices) => (await dialogs.prompt({ message, type: 'info', cancelButton: true,
           buttons: choices.map(label => ({ label, run: () => label })) })).result, gitText);
       if (action === PostCloneAction.OpenNewWindow) {
-        await openGitWindow(host, { ...owner, repositoryId: result.repository_id, root: result.root_uri }, gitCloneFolder(source));
+        openGitWindow({ ...owner, repositoryId: result.repository_id, root: result.root_uri });
       } else if (action === PostCloneAction.Open || action === PostCloneAction.AddToWorkspace) {
         await browser.openRepository(selectedKey, roots.workspace_uri, result.root_uri);
         if (action === PostCloneAction.Open) await views.openView(VIEW_PANE_ID, true);

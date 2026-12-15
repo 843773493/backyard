@@ -207,7 +207,7 @@ def test_pairing_does_not_read_global_docker_command(
         "BOXTEAM_REMOTE_PAIR_COMMAND",
         "docker-only-command --must-not-be-used",
     )
-    monkeypatch.setattr("app.gateway.federation.subprocess.run", run)
+    monkeypatch.setattr("app.gateway.federation.capture_ssh_command", run)
 
     credential = obtain_pairing_credential_over_ssh(
         connection_id="rgw_test",
@@ -264,7 +264,7 @@ def test_pairing_resolves_install_path_only_when_default_command_is_missing(
             "",
         )
 
-    monkeypatch.setattr("app.gateway.federation.subprocess.run", run)
+    monkeypatch.setattr("app.gateway.federation.capture_ssh_command", run)
     params = {
         "connection_id": "rgw_test",
         "local_gateway_id": "gateway_local",
@@ -323,7 +323,7 @@ def test_windows_ssh_config_uses_source_runtime_pairing_fallback(
             "",
         )
 
-    monkeypatch.setattr("app.gateway.federation.subprocess.run", fake_run)
+    monkeypatch.setattr("app.gateway.federation.capture_ssh_command", fake_run)
 
     obtain_pairing_credential_over_ssh(
         connection_id="rgw_test",
@@ -1814,7 +1814,7 @@ def test_pairing_ssh_has_bounded_timeout_and_stable_error_code(
         captured["timeout"] = kwargs.get("timeout")
         raise subprocess.TimeoutExpired(command, cast(float, kwargs.get("timeout")))
 
-    monkeypatch.setattr("app.gateway.federation.subprocess.run", fake_run)
+    monkeypatch.setattr("app.gateway.federation.capture_ssh_command", fake_run)
 
     with pytest.raises(FederationError) as error:
         obtain_pairing_credential_over_ssh(

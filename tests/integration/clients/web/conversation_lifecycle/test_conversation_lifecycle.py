@@ -217,16 +217,16 @@ async def section8_product_nodes(
     section8_selection_contract: dict[str, object],
     section8_mcp_catalogs: dict[str, dict[str, Path]],
     section8_ports: TestFilePorts,
-    prepared_developer_tools_package: Path,
-    prepared_mcp_stdio_package: Path,
-    prepared_mcp_stdio_version: str,
 ) -> AsyncIterator[dict[str, CommunicationNode]]:
     """唯一产品 owner 的三工作区；真实 SSH/channel，模型沿显式回放 transport。"""
     project = Path.cwd().resolve()
     context = section8_context
     selected = section8_selection_contract["selected"]
     assert isinstance(selected, list)
-    transcript_focus = set(selected) <= {"basic_chat", "message_stream_after20", "execution_recovery_notice"}
+    needs_service_plugins = bool(set(selected) - {
+        "basic_chat", "message_stream_after20", "execution_recovery_notice", "team_member_message",
+    })
+    developer_tools_package = request.getfixturevalue("prepared_developer_tools_package") if needs_service_plugins else None
     context.artifacts_dir.mkdir(parents=True, exist_ok=True)
     phase_path = section8_context.artifacts_dir / "basic-chat-tool-loop-phases.log"
     with phase_path.open("a") as phase_output:
@@ -251,8 +251,6 @@ async def section8_product_nodes(
         clear_test_provider_api_keys(config)
         workspace_settings = config["settings"]["workspace"]
         workspace_settings.setdefault("runtime", {}).setdefault("gateway", {}).setdefault("connection", {})["url"] = f"http://127.0.0.1:{gateway_port}"
-        if node_context.workspace_root.name == "workspace" and node_context.workspace_root.parent.name in {"a", "c"}:
-            workspace_settings["runtime"].setdefault("agent", {}).setdefault("run", {})["mode"] = "team"
         if node_context.workspace_root == context.workspace_root / "c/workspace":
             workspace_settings.setdefault("context", {}).setdefault("resource_activation", {}).setdefault("overrides", {}).update({
                 "team_state": "model_call", "mcp_tool_catalog": "model_call",
@@ -263,8 +261,8 @@ async def section8_product_nodes(
 
     async with open_communication_triad(
         context, prepare, ports=section8_ports, node_port_offsets=SECTION8_NODE_PORT_OFFSETS,
-        browser_plugin_nodes=() if transcript_focus else ("a", "b", "c"),
-        prepared_developer_tools_package=prepared_developer_tools_package,
+        browser_plugin_nodes=("a", "b", "c") if needs_service_plugins else (),
+        prepared_developer_tools_package=developer_tools_package,
         gateway_runtime_root=section8_runtime / "gateways",
         backend_asgi_app="tests.support.e2e_control.backend_app:app",
         backend_environment=section8_control.environment | {
@@ -277,7 +275,10 @@ async def section8_product_nodes(
             "BOXTEAM_WEB_ASSETS": str(section8_web_assets),
         },
     ) as nodes:
-        for name in (() if transcript_focus else ("a", "c")):
+        for name in (("a", "c") if needs_service_plugins else ()):
+            assert developer_tools_package is not None
+            prepared_mcp_stdio_package = request.getfixturevalue("prepared_mcp_stdio_package")
+            prepared_mcp_stdio_version = request.getfixturevalue("prepared_mcp_stdio_version")
             node = nodes[name]
             node.client.headers.update({
                 "X-BoxTeam-Target-Gateway-Id": node.gateway_id,
@@ -286,7 +287,7 @@ async def section8_product_nodes(
             })
             packages: dict[str, str] = {}
             runtime_entries = [{
-                "package_id": DEVELOPER_TOOLS_PACKAGE_ID, "package_version": prepared_developer_tools_package.name,
+                "package_id": DEVELOPER_TOOLS_PACKAGE_ID, "package_version": developer_tools_package.name,
                 "plugin_id": "browser", "enabled": True,
             }]
             plugin_values = {}

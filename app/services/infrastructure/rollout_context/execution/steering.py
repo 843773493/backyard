@@ -97,7 +97,7 @@ class RolloutExecutionSteeringMixin:
             raise SteerConflictError("operation_id 已用于普通执行输入")
         return None
 
-    def execution_steer(self, session_id: str, thread_id: str, operation_id: str,
+    def get_execution_steer_receipt(self, session_id: str, thread_id: str, operation_id: str,
                         *, checkpoint_ns: str = "") -> ExecutionSteerReceipt | None:
         """只读原操作，不借查询恢复或应用输入。"""
         try:

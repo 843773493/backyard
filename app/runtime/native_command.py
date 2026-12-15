@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import asyncio
-import sys
-from contextlib import nullcontext
+from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
-from importlib.resources import files
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
+from boxteam_process_runtime import bounded_command_args
+
+from app.core.env import get_project_root
+
+_GUARD_DRAIN_SECONDS = 25
 
 
 class CommandOutputLimitError(ValueError):
@@ -25,16 +29,20 @@ class NativeCommandResult:
     timed_out: bool = False
 
 
-async def run_native_command(command: list[str], *, workspace: Path, stdin: bytes,
-                             timeout_seconds: float, memory_limit_mb: int | None = None,
-                             output_limit_bytes: int | None = None, environment: dict[str, str] | None = None,
-                             cancel_file: Path | None = None, capture_timeout: bool = False) -> NativeCommandResult:
+async def run_native_command(
+    command: list[str], *, workspace: Path, stdin: bytes, timeout_seconds: float,
+    memory_limit_mb: int | None = None, output_limit_bytes: int | None = None,
+    environment: dict[str, str] | None = None, cancel_file: Path | None = None, capture_timeout: bool = False,
+    observe_wait: Callable[[float], AbstractContextManager[None]] | None = None,
+) -> NativeCommandResult:
+    wait_seconds = timeout_seconds + _GUARD_DRAIN_SECONDS
+    registration = observe_wait(wait_seconds) if observe_wait is not None else nullcontext()
     directory = TemporaryDirectory(prefix="boxteam-command-") if cancel_file is None or capture_timeout else nullcontext()
-    with directory as temporary:
+    with directory as temporary, registration:
         stop_path = Path(temporary) / "stop" if cancel_file is None else cancel_file
         timeout_marker = Path(temporary) / "timed-out" if capture_timeout else None
         task = asyncio.create_task(_run_guard(
-            command, workspace=workspace, stdin=stdin, timeout_seconds=timeout_seconds,
+            command, workspace=workspace, stdin=stdin, timeout_seconds=timeout_seconds, wait_seconds=wait_seconds,
             memory_limit_mb=memory_limit_mb, output_limit_bytes=output_limit_bytes,
             environment=environment, cancel_file=stop_path, timeout_marker=timeout_marker,
         ))
@@ -55,14 +63,14 @@ async def run_native_command(command: list[str], *, workspace: Path, stdin: byte
 
 
 async def _run_guard(command: list[str], *, workspace: Path, stdin: bytes, timeout_seconds: float,
+                     wait_seconds: float,
                      memory_limit_mb: int | None, output_limit_bytes: int | None,
                      environment: dict[str, str] | None, cancel_file: Path,
                      timeout_marker: Path | None) -> NativeCommandResult:
-    guard = files("app.runtime").joinpath("windows_job.py" if sys.platform == "win32" else "posix_job.py")
     memory_option = ("--memory-limit-kb", str(memory_limit_mb * 1024)) if memory_limit_mb is not None else ()
     timeout_option = ("--timeout-marker", str(timeout_marker)) if timeout_marker is not None else ()
     process = await asyncio.create_subprocess_exec(
-        sys.executable, str(guard), *memory_option, "--timeout-seconds", str(timeout_seconds),
+        *bounded_command_args(get_project_root()), *memory_option, "--timeout-seconds", str(timeout_seconds),
         "--cancel-file", str(cancel_file), *timeout_option, "--", *command,
         cwd=workspace, env=environment, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
@@ -101,7 +109,7 @@ async def _run_guard(command: list[str], *, workspace: Path, stdin: bytes, timeo
     completion = asyncio.gather(*readers, writer, process.wait(), return_exceptions=True)
     try:
         stdout, stderr, input_result, code = await asyncio.wait_for(
-            asyncio.shield(completion), timeout=timeout_seconds + 25,
+            asyncio.shield(completion), timeout=wait_seconds,
         )
     except TimeoutError:
         cancel_file.touch()

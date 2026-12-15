@@ -269,7 +269,6 @@ class CommunicationObservationService:
                 except _DELETED as error:
                     raise RemoteObservationError("target-deleted") from error
                 self._gc_changed.set()
-            budget = remaining_wait_budget_seconds(DurableDeadline(**cast(dict[str, object], envelope.query["deadline"])), self._clock) if operation == "wait" else None
             # 原结果重放仍经过新授权，source/target gate 与网络等待完全分离。
             try:
                 transport_request = request.model_copy(update={"terminal_replay": previous is not None})
@@ -277,7 +276,14 @@ class CommunicationObservationService:
                     "operation": operation, "observation_id": observation_id,
                     "page_identity": page_id, "page_ordinal": ordinal,
                 })
-                target_result = await service._transport.operation(operation=operation, target=request.target, body=transport_request.model_dump(mode="json"), timeout=max(budget or 0, 0) + 15 if operation == "wait" else None)
+                budget = None
+                if operation == "wait":
+                    deadline = DurableDeadline(**cast(dict[str, object], envelope.query["deadline"]))
+                    budget = max(remaining_wait_budget_seconds(deadline, self._clock) or 0, 0)
+                target_result = await service._transport.operation(
+                    operation=operation, target=request.target, body=transport_request.model_dump(mode="json"),
+                    wait_budget_seconds=budget,
+                )
             except RemoteObservationError as error:
                 if deleted and previous is not None and error.code == "target-deleted" and observation_error_code(previous.get("error")) == "target-deleted":
                     # 新授权已通过；原 source 取消而 target 尚未准入时只重放
@@ -584,7 +590,7 @@ class CommunicationObservationService:
                     if inbox.collaboration_json is not None:
                         directed = json.loads(inbox.collaboration_json).get("directed")
                         if directed is not None and directed["mode"] == "steer":
-                            steer = service._saver.execution_steer(target.session_id, target.thread_id, inbox.admission_id)
+                            steer = service._saver.get_execution_steer_receipt(target.session_id, target.thread_id, inbox.admission_id)
                             if steer is not None:
                                 state = {"pending": "pending", "applied": "completed", "not_applied": "cancelled"}[steer.status]
                                 observed.append(WaitObservation("communication", inbox.communication_id, state, str(steer.revision)))

@@ -20,7 +20,7 @@ SECRET_ID = "sec_00000000000040008000000000000001"
 
 @pytest.fixture
 def config() -> dict:
-    return {"config_version": 6, "settings": {"network": {"proxy": {"mode": "environment"}},
+    return {"config_version": 7, "settings": {"network": {"proxy": {"mode": "environment"}},
         "model_options": {"api_mode": {"streaming": True}}, "workspace": {"llm": {"providers": {name: {
             "config_ref": "#/profiles/shared", "models": {"general": {"model": "test-model", "config_ref": "#/profiles/shared"}},
         } for name in ("aa", "bb")}}}}, "profiles": {"shared": {"extends": "context:workspace", "settings": {"model_options": {

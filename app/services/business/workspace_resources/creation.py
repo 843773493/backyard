@@ -114,6 +114,7 @@ async def create_resource(
                 if callback_entered and not isinstance(error, ResourceRequestNotDispatched):
                     if isinstance(error, ResourceRequestError):
                         assert lease_id is not None
+                        error.resource_id = record.resource_id
                         error.operation_confirmed = await _record_creation_failure(
                             owner, record, error.creation_receipt, lease_id, error,
                         )
@@ -133,11 +134,16 @@ async def reconcile_terminal_creation(
     owner: WorkspaceResourceOwner, record: OwnedResourceRecord, runtime: ResourceSnapshot | None,
 ) -> bool:
     lease_id = record.pending_creation_lease_id
+    if runtime is None:
+        return False
+    started = runtime.get("status") == "running" or (
+        runtime.get("status") == "completed" and runtime.get("lifetime") == "independent"
+    )
     if (lease_id is None or record.owner_revision != 1 or record.status not in {"creating", "running"}
-            or runtime is None or runtime.get("creation_receipt") is not True
+            or not started or runtime.get("creation_receipt") is not True
             or (runtime.get("terminal_id"), runtime.get("workspace_id"), runtime.get("transport_owner_revision"),
-                runtime.get("status"), runtime.get("reconciliation_status"))
-            != (record.resource_id, record.workspace_id, record.owner_revision, "running", "verified")):
+                runtime.get("reconciliation_status"))
+            != (record.resource_id, record.workspace_id, record.owner_revision, "verified")):
         return False
     lease = owner._leases.get_lease(lease_id)
     if (lease is None or lease.resource_id != record.resource_id

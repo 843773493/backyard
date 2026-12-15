@@ -25,7 +25,7 @@ import type {
 } from "../../types/frontend";
 import type { SessionViewStatePayload } from "../session/useSessionViewState";
 import type { ComposerStateSnapshot } from "../../state/composerState";
-import type { ModelPickerRequest } from "../../state/modelPicker";
+import type { ModelPickerRequest } from "../../state/modelPlanState";
 import type { SessionCreationOptions } from "../../api/session/sessions";
 import type {
   SessionCatalogOutboxRuntime,

@@ -1,9 +1,11 @@
+import { conversationFromTurn } from "./conversations/turnProjection";
 import type { ConversationView } from "../types/frontend";
 import type { SessionTurnTimeline } from "./session/turnTimeline";
 import type { TranscriptNodeKey } from "./timeline/transcriptNodes";
 
 export interface ThreadSystemNotice {
   id: string;
+  sharedId?: string;
   kind: "submission" | "execution" | "execution-control" | "navigation" | "feedback" | "compaction" | "activity" | "history-sync" | "execution-sync";
   message: string;
   diagnostic?: string;
@@ -31,8 +33,10 @@ export function threadExecutionNotice(conversation: ConversationView): ThreadSys
   const recovery = !conversation.pending && (Boolean(interrupted) || RECOVERY_CODES.some(code => code === failure?.code));
   if (!failed && !recovery) return null;
   const payload = interrupted ? interrupted.raw?.payload ?? interrupted.payload : undefined;
+  const sharedId = conversation.executionId ? `execution:${conversation.executionId}` : undefined;
   return {
-    id: conversation.turnId ?? conversation.conversationId,
+    id: sharedId ?? conversation.turnId ?? conversation.conversationId,
+    sharedId,
     kind: "execution", message: failure?.message || (typeof payload?.message === "string" ? payload.message : ""),
     details: failure?.details, jobId: conversation.jobId ?? undefined, recovery: recovery ? true : undefined,
     location: conversation.turnId ? { source_ref: { kind: "turn", id: conversation.turnId }, slot: "header" } : undefined,
@@ -40,9 +44,11 @@ export function threadExecutionNotice(conversation: ConversationView): ThreadSys
 }
 
 /** 当前提示随最近一次执行状态更新，排队和接收结果未知各自留在原入口。 */
-export function latestThreadExecution(conversations: readonly ConversationView[], hasNewerHistory: boolean): ConversationView | undefined {
-  return conversations.findLast(item => item.displayMode === "history"
-    ? !hasNewerHistory : Boolean(item.jobId && item.status !== "queued"));
+export function latestThreadExecution(conversations: readonly ConversationView[], timeline?: SessionTurnTimeline | null): ConversationView | undefined {
+  const current = conversations.findLast(item => item.displayMode === "history"
+    ? !timeline?.hasAfter : Boolean(item.jobId && item.status !== "queued"));
+  if (current || timeline?.restoredFromCache || !timeline?.latestTurn || !timeline.threadId) return current;
+  return conversationFromTurn(timeline.latestTurn, timeline.threadId);
 }
 
 export interface ThreadStatusInput {

@@ -33,7 +33,10 @@ from app.services.business.session_navigation.queue_store import (
 from tests.harness.python.run_context import TestRunContext
 from tests.support.canonical_id_at import session_id_at
 from tests.support.catalog_session_bundle import seed_catalog_session_bundle
-from tests.support.workspaces import prepare_test_workspace
+from tests.support.workspaces import (
+    install_test_workspace_config,
+    prepare_test_workspace,
+)
 
 
 def _build_owned_container(
@@ -122,11 +125,8 @@ def _isolate_non_navigation_services(
     return stubs
 
 
-@pytest.mark.asyncio
-async def test_main_lifespan_recovers_running_operation_and_cleans_up_owner_conflict(
-    monkeypatch: pytest.MonkeyPatch,
-    request: pytest.FixtureRequest,
-) -> None:
+@pytest.fixture
+def navigation_workspace(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> TestRunContext:
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     workspace_root = context.workspace_root
     prepare_test_workspace(
@@ -134,9 +134,20 @@ async def test_main_lifespan_recovers_running_operation_and_cleans_up_owner_conf
         template_root=Path.cwd() / "tests" / "fixtures" / "workspaces" / "default_test_workspace",
         template_items=(),
     )
+    install_test_workspace_config(
+        workspace_root=workspace_root, config_path=Path.cwd() / "configs/tests/workspace/default.jsonc",
+        schema_path=Path.cwd() / "configs/workspace_schema.jsonc",
+    )
     monkeypatch.setenv("WORKSPACE_ROOT", str(workspace_root))
     monkeypatch.setenv("BOXTEAM_HOME", str(context.boxteam_home))
+    return context
 
+
+@pytest.mark.asyncio
+async def test_main_lifespan_recovers_running_operation_and_cleans_up_owner_conflict(
+    navigation_workspace: TestRunContext, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest,
+) -> None:
+    workspace_root = navigation_workspace.workspace_root
     container = _build_owned_container(workspace_root, monkeypatch, request)
     stubs = _isolate_non_navigation_services(container, monkeypatch)
     monkeypatch.setattr(main, "configure_application_logging", lambda **_: None)
@@ -219,18 +230,10 @@ async def test_main_lifespan_recovers_running_operation_and_cleans_up_owner_conf
 
 @pytest.mark.asyncio
 async def test_rejected_retained_session_delete_does_not_block_lifespan_restart(
-    monkeypatch: pytest.MonkeyPatch,
-    request: pytest.FixtureRequest,
+    navigation_workspace: TestRunContext, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest,
 ) -> None:
-    context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
+    context = navigation_workspace
     workspace_root = context.workspace_root
-    prepare_test_workspace(
-        workspace_root=workspace_root,
-        template_root=Path.cwd() / "tests" / "fixtures" / "workspaces" / "default_test_workspace",
-        template_items=(),
-    )
-    monkeypatch.setenv("WORKSPACE_ROOT", str(workspace_root))
-    monkeypatch.setenv("BOXTEAM_HOME", str(context.boxteam_home))
     monkeypatch.setattr(main, "configure_application_logging", lambda **_: None)
     monkeypatch.setattr(main, "_model_stream_controller", None)
 

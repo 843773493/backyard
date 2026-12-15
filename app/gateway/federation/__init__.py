@@ -25,7 +25,7 @@ from app.gateway.runtime.ssh_process import start_ssh_tunnel_process
 from app.gateway.runtime.workspace import WorkspaceRuntime
 from app.gateway.runtime.workspace_process import wait_for_http_ok
 from app.gateway.service_types import LocalForwardSpec
-from app.gateway.ssh_command import build_ssh_command
+from app.gateway.ssh_command import build_ssh_command, capture_ssh_command
 from app.protocol.federation import (
     FEDERATION_DEADLINE_EXCEEDED,
     FederationError,
@@ -35,8 +35,7 @@ from app.schemas.gateway.federation import FederationWorkspaceDTO
 logger = logging.getLogger(__name__)
 
 FEDERATION_PROTOCOL_VERSION = 2
-#: SSH 配对是有界等待：对端 TCP 吞包时必须在有限时间内响亮失败，绝不无限挂起
-#: （``to_thread`` 不可被取消，故上界必须落在 subprocess 自身）。
+#: SSH 配对的两次尝试共享同一有限期限。
 PAIRING_SSH_TIMEOUT_SECONDS = 30.0
 DEFAULT_REMOTE_PAIR_COMMAND = "boxteam gateway issue-federation-token"
 WINDOWS_SOURCE_PAIR_COMMAND = (
@@ -197,13 +196,7 @@ def obtain_pairing_credential_over_ssh(
     )
     deadline = time.monotonic() + PAIRING_SSH_TIMEOUT_SECONDS
     try:
-        result = subprocess.run(
-            [*command, remote_command],
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=PAIRING_SSH_TIMEOUT_SECONDS,
-        )
+        result = capture_ssh_command([*command, remote_command], timeout=PAIRING_SSH_TIMEOUT_SECONDS)
         if (
             remote_pair_command is None
             and pairing_command == DEFAULT_REMOTE_PAIR_COMMAND
@@ -220,13 +213,7 @@ def obtain_pairing_credential_over_ssh(
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise subprocess.TimeoutExpired(command, PAIRING_SSH_TIMEOUT_SECONDS)
-            result = subprocess.run(
-                [*command, installed_command],
-                check=False,
-                capture_output=True,
-                text=True,
-                timeout=remaining,
-            )
+            result = capture_ssh_command([*command, installed_command], timeout=remaining)
     except subprocess.TimeoutExpired as error:
         # 复用联邦既有稳定错误码，与 channel 超时同一口径；不新造第二条超时语义。
         raise FederationError(

@@ -10,7 +10,9 @@ export async function verifyDefaultScope({ page, command, api, result, fileUri, 
     body: JSON.stringify({ root_path: stoppedWorkspace, name: '范围隔离 C' }) });
   const registered = (await api('/api/gateway/workspaces?check_health=false')).data.items.find(item => item.name === '范围隔离 C');
   if (!registered?.workspace_id || !registered.gateway_id) throw new Error('C 注册回执缺少稳定工作区身份');
+  // 只卸载 C。发送 generation 和成员清单会请求停止整个共享 Backend。
   const stopped = (await api(`/api/gateway/workspaces/${registered.workspace_id}/runtime/stop`, { method: 'POST' })).data;
+  expect(stopped.affected_workspace_ids).toEqual([registered.workspace_id]);
   expect(stopped.status).toBe('stopped');
   await page.reload({ waitUntil: 'domcontentloaded' });
   await expect(page.getByTestId(`workspace-node-${JSON.stringify([registered.gateway_id, registered.workspace_id])}`)).toContainText('范围隔离 C');
@@ -143,8 +145,6 @@ export async function verifyDefaultScope({ page, command, api, result, fileUri, 
     page.off('requestfailed', observeCancellation);
     await Promise.all(responseReads);
     await command('workbench.action.closeAllEditors');
-    const current = (await api('/api/gateway/workspaces?check_health=false')).data.items.find(item => item.workspace_id === registered.workspace_id);
-    await api(`/api/gateway/managed-workspaces/${registered.workspace_id}?force=true`, { method: 'DELETE',
-      body: JSON.stringify({ expected_backend_generation: current.backend_generation, expected_workspace_ids: current.affected_workspace_ids }) });
+    await api(`/api/gateway/managed-workspaces/${registered.workspace_id}`, { method: 'DELETE' });
   }
 }

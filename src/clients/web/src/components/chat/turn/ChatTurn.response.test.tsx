@@ -111,6 +111,7 @@ describe("ChatTurn response 展示", () => {
   value.messageStream = {
     connectionStatus: "terminal",
     streamStatus: "completed",
+    terminalOutcome: "completed_empty",
     lastEventSeq: 3,
     failure: null,
     resumable: false,
@@ -131,6 +132,26 @@ describe("ChatTurn response 展示", () => {
     expect(html).not.toContain("Turn detail 最终正文");
     expect(html).toContain('aria-expanded="false"');
     expect(html).not.toContain("尚未开始");
+  });
+
+  test("有最终回答的消息流等权威正文到达再显示成功", () => {
+    const value = conversation("done");
+    value.displayMode = "live";
+    value.source = "pending";
+    value.turnStatus = "completed";
+    value.activityStats = { duration_ms: 2600, item_count: 1 };
+    value.messageStream = {
+      connectionStatus: "terminal", streamStatus: "completed", terminalOutcome: "completed",
+      lastEventSeq: 3, failure: null, resumable: false,
+    };
+    const final = value.responseItems![0]!;
+    const streaming = { ...final, kind: "text" as const, projection: "streaming" as const, final: false };
+    const waiting = renderToStaticMarkup(<ChatTurn {...chatTurnProps({ ...value, responseItems: [streaming] })} />);
+    expect(waiting).not.toContain("codicon-check");
+    expect(waiting).toContain('aria-expanded="true"');
+    const settled = renderToStaticMarkup(<ChatTurn {...chatTurnProps(value)} />);
+    expect(settled).toContain("codicon-check");
+    expect(settled).toContain('class="chat-markdown chat-response-bubble"');
   });
 
   test("消息流已完成时不显示残留的 snapshot 缺口提示", () => {

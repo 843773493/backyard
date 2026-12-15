@@ -8,10 +8,10 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
+from boxteam_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
@@ -62,6 +62,7 @@ async def test_text_branch_failure_remote_cancel_and_explicit_retry(
                                       schema_path=root / ".boxteam/workspace_schema.jsonc")
         (target / "recover.txt").write_text(f"textrecovery {target.name} original\n", encoding="utf-8")
         (target / "cancel.txt").write_text(f"textcancel {target.name} original\n", encoding="utf-8")
+        (target / "stale.txt").write_text(f"textstale {target.name} original\n" * (520 if target.name == "A" else 1), encoding="utf-8")
         (target / "identity.txt").write_text("".join(f"{query} {target.name} original\n"
             for query in ("identityretry", "identityeditor", "identityafter")), encoding="utf-8")
     gateway = start_gateway_process(workspace_root=workspaces[0], default_backend_url=None, port=search_gateway_port,
@@ -69,14 +70,14 @@ async def test_text_branch_failure_remote_cancel_and_explicit_retry(
         boxteam_home=context.boxteam_home_for_node(request.node.nodeid), artifacts_dir=context.artifacts_dir / "gateway",
         extra_env={"BOXTEAM_WEB_ASSETS": str(recovery_assets), "LITELLM_LOCAL_MODEL_COST_MAP": "true"})
     output = context.artifacts_dir / f"text-{scenario}.json"
-    supervisor = context.project_root / "app/runtime" / ("windows_job.py" if sys.platform == "win32" else "posix_job.py")
-    command = [sys.executable, str(supervisor), "--memory-limit-kb", "4194304", "--timeout-seconds", "120", "--",
+    command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "120", "--",
                "node", "tests/integration/clients/web/quick_access/text_search_recovery.mjs"]
     try:
         with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
             completed = await asyncio.to_thread(subprocess.run, command, cwd=context.project_root,
                 env={**os.environ, **temporary, "BOXTEAM_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
                      "BOXTEAM_BROWSER_RESULT_PATH": str(output), "BOXTEAM_RECOVERY_WORKSPACE_B": str(workspaces[1]),
+                     "BOXTEAM_RECOVERY_WORKSPACE_A": str(workspaces[0]),
                      "BOXTEAM_TEXT_SEARCH_SCENARIO": scenario,
                      "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium}, capture_output=True, timeout=135, check=False)
         (context.artifacts_dir / "browser.stdout.raw").write_bytes(completed.stdout)
@@ -88,6 +89,7 @@ async def test_text_branch_failure_remote_cancel_and_explicit_retry(
         if scenario == "recovery":
             assert result["failedKeepsSibling"] and result["cancelledKeepsSibling"] and result["retryOnlyFailedBranch"]
             assert result["closedRetryAbortsRead"]
+            assert result["requeryOnlyInvalidatedBranch"]
         else:
             assert result["identityRevokesCandidates"] and result["identityCancelsRetry"] and result["identityCancelsSearchEditor"]
             assert result["newQueryUsesFrozenEditorScope"] and result["reopenUsesNewIdentity"]

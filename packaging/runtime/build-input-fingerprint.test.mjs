@@ -17,8 +17,8 @@ for (const kind of ["workspace", "artifacts"]) {
 }
 const moduleUrl = new URL("./build-input-fingerprint.mjs", import.meta.url).href;
 const golden = {
-  "linux-x64": "2b2d85c6e899e711235aab0d19d92cc133e7dfbfa8188240e765ee3f957ee1f2",
-  "windows-x64": "5b220a575cabe5867777e3eca5b2ac9c4967372abc8019633796ad7256ad08d6",
+  "linux-x64": "20c5ec5bcd51dbcd39fd5149d615b10b39b22fd3c7aaee9e7d69b5e7ce747ffd",
+  "windows-x64": "fef36f24d10df9cccfe8c3bc47fc0414813cb242ef46c62b5189e1f378832bf0",
 };
 
 function sourceFixture(targetPlatform, scenario) {
@@ -40,8 +40,10 @@ function sourceFixture(targetPlatform, scenario) {
     ["plugins/input.mjs", "export {};\n"],
     ["packages/ui/package.json", "{}"],
     ["packages/launcher/input.mjs", "export {};\n"],
+    ["packages/process-runtime/src/linux/supervise.c", "/* supervisor fixture */\n"],
     ["packaging/runtime/input.mjs", "export {};\n"],
     ["scripts/install/runtime-postinstall.mjs", "// install\n"],
+    ["scripts/build-process-runtime.mjs", "// process runtime build\n"],
     ["scripts/release/package-runtime.mjs", "// runtime\n"],
     ["scripts/release/internal/package-product.mjs", "// packaging\n"],
     ["scripts/release/source-policy.mjs", "// source policy\n"],
@@ -216,14 +218,19 @@ describe("构建输入指纹的文件读取", () => {
       writeFileSync(source, "# 原 SDK 实现\n");
       const fingerprint = () => computeBuildInputFingerprint({ projectRoot, targetPlatform });
       const original = fingerprint();
-      for (const relative of ["sdk/python/src/boxteam_plugin_sdk.egg-info/PKG-INFO", "sdk/python/build/lib/cached.py"]) {
+      for (const relative of ["sdk/python/src/boxteam_plugin_sdk.egg-info/PKG-INFO", "sdk/python/build/lib/cached.py",
+        "packages/process-runtime/bindings/python/boxteam_process_runtime.egg-info/PKG-INFO",
+        "packages/process-runtime/bindings/python/build/lib/cached.py"]) {
         const file = path.join(projectRoot, relative);
         mkdirSync(path.dirname(file), { recursive: true });
         writeFileSync(file, "安装时生成的元数据与缓存\n");
       }
       expect(fingerprint()).toBe(original);
       writeFileSync(source, "# 修改后的 SDK 实现\n");
-      expect(fingerprint()).not.toBe(original);
+      const updatedSdk = fingerprint();
+      expect(updatedSdk).not.toBe(original);
+      writeFileSync(path.join(projectRoot, "packages/process-runtime/src/linux/supervise.c"), "/* modified */\n");
+      expect(fingerprint()).not.toBe(updatedSdk);
     });
 
     test(`${targetPlatform}在POSIX和Windows路径规则下使用相同顺序及指纹`, () => {
@@ -457,7 +464,7 @@ describe("构建输入指纹的文件读取", () => {
         expect(result.bufferCount).toBe(1);
         expect(result.maxRequestedBytes).toBeLessThanOrEqual(64 * 1024);
         expect(result.reads).toBeGreaterThan(16);
-        expect(result.opens).toBe(22);
+        expect(result.opens).toBe(24);
         expect(result.closes).toBe(result.opens);
         expect(result.remainingDescriptors).toBe(0);
         if (scenario === "bounded") {

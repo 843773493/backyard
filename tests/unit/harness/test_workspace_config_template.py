@@ -16,7 +16,7 @@ def test_render_preserves_config_values_and_normalizes_local_schema() -> None:
     source = '''{
         // 测试配置可以包含注释、中文与嵌套值。
         "$schema": "../../workspace_schema.jsonc",
-        "config_version": 6,
+        "config_version": 7,
         "settings": {"model_options": {"name": "测试模型", "options": [1, 2]}}
     }'''
 
@@ -24,7 +24,7 @@ def test_render_preserves_config_values_and_normalizes_local_schema() -> None:
 
     assert json.loads(rendered) == {
         "$schema": "./workspace_schema.jsonc",
-        "config_version": 6,
+        "config_version": 7,
         "settings": {"model_options": {"name": "测试模型", "options": [1, 2]}},
     }
     assert "测试模型" in rendered
@@ -76,8 +76,8 @@ def test_unchanged_source_is_parsed_once_and_changed_source_is_not_stale(
         return parse(source)
 
     monkeypatch.setattr(workspaces.commentjson, "loads", observe_parse)
-    original = '{"config_version":6,"settings":{"cache_probe":"original"}}'
-    changed = '{"config_version":6,"settings":{"cache_probe":"changed"}}'
+    original = '{"config_version":7,"settings":{"cache_probe":"original"}}'
+    changed = '{"config_version":7,"settings":{"cache_probe":"changed"}}'
 
     first = workspaces.render_test_workspace_config(original)
     assert workspaces.render_test_workspace_config(original) == first
@@ -88,7 +88,7 @@ def test_unchanged_source_is_parsed_once_and_changed_source_is_not_stale(
     assert json.loads(updated)["settings"]["cache_probe"] == "changed"
 
 
-@pytest.mark.parametrize("source", ['{}', '{"config_version":3,"llm":{}}', '{"config_version":6}'])
+@pytest.mark.parametrize("source", ['{}', '{"config_version":3,"llm":{}}', '{"config_version":7}'])
 def test_render_rejects_old_or_incomplete_documents(source: str) -> None:
     with pytest.raises(ValueError, match="v6"):
         workspaces.render_test_workspace_config(source)

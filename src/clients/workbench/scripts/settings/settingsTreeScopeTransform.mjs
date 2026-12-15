@@ -10,10 +10,8 @@ export const settingsTreeScopeSourcePaths = [
 export function transformSettingsTreeScope(root, path, contents, replaceOnce) {
   const upstream = join(root, 'upstream');
   if (path === join(upstream, settingsTreeScopeSourcePaths[0])) {
-    contents = `import { isDefaultWorkbenchWorkspace, isPlaceholderFolder } from ${JSON.stringify(resolve(root, 'src/workspace/filesystem.js'))};\n` + contents;
     contents = replaceOnce(contents, '\tget settingsTarget(): SettingsTarget | null {', `\tprivate normalizeTarget(target: SettingsTarget): SettingsTarget {
-		return (target instanceof URI && isPlaceholderFolder(target))
-			|| (target === ConfigurationTarget.WORKSPACE && isDefaultWorkbenchWorkspace(this.contextService.getWorkspace()))
+		return target instanceof URI || target === ConfigurationTarget.WORKSPACE
 			? ConfigurationTarget.USER_LOCAL : target;
 	}
 
@@ -21,7 +19,7 @@ export function transformSettingsTreeScope(root, path, contents, replaceOnce) {
     contents = replaceOnce(contents, '\t\tparent: HTMLElement,\n\t\toptions: ISettingsTargetsWidgetOptions', '\t\tprivate readonly parent: HTMLElement,\n\t\toptions: ISettingsTargetsWidgetOptions');
     contents = replaceOnce(contents, '\t\tthis._settingsTarget = settingsTarget;', '\t\tthis._settingsTarget = settingsTarget === null ? null : this.normalizeTarget(settingsTarget);');
     contents = replaceOnce(contents, '\tprivate async update(): Promise<void> {',
-      '\tprivate async update(): Promise<void> {\n\t\tthis.parent.hidden = isDefaultWorkbenchWorkspace(this.contextService.getWorkspace());');
+      '\tprivate async update(): Promise<void> {\n\t\tthis.parent.hidden = true;');
     contents = replaceOnce(contents, 'export interface ISettingsTargetsWidgetOptions {',
       'export interface ISettingsTargetsWidgetOptions {\n\tbeforeTargetChange?: () => Promise<void>;');
     contents = replaceOnce(contents, '\tupdateTarget(settingsTarget: SettingsTarget): Promise<void> {',

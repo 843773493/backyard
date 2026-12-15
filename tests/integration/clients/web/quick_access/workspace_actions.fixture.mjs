@@ -51,6 +51,7 @@ export async function workspaceControlContract(mode) {
         owner: 'workspace_discovery', message: '原控制面续页拒绝',
         code: mode === 'cursor-invalid' ? 'stale_workspace_discovery_cursor' : 'deadline',
         reason: mode === 'cursor-invalid' ? 'navigation_revision' : 'deadline', retryable: mode === 'page-failure',
+        requery: mode === 'cursor-invalid',
       } }, { status: 409, headers: { 'X-Request-ID': 'discovery-rejected' } });
       if (mode === 'late' || mode === 'action-manageBackend' || mode === 'action-reconnect' || params.cursor || count > 1 && mode === 'cursor-invalid') return success(page(1));
       if (['page-failure', 'cursor-invalid'].includes(mode)) return success(page(0, false));

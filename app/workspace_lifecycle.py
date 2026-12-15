@@ -145,8 +145,8 @@ class WorkspaceLifespan:
             ("node_debug.close", container.node_debug_service.close),
             ("terminal_completion_notification.shutdown", container.terminal_completion_notification_service.shutdown),
             ("activity.unregister", partial(container.job_event_bus.unregister_durable_listener, self.record_session_activity)),
-            ("thread_initial_execution.unregister", partial(container.job_event_bus.unregister_durable_listener, container.thread_initial_execution_service.on_event)),
-            ("thread_initial_execution.stop", container.thread_initial_execution_service.stop),
+            ("delegated_result_delivery.unregister", partial(container.job_event_bus.unregister_durable_listener, container.delegated_result_delivery.on_event)),
+            ("delegated_result_delivery.stop", container.delegated_result_delivery.stop),
             ("communication.unregister", partial(container.job_event_bus.unregister_durable_listener, container.session_communication_service.observations.on_event)),
             ("communication.stop", container.session_communication_service.stop),
             ("config.close", container.config_service.close),
@@ -432,10 +432,12 @@ class WorkspaceLifespan:
             git = container.workspace_service.git
             git.configure_watches(config.get("runtime", {}).get("workspace", {}).get("git", {}).get("realtime_worktrees", []))
             git.start(container.workspace_file_watch_service, container.workspace_service.file_operations)
+            with _workspace_startup_stage(container, "trace_event_store.validate_storage_formats"):
+                await run_sync_shielded(container.trace_event_store.validate_storage_formats)
             with _workspace_startup_stage(container, "trace_event_recorder.start"):
                 await container.trace_event_recorder.start()
             with _workspace_startup_stage(container, "job_event_bus.register_durable_listeners"):
-                await container.job_event_bus.register_durable_listener(container.thread_initial_execution_service.on_event)
+                await container.job_event_bus.register_durable_listener(container.delegated_result_delivery.on_event)
                 await container.job_event_bus.register_durable_listener(self.record_session_activity)
             with _workspace_startup_stage(container, "runtime_service.reconcile_stale_executions"):
                 await container.checkpointer.recover_internal_interrupts()
@@ -491,6 +493,8 @@ class WorkspaceLifespan:
                 resumed = await container.job_service.start_restored_executions() if container.job_service.accepting_jobs else 0
             if resumed:
                 logger.info("已从原 pending tools checkpoint 续接 %s 个 Job", resumed)
+            with _workspace_startup_stage(container, "thread_deletion.recover"):
+                await container.session_service.thread_deletion.recover()
             with _workspace_startup_stage(container, "thread_archives.recover"):
                 await container.session_service.recover_thread_archives()
             with _workspace_startup_stage(container, "navigation_operations.start"):
@@ -530,6 +534,13 @@ class WorkspaceLifespan:
                     MaintenanceTask(
                         "workspace-compaction-policy-prune", interval_ms, False,
                         container.summarization_compactor.prune_policy,
+                    ),
+                    MaintenanceTask(
+                        "workspace-message-stream-retire", interval_ms, False,
+                        partial(
+                            container.message_stream_store.retire_settled_streams,
+                            container.checkpointer, container.session_service.message_stream_retirement_admission,
+                        ),
                     ),
                     MaintenanceTask(
                         "browser-orphan-sweep", 1000, True,

@@ -12,8 +12,8 @@ import { stopLauncher } from "./stop.mjs";
 import { LAUNCHER_STARTUP_TIMEOUT_MS } from "./gateway/client.mjs";
 import { verifyInstalledWorkspace } from "./gateway/product-readiness.mjs";
 
-export function assertRuntimeCanSwitch(runtime, environment) {
-  const preview = initializeUserConfiguration({ runtime, environment, args: ["--preview"] });
+async function assertRuntimeCanSwitch(runtime, environment, processRuntimeRoot) {
+  const preview = await initializeUserConfiguration({ runtime, environment, processRuntimeRoot, args: ["--preview"] });
   const report = JSON.parse(preview.output);
   if (report.read_only !== true || report.upgrade_required !== false) {
     throw new Error(`目标 ${runtime.version} 需要先完成显式数据维护：${preview.output}`);
@@ -65,7 +65,7 @@ export async function switchNpmRuntime(runtime, boxteamHome, environment) {
     if (!running) return null;
     const oldRuntime = loadRuntimeManifest(old.manifest_path);
     assertRuntimeResources(oldRuntime);
-    assertRuntimeCanSwitch(runtime, environment);
+    await assertRuntimeCanSwitch(runtime, environment);
     await writeFile(file, JSON.stringify({
       token, pid: process.pid, from: old.manifest_path, to: runtime.manifestPath, from_pid: old.pid, npm_entry: owner,
     }), { flag: "wx", mode: 0o600 });
@@ -95,7 +95,8 @@ export async function switchNpmRuntime(runtime, boxteamHome, environment) {
       if (target?.child.pid && target.child.exitCode === null && target.child.signalCode === null) {
         await once(target.child, "exit", { signal: AbortSignal.timeout(5_000) });
       }
-      assertRuntimeCanSwitch(current.oldRuntime, environment);
+      // 恢复预检使用当前 Launcher 的监督器，目标 Python 和配置源码仍来自原代。
+      await assertRuntimeCanSwitch(current.oldRuntime, environment, runtime.applicationRoot);
       const recovery = startGeneration(current.oldRuntime, environment, token);
       await confirmGeneration(recovery, current.oldRuntime, boxteamHome);
       await rm(file);

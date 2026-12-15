@@ -1679,11 +1679,38 @@ message UserQuestionDTO {
   string created_at = 5;
 }
 
+message ThreadActivityNotice {
+  string notice_id = 1;
+  string kind = 2;
+  string status = 3;
+  optional string message = 4;
+}
+
+message ThreadActivityNoticePage {
+  repeated ThreadActivityNotice items = 1;
+  optional string next_after = 2;
+}
+
+message ThreadNoticeScope {
+  repeated string notice_ids = 1;
+}
+
+message ThreadNoticeState {
+  string session_id = 1;
+  string thread_id = 2;
+  int64 revision = 3;
+  repeated string acknowledged_ids = 4;
+  repeated string covered_ids = 5;
+  repeated string rejected_ids = 6;
+}
+
 message UserQuestionSummaryDTO {
   string session_id = 1;
   string thread_id = 2;
   int64 count = 3;
   int64 revision = 4;
+  optional string deleted_id = 5;
+  optional int64 cleared_through = 6;
 }
 
 message UserQuestionPageDTO {
@@ -1693,6 +1720,8 @@ message UserQuestionPageDTO {
   int64 revision = 4;
   repeated UserQuestionDTO items = 5;
   optional int64 next_before = 6;
+  optional string deleted_id = 7;
+  optional int64 cleared_through = 8;
 }
 
 message PendingRequestPolicyUpdateRequest {
@@ -2231,6 +2260,7 @@ message ThreadCompactionStatusDTO {
   string status = 3;
   optional string task_id = 4;
   optional string error = 5;
+  optional int64 attempt = 6;
 }
 
 // 仅标识封存来源，不是当前资源定位器或访问凭据。
@@ -3268,6 +3298,27 @@ message ThreadSelectionDTO {
   ArchiveOperationDTO thread_archive_operation = 11;
   optional string display_title = 12;
   optional string reasoning_effort = 13;
+  ThreadDeleteResultDTO thread_delete_operation = 14;
+}
+
+message ThreadDeleteRequest {
+  string operation_id = 1;
+  int64 expected_session_node_revision = 2;
+  int64 expected_thread_catalog_revision = 3;
+}
+
+message ThreadDeleteResultDTO {
+  string session_id = 1;
+  string thread_id = 2;
+  string operation_id = 3;
+  string state = 4;
+  int64 receipt_revision = 5;
+  optional int64 committed_revision = 6;
+  optional string error_code = 7;
+  optional string error_detail = 8;
+  optional string parent_operation_id = 9;
+  optional string parent_settlement = 10;
+  optional int64 parent_receipt_revision = 11;
 }
 
 message ThreadArchiveRequest {
@@ -3660,6 +3711,21 @@ message ThreadToolResultListDTO {
   int64 source_view_revision = 6;
 }
 
+// 精确正文起点；Item 与 Turn 二选一。码点位置仅适用于 Item。
+message TurnMessageSearchAnchor {
+  optional string item_id = 1;
+  optional string turn_id = 2;
+  optional int64 codepoint = 3;
+}
+
+message TurnMessageSearchNavigation {
+  // before 从起点向旧消息查找，after 向新消息查找。
+  string direction = 1;
+  // user、final、assistant 分别表示用户、模型最终回复及模型过程正文。
+  repeated string scopes = 2;
+  optional TurnMessageSearchAnchor anchor = 3;
+}
+
 // 精确 SessionThread 的字面量正文搜索；cursor 仅由历史 owner 解释。
 message TurnMessageSearchRequest {
   string query = 1;
@@ -3667,6 +3733,7 @@ message TurnMessageSearchRequest {
   optional string cursor = 3;
   // 省略为用户／助手消息；tool_result 必须显式选择，不混合正文类别。
   optional string category = 4;
+  optional TurnMessageSearchNavigation navigation = 5;
 }
 
 // 零基 Unicode 码点半开区间，独立于展示片段。

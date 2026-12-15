@@ -2,8 +2,6 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import aclosing
-from dataclasses import dataclass
-from typing import Literal
 
 from app.abstractions.job_service import JobServiceProtocol
 from app.core import session_subtree_delete
@@ -11,7 +9,6 @@ from app.core.identifier import create_prefixed_id
 from app.core.session_catalog_resolver import SessionCatalogPathResolver
 from app.core.session_catalog_store.contracts import CatalogTransactionHook
 from app.core.session_subtree_delete import SubtreeDeleteResult
-from app.schemas.internal_v2.session import SessionDTO
 from app.schemas.internal_v2.session_navigation.operations import (
     AutoSessionTitleCommand,
     NavigationEventsPageDTO,
@@ -22,8 +19,8 @@ from app.schemas.internal_v2.session_navigation.operations import (
     NavigationSnapshotDTO,
 )
 from app.services.business.session_navigation.catalog_query import (
-    CATALOG_PROJECTION_REVISION,
-    catalog_projection_revision,
+    CATALOG_PROJECTION_RULES_VERSION,
+    compute_catalog_view_revision,
 )
 from app.services.business.session_navigation.executor import NavigationMutationExecutor
 from app.services.business.session_navigation.operations_service import (
@@ -70,12 +67,6 @@ def _raise_for_rejected(record: NavigationMutationRecord) -> None:
     ):
         raise ValueError(detail)
     raise RuntimeError(detail)
-
-
-@dataclass(frozen=True, slots=True)
-class AutoSessionTitleMutationResult:
-    outcome: Literal["applied", "not_applicable"]
-    session: SessionDTO
 
 
 class SessionCatalogService(SessionCatalogReadService):
@@ -232,51 +223,11 @@ class SessionCatalogService(SessionCatalogReadService):
         self.invalidate()
         return parent_node_id or None
 
-    async def auto_title_session(
-        self,
-        session_id: str,
-        *,
-        expected_title: str,
-        title: str,
-    ) -> AutoSessionTitleMutationResult:
-        """提交内部默认来源 + 原标题 + revision CAS，并读取终态后的权威 Session。"""
-        if expected_title not in SessionService.DEFAULT_SESSION_TITLES:
-            raise ValueError(
-                f"自动标题只能替换默认标题: session_id={session_id}, "
-                f"expected_title={expected_title!r}"
-            )
-        if self.operations.node_kind(session_id) != "session":
-            raise KeyError(f"会话不存在: {session_id}")
-        command = AutoSessionTitleCommand(
-            client_operation_id=create_prefixed_id("op"),
-            base_catalog_revision=self._catalog_revision(),
-            expected_revision=self.operations.node_revision(session_id),
-            target_node_id=session_id,
-            expected_title=expected_title,
-            name=title,
-        )
-        scope = self._scope()
-        await self.operations.enqueue_auto_session_title(command, scope)
-        receipt = await self.operations.await_terminal(
-            command.client_operation_id,
-            scope,
-        )
-        session = await self._session_service.get(session_id)
-        if receipt.state == "committed":
-            self.invalidate()
-            if session.title == title and session.title_source == "auto":
-                return AutoSessionTitleMutationResult("applied", session)
-            return AutoSessionTitleMutationResult("not_applicable", session)
-        if receipt.error_code == "session_title_not_applicable":
-            return AutoSessionTitleMutationResult("not_applicable", session)
-        _raise_for_rejected(receipt)
-        raise RuntimeError("自动标题队列返回了未知终态")
-
-    async def enqueue_assisted_title(
+    async def enqueue_auto_title(
         self, session_id: str, *, operation_id: str, title: str, expected_revision: int,
         expected_title: str, fork_creation_key: str | None,
     ) -> None:
-        """结果已提交，恢复以相同身份重交目录操作，绝不等待目录执行。"""
+        """将冻结的自动标题提交给原目录队列，由该队列负责结算。"""
         command = AutoSessionTitleCommand(
             client_operation_id=operation_id, base_catalog_revision=self._catalog_revision(),
             expected_revision=expected_revision, target_node_id=session_id, name=title,
@@ -333,15 +284,15 @@ class SessionCatalogService(SessionCatalogReadService):
                 "会话目录权威版本低于读取下限: "
                 f"catalog_revision={snapshot.catalog_revision}, minimum_catalog_revision={minimum_catalog_revision}"
             )
-        snapshot.projection_revision = catalog_projection_revision(
-            snapshot.catalog_revision, CATALOG_PROJECTION_REVISION,
+        snapshot.projection_revision = compute_catalog_view_revision(
+            snapshot.catalog_revision, CATALOG_PROJECTION_RULES_VERSION,
         )
         return snapshot
 
     async def navigation_changes(self):
         async with aclosing(self.operations.changes()) as changes:
             async for snapshot in changes:
-                snapshot.projection_revision = catalog_projection_revision(snapshot.catalog_revision, CATALOG_PROJECTION_REVISION)
+                snapshot.projection_revision = compute_catalog_view_revision(snapshot.catalog_revision, CATALOG_PROJECTION_RULES_VERSION)
                 yield snapshot
 
     def navigation_events(

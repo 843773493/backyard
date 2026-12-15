@@ -10,6 +10,8 @@ from httpx import AsyncClient, HTTPStatusError, RequestError, Timeout, TimeoutEx
 
 from app.abstractions.terminal.resources import (
     TERMINAL_EXECUTION_CAPACITY_CODE,
+    TERMINAL_INDEPENDENT_REJECTIONS,
+    IndependentTerminalCommand,
     TerminalPluginDisabled,
     TerminalRequestError,
 )
@@ -59,6 +61,10 @@ class TerminalPluginClient:
         self._revision: str | None = None
         self._http_client: AsyncClient | None = None
 
+    @property
+    def request_timeout_seconds(self) -> float:
+        return DEFAULT_TERMINAL_REQUEST_TIMEOUT_SECONDS
+
     async def aclose(self) -> None:
         if self._http_client is not None:
             await self._http_client.aclose()
@@ -91,6 +97,7 @@ class TerminalPluginClient:
         agent_id: str | None = None,
         cols: int = 100,
         rows: int = 30,
+        independent: IndependentTerminalCommand | None = None,
     ) -> dict[str, object]:
         payload = {
             "terminal_id": terminal_id,
@@ -101,6 +108,7 @@ class TerminalPluginClient:
             "cwd": cwd,
             "cols": cols,
             "rows": rows,
+            **({"independent": independent} if independent is not None else {}),
         }
         response = await self._json_request("POST", "/api/terminals", payload)
         return self._require_normalized_terminal_record(response)
@@ -329,10 +337,10 @@ class TerminalPluginClient:
         try:
             # 单次传输共用总预算，取消时关闭 socket，不遗留线程池请求。
             if self._http_client is None:
-                self._http_client = AsyncClient(timeout=DEFAULT_TERMINAL_REQUEST_TIMEOUT_SECONDS,
+                self._http_client = AsyncClient(timeout=self.request_timeout_seconds,
                     trust_env=False, follow_redirects=False, verify=auxiliary_service_tls_context())
             headers = plugin_headers(binding)
-            async with asyncio.timeout(DEFAULT_TERMINAL_REQUEST_TIMEOUT_SECONDS):
+            async with asyncio.timeout(self.request_timeout_seconds):
                 response = await self._http_client.request(
                     method, url, content=body,
                     params=[*plugin_query(binding), *(query or [])],
@@ -358,6 +366,8 @@ class TerminalPluginClient:
                 if isinstance(payload, dict):
                     error.creation_receipt = payload.get("creation_receipt")
                     limit = payload.get("limit")
+                    if isinstance(code := payload.get("code"), str):
+                        error.independent_rejection = TERMINAL_INDEPENDENT_REJECTIONS.get(code)
                     if payload.get("code") == TERMINAL_EXECUTION_CAPACITY_CODE and type(limit) is int and limit > 0:
                         error.capacity_limit = limit
             elif method == "POST" and path.endswith("/write") and exc.response.status_code == 409:
@@ -367,6 +377,8 @@ class TerminalPluginClient:
                     payload = None
                 if isinstance(payload, dict) and payload.get("code") == "terminal_input_not_accepted":
                     raise ResourceRequestNotDispatched("原终端当前不能接纳输入，请查询其状态。") from exc
+                if isinstance(payload, dict) and payload.get("code") == "terminal_independent_input_not_allowed":
+                    raise ResourceRequestNotDispatched("独立后台命令只支持读取输出，不能写入输入。") from exc
             raise error from exc
         except TimeoutException as exc:
             raise TimeoutError("终端管理器传输超时") from exc

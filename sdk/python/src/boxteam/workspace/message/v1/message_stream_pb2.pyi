@@ -533,7 +533,7 @@ class ModelCallSnapshot(_message.Message):
     def __init__(self, model_call_id: _Optional[str] = ..., attempt: _Optional[int] = ..., status: _Optional[str] = ..., outcome: _Optional[str] = ..., completion_reason: _Optional[str] = ..., retryable: _Optional[bool] = ..., model: _Optional[str] = ..., started_seq: _Optional[int] = ..., last_event_seq: _Optional[int] = ..., completed_seq: _Optional[int] = ..., started_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., updated_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., completed_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., usage: _Optional[_Union[_public_pb2.TurnModelTokenUsageDTO, _Mapping]] = ...) -> None: ...
 
 class Activity(_message.Message):
-    __slots__ = ("activity_id", "kind", "parent_activity_id", "scope_ref", "status", "outcome", "summary", "cancellable", "resumable", "side_effect_policy", "resource_refs", "detail", "detail_ref", "updated_at", "detail_available", "detail_error", "started_seq", "last_event_seq", "completed_seq", "started_at", "completed_at")
+    __slots__ = ("activity_id", "kind", "parent_activity_id", "scope_ref", "status", "outcome", "summary", "cancellable", "resumable", "side_effect_policy", "resource_refs", "detail", "detail_ref", "updated_at", "detail_available", "detail_error", "started_seq", "last_event_seq", "completed_seq", "started_at", "completed_at", "settled_by_stream_failure")
     ACTIVITY_ID_FIELD_NUMBER: _ClassVar[int]
     KIND_FIELD_NUMBER: _ClassVar[int]
     PARENT_ACTIVITY_ID_FIELD_NUMBER: _ClassVar[int]
@@ -555,6 +555,7 @@ class Activity(_message.Message):
     COMPLETED_SEQ_FIELD_NUMBER: _ClassVar[int]
     STARTED_AT_FIELD_NUMBER: _ClassVar[int]
     COMPLETED_AT_FIELD_NUMBER: _ClassVar[int]
+    SETTLED_BY_STREAM_FAILURE_FIELD_NUMBER: _ClassVar[int]
     activity_id: str
     kind: str
     parent_activity_id: str
@@ -576,7 +577,8 @@ class Activity(_message.Message):
     completed_seq: int
     started_at: _timestamp_pb2.Timestamp
     completed_at: _timestamp_pb2.Timestamp
-    def __init__(self, activity_id: _Optional[str] = ..., kind: _Optional[str] = ..., parent_activity_id: _Optional[str] = ..., scope_ref: _Optional[str] = ..., status: _Optional[_Union[ActivityStatus, str]] = ..., outcome: _Optional[_Union[ActivityOutcome, str]] = ..., summary: _Optional[str] = ..., cancellable: _Optional[bool] = ..., resumable: _Optional[bool] = ..., side_effect_policy: _Optional[str] = ..., resource_refs: _Optional[_Iterable[str]] = ..., detail: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., detail_ref: _Optional[str] = ..., updated_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., detail_available: _Optional[bool] = ..., detail_error: _Optional[str] = ..., started_seq: _Optional[int] = ..., last_event_seq: _Optional[int] = ..., completed_seq: _Optional[int] = ..., started_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., completed_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ...) -> None: ...
+    settled_by_stream_failure: bool
+    def __init__(self, activity_id: _Optional[str] = ..., kind: _Optional[str] = ..., parent_activity_id: _Optional[str] = ..., scope_ref: _Optional[str] = ..., status: _Optional[_Union[ActivityStatus, str]] = ..., outcome: _Optional[_Union[ActivityOutcome, str]] = ..., summary: _Optional[str] = ..., cancellable: _Optional[bool] = ..., resumable: _Optional[bool] = ..., side_effect_policy: _Optional[str] = ..., resource_refs: _Optional[_Iterable[str]] = ..., detail: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., detail_ref: _Optional[str] = ..., updated_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., detail_available: _Optional[bool] = ..., detail_error: _Optional[str] = ..., started_seq: _Optional[int] = ..., last_event_seq: _Optional[int] = ..., completed_seq: _Optional[int] = ..., started_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., completed_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., settled_by_stream_failure: _Optional[bool] = ...) -> None: ...
 
 class ResourceRef(_message.Message):
     __slots__ = ("resource_id", "lease_id", "operation_id", "status")

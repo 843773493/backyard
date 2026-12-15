@@ -70,7 +70,10 @@ def test_restart_process_uses_validated_command_and_platform_options(
 
     with monkeypatch.context() as platform_patch:
         platform_patch.setattr(process_lifecycle, "os", SimpleNamespace(name=platform_name, environ=process_lifecycle.os.environ))
-        platform_patch.setattr("app.gateway.runtime.process_logs.ProcessLogOwnership.bind_process", lambda *_: None)
+        def bind_log(_ownership, pid, *, supervisor_pid):
+            assert pid == Process.pid and supervisor_pid is None
+
+        platform_patch.setattr("app.gateway.runtime.process_logs.ProcessLogOwnership.bind_process", bind_log)
         if platform_name == "nt":
             process_group_flag = getattr(
                 subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200

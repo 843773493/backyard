@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, cast
@@ -62,7 +62,6 @@ from app.services.orchestration.background_work.registry import BackgroundTaskRe
 
 if TYPE_CHECKING:
     from langchain_core.language_models.chat_models import BaseChatModel
-    from langchain_core.tools import BaseTool
 
     from app.agents.graph_binding import GraphBinding
     from app.agents.instruction_producers import InstructionProducerSpec
@@ -281,8 +280,6 @@ class AgentRuntimeDependencyProvider(Protocol):
         self,
     ) -> SessionCommunicationProtocol: ...
 
-    def get_mcp_tools(self) -> list[BaseTool]: ...
-
     def get_gateway_channel_client(self) -> GatewayChannelClient: ...
 
     def get_mcp_catalog_owner(self) -> McpCatalogOwner: ...
@@ -303,8 +300,6 @@ def assemble_agent(
     background_mailbox: BackgroundMailbox,
     job_event_bus: JobEventBusProtocol,
     dependency_provider: AgentRuntimeDependencyProvider,
-    mcp_tools: Sequence[BaseTool],
-    mcp_catalog_owner: McpCatalogOwner | None = None,
     resource_registry: ResourceRegistry,
     resource_activation: ResourceActivationCoordinator | None,
     name: str | None = None,
@@ -320,7 +315,6 @@ def assemble_agent(
     skill_catalog: PublishedSkillCatalog | None = None,
     graph_binding: GraphBinding,
     workspace_root: Path,
-    include_team_tools: bool = False,
 ) -> AgentEventSource:
     """注入真实执行依赖，按本次执行的 selector 解析图工厂。"""
     from app.agents.graph_binding import GRAPH_FACTORY_REGISTRY
@@ -342,6 +336,7 @@ def assemble_agent(
     session_context_query_service = dependency_provider.get_session_context_query_service()
     workspace_session_context_client = dependency_provider.get_workspace_session_context_client()
     session_communication_service = dependency_provider.get_session_communication_service()
+    mcp_catalog_owner = dependency_provider.get_mcp_catalog_owner()
     mcp_connection_service = dependency_provider.get_mcp_connection_service()
     node_debug_service = dependency_provider.get_node_debug_service()
     resource_navigation = dependency_provider.get_resource_navigation()
@@ -399,7 +394,7 @@ def assemble_agent(
         session_context_query_service=session_context_query_service,
         workspace_session_context_client=workspace_session_context_client,
         session_communication_service=session_communication_service,
-        mcp_tools=mcp_tools,
+        mcp_tools=mcp_catalog_owner.get_tools(),
         mcp_catalog_owner=mcp_catalog_owner,
         gateway_channel_client=dependency_provider.get_gateway_channel_client(),
         mcp_connection_service=mcp_connection_service,
@@ -409,7 +404,6 @@ def assemble_agent(
         skill_catalog=skill_catalog,
         resource_registry=resource_registry,
         resource_activation=resource_activation,
-        include_team_tools=include_team_tools,
         resource_navigation=resource_navigation,
         text_mutations=text_mutations,
         file_sender=dependency_provider.get_file_sender(),

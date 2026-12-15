@@ -59,7 +59,7 @@ const DEFAULT_PANEL_PROPS: ResourcePanelProps = {
   error: null,
   loadedAt: null,
   sessionId: "ses_resource_tree",
-  workspaceId: "workspace_test",
+  workspaceKey: "workspace_test",
   mainThread: MAIN_THREAD,
   activePreviewPath: null,
   onRefresh: () => {},
@@ -202,7 +202,7 @@ describe("后台连接目录", () => {
           error={null}
           loadedAt={null}
           sessionId="ses_resource_tree"
-          workspaceId="workspace_test"
+          workspaceKey="workspace_test"
           mainThread={MAIN_THREAD}
           activePreviewPath={null}
           onRefresh={() => {}}
@@ -285,7 +285,7 @@ describe("后台连接目录", () => {
           error={null}
           loadedAt="2026-07-26T03:00:00Z"
           sessionId="ses_resource_tree"
-          workspaceId="workspace_test"
+          workspaceKey="workspace_test"
           mainThread={MAIN_THREAD}
           activePreviewPath="browser://resource_01_full_identifier"
           onRefresh={() => {}}
@@ -348,7 +348,7 @@ describe("后台连接目录", () => {
             error={null}
             loadedAt={null}
             sessionId="ses_resource_tree"
-            workspaceId="workspace_test"
+            workspaceKey="workspace_test"
             mainThread={MAIN_THREAD}
             activePreviewPath={null}
             onRefresh={() => {}}
@@ -392,7 +392,7 @@ describe("后台连接目录", () => {
           error={null}
           loadedAt={null}
           sessionId="ses_resource_tree"
-          workspaceId="workspace_test"
+          workspaceKey="workspace_test"
           mainThread={null}
           activePreviewPath={null}
           onRefresh={() => {}}
@@ -414,7 +414,7 @@ describe("后台连接目录", () => {
           error={null}
           loadedAt={null}
           sessionId="ses_resource_tree"
-          workspaceId="workspace_test"
+          workspaceKey="workspace_test"
           mainThread={{ session_id: "ses_other", thread_id: "thr_other" }}
           activePreviewPath={null}
           onRefresh={() => {}}
@@ -441,7 +441,7 @@ describe("后台连接目录", () => {
             error={null}
             loadedAt={null}
             sessionId="ses_resource_tree"
-            workspaceId="workspace_test"
+            workspaceKey="workspace_test"
             mainThread={MAIN_THREAD}
             activePreviewPath={null}
             onRefresh={() => {}}
@@ -480,7 +480,7 @@ describe("后台连接目录", () => {
             error={null}
             loadedAt={null}
             sessionId="ses_resource_tree"
-            workspaceId="workspace_test"
+            workspaceKey="workspace_test"
             mainThread={MAIN_THREAD}
             activePreviewPath={null}
             onRefresh={() => {}}
@@ -562,8 +562,8 @@ describe("后台连接目录", () => {
       request = originalRow.findByProps({ className: "resource-action-cancel" }).props.onClick();
     });
 
-    updatePanel(renderer, { sessionId: "ses_b", workspaceId: "workspace_b", resources: [] });
-    updatePanel(renderer, { sessionId: "ses_resource_tree", workspaceId: "workspace_test", resources: [originalResource], onControl: () => oldRequest.promise });
+    updatePanel(renderer, { sessionId: "ses_b", workspaceKey: "workspace_b", resources: [] });
+    updatePanel(renderer, { sessionId: "ses_resource_tree", workspaceKey: "workspace_test", resources: [originalResource], onControl: () => oldRequest.promise });
     const newArow = rowForKind(renderer, "browser");
     expect(newArow.props["aria-busy"]).toBe(false);
 
@@ -586,10 +586,10 @@ describe("后台连接目录", () => {
     act(() => rowForKind(renderer, "browser").findByProps({ className: "resource-tree-main" }).props.onClick());
     expect(previewCalls).toEqual([activeBrowser.resource_id]);
 
-    updatePanel(renderer, { sessionId: "ses_b", workspaceId: "workspace_b", resources: [] });
+    updatePanel(renderer, { sessionId: "ses_b", workspaceKey: "workspace_b", resources: [] });
     updatePanel(renderer, {
       sessionId: "ses_resource_tree",
-      workspaceId: "workspace_test",
+      workspaceKey: "workspace_test",
       resources: [resource(1, { status: "closed" })],
     });
     expect(noticeText(renderer)).toBe("");
@@ -613,7 +613,7 @@ describe("后台连接目录", () => {
     });
     expect(renderer.root.findByProps({ role: "dialog" })).toBeDefined();
 
-    updatePanel(renderer, { sessionId: "ses_b", workspaceId: "workspace_b", resources: [] });
+    updatePanel(renderer, { sessionId: "ses_b", workspaceKey: "workspace_b", resources: [] });
     const dialog = renderer.root.findByProps({ role: "dialog" });
     await act(async () => {
       const confirmButton = dialog.findAllByType("button")
@@ -652,7 +652,7 @@ describe("后台连接目录", () => {
     });
     expect(controls).toEqual([resource(1).resource_id]);
 
-    updatePanel(renderer, { sessionId: "ses_b", workspaceId: "workspace_b", resources: [] });
+    updatePanel(renderer, { sessionId: "ses_b", workspaceKey: "workspace_b", resources: [] });
     await act(async () => {
       control.resolve();
       await deleteRequest;
@@ -672,8 +672,8 @@ describe("后台连接目录", () => {
     const createButtonClass = "resource-refresh-button resource-create-button";
     expect(nodeText(renderer.root.findByProps({ className: createButtonClass }).props.children)).toContain("创建中");
 
-    updatePanel(renderer, { sessionId: "ses_b", workspaceId: "workspace_b", resources: [] });
-    updatePanel(renderer, { sessionId: "ses_resource_tree", workspaceId: "workspace_test", resources: [] });
+    updatePanel(renderer, { sessionId: "ses_b", workspaceKey: "workspace_b", resources: [] });
+    updatePanel(renderer, { sessionId: "ses_resource_tree", workspaceKey: "workspace_test", resources: [] });
     expect(nodeText(renderer.root.findByProps({ className: createButtonClass }).props.children)).toContain("新建连接");
 
     await act(async () => {

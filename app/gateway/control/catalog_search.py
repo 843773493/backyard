@@ -33,7 +33,7 @@ from app.schemas.internal_v2.session_navigation import (
 )
 from app.services.business.session_navigation.catalog_query import (
     catalog_breadcrumb,
-    catalog_projection_revision,
+    compute_catalog_view_revision,
     decode_catalog_cursor,
     encode_catalog_cursor,
     search_catalog,
@@ -50,7 +50,7 @@ _CATALOG_CACHE_SCHEMA_VERSION = 5
 class _CatalogSnapshot:
     owner: GatewaySearchWorkspaceOwnerDTO
     catalog_revision: int
-    revision: str
+    catalog_view_revision: str
     updated_at: datetime
     nodes_by_id: dict[str, SessionCatalogNodeDTO]
 
@@ -206,21 +206,21 @@ class GatewaySessionCatalogSearchService:
 
     def browse_mirror(
         self, target: WorkspaceTarget, *, path: list[str], query: httpx.QueryParams, request_id: str,
-        known_revision: str | None = None,
+        known_catalog_view_revision: str | None = None,
     ) -> SessionCatalogPageDTO | SessionCatalogBreadcrumbDTO | SessionCatalogExportDTO | None:
         """原代理已核准入后读取适用镜像；缺页或写后下限不满足交原有界权威路由。"""
         owner = workspace_owner(target)
         self._require_owner(target, owner)
         snapshot = self._snapshots.get(owner)
-        projection_changed = snapshot is not None and known_revision is not None and snapshot.revision != known_revision
+        catalog_view_changed = snapshot is not None and known_catalog_view_revision is not None and snapshot.catalog_view_revision != known_catalog_view_revision
         minimum = int(query.get("minimum_catalog_revision", "0"))
         if minimum < 0:
             raise ValueError("minimum_catalog_revision 不能为负")
         confirmed_at = self._confirmed_at.get(owner)
-        if (snapshot is None or snapshot.catalog_revision < minimum or projection_changed or confirmed_at is None
+        if (snapshot is None or snapshot.catalog_revision < minimum or catalog_view_changed or confirmed_at is None
             or (datetime.now(UTC) - confirmed_at).total_seconds() >= self._refresh_interval_seconds):
             self._get_or_start_catalog_sync(target, request_id=request_id)
-        if snapshot is None or snapshot.catalog_revision < minimum or projection_changed:
+        if snapshot is None or snapshot.catalog_revision < minimum or catalog_view_changed:
             return None
         sync = SessionCatalogSyncDTO(
             gateway_id=owner.gateway_id, workspace_id=owner.workspace_id, source="gateway_mirror",
@@ -235,19 +235,19 @@ class GatewaySessionCatalogSearchService:
             limit = int(query.get("limit", "100"))
             if not 1 <= limit <= 500:
                 raise ValueError("目录分页 limit 必须位于 1–500")
-            offset = decode_catalog_cursor(query.get("cursor"), snapshot.revision, snapshot.catalog_revision, parent, collection_size=len(children))
+            offset = decode_catalog_cursor(query.get("cursor"), snapshot.catalog_view_revision, snapshot.catalog_revision, parent, collection_size=len(children))
             next_offset = offset + limit
             return SessionCatalogPageDTO(
-                revision=snapshot.revision, catalog_revision=snapshot.catalog_revision, parent_node_id=parent,
+                revision=snapshot.catalog_view_revision, catalog_revision=snapshot.catalog_revision, parent_node_id=parent,
                 items=[snapshot.nodes_by_id[node_id] for node_id in children[offset:next_offset]], total=len(children),
-                cursor=encode_catalog_cursor(next_offset, snapshot.revision, snapshot.catalog_revision, parent) if next_offset < len(children) else None, sync=sync,
+                cursor=encode_catalog_cursor(next_offset, snapshot.catalog_view_revision, snapshot.catalog_revision, parent) if next_offset < len(children) else None, sync=sync,
             )
         if len(path) == 3 and path[:2] == ["session-catalog", "breadcrumb"]:
             node = snapshot.nodes_by_id.get(path[2])
             if node is None:
                 return None
             return SessionCatalogBreadcrumbDTO(
-                revision=snapshot.revision, catalog_revision=snapshot.catalog_revision, node_id=node.node_id,
+                revision=snapshot.catalog_view_revision, catalog_revision=snapshot.catalog_revision, node_id=node.node_id,
                 items=catalog_breadcrumb(node, snapshot.nodes_by_id), sync=sync,
             )
         if path == ["session-catalog", "export"]:
@@ -256,7 +256,7 @@ class GatewaySessionCatalogSearchService:
             if not node_ids or any(node_id not in snapshot.nodes_by_id for node_id in node_ids):
                 return None
             return SessionCatalogExportDTO(
-                revision=snapshot.revision, catalog_revision=snapshot.catalog_revision, node_ids=node_ids, complete=False,
+                revision=snapshot.catalog_view_revision, catalog_revision=snapshot.catalog_revision, node_ids=node_ids, complete=False,
                 items=[snapshot.nodes_by_id[node_id] for node_id in node_ids], sync=sync,
             )
         raise ValueError("非目录镜像读取范围")
@@ -272,7 +272,7 @@ class GatewaySessionCatalogSearchService:
         page = search_catalog(
             nodes=list(snapshot.nodes_by_id.values()), nodes_by_id=snapshot.nodes_by_id,
             folded_search_terms=snapshot.folded_search_terms,
-            revision=snapshot.revision, catalog_revision=snapshot.catalog_revision,
+            catalog_view_revision=snapshot.catalog_view_revision, catalog_revision=snapshot.catalog_revision,
             query=query, limit=limit, cursor=cursor, budget=SearchDeadline.create(deadline_at),
         )
         return page, snapshot.updated_at
@@ -358,7 +358,7 @@ class GatewaySessionCatalogSearchService:
                     if route_error is not None:
                         raise route_error
                     assert route is not None
-                    return await self._confirm_catalog(target, route)
+                    return await self._confirm_catalog_snapshot(target, route)
             except Exception as error:
                 message = (
                     f"会话目录同步失败: workspace_id={target.workspace_id}, request_id={request_id}, "
@@ -391,7 +391,7 @@ class GatewaySessionCatalogSearchService:
     async def _sync_workspace(self, target: WorkspaceTarget, *, request_id: str) -> _CatalogSnapshot:
         return await asyncio.shield(self._get_or_start_catalog_sync(target, request_id=request_id))
 
-    async def _confirm_catalog(self, target: WorkspaceTarget, route: WorkspaceQueryRoute) -> _CatalogSnapshot:
+    async def _confirm_catalog_snapshot(self, target: WorkspaceTarget, route: WorkspaceQueryRoute) -> _CatalogSnapshot:
         owner = workspace_owner(target)
         self._require_owner(target, owner)
         base = f"{route.base_url}/api/v1/session-catalog"
@@ -403,8 +403,9 @@ class GatewaySessionCatalogSearchService:
         if version.workspace_id != owner.workspace_id:
             raise RuntimeError("会话目录版本响应工作区归属不一致")
         self._require_owner(target, owner)
+        projection_rules_version = version.projection_revision
         cached = self._snapshots.get(owner)
-        if cached is not None and cached.revision == catalog_projection_revision(version.catalog_revision, version.projection_revision):
+        if cached is not None and cached.catalog_view_revision == compute_catalog_view_revision(version.catalog_revision, projection_rules_version):
             self._confirmed_at[owner] = datetime.now(UTC)
             self._workspace_errors.pop(target.key, None)
             return cached
@@ -421,7 +422,7 @@ class GatewaySessionCatalogSearchService:
             or exported.sync.gateway_id != owner.gateway_id or exported.sync.source != "authoritative" or exported.sync.stale):
             raise RuntimeError("会话目录导出未确认目标 owner 的完整权威版本")
         # 目录可在导出前继续推进；同一配置投影的完整更新仍可直接原子发布。
-        if exported.revision != catalog_projection_revision(exported.catalog_revision, version.projection_revision):
+        if exported.revision != compute_catalog_view_revision(exported.catalog_revision, projection_rules_version):
             raise RuntimeError("会话目录导出期间版本已推进，保留旧镜像并等待下一次确认")
         nodes_by_id = {node.node_id: node for node in exported.items}
         if len(nodes_by_id) != len(exported.items):
@@ -429,7 +430,7 @@ class GatewaySessionCatalogSearchService:
         route.require_active()
         self._require_owner(target, owner)
         snapshot = _CatalogSnapshot(
-            owner=owner, catalog_revision=exported.catalog_revision, revision=exported.revision,
+            owner=owner, catalog_revision=exported.catalog_revision, catalog_view_revision=exported.revision,
             updated_at=datetime.now(UTC), nodes_by_id=nodes_by_id,
         )
         await run_sync_shielded(self._save_snapshot, snapshot)
@@ -462,14 +463,14 @@ class GatewaySessionCatalogSearchService:
         if updated_at.tzinfo is None:
             raise ValueError("Gateway 会话目录缓存时间必须包含时区")
         return _CatalogSnapshot(
-            owner=owner, catalog_revision=exported.catalog_revision, revision=exported.revision,
+            owner=owner, catalog_revision=exported.catalog_revision, catalog_view_revision=exported.revision,
             updated_at=updated_at, nodes_by_id=nodes_by_id,
         )
 
     def _save_snapshot(self, snapshot: _CatalogSnapshot) -> None:
         atomic_write_json(self._cache_path(snapshot.owner), {
             "schema_version": _CATALOG_CACHE_SCHEMA_VERSION, "owner": snapshot.owner.model_dump(),
-            "catalog_revision": snapshot.catalog_revision, "revision": snapshot.revision,
+            "catalog_revision": snapshot.catalog_revision, "revision": snapshot.catalog_view_revision,
             "updated_at": snapshot.updated_at.isoformat(),
             "items": [node.model_dump(mode="json") for node in snapshot.nodes_by_id.values()],
         })

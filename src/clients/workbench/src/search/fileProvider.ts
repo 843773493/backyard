@@ -5,9 +5,10 @@ import { CancellationError } from '../../upstream/src/vs/base/common/errors.js';
 import { Disposable, toDisposable, type IDisposable } from '../../upstream/src/vs/base/common/lifecycle.js';
 import { ResourceSet } from '../../upstream/src/vs/base/common/map.js';
 import type { URI } from '../../upstream/src/vs/base/common/uri.js';
+import type { ISearchResult } from '../../upstream/src/vs/workbench/contrib/search/browser/searchTreeModel/searchTreeCommon.js';
 import { IEditorService } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 import { IUriIdentityService } from '../../upstream/src/vs/platform/uriIdentity/common/uriIdentity.js';
-import { DEFAULT_MAX_SEARCH_RESULTS, IFileMatch, IFileQuery, IFolderQuery, isFilePatternMatch, ISearchComplete, ISearchProgressItem, ISearchResultProvider, ITextQuery, ITextSearchMatch, ITextSearchPreviewOptions, QueryType, TextSearchCompleteMessageType, TextSearchMatch } from '../../upstream/src/vs/workbench/services/search/common/search.js';
+import { DEFAULT_MAX_SEARCH_RESULTS, IFileMatch, IFileQuery, IFolderQuery, isFilePatternMatch, ISearchComplete, ISearchProgressItem, ISearchRange, ISearchResultProvider, ITextQuery, ITextSearchMatch, ITextSearchPreviewOptions, QueryType, TextSearchCompleteMessageType, TextSearchMatch } from '../../upstream/src/vs/workbench/services/search/common/search.js';
 import type { ResourceNavigationContextDTO, ResourceNavigationMatchDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
 import { streamFederatedSearch, searchBranchKey } from '../../../web/src/api/stream/federatedSearch.js';
 import type { FederatedSearchContinuationDTO, FederatedSearchEventDTO } from '../../../web/src/types/protocol_generated/boxteam/search/v1/public.js';
@@ -19,6 +20,7 @@ import { workspaceContext } from '../workspace/workspaceContext.js';
 import { canonicalFileQuery, fileOptions, openResources, resourceInFolder, resourceInQuery, validateQuery, validateTextQuery } from './query.js';
 
 type SearchRetry = (token: CancellationToken, onProgress: (item: ISearchProgressItem) => void) => Promise<ISearchComplete>;
+type DeliveredHit = { resource: URI; range?: ISearchRange; branches: Set<string> };
 interface PreparedSearch {
   deadlineAt: number;
   operation?: ReturnType<WorkspaceSearchProvider['beginSearch']>;
@@ -31,7 +33,7 @@ interface SearchResume {
   pageLimit: number;
   exactResources: URI[];
   route?: GatewayWorkspaceRequestTarget;
-  budget: { remaining: number; seen: Set<string> };
+  budget: { remaining: number; seen: Map<string, DeliveredHit> };
 }
 
 function branchDiagnostic(event: FederatedSearchEventDTO): string {
@@ -47,7 +49,7 @@ export class WorkspaceSearchBranchError extends Error {
   declare readonly cause: FederatedSearchEventDTO;
 
   constructor(event: FederatedSearchEventDTO, readonly messages: ISearchComplete['messages'], readonly limitHit: boolean,
-    readonly retry?: SearchRetry) {
+    readonly retry?: SearchRetry, readonly withdrawn: readonly DeliveredHit[] = []) {
     super(t(event.branch!.state === 'cancelled' ? 'quickAccess.files.cancelled' : 'quickAccess.files.failed',
       (event.branch!.code === 'deadline' ? t('quickAccess.timeoutPrefix') : '') + branchDiagnostic(event)), { cause: event });
     this.name = 'WorkspaceSearchBranchError';
@@ -59,6 +61,27 @@ export function workspaceSearchBranchErrors(error: unknown): WorkspaceSearchBran
   if (error instanceof WorkspaceSearchBranchError) return [error];
   if (error instanceof AggregateError && error.errors.length && error.errors.every(item => item instanceof WorkspaceSearchBranchError)) return error.errors;
   return undefined;
+}
+
+export function withdrawSearchHits(result: ISearchResult, errors: readonly WorkspaceSearchBranchError[]): void {
+  const withdrawn = new Map<string, Set<string>>();
+  for (const { resource, range } of errors.flatMap(error => error.withdrawn)) {
+    if (!range) continue;
+    const key = resource.toString();
+    const locations = withdrawn.get(key) ?? new Set<string>();
+    locations.add(`${range.startLineNumber + 1}:${range.startColumn + 1}:${range.endLineNumber + 1}:${range.endColumn + 1}`);
+    withdrawn.set(key, locations);
+  }
+  if (!withdrawn.size) return;
+  for (const file of result.matches(false)) {
+    const locations = withdrawn.get(file.resource.toString());
+    if (!locations) continue;
+    const matches = file.matches().filter(match => {
+      const range = match.range();
+      return locations.has(`${range.startLineNumber}:${range.startColumn}:${range.endLineNumber}:${range.endColumn}`);
+    });
+    if (matches.length) file.remove(matches);
+  }
 }
 
 /** 只把原文件 owner 的精确区间投影为搜索结果，不为片段再读一次正文。 */
@@ -154,7 +177,7 @@ export class WorkspaceSearchProvider extends Disposable implements ISearchResult
       const failures: FederatedSearchEventDTO[] = [];
       // 原 FileSearchManager 把 0 当预热哨兵；这里无缓存，只执行服务硬上限内的有界召回。
       const maximum = query.type === QueryType.File && query.maxResults === 0 ? 500 : query.maxResults ?? DEFAULT_MAX_SEARCH_RESULTS;
-      const budget = resume?.budget ?? { remaining: maximum, seen: new Set<string>() };
+      const budget = resume?.budget ?? { remaining: maximum, seen: new Map<string, DeliveredHit>() };
       // 冻结本代际覆盖集合；每个目标只发送其自身根内的规范身份。
       const coveredResources = [...models];
       const seen = budget.seen;
@@ -232,7 +255,8 @@ export class WorkspaceSearchProvider extends Disposable implements ISearchResult
           if (source.token.isCancellationRequested) throw new CancellationError();
           if (event.type === 'scope') { frozenScope = scope = event.scope!.scope; return; }
           if (!event.branch?.branch) return;
-          const plan = byKey.get(searchBranchKey(event.branch.branch));
+          const branchKey = searchBranchKey(event.branch.branch);
+          const plan = byKey.get(branchKey);
           if (!plan) throw new Error(t('quickAccess.files.unexpectedRoot'));
           const { owner, folder, target, exact } = plan;
           if (event.type === 'branch') {
@@ -248,7 +272,7 @@ export class WorkspaceSearchProvider extends Disposable implements ISearchResult
               if (query.type === QueryType.File && event.branch.code === 'result_limit') moreFiles = true;
               if (event.branch.cursor) branches.push({ branch: event.branch.branch, cursor: event.branch.cursor });
               else {
-                limitHit = true;
+                hadCoverageGap = true;
                 messages.push({ type: TextSearchCompleteMessageType.Warning, text:
                   event.branch.message || event.branch.error_owner || event.branch.reason
                     ? t('quickAccess.files.limited', diagnostic, owner.path)
@@ -280,12 +304,13 @@ export class WorkspaceSearchProvider extends Disposable implements ISearchResult
             if (models.has(resource)) continue;
             const key = this.resourceKey(resource);
             const matchKey = key + (row.hit ? `:${row.hit.line}:${row.hit.utf16_column}:${row.hit.end_line}:${row.hit.utf16_end_column}` : '');
-            if (seen.has(matchKey)) continue;
+            const delivered = seen.get(matchKey);
+            if (delivered) { delivered.branches.add(branchKey); continue; }
             if (budget.remaining <= 0 || (query.type === QueryType.File && query.exists)) { limitHit = true; break; }
-            seen.add(matchKey);
+            const text = row.hit ? textMatch(row.hit, query.type === QueryType.Text ? query.previewOptions : undefined) : undefined;
+            seen.set(matchKey, { resource, range: text?.rangeLocations[0].source, branches: new Set([branchKey]) });
             budget.remaining--;
             const match = results.get(key) ?? { resource, results: [] };
-            const text = row.hit ? textMatch(row.hit, query.type === QueryType.Text ? query.previewOptions : undefined) : undefined;
             if (text) match.results!.push(text);
             results.set(key, match);
             onProgress?.({ resource, results: text ? [text] : undefined });
@@ -334,14 +359,25 @@ export class WorkspaceSearchProvider extends Disposable implements ISearchResult
       if (failures.length) {
         const scope = frozenScope!;
         const errors = failures.map(event => {
-          const branch = { branch: event.branch!.branch, cursor: event.branch!.cursor };
-          const retry: SearchRetry | undefined = query.type === QueryType.Text && event.branch!.retryable && budget.remaining > 0 ? (retryToken, progress) => {
-            // 每次显式重试只读原失败输入；已交付匹配共用同一剩余额度和去重集合。
+          const status = event.branch!;
+          const branch = { branch: status.branch, cursor: status.requery ? undefined : status.cursor };
+          const withdrawn: DeliveredHit[] = [];
+          if (status.requery && query.type === QueryType.Text) {
+            const key = searchBranchKey(status.branch!);
+            // 重叠的根可能交付同一个命中。其他有效分支仍拥有它时，保留结果与原配额。
+            for (const [matchKey, hit] of seen) {
+              if (!hit.branches.delete(key) || hit.branches.size) continue;
+              seen.delete(matchKey);
+              budget.remaining++;
+              withdrawn.push(hit);
+            }
+          }
+          const retry: SearchRetry | undefined = query.type === QueryType.Text && (status.retryable || status.requery) ? (retryToken, progress) => {
             if (budget.remaining <= 0) return Promise.reject(new Error(t('quickAccess.queryLimited', t('quickAccess.moreResults'))));
             return this.search(query, progress, retryToken, models, { deadlineAt: Date.now() + 10000, watchRetryModels: prepared?.watchRetryModels },
               { identityGeneration: run.generation, scope, branch, pageLimit, exactResources, route, budget });
           } : undefined;
-          return new WorkspaceSearchBranchError(event, messages, limitHit || hadCoverageGap || budget.remaining <= 0, retry);
+          return new WorkspaceSearchBranchError(event, messages, limitHit || hadCoverageGap || budget.remaining <= 0, retry, withdrawn);
         });
         throw errors.length === 1 ? errors[0] : new AggregateError(errors, errors.map(error => error.message).join('\n'));
       }

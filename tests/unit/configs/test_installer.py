@@ -341,19 +341,19 @@ def test_explicit_workspace_initialization_writes_only_its_default_parent_chain(
     other.mkdir()
     install_user_configuration(config_root=config_root, profile="default", workspace_root=workspace)
     assert _load_jsonc_object(config_root / "workspace.jsonc") == {
-        "$schema": "./workspace_schema.jsonc", "config_version": 6,
+        "$schema": "./workspace_schema.jsonc", "config_version": 7,
         "extends": "builtin:workspace", "settings": {},
     }
     assert _load_jsonc_object(config_root / "workspace_local.jsonc") == {
-        "$schema": "./workspace_schema.jsonc", "config_version": 6,
+        "$schema": "./workspace_schema.jsonc", "config_version": 7,
         "extends": "user:workspace", "settings": {},
     }
     path = workspace / ".boxteam/workspace.jsonc"
     assert _load_jsonc_object(path) == {
-        "config_version": 6, "extends": "user:workspace_local", "settings": {},
+        "config_version": 7, "extends": "user:workspace_local", "settings": {},
     }
     assert not (other / ".boxteam").exists()
-    custom = '{"config_version":6,"extends":"custom.jsonc","settings":{}}\n'
+    custom = '{"config_version":7,"extends":"custom.jsonc","settings":{}}\n'
     path.write_text(custom)
     install_user_configuration(config_root=config_root, profile="default", workspace_root=workspace)
     assert path.read_text() == custom

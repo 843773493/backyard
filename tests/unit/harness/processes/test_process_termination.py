@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import subprocess
 from types import SimpleNamespace
-from unittest.mock import Mock, call
+from unittest.mock import Mock
 
 import psutil
 import pytest
@@ -18,9 +18,7 @@ def process_tree(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     owner = Mock(spec=psutil.Process)
     owner.children.return_value = [child]
     events: list[str] = []
-    owner.children.side_effect = lambda **kwargs: events.append(
-        "capture-descendants" if kwargs.get("recursive") else "capture-servers"
-    ) or [child]
+    owner.children.side_effect = lambda **_kwargs: events.append("capture-descendants") or [child]
     process.terminate.side_effect = lambda: events.append("terminate")
     process.kill.side_effect = lambda: events.append("kill")
     process.wait.side_effect = lambda **_kwargs: events.append("launcher-exited")
@@ -40,11 +38,11 @@ def test_windows_stop_waits_for_captured_children_after_launcher_exit(process_tr
     workspace.terminate_process(tree.process, force=force)
 
     assert tree.events == [
-        "capture-servers", "capture-descendants",
+        "capture-descendants",
         *( ["child-kill", "kill"] if force else ["terminate"] ),
         "launcher-exited", "children-exited",
     ]
-    assert tree.owner.children.call_args_list == [call(), call(recursive=True)]
+    tree.owner.children.assert_called_once_with(recursive=True)
     tree.wait.assert_called_once_with([tree.child], timeout=10)
 
 
@@ -76,6 +74,20 @@ def test_windows_stop_still_waits_children_if_launcher_disappears_during_termina
     tree.process.terminate.side_effect = ProcessLookupError()
     workspace.terminate_process(tree.process)
     tree.wait.assert_called_once_with([tree.child], timeout=10)
+
+
+def test_windows_force_stop_waits_for_nested_processes_without_stdin_pipe(process_tree) -> None:
+    tree = process_tree
+    descendant = Mock(spec=psutil.Process, pid=4314)
+    tree.owner.children.side_effect = lambda *, recursive=False: (
+        [tree.child, descendant] if recursive else [tree.child]
+    )
+    tree.wait.side_effect = None
+    tree.wait.return_value = ([tree.child], [descendant])
+    with pytest.raises(RuntimeError, match=r"child_pids=\[4314\]"):
+        workspace.terminate_process(tree.process, force=True)
+    descendant.kill.assert_called_once_with()
+    tree.wait.assert_called_once_with([tree.child, descendant], timeout=10)
 
 
 def test_exited_process_does_not_enumerate_unowned_reused_pid(process_tree) -> None:

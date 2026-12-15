@@ -30,7 +30,9 @@ ROLLOUT_SCHEMA_VERSION: Annotated[
     "boxteam.contract-files:migrations/execution/execution_queue_current.sql",
     "boxteam.contract-files:migrations/views/bounded_view_text.sql",
     "boxteam.contract-files:migrations/execution/first_human_text_index.sql",
-] = 41
+    "boxteam.contract-files:migrations/v41_sqlite_to_v42_sqlite.sql",
+] = 42
+THREAD_NOTICE_SCHEMA_SQL = load_sql(__package__, "migrations/v41_sqlite_to_v42_sqlite.sql")
 BOUNDED_VIEW_TEXT_SQL = load_sql(__package__, "migrations/views/bounded_view_text.sql")
 FIRST_HUMAN_TEXT_INDEX_SQL = load_sql(__package__, "migrations/execution/first_human_text_index.sql")
 CHECKPOINT_REWIND_SCHEMA_SQL = load_sql(__package__, "migrations/v37_sqlite_to_v38_sqlite.sql")
@@ -81,7 +83,6 @@ ITEM_RESOURCE_REFERENCES_SCHEMA_SQL = load_sql(__package__, "migrations/catalog/
 CONTEXT_SOURCE_CONTROL_STATE_SCHEMA_STATEMENTS: tuple[str, ...] = (
     load_sql(__package__, "migrations/context_sources/context_source_control_states.sql"),
     load_sql(__package__, "migrations/context_sources/context_source_control_states_owner_index.sql"),
-    load_sql(__package__, "migrations/context_sources/team_source_observations.sql"),
 )
 """CSM 控制状态的唯一 DDL 定义；新库与既有 v4 库共用同一份语句。"""
 
@@ -151,6 +152,7 @@ def initialize_rollout_schema(
         + BOUNDED_VIEW_TEXT_SQL
         + load_sql(__package__, "migrations/execution/execution_steers.sql")
         + load_sql(__package__, "migrations/execution/user_questions.sql")
+        + THREAD_NOTICE_SCHEMA_SQL
         + EXECUTION_PAUSE_SCHEMA_SQL
         + COMPACTION_CANDIDATES_SCHEMA_SQL
     )

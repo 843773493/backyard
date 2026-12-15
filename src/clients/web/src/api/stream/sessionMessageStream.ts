@@ -25,7 +25,7 @@ export type TranscriptHistoryVersion = {
 
 export async function streamThreadTranscript(
   port: number,
-  owner: { workspaceId: string | null; sessionId: string; threadId: string },
+  owner: { workspaceRequestKey: string | null; sessionId: string; threadId: string },
   options: {
     signal: AbortSignal;
     cursor: () => { turnStreamId: string; afterSeq: number } | null;
@@ -43,7 +43,7 @@ export async function streamThreadTranscript(
     const query = cursor ? new URLSearchParams({
       turn_stream_id: cursor.turnStreamId, after_seq: String(cursor.afterSeq),
     }) : null;
-    return { path: query ? `${path}?${query}` : path, headers: workspaceHeader(owner.workspaceId) };
+    return { path: query ? `${path}?${query}` : path, headers: workspaceHeader(owner.workspaceRequestKey) };
   }, {
     signal: options.signal,
     onDisconnected: options.onDisconnected,

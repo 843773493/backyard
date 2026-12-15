@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, closing
 from typing import Literal, TypeVar
 
 from app.abstractions.job_service import JobServiceProtocol
 from app.core.phase_observer import observe_phase
+from app.core.session_control_primitives import CONTROL_DATABASE_NAME
+from app.core.session_control_store import SessionControlStore
 from app.core.session_lifecycle_gate import OperationHolderGate
 from app.domain.itemized.execution_queue import ExecutionQueuePause
 from app.domain.session_stop import (
@@ -29,7 +31,6 @@ from app.services.business.session_resources.registry import (
     SessionResourceProviderRegistry,
 )
 from app.services.business.session_service import SessionService
-from app.services.infrastructure.node_debug.service import NodeDebugService
 
 T = TypeVar("T")
 
@@ -38,7 +39,6 @@ class SessionStopService:
     def __init__(
         self, *, sessions: SessionService, jobs: JobServiceProtocol,
         interrupt: SessionInterruptService, resources: SessionResourceProviderRegistry,
-        debug: NodeDebugService,
         policy: Callable[[Literal["interrupt", "stop"]], SessionStopPolicy],
         drain_collaboration: Callable[[str, str | None, bool], Awaitable[None]],
         pause_goal: Callable[[str, str | None], Awaitable[None]],
@@ -52,7 +52,6 @@ class SessionStopService:
         self._jobs = jobs
         self._interrupt = interrupt
         self._resources = resources
-        self._debug = debug
         self._policy = policy
         self._drain_collaboration = drain_collaboration
         self._pause_goal = pause_goal
@@ -191,17 +190,22 @@ class SessionStopService:
         await self._jobs.stop_session_jobs(session_id)
         await self._drain_resources(session_id, DELETE_SESSION_POLICY, None)
 
-    @staticmethod
-    def _has_resources(policy: SessionStopPolicy) -> bool:
-        return any(action != "keep" for action in (
-            policy.debug, policy.background_task, policy.terminal, policy.browser, policy.collaboration,
-            policy.thread_runtime,
-        ))
+    async def drain_thread_for_deletion(self, session_id: str, thread_id: str) -> None:
+        # 目录已拒绝新写入。父删除可能已持有整 Session 的 Job 控制范围，只等待原准备归还。
+        await self._jobs.drain_preparations([session_id], thread_id=thread_id)
+        async with self._sessions.session_deletion_settlement(session_id):
+            path = self._sessions.path_resolver.resolve_session_node(session_id) / CONTROL_DATABASE_NAME
+            with closing(SessionControlStore(path)) as control:
+                control.cancel_pending_initial_executions(thread_id)
+        await self._pause_persistent_tasks(session_id, thread_id)
+        await self._jobs.stop_session_jobs(session_id, thread_id=thread_id, thread_deletion=True)
+        await self._drain_active_resources(session_id, DELETE_SESSION_POLICY, thread_id)
+        await self._sessions.settle_thread_creations(session_id, thread_id, reason="thread_deleted")
 
     async def _drain_active_resources(
         self, session_id: str, policy: SessionStopPolicy, thread_id: str | None, *, archiving: bool = False,
     ) -> None:
-        if not self._has_resources(policy):
+        if not policy.requires_resource_drain:
             return
         # Job owner 已关闭新准入；排空等待必须让原操作取得自己的发布/结算 gate。
         async with AsyncExitStack() as scope:
@@ -212,8 +216,6 @@ class SessionStopService:
     async def _drain_resources(
         self, session_id: str, policy: SessionStopPolicy, thread_id: str | None, *, archiving: bool = False,
     ) -> None:
-        if policy.debug == "stop":
-            await self._debug.drain_session(session_id, thread_id=thread_id)
         await self._resources.cleanup_session(session_id, policy=policy, thread_id=thread_id)
         if policy.collaboration == "stop":
             await self._drain_collaboration(session_id, thread_id, archiving)

@@ -119,7 +119,7 @@ def distribution_gateway(request: pytest.FixtureRequest,
     empty_path.mkdir()
     environment = {key: value for key, value in os.environ.items()
         if key not in {"PYTHONPATH", "PYTHONHOME"} and not key.startswith(("BOXTEAM_", "UV_", "BUN_", "npm_"))}
-    # 保留 System32 供 node-pty 调用 taskkill，其余宿主 PATH 仍隔离。
+    # Windows 保留系统工具目录，其余宿主 PATH 仍隔离。
     runtime_path = os.pathsep.join((str(python.parent), str(python.parent / "DLLs"),
         str(Path(os.environ["SystemRoot"]) / "System32"), str(empty_path))) if sys.platform == "win32" else str(empty_path)
     environment.update({"BOXTEAM_HOME": str(home), "HOME": str(runtime / "user-home"),

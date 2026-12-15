@@ -328,11 +328,12 @@ async def test_cold_projection_reads_canonical_body_and_frozen_identity(queue_ca
 
 async def test_queue_version_tracks_original_main_and_child_revisions(queue_case: QueueCase):
     case = queue_case
-    assert await case.store.snapshot_version(case.session) == 0
+    initial = await case.store.snapshot_version(case.session)
     assert case.saver.execution_queue_revision(case.session, case.thread) == 0
     first = case.accept()
     main_revision = case.saver.execution_queue_snapshot(case.session, case.thread).revision
-    assert await case.store.snapshot_version(case.session) == main_revision > 0
+    assert main_revision > 0
+    assert await case.store.snapshot_version(case.session) == initial + main_revision
 
     profile = {**DEEP_AGENT_CAPABILITY_PROFILE, "thread_role": "child"}
     factory = OwnerThreadCreationFactory(sessions_root=case.workspace.sessions_root,
@@ -351,7 +352,12 @@ async def test_queue_version_tracks_original_main_and_child_revisions(queue_case
     child.accept("独立 child 输入", internal=True)
     child_revision = case.saver.execution_queue_snapshot(case.session, child.thread).revision
     assert child_revision > 0
-    assert await case.store.snapshot_version(case.session) == main_revision + child_revision
+    base = initial + 1  # 发布一个子 Thread 推进原目录版本。
+    assert await case.store.snapshot_version(case.session) == base + main_revision + child_revision
+    summary = await case.store.load_summaries(case.session, thread_id=case.thread, limit=2)
+    assert summary.snapshot_version == main_revision
+    summary = await case.store.load_summaries(case.session, thread_id=child.thread, limit=2)
+    assert summary.snapshot_version == child_revision
 
     # child 已改变聚合水位，main 的原 Thread revision 仍然有效。
     await case.store.update_policy(case.session, case.thread, first.cursor.admission.job_id,
@@ -364,16 +370,16 @@ async def test_queue_version_tracks_original_main_and_child_revisions(queue_case
     try:
         claimed = case.saver.execution_queue_snapshot(case.session, case.thread).revision
         assert claimed > main_revision
-        assert await case.store.snapshot_version(case.session) == claimed + child_revision
+        assert await case.store.snapshot_version(case.session) == base + claimed + child_revision
         await claim.start()
         started = case.saver.execution_queue_snapshot(case.session, case.thread).revision
         assert started > claimed
-        assert await case.store.snapshot_version(case.session) == started + child_revision
+        assert await case.store.snapshot_version(case.session) == base + started + child_revision
         case.saver.mark_job_terminal_status(session_id=case.session, thread_id=case.thread,
             job_id=first.cursor.admission.job_id, status="cancelled")
         terminal = case.saver.execution_queue_snapshot(case.session, case.thread).revision
         assert terminal > started
-        assert await case.store.snapshot_version(case.session) == terminal + child_revision
+        assert await case.store.snapshot_version(case.session) == base + terminal + child_revision
     finally:
         await claim.close()
 
@@ -559,7 +565,7 @@ async def test_steer_preserves_root_and_receipt_until_original_control_settles_i
             case.saver.mark_job_terminal_status(session_id=case.session, thread_id=case.thread,
                                                job_id=admission.job_id, status="cancelled")
         restarted = RolloutCheckpointSaver(sessions_dir=case.workspace.sessions_root)
-        settled = restarted.execution_steer(case.session, case.thread, receipt.operation_id)
+        settled = restarted.get_execution_steer_receipt(case.session, case.thread, receipt.operation_id)
         assert settled.status == "not_applied" and settled.reason == ("paused" if control == "pause" else "cancelled")
         assert settled.revision > receipt.revision
         assert restarted.accept_execution_steer(case.session, case.thread, **arguments) == settled
@@ -643,7 +649,7 @@ async def test_steer_prepare_seals_one_input_and_preserves_checkpoint_selection(
                 advanced["channel_versions"] = {"messages": str(index + 1)}
                 advanced["updated_channels"] = ["messages"]
                 case.saver.put(config, advanced, {"source": "loop", "step": index}, {})
-                assert case.saver.execution_steer(case.session, case.thread, operation).status == "pending"
+                assert case.saver.get_execution_steer_receipt(case.session, case.thread, operation).status == "pending"
                 prepared = case.saver.prepare_context_for_provider(case.session, case.thread,
                     turn_id=admission.turn_id, execution_id=admission.execution_id,
                     plan_creation_idempotency_key=f"create-steer-{index}", seal_idempotency_key=f"seal-steer-{index}",
@@ -655,7 +661,7 @@ async def test_steer_prepare_seals_one_input_and_preserves_checkpoint_selection(
                 included = {entry.ref.ref_id for entry in sealed.selection if entry.included}
                 assert {r.item_id for r in receipts[:index]} <= included
                 assert not ({r.item_id for r in receipts[index:]} & included)
-                receipt = case.saver.execution_steer(case.session, case.thread, receipts[index - 1].operation_id)
+                receipt = case.saver.get_execution_steer_receipt(case.session, case.thread, receipts[index - 1].operation_id)
                 assert (receipt.status, receipt.assembly_id, receipt.model_call_id) == ("applied", sealed.assembly_id, sealed.model_call_id)
                 if index == 1:
                     for mode in ("full_rollout_copy", "view_prefix_fork"):
@@ -666,7 +672,7 @@ async def test_steer_prepare_seals_one_input_and_preserves_checkpoint_selection(
                         cold = RolloutCheckpointSaver(case.workspace.sessions_root)
                         thread = cold._storage.storage.main_thread_id(target)
                         assert cold.execution_steer_snapshot(target, thread).pending == ()
-                        assert cold.execution_steer(target, thread, receipts[1].operation_id) is None
+                        assert cold.get_execution_steer_receipt(target, thread, receipts[1].operation_id) is None
                         assert await case.store.records(target) == ()
                         copied = cold.load_history(target, thread,
                             TurnHistoryLoadRequest(turn_ids=[admission.turn_id], include=["user"]))
@@ -683,7 +689,7 @@ async def test_steer_prepare_seals_one_input_and_preserves_checkpoint_selection(
                     (pinned_view,)).fetchall() == [(f"item-{record.input.message_id}",)]
             cold = RolloutCheckpointSaver(sessions_dir=case.workspace.sessions_root)
             for original, sealed in zip(receipts, snapshots, strict=True):
-                assert cold.execution_steer(case.session, case.thread, original.operation_id).assembly_id == sealed.assembly_id
+                assert cold.get_execution_steer_receipt(case.session, case.thread, original.operation_id).assembly_id == sealed.assembly_id
                 assert cold.get_context_assembly(case.session, case.thread, assembly_id=sealed.assembly_id) == sealed
     finally:
         await claim.close()
@@ -818,7 +824,7 @@ async def test_missing_frozen_queue_rejects_startup_instead_of_losing_old_active
     assert str(storage.root(case.session, thread_id=case.thread)) not in str(rejected.value)
     assert storage.jsonl_path(case.session, thread_id=case.thread).read_bytes() == original
     # 版本通知不表示输入已验收；真正消费仍须经过上面的完整拒绝边界。
-    assert await case.store.snapshot_version(case.session) == case.saver.execution_queue_snapshot(
+    assert await case.store.snapshot_version(case.session, thread_id=case.thread) == case.saver.execution_queue_snapshot(
         case.session, case.thread,
     ).revision
     # 原程序明确结算后才可继续，不能由恢复检查擅自取消或重建原执行。

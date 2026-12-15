@@ -1,10 +1,8 @@
-import { createRuntimeLogger } from "@boxteam/plugin-sdk/logging";
-import { readProcessStat, terminateProcessTree } from "@boxteam/plugin-sdk/process-lifecycle";
+import { isProcessSessionEmpty, readProcessStat, terminateProcessTree } from "@boxteam/plugin-sdk/process-lifecycle";
 import { IsolatedPtyProcess } from "./isolatedPtyProcess.js";
 import { resolveTerminalCwd, recordTerminalFailure } from "./terminalEnvironment.js";
 import { normalizeExitCode } from "../terminalExitCode.js";
 
-const logger = createRuntimeLogger("terminal", "terminal.terminalSession");
 const CONFIRMED_STOP_RESULTS = new Set(["terminated", "force_killed", "missing"]);
 
 export function nowIso() {
@@ -27,48 +25,6 @@ export class TerminalPtyLifecycle {
     const isolatedPty = new IsolatedPtyProcess();
     this.ptyProcess = isolatedPty;
     isolatedPty.onData((data, cols, rows) => this.session.handlePtyOutput(data, cols, rows));
-    isolatedPty.onExit((event) => this.handlePtyExit(event).catch(async (error) => {
-      this.session.status = "exited";
-      this.session.endedAt = nowIso();
-      this.session.markReconciliationStatus("unknown");
-      if (this.ptyProcess?.workerState === "exited") this.ptyProcess = null;
-      this.session.releaseReason = "pty_exit_cleanup_failed";
-      if (this.session.lastCommandStatus === "running") {
-        this.session.lastCommandStatus = "exited";
-        this.session.lastCommandCompletedAt = this.session.endedAt;
-      }
-      this.session.touch();
-      const failure = recordTerminalFailure(error,
-        `[terminal-session] PTY 退出清理失败: terminal_id=${this.session.id}`,
-        error,
-      );
-      try {
-        this.session.broadcast({
-          type: "exit",
-          terminalId: this.session.id,
-          exitCode: event.exitCode,
-          signal: event.signal,
-          error: this.session.releaseReason,
-          timestamp: this.session.endedAt,
-        });
-      } catch (broadcastError) {
-        throw new AggregateError([failure, broadcastError],
-          `终端退出失败状态广播失败: terminal_id=${this.session.id}`, { cause: error });
-      }
-      try {
-        await this.session.manager.persist();
-      } catch (persistError) {
-        const persistFailure = recordTerminalFailure(persistError,
-          `[terminal-session] PTY 退出失败状态持久化失败: terminal_id=${this.session.id}`,
-          persistError,
-        );
-        if (failure !== error || persistFailure !== persistError) {
-          throw new AggregateError([failure, persistFailure],
-            `终端退出状态持久化及诊断失败: terminal_id=${this.session.id}`, { cause: error });
-        }
-      }
-      if (failure !== error) throw failure;
-    }));
     let resolvedCwd = null;
     try {
       resolvedCwd = await resolveTerminalCwd(this.session.manager.workspaceRoot, this.session.cwdRelative);
@@ -76,7 +32,6 @@ export class TerminalPtyLifecycle {
         command: this.session.command,
         args: this.session.args,
         options: {
-          name: "xterm-256color",
           cwd: resolvedCwd,
           cols: this.session.cols,
           rows: this.session.rows,
@@ -92,10 +47,9 @@ export class TerminalPtyLifecycle {
         { cwd: resolvedCwd ?? this.session.cwd, command: this.session.command },
         error,
       );
-      throw new Error(
-        `终端 PTY 启动失败: terminal_id=${this.session.id}`,
-        { cause },
-      );
+      throw Object.assign(new Error(`终端 PTY 启动失败: terminal_id=${this.session.id}`, { cause }), {
+        creationSettled: resolvedCwd === null || error.creationSettled,
+      });
     }
     this.session.status = "running";
     this.session.startedAt = this.session.startedAt || nowIso();
@@ -103,84 +57,40 @@ export class TerminalPtyLifecycle {
     this.session.markReconciliationStatus("verified");
     this.session.touch();
     await this.session.manager.persist();
+    isolatedPty.onExit((event) => this.handlePtyExit(event));
   }
 
-  async handlePtyExit({
-    exitCode,
-    signal,
-    workerExit,
-    cleanupResult = null,
-    error,
-  }) {
-    const code = normalizeExitCode(exitCode);
-    if (this.releasePromise) {
-      this.session.exitCode = code;
-      this.session.signal = signal;
-      return;
-    }
-    const wasRunning = this.session.status === "running";
-    if (this.session.status !== "terminated" && this.session.status !== "deleted") {
-      this.session.status = "exited";
-    }
-    this.session.exitCode = code;
+  async handlePtyExit({ exitCode, signal, cleanupResult, error }) {
+    this.session.exitCode = normalizeExitCode(exitCode);
     this.session.signal = signal;
-    this.session.endedAt = nowIso();
-    if (workerExit || cleanupResult === "still_running" || cleanupResult === "cleanup_failed") {
-      this.session.markReconciliationStatus("unknown");
-      let diagnosticFailure = null;
-      if (error) {
-        const failure = recordTerminalFailure(error, `[terminal-session] PTY Worker 失败: terminal_id=${this.session.id}`, error);
-        if (failure !== error) diagnosticFailure = failure;
-      }
-      this.session.releaseReason = error
-        ? "pty_worker_error"
-        : workerExit
-          ? "pty_worker_exit"
-          : `pty_cleanup_${cleanupResult}`;
-      if (wasRunning && this.session.osPid) {
-        try {
-          const managerCleanupResult = await terminateProcessTree({
-            pid: this.session.osPid,
-            processSessionId: this.session.processSessionId,
-            processStartTime: this.session.processStartTime,
-          });
-          if (managerCleanupResult === "still_running") {
-            throw new Error(
-              `PTY Worker 退出后进程树仍在运行: terminal_id=${this.session.id}, pid=${this.session.osPid}`,
-            );
-          }
-        } catch (cleanupError) {
-          if (diagnosticFailure) {
-            throw new AggregateError([diagnosticFailure, cleanupError],
-              `终端退出清理及诊断失败: terminal_id=${this.session.id}`, { cause: diagnosticFailure });
-          }
-          throw cleanupError;
-        }
-      }
-      if (diagnosticFailure) throw diagnosticFailure;
-    }
-    // PTY退出观察不证明隔离宿主已退出；失败时仍由原管理停止链持有句柄。
-    const reconciliationStatus = !workerExit && CONFIRMED_STOP_RESULTS.has(cleanupResult)
-      ? "verified"
-      : this.session.reconciliationStatus;
-    this.session.markReconciliationStatus("unknown");
-    await this.ptyProcess?.shutdown({ terminatePty: false });
     if (this.releasePromise) return;
-    this.session.markReconciliationStatus(reconciliationStatus);
     this.ptyProcess = null;
+    this.session.status = "exited";
+    this.session.endedAt = nowIso();
+    this.session.markReconciliationStatus(CONFIRMED_STOP_RESULTS.has(cleanupResult) ? "verified" : "unknown");
+    if (error) this.session.releaseReason = "pty_exit_cleanup_failed";
     if (this.session.lastCommandStatus === "running") {
-      this.session.lastCommandStatus = this.session.status === "terminated" ? "terminated" : "exited";
+      this.session.lastCommandStatus = "exited";
       this.session.lastCommandCompletedAt = this.session.endedAt;
     }
     this.session.touch();
-    this.session.broadcast({
-      type: "exit",
-      terminalId: this.session.id,
-      exitCode: code,
-      signal,
-      timestamp: this.session.endedAt,
-    });
-    await this.session.manager.persist();
+    const failure = error && recordTerminalFailure(error, `[terminal-session] PTY 退出失败: terminal_id=${this.session.id}`, error);
+    try {
+      await this.session.manager.persist();
+      this.session.broadcast({
+        type: "exit",
+        terminalId: this.session.id,
+        exitCode: this.session.exitCode,
+        signal,
+        error: error ? this.session.releaseReason : undefined,
+        timestamp: this.session.endedAt,
+      });
+    } catch (settlementError) {
+      if (!failure) throw settlementError;
+      throw new AggregateError([failure, settlementError],
+        `终端退出结算失败: terminal_id=${this.session.id}`, { cause: error });
+    }
+    if (failure && failure !== error) throw failure;
   }
 
   async terminateForRelease({ status, commandStatus, reason }) {
@@ -189,6 +99,9 @@ export class TerminalPtyLifecycle {
     }
     const hasPersistedIdentity = Number.isSafeInteger(this.session.osPid) && this.session.osPid > 0
       && this.session.processSessionId && this.session.processStartTime !== null;
+    if (this.session.status === "created" && !hasPersistedIdentity && !this.ptyProcess?.pid) {
+      throw new Error(`终端原生创建身份尚未核实: terminal_id=${this.session.id}`);
+    }
     const retainedRelease = (this.ptyProcess || hasPersistedIdentity) && this.session.reconciliationStatus !== "verified"
       && new Set(["created", "completed", "exited", "terminated", "deleted"]).has(this.session.status);
     if (this.session.status !== "running" && !retainedRelease) {
@@ -203,15 +116,17 @@ export class TerminalPtyLifecycle {
     try {
       return await releasePromise;
     } catch (error) {
+      const failure = recordTerminalFailure(error,
+        `[terminal-session] 终端停止失败: terminal_id=${this.session.id}`, error);
       this.capturePtyIdentity(this.ptyProcess);
       this.session.markReconciliationStatus("unknown");
       try {
         await this.session.manager.persist();
       } catch (persistError) {
-        throw new AggregateError([error, persistError],
+        throw new AggregateError([failure, persistError],
           `终端停止失败且未知状态持久化失败: terminal_id=${this.session.id}`, { cause: error });
       }
-      throw error;
+      throw failure;
     } finally {
       if (this.releasePromise === releasePromise) {
         this.releasePromise = null;
@@ -220,33 +135,12 @@ export class TerminalPtyLifecycle {
   }
 
   async _terminateForRelease({ status, commandStatus, reason }) {
-    const pid = this.session.osPid || this.ptyProcess?.pid;
-    const isolatedPty = this.ptyProcess;
-    if (this.session.status === "created" && (!Number.isSafeInteger(pid) || pid <= 0)) {
-      throw new Error(`终端原生创建身份尚未核实: terminal_id=${this.session.id}`);
-    }
-    if (!isolatedPty) {
-      await this.verifyPersistedProcessIdentity(pid);
-    }
-    const result = await terminateProcessTree({
-      pid,
-      processSessionId: this.session.processSessionId,
-      processStartTime: this.session.processStartTime,
-    });
-    if (result === "still_running") {
-      this.session.markReconciliationStatus("unknown");
-      throw new Error(
-        `终端进程树清理失败: terminal_id=${this.session.id}, pid=${pid}`,
-      );
-    }
+    const result = this.ptyProcess
+      ? await this.ptyProcess.shutdown()
+      : await this.stopPersistedProcess();
     if (!CONFIRMED_STOP_RESULTS.has(result)) {
-      this.session.markReconciliationStatus("unknown");
-      throw new Error(
-        `终端进程停止结果无法核实: terminal_id=${this.session.id}, result=${result}`,
-      );
+      throw new Error(`终端进程停止未确认: terminal_id=${this.session.id}, result=${result}`);
     }
-    // 核实 Worker 退出及终态落盘前保留原句柄，失败重试仍操作同一个执行。
-    await isolatedPty?.shutdown({ terminatePty: false });
     this.session.markReconciliationStatus("verified");
     this.session.status = status;
     this.session.endedAt = nowIso();
@@ -270,33 +164,32 @@ export class TerminalPtyLifecycle {
     return true;
   }
 
-  async verifyPersistedProcessIdentity(pid) {
+  async stopPersistedProcess() {
+    const pid = this.session.osPid;
+    const { processGroupId, processSessionId, processStartTime } = this.session;
     if (
       !Number.isInteger(pid)
-      || !this.session.processSessionId
-      || this.session.processStartTime === null
+      || !processSessionId
+      || processStartTime === null
     ) {
-      this.session.markReconciliationStatus("unknown");
       throw new Error(
         `终端持久进程身份不完整，拒绝停止或删除: terminal_id=${this.session.id}`,
       );
     }
     const stat = await readProcessStat(pid);
-    // Linux 根退出后仍须沿原 SID 核实后代；缺根不能代替整棵进程树的停止证明。
-    if (!stat && process.platform === "linux" && this.session.processSessionId === pid && this.session.processGroupId === pid) {
-      return;
-    }
+    // 缺少原根的身份只能核实原作用域已经为空，不能向同 SID 的进程发送信号。
+    if (!stat && await isProcessSessionEmpty(processSessionId)) return "missing";
     if (
       !stat
-      || stat.processSessionId !== this.session.processSessionId
-      || stat.processStartTime !== this.session.processStartTime
-      || stat.processGroupId !== this.session.processGroupId
+      || stat.processSessionId !== processSessionId
+      || stat.processStartTime !== processStartTime
+      || stat.processGroupId !== processGroupId
     ) {
-      this.session.markReconciliationStatus("unknown");
       throw new Error(
         `终端持久进程身份无法核实，拒绝停止或删除: terminal_id=${this.session.id}, pid=${pid}`,
       );
     }
+    return await terminateProcessTree({ pid, processSessionId, processStartTime });
   }
 
   capturePtyIdentity(isolatedPty) {
@@ -304,7 +197,8 @@ export class TerminalPtyLifecycle {
     const pid = isolatedPty.pid ?? this.session.osPid;
     const identity = isolatedPty.processIdentity;
     const group = identity?.processGroupId ?? this.session.processGroupId ?? pid;
-    const session = identity?.processSessionId ?? this.session.processSessionId ?? (process.platform === "linux" ? pid : null);
+    const session = identity?.processSessionId ?? this.session.processSessionId
+      ?? (process.platform === "linux" ? isolatedPty.workerPid : null);
     const started = identity?.processStartTime ?? this.session.processStartTime;
     const changed = this.session.osPid !== pid || this.session.processGroupId !== group
       || this.session.processSessionId !== session || this.session.processStartTime !== started;
@@ -316,68 +210,51 @@ export class TerminalPtyLifecycle {
   }
 
   async failStartup(error, { notCreated = false } = {}) {
-    if (notCreated) {
-      // 只有仍在场的创建调用能证明尚未调用start；冷记录缺少PID不能套用此结论。
-      this.session.status = "deleted";
-      this.session.endedAt = nowIso();
-      this.session.releaseReason = "terminal_creation_not_dispatched";
-      this.session.markReconciliationStatus("verified");
-      try {
-        await this.session.manager.persist();
-      } catch (persistError) {
-        this.session.status = "created";
-        this.session.endedAt = null;
-        this.session.markReconciliationStatus("unknown");
-        throw new AggregateError([error, persistError],
-          `终端未派发创建的收尾持久化失败: terminal_id=${this.session.id}`, { cause: error });
-      }
-      error.creationReceipt = {
-        resource_id: this.session.id, workspace_id: this.session.workspaceId,
-        owner_revision: this.session.transportOwnerRevision, outcome: "not_created",
-      };
-      throw error;
-    }
-    const isolatedPty = this.ptyProcess;
-    // TODO（5.2）：native 尚未交付 PID 的阻塞仍须由原 owner 接管，不能凭 Worker 退出结清。
-    let stopped = isolatedPty !== null && CONFIRMED_STOP_RESULTS.has(isolatedPty.startupCleanupResult);
-    this.capturePtyIdentity(isolatedPty);
+    const pty = this.ptyProcess;
+    const { status, endedAt } = this.session;
+    this.capturePtyIdentity(pty);
     this.session.markReconciliationStatus("unknown");
     this.session.releaseReason = "terminal_startup_failed";
-    await this.session.manager.persist();
     try {
-      if (!stopped && Number.isSafeInteger(this.session.osPid) && this.session.osPid > 0) {
-        stopped = await this.terminateForRelease({
-          status: "terminated", commandStatus: "terminated", reason: "terminal_startup_failed",
-        });
-      } else {
-        await this.session.dispose();
-        // 收尾期间可取得同一Worker迟到的原生身份和正式停止回执。
-        this.capturePtyIdentity(isolatedPty);
-        stopped = isolatedPty !== null && CONFIRMED_STOP_RESULTS.has(isolatedPty.startupCleanupResult);
-      }
-    } catch (cleanupError) {
-      if (this.capturePtyIdentity(isolatedPty)) {
+      if (pty?.pid) {
+        const failures = [];
         try {
           await this.session.manager.persist();
         } catch (persistError) {
-          cleanupError = new AggregateError([cleanupError, persistError],
-            "终端启动清理及迟到身份持久化均失败", { cause: cleanupError });
+          failures.push(persistError);
         }
+        try {
+          await this.session.dispose();
+        } catch (stopError) {
+          failures.push(stopError);
+        }
+        if (failures.length > 0) {
+          throw failures.length === 1 ? failures[0]
+            : new AggregateError(failures, `终端启动失败后的落盘和停止均失败: terminal_id=${this.session.id}`);
+        }
+      } else if (!notCreated && !error.creationSettled) {
+        await this.session.manager.persist();
+        throw error;
       }
-      const failure = new AggregateError([error, cleanupError], `终端启动失败且清理未完成: terminal_id=${this.session.id}`, { cause: error });
-      throw recordTerminalFailure(failure, `[terminal-session] 启动失败清理未完成: terminal_id=${this.session.id}`, cleanupError);
-    }
-    if (stopped && this.session.status !== "terminated") {
-      this.session.status = "terminated";
+      this.ptyProcess = null;
+      this.session.status = notCreated ? "deleted" : "terminated";
       this.session.endedAt = nowIso();
       this.session.markReconciliationStatus("verified");
+      if (notCreated) this.session.releaseReason = "terminal_creation_not_dispatched";
       await this.session.manager.persist();
-    } else if (!stopped) {
-      await this.session.manager.persist();
+    } catch (cleanupError) {
+      if (cleanupError === error) throw error;
+      this.session.status = status;
+      this.session.endedAt = endedAt;
+      this.session.releaseReason = "terminal_startup_failed";
+      this.session.markReconciliationStatus("unknown");
+      const failure = new AggregateError([error, cleanupError], `终端启动失败且清理未完成: terminal_id=${this.session.id}`, { cause: error });
+      throw recordTerminalFailure(failure, "[terminal-session] 启动失败清理未完成", cleanupError);
     }
-    if (stopped) error.creationReceipt = {
-      resource_id: this.session.id, workspace_id: this.session.workspaceId, owner_revision: this.session.transportOwnerRevision,
-      outcome: "failed", resource: this.session.snapshot(),
+    error.creationReceipt = {
+      resource_id: this.session.id, workspace_id: this.session.workspaceId,
+      owner_revision: this.session.transportOwnerRevision,
+      ...(notCreated ? { outcome: "not_created" } : { outcome: "failed", resource: this.session.snapshot() }),
     };
     throw error;
   }

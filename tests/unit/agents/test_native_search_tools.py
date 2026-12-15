@@ -42,7 +42,7 @@ async def test_default_glob_lists_one_level_and_has_no_ls(native_case):
     assert 'ls' not in tools
     result = await call(tools, 'glob')
     assert result['effective_depth'] == 1
-    assert {entry['uri'].rsplit('/', 1)[-1] for entry in result['entries']} == {'src', 'README.md'}
+    assert {entry['uri'].rsplit('/', 1)[-1] for entry in result['entries']} == {'.boxteam', 'src', 'README.md'}
     assert result['coverage'] == 'complete'
     result = await call(tools, 'glob', pattern='**/*.txt')
     assert len(result['entries']) == 1
@@ -151,7 +151,7 @@ async def test_parallel_file_match_events_settle_in_candidate_order(native_case,
         yield {'type': 'summary', 'data': {}}
 
     monkeypatch.setattr(resource_ripgrep.Ripgrep, 'search', unordered)
-    page = await call(tools, 'grep', pattern='needle', output_mode='files_with_matches')
+    page = await call(tools, 'grep', pattern='needle', glob='*.txt', output_mode='files_with_matches')
 
     assert [entry['uri'].rsplit('/', 1)[-1] for entry in page['entries']] == ['a.txt', 'b.txt', 'c.txt']
     assert page['coverage'] == 'complete'
@@ -200,7 +200,7 @@ async def test_interrupted_parallel_file_matches_preserve_results_and_only_relia
         yield {'type': 'summary', 'data': {}}
 
     monkeypatch.setattr(resource_ripgrep.Ripgrep, 'search', interrupted)
-    first = await call(tools, 'grep', pattern='needle', output_mode='files_with_matches')
+    first = await call(tools, 'grep', pattern='needle', glob='*.txt', output_mode='files_with_matches')
 
     assert first['coverage'] == 'partial' and first['truncation_reason'] == 'work_budget'
     assert [entry['uri'].rsplit('/', 1)[-1] for entry in first['entries']] == (
@@ -211,7 +211,7 @@ async def test_interrupted_parallel_file_matches_preserve_results_and_only_relia
         return
     assert first['next_cursor']
 
-    second = await call(tools, 'grep', pattern='needle', output_mode='files_with_matches',
+    second = await call(tools, 'grep', pattern='needle', glob='*.txt', output_mode='files_with_matches',
                         cursor=first['next_cursor'])
     assert second['coverage'] == 'complete'
     assert [entry['uri'].rsplit('/', 1)[-1] for entry in second['entries']] == ['b.txt', 'c.txt']
@@ -269,11 +269,15 @@ async def test_empty_directory_still_rejects_invalid_regex(native_case):
 @pytest.mark.parametrize('artifact', ['missing', 'not_executable', 'invalid_executable'])
 async def test_native_artifact_failure_does_not_fall_back_to_path(native_case, artifact):
     import os
+    import shutil
     if os.name == 'nt' and artifact != 'missing':
         pytest.skip('POSIX 执行权限和坏镜像错误；Windows 需独立原生验收')
     root, owner, _middleware, tools = native_case
     (root / 'a.txt').write_text('needle')
     owner._project_root = root.parent / 'broken-native-package'
+    (owner._project_root / 'out/native').mkdir(parents=True)
+    native = Path('out/native/process-runtime')
+    shutil.copytree(Path.cwd() / native, owner._project_root / native)
     executable = owner._project_root / 'out/native/ripgrep' / ('rg.exe' if os.name == 'nt' else 'rg')
     if artifact != 'missing':
         executable.parent.mkdir(parents=True)
@@ -408,14 +412,14 @@ async def test_native_cancellation_waits_for_child_and_pipes(native_case, monkey
     from app.services.infrastructure.resource_platform.sources import resource_ripgrep
     root, owner, _middleware, _tools = native_case
     (root / 'a.txt').write_text('needle')
-    original = resource_ripgrep.subprocess.Popen
+    original = resource_ripgrep.spawn_owned_process
     entered, processes = Event(), []
-    def start(_args, **kwargs):
-        process = original([sys.executable, '-c', 'import time; time.sleep(30)'], **kwargs)
+    def start(supervisor, _args, **kwargs):
+        process = original(supervisor, [sys.executable, '-c', 'import time; time.sleep(30)'], **kwargs)
         processes.append(process)
         entered.set()
         return process
-    monkeypatch.setattr(resource_ripgrep.subprocess, 'Popen', start)
+    monkeypatch.setattr(resource_ripgrep, 'spawn_owned_process', start)
     task = asyncio.create_task(owner.navigate(ResourceNavigationRequest(uri=owner.input_uri('.'), operation='search',
         search_mode='content', query='needle'), local_gateway_id='gateway_0123456789abcdef0123456789abcdef'))
     try:
@@ -443,13 +447,13 @@ def test_native_output_guard_and_failure_release_process(native_case, monkeypatc
 
     from app.services.infrastructure.resource_platform.sources import resource_ripgrep
     root, _owner, _middleware, _tools = native_case
-    original = resource_ripgrep.subprocess.Popen
+    original = resource_ripgrep.spawn_owned_process
     processes = []
-    def start(_args, **kwargs):
-        process = original([sys.executable, '-c', script], **kwargs)
+    def start(supervisor, _args, **kwargs):
+        process = original(supervisor, [sys.executable, '-c', script], **kwargs)
         processes.append(process)
         return process
-    monkeypatch.setattr(resource_ripgrep.subprocess, 'Popen', start)
+    monkeypatch.setattr(resource_ripgrep, 'spawn_owned_process', start)
     executor = resource_ripgrep.Ripgrep(Path.cwd(), time.monotonic() + (0.05 if reason == 'work_budget' else 2), lambda: None)
     with pytest.raises(resource_ripgrep.RipgrepError if reason == 'failure' else resource_ripgrep.SearchStopped) as failure:
         list(executor.frames([], cwd=root))
@@ -525,18 +529,18 @@ async def test_p2_resume_at_exact_end_completes_without_false_stale(native_case,
                     stopped = True
                     raise SearchStopped('work_budget')
     monkeypatch.setattr(Ripgrep, 'search', end_budget)
-    first = await call(tools, 'grep', pattern='needle')
+    first = await call(tools, 'grep', pattern='needle', glob='*.txt')
     assert first['coverage'] == 'partial' and first['next_cursor'] and len(first['entries']) == 1
     if mutation:
         if mutation == 'delete':
             (root / 'only.txt').unlink()
         else:
             (root / 'before.txt').write_text('needle')
-        rejected = await tools['grep'].coroutine(pattern='needle', cursor=first['next_cursor'],
+        rejected = await tools['grep'].coroutine(pattern='needle', glob='*.txt', cursor=first['next_cursor'],
             runtime=SimpleNamespace(tool_call_id='stale_end'))
         assert rejected.status == 'error' and json.loads(rejected.content)['reason'] == 'stale_cursor'
     else:
-        second = await call(tools, 'grep', pattern='needle', cursor=first['next_cursor'])
+        second = await call(tools, 'grep', pattern='needle', glob='*.txt', cursor=first['next_cursor'])
         assert second['coverage'] == 'complete' and second['entries'] == [] and second['next_cursor'] is None
 
 

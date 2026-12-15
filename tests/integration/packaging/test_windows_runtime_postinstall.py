@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import sys
+from pathlib import Path
 
 import pytest
+from boxteam_process_runtime import run_bounded_command
 
 pytestmark = pytest.mark.skipif(
     sys.platform != "win32",
@@ -13,14 +15,10 @@ pytestmark = pytest.mark.skipif(
 
 
 def test_windows_runtime_postinstall_is_bounded() -> None:
-    from app.runtime.windows_job import run_windows_job
-
-    exit_code = run_windows_job(
-        ["bun", "test", "scripts/install/runtime-postinstall.test.mjs"],
+    exit_code = run_bounded_command(
+        Path.cwd(), ["bun", "test", "scripts/install/runtime-postinstall.test.mjs"],
         timeout_seconds=120,
-        memory_bytes=1024**3,
-        timeout_message="Windows runtime postinstall 验收超时",
-        memory_limit_message="Windows runtime postinstall 验收内存超限",
+        memory_limit_kb=1024**2,
     )
 
     assert exit_code == 0

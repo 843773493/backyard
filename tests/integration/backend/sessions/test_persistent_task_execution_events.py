@@ -5,10 +5,17 @@ from __future__ import annotations
 import asyncio
 from contextlib import aclosing
 from copy import deepcopy
+from dataclasses import asdict
 
 import pytest
 
+from app.agents.graph_binding import (
+    DEEP_AGENT_CAPABILITY_PROFILE,
+    DEEP_AGENT_GRAPH_BINDING,
+)
+from app.core.identifier import create_prefixed_id
 from app.core.job_event_bus import EventType
+from app.core.resource_uri import thread_resource_uri
 from app.schemas.internal_v2.message_stream import TranscriptSettledDTO
 from tests.integration.backend.sessions.test_persistent_task_notifications import _input
 from tests.integration.backend.sessions.test_persistent_tasks import (
@@ -54,6 +61,63 @@ async def _event_runs(case: ModelReplayCase, task: dict, count: int) -> list[dic
                 assert all(detail.status_code == 200 for detail in details)
                 return [detail.json()["data"]["run"] for detail in details]
             await asyncio.sleep(0.02)
+
+
+@pytest.mark.asyncio
+async def test_deleting_trigger_child_preserves_worker_and_other_tasks(source_case: RuntimeSourceCase) -> None:
+    case = source_case
+    session, _, _ = await _target(case)
+    _, _, target_uri = await _target(case)
+    sessions = case.container.session_service
+    with case.container.thread_initial_execution_service._factory.for_owner_session(session) as owner:
+        creation = await owner.create(
+            idempotency_key="persistent-task-deleted-source", session_id=session, thread_id=None,
+            delegation_id=None, initial_state="idle", session_metadata={
+                "graph_binding": asdict(DEEP_AGENT_GRAPH_BINDING),
+                "capability_profile": dict(DEEP_AGENT_CAPABILITY_PROFILE),
+                "task_seed": None, "task_reference": None,
+            }, artifact_manifest={},
+        )
+    child = creation.child_thread_id
+    source_uri = thread_resource_uri(sessions.workspace_id, session, child)
+    affected = await _create(case, _event_configuration(source_uri, target_uri))
+    unaffected = await _create(case, _configuration(target_uri), "unaffected")
+    selection = await sessions.thread_selection(session, child)
+    operation = create_prefixed_id("op")
+    base = f"/api/v1/sessions/{session}"
+    route = f"{base}/threads/{child}/deletion"
+    headers = {"X-BoxTeam-Gateway-Id": "gateway_789f146c159aa74461af8dacca7341ca",
+               "X-BoxTeam-Navigation-Actor": "user:test-user"}
+    accepted = await case.client.put(route, headers=headers, json={
+        "operation_id": operation, "expected_session_node_revision": selection.session_node_revision,
+        "expected_thread_catalog_revision": selection.thread_catalog_revision,
+    })
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()["data"]["state"] == "deleting"
+    async with asyncio.timeout(8):
+        while True:
+            result = await case.client.get(route, headers=headers, params={"operation_id": operation})
+            assert result.status_code == 200, result.text
+            receipt = result.json()["data"]
+            assert receipt["error_detail"] is None, receipt
+            if receipt["state"] == "completed":
+                break
+            await asyncio.sleep(0.02)
+
+    for path in (f"{base}/threads/{child}/transcript/events",
+                 f"{base}/turns/{create_prefixed_id('turn')}/message-stream/snapshot?thread_id={child}"):
+        response = await case.client.get(path)
+        assert response.status_code == 409, response.text
+        assert response.json()["detail"]["code"] == "thread_deleted"
+    response = await case.client.get(ROOT)
+    assert response.status_code == 200, response.text
+    state = response.json()["data"]
+    entries = {task["task_id"]: task for task in state["items"]}
+    settled = entries[affected["task_id"]]
+    assert settled["lifecycle"] == "needs_attention" and source_uri in settled["reason"]
+    assert entries[unaffected["task_id"]]["lifecycle"] == "active"
+    assert state["runtime"]["state"] == "running"
+    assert (await _run(case, unaffected, await _check(case, unaffected)))["delivery"]["state"] == "saved"
 
 
 @pytest.mark.asyncio

@@ -310,11 +310,11 @@ async def test_plugin_run_recovery_records_audit_and_preserves_owner_lease(
 
 
 @pytest.mark.asyncio
-async def test_deletion_drain_settles_claim_the_plugin_can_no_longer_verify(
+async def test_deletion_drain_preserves_claim_the_plugin_can_no_longer_verify(
     debug_launch_context: DebugLaunchContext,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """删除排空不得因原插件已无该 run 而永久停在 repair_required。"""
+    """原插件无法核实 run 时，停止等待保留原 claim 和租约以便继续核实。"""
     fixture = debug_launch_context
     binding = node_debug_binding_snapshot().model_copy(
         update={"workspace_id": fixture.workspace.workspace_id}
@@ -355,21 +355,21 @@ async def test_deletion_drain_settles_claim_the_plugin_can_no_longer_verify(
     async def missing_original_run(_claim: object, _stop: bool) -> NodeDebugClaimRecoveryDecision:
         return NodeDebugClaimRecoveryDecision("execution_lost", "原 Debug run 已不存在")
 
+    original = fixture.store.read_launch_claim(fixture.session_id, fixture.thread_id)
+    assert original is not None
     monkeypatch.setattr(fixture.service._lifecycle, "_recover_run", missing_original_run)
     decision = await fixture.service._lifecycle.reconcile_persisted_claim(
         (fixture.session_id, fixture.thread_id), stop=True,
     )
-    assert decision is not None and decision.outcome == "settled"
+    assert decision is not None and decision.outcome == "execution_lost"
     persisted = fixture.store.read_launch_claim(fixture.session_id, fixture.thread_id)
-    assert persisted is not None and persisted.phase == "settled"
+    assert persisted == original
     lease_record = leases.get_lease(lease.lease_id)
-    assert lease_record is not None and lease_record.status == "settled"
-    manifest = fixture.store.read_manifest(fixture.session_id, fixture.thread_id)
-    assert manifest is not None
-    assert any(item.action == "execution_settled" for item in manifest.actions)
-    fixture.service._assert_no_unsettled_claim(
-        (fixture.session_id, fixture.thread_id), operation="删除 Session",
-    )
+    assert lease_record is not None and lease_record.status == "active"
+    with pytest.raises(RuntimeError, match="phase=execution_lost"):
+        fixture.service._assert_no_unsettled_claim(
+            (fixture.session_id, fixture.thread_id), operation="删除 Session",
+        )
 
 
 @pytest.mark.asyncio

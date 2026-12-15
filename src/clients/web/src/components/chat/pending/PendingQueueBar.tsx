@@ -108,6 +108,7 @@ const PendingQueueItem = React.memo(function PendingQueueItem({
         {reorder ? <TooltipButton type="button" className="chat-pending-drag-handle"
           draggable={!reorder.disabled} disabled={reorder.disabled}
           tooltip={t("chat.pending.reorder")}
+          tooltipPlacement="right"
           aria-label={t("chat.pending.reorder")}
           onDragStart={event => { event.stopPropagation(); event.dataTransfer.effectAllowed = "move";
             event.dataTransfer.setData(QUEUE_DRAG_TYPE, userMessage.message_id); reorder.start(); }}
@@ -134,7 +135,8 @@ const PendingQueueItem = React.memo(function PendingQueueItem({
           aria-disabled={actionRunning}
           aria-busy={actionRunning}
           aria-label={deliveryLabel}
-          tooltip={`${deliveryLabel}\n${t(DELIVERY_HINTS[conversation.queueDispatchPolicy])}`}
+          tooltip={menu ? undefined : `${deliveryLabel}\n${t(DELIVERY_HINTS[conversation.queueDispatchPolicy])}`}
+          tooltipPlacement="top-end"
           aria-expanded={menu === "delivery"}
           aria-haspopup="menu"
           onClick={() => { if (!actionRunning) setMenu(open => open === "delivery" ? null : "delivery"); }}

@@ -29,8 +29,13 @@ from app.core.session_control_store import SessionControlStore
 from app.core.session_control_store.collaboration_fanout import (
     CollaborationFanoutRecord,
 )
+from app.core.session_control_thread_catalog.search import read_thread_name_page
 from app.core.session_lifecycle_gate import NavigationTopologyGate
 from app.core.thread_creation import ThreadCreationService
+from app.services.infrastructure.rollout_context.fork.numbering import (
+    allocate_fork_title,
+    next_fork_number,
+)
 
 __all__ = ["OwnerThreadCreationFactory"]
 
@@ -104,6 +109,27 @@ class OwnerThreadCreationFactory:
 
     def validate_owner_thread(self, session_id: str, thread_id: str) -> None:
         self._require_catalog_resolver().resolve_thread_node(session_id, thread_id)
+
+    def branch_labels(
+        self, session_id: str, thread_id: str, *, operation_key: str | None = None, reset: bool = False,
+    ) -> tuple[str, str, str]:
+        """从同一个来源 Thread 预览或分配分支名。"""
+        resolver = self._require_catalog_resolver()
+        thread_node = resolver.resolve_thread_node(session_id, thread_id)
+        node = resolver.catalog_store.get_node(session_id)
+        with self.for_owner_session(session_id, read_only=True) as owner, owner.control_store.read_transaction():
+            control = owner.control_store
+            selection = control.get_thread_selection(thread_id)
+            rows, _ = read_thread_name_page(
+                control.connection, after_thread_id=None, limit=1, scope="all",
+                only_thread_ids=(thread_id,), main_title=node.display_name,
+            )
+        source_title = rows[0].title or thread_id
+        title = (
+            f"{source_title}-{next_fork_number(thread_node)}" if operation_key is None
+            else allocate_fork_title(thread_node, operation_key, source_title, reset=reset)
+        )
+        return source_title, title, selection.agent_id
 
     def _require_catalog_resolver(self) -> SessionCatalogPathResolver:
         """child thread 唯一入口的 resolver 模式校验（fail closed）。"""

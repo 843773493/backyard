@@ -8,6 +8,7 @@
 communication/
 ├── service.py                 send saga、精确 Thread 活动、定向发送／撤回与生命周期入口
 ├── inbox_admission_worker.py  target_accepted Inbox 的 claim 恢复与 execution binding
+├── reply_obligation.py        按原通信身份生成回复说明及校验成功回执
 ├── observation_service.py      冷读分页、wait deadline、目标观察与清理恢复编排
 ├── observation_cursor.py       冷观察游标的认证编码、结构校验与期限检查
 └── observation_persistence.py 观察/page identity、lease 状态迁移与 gate 内失败事实提交

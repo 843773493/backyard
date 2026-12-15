@@ -33,7 +33,6 @@ from app.services.business.derived_execution_service import (
     DerivedExecutionService,
 )
 from app.services.business.session_navigation.service import (
-    AutoSessionTitleMutationResult,
     SessionCatalogService,
 )
 from app.services.business.session_service import SessionService
@@ -116,9 +115,8 @@ class SessionTitleService:
         view_id, upper, root = first_input
         try:
             settings = self._settings()
-            if settings.mode == "automatic":
-                self._offer(session_id, thread_id, (view_id, upper), gateway_id=gateway_id,
-                            question_id=root, settings_at_admission=settings)
+            self._offer(session_id, thread_id, (view_id, upper), gateway_id=gateway_id,
+                        question_id=root, settings_at_admission=settings)
         except Exception as error:  # noqa: BLE001 - 原执行已经准入，命名错误单独诊断。
             report_failure(error, detail=f"会话自动命名未受理: {session_id}/{thread_id}")
 
@@ -142,10 +140,25 @@ class SessionTitleService:
             token = set_current_gateway_id(gateway_id)
             try:
                 adoption = await run_sync_shielded(self._automatic_target, session_id, thread_id, creation_key, placeholder)
-                if adoption is not None:
-                    identity = "session-name:" + sha256_jcs([session_id, thread_id, creation_key]).rsplit(":", 1)[1]
-                    await self._submit(session_id, thread_id, settings_at_admission, identity, adoption=adoption, cut=cut, question_id=question_id)
-            except (NotFoundError, SessionArchiveConflictError):
+                if adoption is None:
+                    return
+                digest = sha256_jcs([session_id, thread_id, creation_key]).rsplit(":", 1)[1]
+                if settings_at_admission.mode == "automatic":
+                    await self._submit(session_id, thread_id, settings_at_admission, f"session-name:{digest}",
+                                       adoption=adoption, cut=cut, question_id=question_id)
+                else:
+                    texts = await run_sync_shielded(
+                        self._history.read_bounded_view_text, session_id, thread_id,
+                        recent_context=False, cut=cut, required_question_id=question_id,
+                    )
+                    if texts is not None:
+                        await self._session_catalog_service.enqueue_auto_title(
+                            session_id, operation_id=f"op_{digest[:32]}",
+                            title=build_session_title_from_first_message(texts.fields[0].text),
+                            expected_revision=adoption.expected_revision, expected_title=adoption.expected_title,
+                            fork_creation_key=None,
+                        )
+            except (NotFoundError, SessionArchiveConflictError, SessionDeletionPendingError):
                 # 准入期间用户主动关闭目标；保持原名。
                 return
             except Exception as error:  # noqa: BLE001 - 非核心辅助失败不影响原请求。
@@ -247,7 +260,7 @@ class SessionTitleService:
                 logger.warning("自动命名未返回有效单行标题，保留原名: %s/%s/%s", session_id, thread_id, task_id)
                 return
             if adoption.target_kind == "session":
-                await self._session_catalog_service.enqueue_assisted_title(
+                await self._session_catalog_service.enqueue_auto_title(
                     session_id, operation_id="op_" + task_id.removeprefix("derived-")[:32], title=title,
                     expected_revision=adoption.expected_revision, expected_title=adoption.expected_title,
                     fork_creation_key=adoption.creation_key,
@@ -267,24 +280,3 @@ class SessionTitleService:
                     await adopt()
         except (NotFoundError, SessionArchiveConflictError, SessionDeletionPendingError):
             return
-
-    async def maybe_auto_title_before_first_message(
-        self,
-        *,
-        session_id: str,
-        user_message: str,
-    ) -> AutoSessionTitleMutationResult:
-        session = await self._session_service.get(session_id)
-        if self._settings().mode == "automatic":
-            return AutoSessionTitleMutationResult("not_applicable", session)
-        if session.title_source != "default":
-            return AutoSessionTitleMutationResult("not_applicable", session)
-        if session.title.strip() not in SessionService.DEFAULT_SESSION_TITLES:
-            return AutoSessionTitleMutationResult("not_applicable", session)
-
-        title = build_session_title_from_first_message(user_message)
-        return await self._session_catalog_service.auto_title_session(
-            session_id,
-            expected_title=session.title,
-            title=title,
-        )

@@ -8,7 +8,6 @@ from langchain_core.tools import BaseTool
 from app.abstractions.background_mailbox import BackgroundMailboxProtocol
 from app.abstractions.communication import SessionCommunicationProtocol
 from app.abstractions.session_subagent import SessionSubagentProtocol
-from app.abstractions.team import TeamCoordinationProtocol
 from app.agents.tool_invocation_context import ToolInvocationContext
 from app.agents.tools.apply_patch import create_apply_patch_tool
 from app.agents.tools.background import (
@@ -47,7 +46,6 @@ def build_default_tools(
     background_task_registry: BackgroundTaskRegistry,
     background_mailbox: BackgroundMailboxProtocol,
     session_subagent_service: SessionSubagentProtocol | None = None,
-    team_service: TeamCoordinationProtocol | None = None,
     terminal_resource_owner: TerminalResourceOwner | None = None,
     invocation_context: ToolInvocationContext | None = None,
     persistent_task_service: PersistentTaskService | None = None,
@@ -55,7 +53,6 @@ def build_default_tools(
     user_facing: bool = True,
     session_communication_service: SessionCommunicationProtocol | None = None,
     include_test_tools: bool = False,
-    include_team_tools: bool = False,
     filesystem_permissions: list[FilesystemPermission] | None = None,
     agents: dict[str, dict[str, object]] | None = None,
     file_sender: WorkspaceServerFileSender | None = None,
@@ -63,15 +60,15 @@ def build_default_tools(
     """装配固定默认工具；策略过滤由调用方负责。"""
     if session_subagent_service is None:
         raise RuntimeError("build_default_tools 需要显式传入 SessionSubagentService")
-    if include_team_tools and team_service is None:
-        raise RuntimeError("build_default_tools 需要显式传入 TeamCoordinationService")
     if terminal_resource_owner is None:
         raise RuntimeError("build_default_tools 需要显式传入 TerminalResourceOwner")
     if invocation_context is None:
         raise RuntimeError("build_default_tools 需要显式传入 ToolInvocationContext")
     tools = [
         create_apply_patch_tool(text_mutations=text_mutations, permissions=filesystem_permissions),
-        create_python_execution_tool(session_id=session_id, agent_id=agent_id),
+        create_python_execution_tool(
+            session_id=session_id, agent_id=agent_id, invocation_context=invocation_context,
+        ),
         create_system_time_emitter_tool(
             session_id=session_id,
             agent_id=agent_id,
@@ -99,10 +96,8 @@ def build_default_tools(
             session_id=session_id,
             agent_id=agent_id,
             session_subagent_service=session_subagent_service,
-            team_service=team_service,
             invocation_context=invocation_context,
             session_communication_service=session_communication_service,
-            include_team_tools=include_team_tools,
             agents=agents,
         ),
     ]

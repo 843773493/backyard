@@ -300,7 +300,7 @@ async def readonly_compaction(
     harness: _Harness, monkeypatch: pytest.MonkeyPatch,
 ) -> AsyncIterator[tuple[ConfigService, RolloutCheckpointSaver, BackgroundTaskRegistry]]:
     document = {
-        "config_version": 6,
+        "config_version": 7,
         "extends": "builtin:workspace",
         "settings": {"workspace": {
             "llm": {
@@ -828,7 +828,7 @@ async def test_deleting_session_rejects_all_new_short_write_endpoints(
 def node_debug(harness: _Harness, monkeypatch: pytest.MonkeyPatch) -> NodeDebugService:
     # 调试服务读取显式配置入口；空工作区不再隐式回退到用户配置。
     (harness.workspace.workspace_root / ".boxteam/workspace.jsonc").write_text(
-        json.dumps({"config_version": 6, "extends": "builtin:workspace", "settings": {}}), encoding="utf-8",
+        json.dumps({"config_version": 7, "extends": "builtin:workspace", "settings": {}}), encoding="utf-8",
     )
     service = NodeDebugService(
         workspace_root=harness.workspace.workspace_root,

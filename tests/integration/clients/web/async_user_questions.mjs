@@ -16,15 +16,21 @@ let gate;
 try {
   await page.goto(process.env.BOXTEAM_BROWSER_BASE_URL, { waitUntil: 'domcontentloaded' });
   await expect(page.locator('.native-session-navigation')).toBeVisible({ timeout: 30_000 });
+  const apiRoot = process.env.BOXTEAM_BROWSER_BASE_URL;
+  const credential = await page.request.get(apiRoot + '/api/gateway/auth/local-credential');
+  expect(credential.ok()).toBe(true);
+  const { data: { token } } = await credential.json();
   const api = async (path, init = {}) => {
-    const response = await page.evaluate(async ({ path, init }) => {
-      const token = (await (await fetch('/api/gateway/auth/local-credential')).json()).data.token;
-      const response = await fetch(path, { ...init, headers: { 'Content-Type': 'application/json', 'X-Local-Token': token, ...init.headers } });
-      const body = await response.json(), header = response.headers.get('X-Request-ID');
-      if (!response.ok || body.code !== 0 || !body.request_id || body.request_id !== header) throw new Error(JSON.stringify({ path, status: response.status, body }));
-      return { data: body.data, receipt: { path, status: response.status, requestId: body.request_id, header } };
-    }, { path, init });
-    result.receipts.push(response.receipt); return response.data;
+    const response = await page.request.fetch(apiRoot + path, {
+      method: init.method, data: init.body,
+      headers: { 'Content-Type': 'application/json', 'X-Local-Token': token, ...init.headers },
+    });
+    const body = await response.json(), header = response.headers()['x-request-id'];
+    if (!response.ok() || body.code !== 0 || !body.request_id || body.request_id !== header) {
+      throw new Error(JSON.stringify({ path, status: response.status(), body }));
+    }
+    result.receipts.push({ path, status: response.status(), requestId: body.request_id, header });
+    return body.data;
   };
   const health = await api('/api/gateway/health'), workspaces = await api('/api/gateway/workspaces');
   const owner = workspaces.active_workspace;
@@ -39,13 +45,29 @@ try {
   await page.evaluate(uri => globalThis.workbench.commands.executeCommand('_workbench.open', uri), uri);
   const surface = page.locator(`section.boxteam-thread[data-session-id="${session.session_id}"][data-thread-id="${thread.thread_id}"]`);
   const composer = surface.locator('[data-testid="composer-input"]');
-  const send = async text => {
+  const send = async (text, queued = false) => {
     await expect(composer).toBeEnabled({ timeout: 30_000 });
     await composer.fill(text);
-    const accepted = page.waitForResponse(response => response.request().method() === 'POST'
-      && new URL(response.url()).pathname.endsWith(`/threads/${thread.thread_id}/messages`));
-    await surface.locator('[data-testid="composer-send"]').click();
-    const response = await accepted;
+    await expect(composer).toHaveValue(text);
+    const button = surface.getByTestId('composer-send');
+    await expect(button).toBeEnabled();
+    await page.bringToFront();
+    let action;
+    if (queued) {
+      await button.press('Shift+F10');
+      const queue = page.getByRole('menuitem', { name: '排队', exact: true });
+      await expect(queue).toBeVisible();
+      await expect(queue).toBeEnabled();
+      action = () => queue.press('Enter');
+    } else {
+      await expect(button).toHaveAttribute('aria-label', '发送消息');
+      action = () => composer.press('Enter');
+    }
+    const [response] = await Promise.all([
+      page.waitForResponse(response => response.request().method() === 'POST'
+        && new URL(response.url()).pathname.endsWith(`/threads/${thread.thread_id}/messages`)),
+      action(),
+    ]);
     expect(response.ok()).toBe(true);
     const body = await response.json();
     result.receipts.push({ path: new URL(response.url()).pathname, body });
@@ -80,6 +102,7 @@ try {
   result.phase = 'queue';
   const planned = await planChatCalls(session.session_id, thread.thread_id, [
     { label: 'holding', text: '当前执行完成。' }, { label: 'b', text: 'B处理完成。' }, { label: 'a', text: 'A处理完成。' },
+    { label: 'claimed', text: '已领取的消息处理完成。' },
   ], 'browser-chat-tool-loop-stub', process.env.BOXTEAM_BROWSER_MODEL_ENDPOINT);
   gate = planned[0];
   await testControl({ action: 'arm', operation_id: gate, phase: 'model.response_ready' });
@@ -88,67 +111,148 @@ try {
   const rows = surface.locator('.chat-pending-composer-item');
   const status = surface.locator('.thread-status');
   const menu = page.getByRole('menu', { name: '排队消息操作' });
-  const acceptedA = await send('A 普通消息');
+  const queueTrigger = status.locator('button[data-status-section=queue]');
+  const withdrawAll = page.getByRole('menuitem', { name: '撤回全部排队消息', exact: true });
+  const queuePath = `${base}/pending-requests`;
+  const pendingRow = id => rows.and(surface.locator(`[data-message-id="${id}"]`));
+  const order = async () => (await api(`${queuePath}?thread_id=${thread.thread_id}`, { headers })).requests.map(item => item.content);
+  const reorder = async action => {
+    const [response] = await Promise.all([page.waitForResponse(response => response.request().method() === 'PUT'
+      && new URL(response.url()).pathname === `${base}/threads/${thread.thread_id}/pending-requests/order`), action()]);
+    expect(response.ok(), await response.text()).toBe(true);
+  };
+  await send('批量撤回一', true);
+  await send('批量撤回二', true);
+  await expect(rows).toHaveCount(2);
+  const batchCommit = Promise.withResolvers();
+  const releaseBatch = Promise.withResolvers();
+  await page.route(url => url.pathname === queuePath, async route => {
+    if (route.request().method() !== 'DELETE') return route.fallback();
+    const response = await route.fetch();
+    batchCommit.resolve({ status: response.status(), body: await response.json() });
+    await releaseBatch.promise;
+    await route.fulfill({ response });
+  });
+  const isBatch = request => request.method() === 'DELETE' && new URL(request.url()).pathname === queuePath;
+  let batchResponse;
+  let acceptedA;
+  try {
+    await status.locator('[data-status-menu="queue"]').press('Enter');
+    await expect(withdrawAll).toBeVisible();
+    await Promise.all([page.waitForRequest(isBatch), withdrawAll.press('Enter')]);
+    batchResponse = page.waitForResponse(response => isBatch(response.request()));
+    const committed = await batchCommit.promise;
+    expect(committed.status).toBe(200);
+    expect(committed.body.data.requests).toEqual([]);
+    await expect(rows).toHaveCount(0);
+    acceptedA = await send('A 普通消息', true);
+    await expect(rows.first()).toContainText('A 普通消息');
+    result.batchWithdrawal = { requestId: committed.body.request_id, concurrentMessageId: acceptedA.message_id };
+  } finally {
+    releaseBatch.resolve();
+  }
+  await batchResponse;
+  await expect.poll(order).toEqual(['A 普通消息']);
   await expect(rows).toHaveCount(1);
   await expect(rows.first().locator('.chat-pending-drag-handle')).toHaveCount(0);
   await status.screenshot({ path: join(artifacts, 'queue-single.png') });
-  const acceptedB = await send('B 用户回答');
+  const acceptedB = await send('B 用户回答', true);
   await expect(rows).toHaveCount(2);
-  const order = async () => (await api(`${base}/pending-requests?thread_id=${thread.thread_id}`, { headers })).requests.map(item => item.content);
-  await rows.nth(1).locator('.chat-pending-drag-handle').press('Alt+ArrowUp');
+  await reorder(() => rows.nth(1).locator('.chat-pending-drag-handle').press('Alt+ArrowUp'));
   await expect(rows.nth(0)).toContainText('B 用户回答');
   await expect.poll(order).toEqual(['B 用户回答', 'A 普通消息']);
-  await rows.nth(1).locator('.chat-pending-drag-handle').dragTo(rows.nth(0));
+  await reorder(() => rows.nth(1).locator('.chat-pending-drag-handle').dragTo(rows.nth(0)));
   await expect.poll(order).toEqual(['A 普通消息', 'B 用户回答']);
-  await rows.nth(1).locator('.chat-pending-drag-handle').press('Alt+ArrowUp');
+  await reorder(() => rows.nth(1).locator('.chat-pending-drag-handle').press('Alt+ArrowUp'));
   await expect.poll(order).toEqual(['B 用户回答', 'A 普通消息']);
   result.order = await order();
   await page.screenshot({ path: join(artifacts, 'queue.png') });
   const disposable = '撤回这条用来验证窄布局的长消息'.repeat(6);
-  await send(disposable);
-  const queuedActions = rows.last().getByRole('button', { name: /^投递时机：/ });
+  const acceptedDisposable = await send(disposable, true);
+  const disposableRow = pendingRow(acceptedDisposable.message_id);
+  const queuedActions = disposableRow.getByRole('button', { name: /^投递时机：/ });
   await page.setViewportSize({ width: 390, height: 700 });
   await expect(queuedActions.locator('.chat-pending-policy-icon')).toBeVisible();
   await expect(queuedActions.locator('.chat-pending-compact-label')).toBeHidden();
-  const rowHeight = (await rows.last().boundingBox()).height;
+  const rowHeight = (await disposableRow.boundingBox()).height;
+  const pending = (await api(`${queuePath}?thread_id=${thread.thread_id}`, { headers })).requests
+    .find(entry => entry.message_id === acceptedDisposable.message_id);
+  const deliveryName = { after_execution: '执行结束后', after_execution_interrupt: '执行打断后', supplement: '补充执行' };
   await queuedActions.press('Enter');
-  await expect(menu.getByRole('menuitemradio', { checked: true })).toHaveText('执行结束后');
+  expect(deliveryName[pending.queue_dispatch_policy]).toBeTruthy();
+  await expect(menu.getByRole('menuitemradio', { checked: true })).toHaveText(deliveryName[pending.queue_dispatch_policy]);
   await expect(menu.getByRole('menuitem', { name: '撤回全部排队消息' })).toHaveCount(0);
-  expect((await rows.last().boundingBox()).height).toBe(rowHeight);
+  expect((await disposableRow.boundingBox()).height).toBe(rowHeight);
   await page.screenshot({ path: join(artifacts, 'queue-menu-narrow.png') });
   await menu.getByRole('menuitemradio', { checked: true }).press('Escape');
   await expect(menu).toHaveCount(0);
   await expect(queuedActions).toBeFocused();
-  const queueTrigger = status.locator('button[data-status-section=queue]');
   await queueTrigger.click({ button: 'right' });
   await expect(queueTrigger).toHaveAttribute('aria-expanded', 'true');
-  const withdrawAll = page.getByRole('menuitem', { name: '撤回全部排队消息', exact: true });
   await expect(withdrawAll).toBeVisible();
   await withdrawAll.press('Escape');
-  await rows.last().getByRole('button', { name: '撤回排队消息', exact: true }).click();
+  const [withdrawn] = await Promise.all([page.waitForResponse(response => response.request().method() === 'DELETE'
+    && new URL(response.url()).pathname === `${queuePath}/${acceptedDisposable.message_id}`),
+  disposableRow.getByRole('button', { name: '撤回排队消息', exact: true }).click()]);
+  expect(withdrawn.ok(), await withdrawn.text()).toBe(true);
   await expect(rows).toHaveCount(2);
   await expect.poll(order).toEqual(['B 用户回答', 'A 普通消息']);
-  await page.setViewportSize({ width: 1280, height: 900 });
-  await testControl({ action: 'release', operation_id: gate, phase: 'model.response_ready' }); gate = undefined;
+  const acceptedClaimed = await send('执行领取与撤回竞争', true);
+  // 前半段保留普通排队的默认投递方式。竞争场景让每条输入各开一轮，逐一核对持久历史。
+  for (const id of [acceptedB.message_id, acceptedA.message_id, acceptedClaimed.message_id]) {
+    const delivery = pendingRow(id).getByRole('button', { name: /^投递时机：/ });
+    await delivery.press('Enter');
+    const afterExecution = menu.getByRole('menuitemradio', { name: '执行结束后', exact: true });
+    if (await afterExecution.getAttribute('aria-checked') === 'true') {
+      await afterExecution.press('Escape');
+    } else {
+      const [changed] = await Promise.all([page.waitForResponse(response => response.request().method() === 'PATCH'
+        && new URL(response.url()).pathname === `${queuePath}/${id}/policy`), afterExecution.press('Enter')]);
+      expect(changed.ok(), await changed.text()).toBe(true);
+      await expect(delivery).toHaveAccessibleName('投递时机：执行结束后');
+    }
+  }
+  const claimedPath = `${base}/pending-requests/${acceptedClaimed.message_id}`;
+  const enteredWithdraw = Promise.withResolvers();
+  const releaseWithdraw = Promise.withResolvers();
+  await page.route(url => url.pathname === claimedPath, async route => {
+    enteredWithdraw.resolve();
+    await releaseWithdraw.promise;
+    await route.continue();
+  }, { times: 1 });
+  const withdrawalResponse = page.waitForResponse(response => response.request().method() === 'DELETE'
+    && new URL(response.url()).pathname === claimedPath, { timeout: 50_000 });
+  void withdrawalResponse.catch(() => {});
+  // 暂扣真实撤回请求，先让原执行 owner 领取，检查发起端已隐藏且不会把领取误报为撤回。
+  try {
+    await pendingRow(acceptedClaimed.message_id).getByRole('button', { name: '撤回排队消息', exact: true }).click();
+    await Promise.race([enteredWithdraw.promise, withdrawalResponse]);
+    await expect(rows).toHaveCount(2);
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await testControl({ action: 'release', operation_id: gate, phase: 'model.response_ready' }); gate = undefined;
+    await expect(surface.locator('.chat-stream-shell')).toContainText('已领取的消息处理完成。', { timeout: 40_000 });
+  } finally { releaseWithdraw.resolve(); }
+  const rejectedWithdrawal = await withdrawalResponse;
+  expect([404, 409]).toContain(rejectedWithdrawal.status());
+  result.claimedWithdrawal = { status: rejectedWithdrawal.status(), requestId: rejectedWithdrawal.headers()['x-request-id'] };
   await expect.poll(order, { timeout: 30_000 }).toEqual([]);
-  await expect(surface.locator('.chat-stream-shell')).toContainText('A处理完成。', { timeout: 30_000 });
-  await expect.poll(async () => Promise.all([acceptedA, acceptedB].map(async accepted =>
-    (await api(`/api/v1/jobs/${accepted.job_id}`, { headers })).status)), { timeout: 30_000 })
-    .toEqual(['completed', 'completed']);
+  expect([acceptedA, acceptedB, acceptedClaimed].map(accepted => accepted.disposition)).toEqual(['queued', 'queued', 'queued']);
   const history = await api(`${base}/threads/${thread.thread_id}/history`, {
     method: 'POST', headers, body: JSON.stringify({ direction: 'tail', turns: 8, include: ['user'] }),
   });
-  result.consumedOrder = history.items.filter(turn => [acceptedA.turn_id, acceptedB.turn_id].includes(turn.turn_id))
-    .sort((left, right) => left.ordinal - right.ordinal).map(turn => turn.user_messages[0].content);
-  expect(result.consumedOrder).toEqual(['B 用户回答', 'A 普通消息']);
+  const queuedMessageIds = new Set([acceptedA.message_id, acceptedB.message_id, acceptedClaimed.message_id]);
+  result.consumedOrder = history.items.sort((left, right) => left.ordinal - right.ordinal)
+    .flatMap(turn => turn.user_messages.filter(message => queuedMessageIds.has(message.message_id)).map(message => message.content));
+  expect(result.consumedOrder).toEqual(['B 用户回答', 'A 普通消息', '执行领取与撤回竞争']);
   await expect(rows).toHaveCount(0);
+  await expect(queueTrigger).toHaveText('撤回队列失败');
   expect((await api(questions, { headers })).count).toBe(2);
   await page.setViewportSize({ width: 720, height: 600 });
   await trigger.click();
   await expect(surface.locator('.composer-question')).toHaveCount(2);
   await page.screenshot({ path: join(artifacts, 'questions-narrow.png') });
   const openBulkDelete = async () => {
-    await trigger.press('Shift+F10');
+    await status.locator('[data-status-menu="questions"]').press('Enter');
     await page.getByRole('menuitem', { name: '删除全部留言', exact: true }).press('Enter');
     return page.getByRole('dialog', { name: '删除全部留言', exact: true });
   };
@@ -160,7 +264,8 @@ try {
   await dialog.getByRole('button', { name: '删除全部留言', exact: true }).click();
   expect((await cleared).ok()).toBe(true);
   await expect(trigger).toHaveCount(0);
-  await expect(composer).toBeFocused();
+  // 留言入口消失时，焦点回到同一状态栏中仍可用的撤回反馈。
+  await expect(queueTrigger).toBeFocused();
   result.questionsAfterClear = (await api(questions, { headers })).count;
   result.phase = 'complete';
 } catch (error) {

@@ -204,6 +204,7 @@ export function areChatTurnPropsEqual(
     // Job 终态与消息流独立交付；同 Turn revision 仍须显示后到的失败与诊断。
     && left.messageStream?.connectionStatus === right.messageStream?.connectionStatus
     && left.messageStream?.streamStatus === right.messageStream?.streamStatus
+    && left.messageStream?.terminalOutcome === right.messageStream?.terminalOutcome
     && left.messageStream?.lastEventSeq === right.messageStream?.lastEventSeq
     && left.messageStream?.failure === right.messageStream?.failure
     && left.messageStream?.protocolError === right.messageStream?.protocolError

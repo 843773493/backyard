@@ -7,11 +7,11 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 import commentjson
 import pytest
+from boxteam_process_runtime import bounded_command_args
 
 from app.gateway.federation.ports import principal_ref_for_gateway
 from app.testing.model_stream import build_cassette, chat_completion_frames
@@ -71,7 +71,7 @@ def state_sync_web_assets(request: pytest.FixtureRequest) -> Path:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("scope", ["goal_catalog", "messages", "transcript", "queue_configuration", "archive", "archive_route", "file_route", "thread_availability"])
+@pytest.mark.parametrize("scope", ["goal_catalog", "messages", "transcript", "queue_configuration", "archive", "archive_route", "file_route", "thread_availability", "composer_notices"])
 async def test_cross_end_state_sync_through_two_gateways(
     request: pytest.FixtureRequest, state_sync_web_assets: Path, scope: str,
     integration_service_ports: TestFilePorts,
@@ -140,8 +140,11 @@ async def test_cross_end_state_sync_through_two_gateways(
             }
             if scope == "archive_route" and os.getenv("BOXTEAM_TEST_ARCHIVE_THEME_CONTRAST") == "1":
                 environment["BOXTEAM_SYNC_CHROMIUM_CDP_PORT"] = str(integration_service_ports.port("archive-theme-cdp"))
+            if scope == "composer_notices":
+                environment["BOXTEAM_SYNC_NATIVE_URL"] = f"http://127.0.0.1:{target.gateway.port}"
+                environment["BOXTEAM_SYNC_ENTRY_PRINCIPAL"] = principal_ref_for_gateway(source.gateway_id)
             command = [
-                sys.executable, str(context.project_root / "app/runtime/posix_job.py"),
+                *bounded_command_args(context.project_root),
                 "--memory-limit-kb", "4194304", "--timeout-seconds", "360" if scope in {"archive", "file_route", "transcript"} else "240", "--",
                 "bun", "tests/integration/clients/web/cross_end_state_sync.mjs",
             ]
@@ -160,6 +163,11 @@ async def test_cross_end_state_sync_through_two_gateways(
             assert completed.returncode == 0, log.read_text(encoding="utf-8")
             result = json.loads((context.artifacts_dir / "state-sync.json").read_text(encoding="utf-8"))
             assert result["status"] == "passed", result
+            if scope == "composer_notices":
+                evidence = result["composerNotices"]
+                assert evidence["confirmedRequestId"] and evidence["archivedAndRestored"]
+                assert evidence["revokedRead"] == evidence["revokedWrite"] == 403
+                assert evidence["revokedObservation"] and evidence["survivingObservation"]
             if scope == "archive_route":
                 evidence = result["archiveRoutes"]
                 assert all(evidence[key] for key in (
@@ -180,6 +188,16 @@ async def test_cross_end_state_sync_through_two_gateways(
             if scope == "transcript":
                 assert result["offlineComposer"]["postedOnce"] is True
                 assert result["offlineComposer"]["requestId"]
+                reads = result["threadControlReads"]
+                warm = reads["warm"]
+                measured = distribution([sample["ms"] for sample in warm])
+                (context.artifacts_dir / "thread-control-latency.json").write_text(
+                    json.dumps({**reads, "distribution": measured}, indent=2) + "\n", encoding="utf-8",
+                )
+                assert len(warm) == 20
+                assert len({sample["requestId"] for sample in [reads["first"], *warm]}) == 21
+                assert max(sample["bytes"] for sample in warm) <= 512 * 1024
+                assert measured["p95_ms"] <= 500 and measured["max_ms"] <= 1500, measured
             if scope == "thread_availability":
                 evidence = result["availability"]
                 assert all(evidence[key] for key in (

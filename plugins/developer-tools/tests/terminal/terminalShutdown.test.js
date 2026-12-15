@@ -71,7 +71,7 @@ test("迟到就绪仍进入同一关闭；重复信号观察不重复启动或�
   const manager = await prepareManager(t);
   const entered = Promise.withResolvers(), release = Promise.withResolvers();
   const starts = t.mock.method(IsolatedPtyProcess.prototype, "start", async () => { entered.resolve(); await release.promise; return { pid: null }; });
-  const stops = t.mock.method(IsolatedPtyProcess.prototype, "shutdown", async (options) => { assert.deepEqual(options, { terminatePty: false }); });
+  const stops = t.mock.method(IsolatedPtyProcess.prototype, "shutdown", async () => "terminated");
   const options = intent(manager);
   const creation = manager.create(options);
   const queued = manager.create(options);
@@ -92,11 +92,10 @@ test("迟到就绪仍进入同一关闭；重复信号观察不重复启动或�
     assert.equal(stops.mock.callCount(), 1);
     assert.equal(created.terminal_id, options.terminalId);
     const session = manager.get(options.terminalId);
-    assert.equal(session.status, "running");
+    assert.equal(session.status, "exited");
     assert.equal(session.lifecycle.ptyProcess, null);
-    const record = (await manager.stateStore.readRecords())[0];
-    assert.equal(record.reconciliation_status, "reconcile_required");
-    assert.equal(record.release_reason, "original");
+    assert.equal(session.reconciliationStatus, "verified");
+    assert.equal(session.releaseReason, "original");
   } finally {
     release.resolve();
     await Promise.allSettled([creation, queued]);
@@ -117,7 +116,7 @@ test("启动未知即使 worker 已退出仍阻止关闭，不将退出误作未
       return true;
     });
   }
-  assert.equal(stops.mock.callCount(), 1);
+  assert.equal(stops.mock.callCount(), 0);
   const session = manager.get(options.terminalId);
   assert.equal(session.reconciliationStatus, "unknown");
   assert.equal(session.status, "created");
@@ -133,11 +132,11 @@ test("首错不释放仍在途的整批关闭；全部排空后才允许重试�
       terminal_id: intent(manager).terminalId, workspace_id: manager.workspaceId,
       transport_owner_revision: 3, reconciliation_status: "verified", cwd_relative: ".", status: "running",
     } });
-    session.lifecycle.ptyProcess = { async shutdown(options) {
-      assert.deepEqual(options, { terminatePty: false });
+    session.lifecycle.ptyProcess = { async shutdown() {
       counts[index] += 1;
       if (index === 0 && counts[index] === 1) throw failure;
       if (index === 1) await release.promise;
+      return "terminated";
     } };
     manager.terminalsById.set(session.id, session);
     return session;
@@ -168,7 +167,7 @@ test("整批关闭与最终写盘均失败时保留原顺序及 cause，显式�
     transport_owner_revision: 3, reconciliation_status: "verified", cwd_relative: ".", status: "running",
   } });
   let stops = 0, writes = 0;
-  session.lifecycle.ptyProcess = { async shutdown() { if (++stops === 1) throw stopFailure; } };
+  session.lifecycle.ptyProcess = { async shutdown() { if (++stops === 1) throw stopFailure; return "terminated"; } };
   manager.terminalsById.set(session.id, session);
   const writer = manager.stateStore.write.bind(manager.stateStore);
   t.mock.method(manager.stateStore, "write", async (payload) => { if (++writes === 1) throw writeFailure; await writer(payload); });
@@ -180,7 +179,7 @@ test("整批关闭与最终写盘均失败时保留原顺序及 cause，显式�
   await manager.shutdown();
   await manager.shutdown();
   assert.equal(stops, 2);
-  assert.equal(writes, 2);
+  assert.equal(writes, 4);
   assert.equal(session.lifecycle.ptyProcess, null);
 });
 
@@ -195,6 +194,7 @@ for (const phase of ["creations", "resources", "persist"]) {
     });
     const stops = t.mock.method(IsolatedPtyProcess.prototype, "shutdown", async () => {
       if (phase === "resources") await pause();
+      return "terminated";
     });
     const options = intent(manager);
     const creating = manager.create(options);
@@ -202,7 +202,7 @@ for (const phase of ["creations", "resources", "persist"]) {
     else await creating;
     const writer = manager.stateStore.write.bind(manager.stateStore);
     if (phase === "persist") t.mock.method(manager.stateStore, "write", async (payload) => {
-      await pause();
+      if (manager.shutdownStage === "persist") await pause();
       await writer(payload);
     });
     const first = manager.shutdown("original_reason", { shutdownWaitTimeoutMs: 10 });

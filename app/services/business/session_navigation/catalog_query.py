@@ -20,15 +20,15 @@ from app.services.mapping.session_catalog_search import (
     iter_catalog_matches,
 )
 
-CATALOG_PROJECTION_REVISION = "session-archive"
+CATALOG_PROJECTION_RULES_VERSION = "session-archive"
 _SEARCH_TOP_K_MIN_NODE_COUNT = 2_000
 _SEARCH_TOP_K_MIN_SCAN_RATIO = 16
 
 
-def catalog_projection_revision(catalog_revision: int, projection_revision: str) -> str:
+def compute_catalog_view_revision(catalog_revision: int, projection_rules_version: str) -> str:
     """在线范围、搜索和 Gateway 镜像使用同一固定大小版本 token。"""
     return hashlib.sha256(json.dumps(
-        [catalog_revision, projection_revision], separators=(",", ":"),
+        [catalog_revision, projection_rules_version], separators=(",", ":"),
     ).encode("utf-8")).hexdigest()
 
 
@@ -50,7 +50,7 @@ class CatalogCursorError(ValueError):
 
 def search_catalog(
     *, nodes: list[SessionCatalogNodeDTO], nodes_by_id: dict[str, SessionCatalogNodeDTO],
-    folded_search_terms: dict[str, CatalogSearchTerms], revision: str, catalog_revision: int,
+    folded_search_terms: dict[str, CatalogSearchTerms], catalog_view_revision: str, catalog_revision: int,
     query: str, limit: int, cursor: str | None, budget: SearchDeadline,
 ) -> SessionCatalogSearchResultsDTO:
     normalized_query = query.strip().casefold()
@@ -93,7 +93,7 @@ def search_catalog(
             if cursor is None
             else decode_catalog_cursor(
                 cursor,
-                revision,
+                catalog_view_revision,
                 catalog_revision,
                 scope,
                 collection_size=match_count,
@@ -118,13 +118,13 @@ def search_catalog(
     next_offset = offset + len(results)
     budget.check()
     return SessionCatalogSearchResultsDTO(
-        revision=revision,
+        revision=catalog_view_revision,
         catalog_revision=catalog_revision,
         items=results,
         cursor=(
             encode_catalog_cursor(
                 next_offset,
-                revision,
+                catalog_view_revision,
                 catalog_revision,
                 scope,
             )
@@ -165,7 +165,7 @@ def catalog_breadcrumb(
 
 def encode_catalog_cursor(
     offset: int,
-    revision: str,
+    catalog_view_revision: str,
     catalog_revision: int,
     scope: str | None,
 ) -> str:
@@ -179,7 +179,7 @@ def encode_catalog_cursor(
     payload = json.dumps(
         {
             "offset": offset,
-            "revision": revision,
+            "revision": catalog_view_revision,
             "catalog_revision": catalog_revision,
             "scope": scope,
         }
@@ -188,7 +188,7 @@ def encode_catalog_cursor(
 
 def decode_catalog_cursor(
     cursor: str | None,
-    revision: str,
+    catalog_view_revision: str,
     catalog_revision: int,
     scope: str | None,
     *,
@@ -206,7 +206,7 @@ def decode_catalog_cursor(
         raise CatalogCursorError("payload", "会话目录 cursor 格式无效")
     if not isinstance(payload.get("revision"), str) or type(payload.get("catalog_revision")) is not int:
         raise CatalogCursorError("payload", "会话目录 cursor 版本字段无效")
-    if payload.get("revision") != revision:
+    if payload.get("revision") != catalog_view_revision:
         raise CatalogCursorError("revision", "会话目录已更新，请从第一页重新加载")
     if payload.get("catalog_revision") != catalog_revision:
         raise CatalogCursorError("catalog_revision", "会话目录已更新，请从第一页重新加载")

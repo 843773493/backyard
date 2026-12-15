@@ -263,7 +263,7 @@ async def install_developer_tools_gateway_components(
         ).lifespan() as skill_sources, plugin_runtime_lifespan(
             home=boxteam_home, gateway_id=gateway_id, skill_sources=skill_sources,
             payload=lambda: runtime_config,
-            revision=lambda: "service-plugin-test", preserve=lambda: False,
+            revision=lambda: "service-plugin-test", preserve=lambda: "none",
             workspace_root=workspace_root,
         ) as runtime:
             app.state.service_plugins = runtime

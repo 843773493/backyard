@@ -140,7 +140,7 @@ export function BrowserContent({ controller, workspaceId, currentThread, active,
         {!controller.loading && !controller.items.length ? <p>{t("bottom.browser.empty")}</p> : null}
       </div>
       {active && preview ? <WorkspaceRuntimePreviewArea tab={preview} onClose={async () => onSelect(null)}
-        browserWorkspaceId={workspaceId} onBrowseBrowserCaptures={onBrowseCaptures}
+        browserWorkspaceTarget={workspaceId} onBrowseBrowserCaptures={onBrowseCaptures}
         onChooseBrowserHtml={onChooseHtml} onOpenBrowserEditor={() => onOpenEditor(preview.browserId, thread)} /> : null}
     </div>
   </section>;

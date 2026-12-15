@@ -88,12 +88,12 @@ export async function verifySearchRecovery({ page, command, api, result, fileUri
   await page.route(pattern, delay);
   try {
     // 已保存 A 在 B 所在组重开；只延迟真实控制面回执，保留其正文和请求身份。
-    await page.evaluate(() => {
+    await page.evaluate(resource => {
       globalThis.lateSearchOpen = { done: false };
-      void globalThis.workbench.commands.executeCommand('_workbench.open', 'workbench:/Workspace/saved-A.code-search',
+      void globalThis.workbench.commands.executeCommand('_workbench.open', resource,
         [1, { pinned: true }]).then(() => { globalThis.lateSearchOpen = { done: true }; },
         error => { globalThis.lateSearchOpen = { done: true, error: String(error) }; });
-    });
+    }, await fileUri(ownerB, 'saved-A.code-search'));
     await expect.poll(() => delayed).toBe(true);
     await command('_workbench.open', await fileUri(ownerB), [1, { pinned: true }]);
     await command('search.action.openEditor', { query: 'foreign-buffer', location: 'reuse', triggerSearch: true,

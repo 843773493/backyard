@@ -60,8 +60,6 @@ test('核心上游补译对应真实调用，并沿原 NLS formatter 保留参�
     .toBe('无法读取图片：/home/alice/图片.png');
   expect(localize2(`${media}mediaPreviewActions#imagePreview.zoomIn`, 'Zoom In'))
     .toEqual({ value: '放大', original: 'Zoom In' });
-  expect(localize('vs/workbench/contrib/search/browser/anythingQuickAccess#openLinkToSide', 'Open to the Side ({0})', 'Ctrl+Enter'))
-    .toBe('在侧边打开 (Ctrl+Enter)');
 });
 
 test('项目主动改变的上游提示使用独立产品 key 与双语 original', async () => {

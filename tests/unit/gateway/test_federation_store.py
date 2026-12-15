@@ -41,9 +41,9 @@ def test_replay_first_use_is_adopted_then_rejected(store: FederationControlStore
         "preimage": {"session_id": "ses_1"},
         "expires_at": expires,
     }
-    store.adopt_grant(**kwargs)
+    store.record_grant_first_use(**kwargs)
     with pytest.raises(FederationError) as error:
-        store.adopt_grant(**kwargs)
+        store.record_grant_first_use(**kwargs)
     assert error.value.code == FEDERATION_GRANT_REPLAY
 
 
@@ -59,9 +59,9 @@ def test_replay_same_nonce_different_preimage_conflicts(
         "nonce": "nonce_2",
         "expires_at": expires,
     }
-    store.adopt_grant(**base, preimage={"session_id": "ses_1"})
+    store.record_grant_first_use(**base, preimage={"session_id": "ses_1"})
     with pytest.raises(FederationError) as error:
-        store.adopt_grant(**base, preimage={"session_id": "ses_2"})
+        store.record_grant_first_use(**base, preimage={"session_id": "ses_2"})
     assert error.value.code == FEDERATION_GRANT_REPLAY_CONFLICT
 
 
@@ -80,7 +80,7 @@ def test_replay_registry_survives_reopen(tmp_path: Path) -> None:
         "expires_at": expires,
     }
     first = FederationControlStore(database=federation_control_database(gateway_root=root))
-    first.adopt_grant(**kwargs)
+    first.record_grant_first_use(**kwargs)
     entries = first.replay_entries()
     assert len(entries) == 1
     assert entries[0].nonce == "nonce_3"
@@ -92,7 +92,7 @@ def test_replay_registry_survives_reopen(tmp_path: Path) -> None:
     )
     try:
         with pytest.raises(FederationError) as error:
-            second.adopt_grant(**kwargs)
+            second.record_grant_first_use(**kwargs)
         assert error.value.code == FEDERATION_GRANT_REPLAY
     finally:
         second.close()

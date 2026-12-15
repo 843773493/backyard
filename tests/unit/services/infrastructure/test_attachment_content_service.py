@@ -1,15 +1,11 @@
-"""附件内容服务的有界等待回归。
-
-视频抽帧走 subprocess.run，且该路径在事件循环线程内同步执行；若子进程无界
-阻塞，任务连同取消会一起卡死。这里断言抽帧调用始终携带正的 timeout。
-"""
+"""附件内容服务的有界等待回归。"""
 
 from __future__ import annotations
 
 import base64
-import subprocess
 from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from PIL import Image
@@ -21,18 +17,24 @@ from app.services.infrastructure import attachment_content_service as svc
 
 def test_video_frame_extraction_passes_bounded_timeout(monkeypatch) -> None:
     captured: dict[str, object] = {}
+    instants = iter((100, 102))
 
-    def fake_run(command, **kwargs):
+    def capture(*, timeout):
+        captured["capture_timeout"] = timeout
+        return 1, b"", b"fake"
+
+    def spawn(_supervisor, command, **kwargs):
         captured.update(kwargs)
         captured["command"] = command
-        return subprocess.CompletedProcess(command, returncode=1, stdout="", stderr="fake")
+        return SimpleNamespace(capture=capture)
 
     monkeypatch.setattr(
         svc.shutil, "which", lambda name: "/usr/bin/ffmpeg" if name == "ffmpeg" else None
     )
-    monkeypatch.setattr(svc.subprocess, "run", fake_run)
+    monkeypatch.setattr(svc, "time", SimpleNamespace(monotonic=instants.__next__))
+    monkeypatch.setattr(svc, "spawn_owned_process", spawn)
 
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError, match="抽帧失败: fake"):
         svc._extract_video_frame_data_urls(
             video_source=b"fake",
             content_type="video/mp4",
@@ -40,8 +42,8 @@ def test_video_frame_extraction_passes_bounded_timeout(monkeypatch) -> None:
             attachment_uri="boxteam://workspace/test/files/clip.mp4",
         )
 
-    assert "timeout" in captured, "视频抽帧子进程必须带 timeout，否则无界等待会卡死事件循环"
-    assert captured["timeout"] == svc.VIDEO_FRAME_TIMEOUT_SECONDS
+    assert captured["startup_timeout"] == svc.VIDEO_FRAME_TIMEOUT_SECONDS
+    assert captured["capture_timeout"] == svc.VIDEO_FRAME_TIMEOUT_SECONDS - 2
     assert captured["cwd"].is_absolute()
     command = captured["command"]
     assert not Path(command[command.index("-i") + 1]).is_absolute()
@@ -57,19 +59,19 @@ def test_workspace_video_preview_copies_source_without_loading_it_into_memory(
     source.write_bytes(b"source video")
     service = svc.AttachmentContentService(workspace_root=root)
 
-    def fake_run(command, **kwargs):
+    def spawn(_supervisor, command, **kwargs):
         working_directory = Path(kwargs["cwd"])
         input_path = working_directory / command[command.index("-i") + 1]
         assert input_path.read_bytes() == b"source video"
         (working_directory / "frame-001.jpg").write_bytes(b"frame")
-        return subprocess.CompletedProcess(command, returncode=0, stdout="", stderr="")
+        return SimpleNamespace(capture=lambda **_: (0, b"", b""))
 
     monkeypatch.setattr(
         svc.shutil,
         "which",
         lambda name: "/usr/bin/ffmpeg" if name == "ffmpeg" else None,
     )
-    monkeypatch.setattr(svc.subprocess, "run", fake_run)
+    monkeypatch.setattr(svc, "spawn_owned_process", spawn)
     monkeypatch.setattr(
         service,
         "_read_workspace_attachment",

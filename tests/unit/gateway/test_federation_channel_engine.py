@@ -523,11 +523,8 @@ async def test_transport_failure_facts_fail_pending_and_drain_tasks(
                 "/private/log-sink" in note for note in native_channel_error.__notes__
             )
         else:
-            assert any(
-                record.exc_info and record.exc_info[1] is native_channel_error
-                for record in caplog.records
-            )
             assert str(native_channel_error) in caplog.text
+            assert (" in receive" if phase == "receive" else " in send") in caplog.text
     finally:
         release.set()
         await session.close()
@@ -594,11 +591,8 @@ async def test_handler_failure_sends_facts_then_serves_next_request(
                     "result": {"echo": "federation.status"},
                 }
             assert session.closed is False
-        assert any(
-            record.exc_info and record.exc_info[1] is native_channel_error
-            for record in caplog.records
-        )
         assert str(native_channel_error) in caplog.text
+        assert " in handle" in caplog.text
     finally:
         await session.close()
         await session.join()

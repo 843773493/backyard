@@ -16,4 +16,4 @@
 
 - 通用启动与释放复用 `tests/harness/python/developer_tools_process.py`。各装具只控制自己创建的实例和故障屏障。
 - 直接运行进程和经 Gateway 启动都使用统一预备的开发工具包。Preload 由实际 Node 入口定位被观察模块和 SDK。
-- 由调用测试的 `TestRunContext` 管理隔离目录、Home 和证据，交付原 IPC、进程身份和产品回执。
+- 由调用测试的 `TestRunContext` 管理隔离目录、Home 和证据，交付真实 PTY 流、进程身份和产品回执。

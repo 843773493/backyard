@@ -608,10 +608,13 @@ async def test_frozen_catalog_can_prepare_after_rewind_before_its_registration(
         "boxteam://workspace/test/skills/catalog-only/SKILL.md", "body:1",
         "目录说明不应激活此正文", description="回退前的目录说明",
     )
+    tools = ToolSetSnapshot(selection_revision=sha256_jcs({"skill_load": True}), policy_keys=("skill_catalog",),
+        tools=({"type": "function", "function": {"name": "skill_load", "description": "加载 Skill",
+                "parameters": {"type": "object", "properties": {}}}},))
     install_frozen_skill_catalog(case.manager, SkillCatalogActivationSnapshot(
         "catalog:1", {binding.name: binding},
     ), include_instructions=True, pending_catalog=None)
-    prepared = case.prepare("late-catalog")
+    prepared = case.prepare("late-catalog", supplier=lambda: tools)
     original = canonical_json_bytes(case.snapshot(prepared).to_dict())
     assert case.connection.execute(
         "SELECT count(*) FROM checkpoint_context_source_states WHERE checkpoint_id=? AND source_id=?",
@@ -629,7 +632,7 @@ async def test_frozen_catalog_can_prepare_after_rewind_before_its_registration(
     install_frozen_skill_catalog(case.manager, SkillCatalogActivationSnapshot(
         "catalog:2", {current.name: current},
     ), include_instructions=True, pending_catalog=None)
-    rebuilt = case.snapshot(case.prepare("regenerated-catalog"))
+    rebuilt = case.snapshot(case.prepare("regenerated-catalog", supplier=lambda: tools))
     assert rebuilt.seal_binding is not None
     root = rebuilt.seal_binding.root
     assert rebuilt.seal_binding.prefix.state.epoch.reason == EpochReason.REWIND

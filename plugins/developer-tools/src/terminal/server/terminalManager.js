@@ -4,6 +4,7 @@ import { createRuntimeLogger } from "@boxteam/plugin-sdk/logging";
 
 import path from "node:path";
 import { randomBytes } from "node:crypto";
+import { rm } from "node:fs/promises";
 import { validateWorkspaceId, verifyWorkspaceIdentity } from "./workspaceIdentity.js";
 import { processExists, readProcessStat } from "@boxteam/plugin-sdk/process-lifecycle";
 import { openRealtimeObservation } from "@boxteam/plugin-sdk/realtime";
@@ -12,6 +13,7 @@ import {
   validateTerminalRecord,
 } from "./terminalSession.js";
 import { TerminalStateStore } from "./terminalStateStore.js";
+import { INDEPENDENT_COMMAND_RECORD_VERSION, checkIndependentCommandSupport } from "./processes/independentCommand.js";
 
 const logger = createRuntimeLogger("terminal", "terminal.terminalManager");
 
@@ -94,9 +96,18 @@ export class TerminalManager {
         // 原完成通知领取尚未结算，重启沿同一完成身份重新对账。
         record.completion_notification_dispatching = false;
       }
-      const restored = await this.restoreRecord(record);
+      const restored = record.independent ? record : await this.restoreRecord(record);
       const session = new TerminalSession({ record: restored, manager: this });
       this.terminalsById.set(session.id, session);
+    }
+    for (const session of this.terminalsById.values()) {
+      if (session.independent) {
+        await session.refreshIndependent().catch(error => {
+          session.markReconciliationStatus("unknown");
+          logger.error("[terminal-manager] 独立后台命令恢复失败", { terminal_id: session.id }, error);
+        });
+        session.observeIndependent();
+      }
     }
     await this.pruneTerminalHistory();
     await this.persist();
@@ -201,8 +212,10 @@ export class TerminalManager {
         const summary = session.summary();
         const committed = this.stateStore.getCommittedRecord(session.id);
         // 只从已提交的原始启动记录补发回执；内存中的 running 可能尚未完成写入。
-        if (summary.status === "running" && summary.reconciliation_status === "verified"
-          && committed?.status === "running" && committed.reconciliation_status === "verified"
+        const confirmedStatus = summary.status === "running"
+          || (summary.status === "completed" && committed?.independent?.invocation_id);
+        if (confirmedStatus && summary.reconciliation_status === "verified"
+          && committed?.status === summary.status && committed.reconciliation_status === "verified"
           && committed.started_at && committed.transport_owner_revision === summary.transport_owner_revision) {
           return { ...summary, creation_receipt: true };
         }
@@ -264,6 +277,7 @@ export class TerminalManager {
     rows = 30,
     command = resolveShell(),
     args = shellArgs(),
+    independent,
   }) {
     this.assertCreationAdmission({ workspaceId, terminalId, ownerRevision });
     const previousLock = this.capacityLock;
@@ -284,6 +298,7 @@ export class TerminalManager {
         rows,
         command,
         args,
+        independent,
       });
     } finally {
       releaseLock();
@@ -301,6 +316,7 @@ export class TerminalManager {
     rows,
     command,
     args,
+    independent,
   }) {
     this.assertCreationAdmission({ workspaceId, terminalId, ownerRevision });
     let resolvedCwd;
@@ -308,6 +324,15 @@ export class TerminalManager {
       await this.pruneTerminalHistory();
       await this.ensureExecutionCapacity();
       resolvedCwd = await resolveTerminalCwd(this.workspaceRoot, cwd);
+      if (independent !== undefined) {
+        if (typeof independent?.command !== "string" || !independent.command.trim()
+          || independent.command.includes("\0") || typeof independent.login !== "boolean"
+          || independent.shell !== null && (typeof independent.shell !== "string"
+            || !independent.shell.trim() || independent.shell.includes("\0"))) {
+          throw new TypeError("独立后台命令的 shell、命令或登录参数无效");
+        }
+        await checkIndependentCommandSupport();
+      }
     } catch (error) {
       error.creationReceipt = {
         resource_id: terminalId, workspace_id: workspaceId, owner_revision: ownerRevision,
@@ -336,6 +361,10 @@ export class TerminalManager {
         status: "created",
         created_at: nowIso(),
         updated_at: nowIso(),
+        ...(independent === undefined ? {} : {
+          independent: { version: INDEPENDENT_COMMAND_RECORD_VERSION, ownership: randomBytes(16).toString("hex") },
+          last_command: independent.command,
+        }),
       },
     });
     this.terminalsById.set(id, session);
@@ -343,10 +372,27 @@ export class TerminalManager {
     try {
       // 原生创建前先发布原恢复记录；硬退出后不能留下没有资源身份的PTY。
       await this.persist();
+      if (session.independent) await session.independent.prepare();
       startDispatched = true;
-      await session.lifecycle.start();
+      if (session.independent) {
+        await session.independent.start({
+          cwd: resolvedCwd, shell: independent.shell ?? command,
+          login: independent.login, command: independent.command,
+        });
+        await session.refreshIndependent();
+        if (session.reconciliationStatus !== "verified") throw new Error("无法核实独立后台命令已启动");
+        session.observeIndependent();
+      } else {
+        await session.lifecycle.start();
+      }
     } catch (error) {
-      // 保留原身份与恢复记录；原owner核实进程树、Worker退出及终态落盘后才结清创建。
+      if (session.independent && startDispatched) {
+        // systemd 调用超时仍可能已经建立服务；保留原 intent，禁止重建或重放命令。
+        session.markReconciliationStatus("unknown");
+        await this.persist();
+        throw error;
+      }
+      // 核实本次原生进程退出并落盘后才结清创建。
       await session.lifecycle.failStartup(error, { notCreated: !startDispatched });
     }
     await this.persist();
@@ -478,6 +524,7 @@ export class TerminalManager {
     const removed = historical.slice(MAX_RETAINED_TERMINAL_HISTORY);
     for (const session of removed) {
       await session.dispose();
+      if (session.independent) await rm(session.independent.directory, { recursive: true, force: true });
       this.terminalsById.delete(session.id);
     }
     if (removed.length > 0) {
@@ -553,8 +600,9 @@ export class TerminalManager {
   async drainShutdown(reason) {
     this.shutdownStage = "creations";
     await this.capacityLock;
-    const unverified = [...this.terminalsById.values()].filter((session) => session.status === "created"
-      || (session.releaseReason === "terminal_startup_failed" && session.reconciliationStatus !== "verified"));
+    const unverified = [...this.terminalsById.values()].filter((session) => !session.independent
+      && (session.status === "created"
+        || (session.releaseReason === "terminal_startup_failed" && session.reconciliationStatus !== "verified")));
     if (unverified.length > 0) {
       const error = new Error(`Terminal 创建收尾尚未核实: ${unverified.map((session) => session.id).join(",")}`);
       error.code = "terminal_shutdown_unverified_creation";
@@ -566,10 +614,9 @@ export class TerminalManager {
     this.shutdownTerminalIds = new Set(sessions.map((session) => session.id));
     const results = await Promise.allSettled(sessions.map(async (session) => {
       try {
-        if (session.status === "running") {
-          session.markReconciliationStatus("reconcile_required");
-          session.releaseReason = reason;
-          await session.dispose({ terminatePty: false });
+        if (session.status === "running" && !session.independent) {
+          await session.lifecycle.terminateForRelease({ status: "exited", commandStatus: "exited", reason });
+          await session.dispose();
         } else {
           await session.dispose();
         }

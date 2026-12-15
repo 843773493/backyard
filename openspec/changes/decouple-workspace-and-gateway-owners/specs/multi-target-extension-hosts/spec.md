@@ -61,3 +61,8 @@ Gateway 的进程 owner SHALL 按原工作区范围、配置 revision、绑定�
 
 - **WHEN** 安装 owner 检查一个旧包版本，Workspace 同时有其它插件参数及引用该版本的 pending 绑定
 - **THEN** Workspace 仅返回该版本的相关引用，待应用绑定阻止删除；解除引用并通过原删除核验后只删除所查版本
+
+#### Scenario: 停止前保存的候选尚未交接
+
+- **WHEN** 工作区保存引用待检查包的候选后停止，Gateway 的上次运行交接尚未包含该候选
+- **THEN** 安装 owner 将该包的离线引用报告为待核实并保留包，原工作区保持停止

@@ -96,22 +96,36 @@ def chat_backend(
         # 整个服务组保留绑定，避免等待闸门或启动其它服务时被客户端临时源端口抢占。
         for offset in (0, 10, 20):
             port_block.port(offset)
-        backend = start_backend_process(
-            workspace_root=str(workspace_root),
-            port=port_block.port(0),
-            log_name="basic-chat-tool-loop-browser-backend",
-            asgi_app="tests.support.e2e_control.backend_app:app",
-            boxteam_home=chat_backend_boxteam_home,
-            env_overrides={
-                "BOXTEAM_TEST_MODEL_API_KEY": "e2e-local-model-key",
-                "BOXTEAM_GATEWAY_URL": f"http://127.0.0.1:{port_block.port(20)}",
-                **replay.environment,
-            },
-        )
+        def launch_backend():
+            return start_backend_process(
+                workspace_root=str(workspace_root),
+                port=port_block.port(0),
+                log_name="basic-chat-tool-loop-browser-backend",
+                asgi_app=getattr(request, "param", "tests.support.e2e_control.backend_app:app"),
+                boxteam_home=chat_backend_boxteam_home,
+                env_overrides={
+                    "BOXTEAM_TEST_MODEL_API_KEY": "e2e-local-model-key",
+                    "BOXTEAM_GATEWAY_URL": f"http://127.0.0.1:{port_block.port(20)}",
+                    **replay.environment,
+                },
+            )
+        backend = launch_backend()
+
+        def restart_owned_backend(operation: str) -> dict[str, object]:
+            nonlocal backend
+            if operation != "restart":
+                raise ValueError(f"不支持的浏览器装具操作: {operation}")
+            close_backend_process(backend)
+            backend = launch_backend()
+            return {"port": backend.port}
+
+        replay.control.bind_process_control("chat_backend", restart_owned_backend)
         try:
             yield f"http://127.0.0.1:{backend.port}", workspace_root, replay
         finally:
+            replay.control.unbind_process_control("chat_backend")
             close_backend_process(backend)
+
 
 
 @pytest.mark.asyncio

@@ -1,6 +1,6 @@
 {
   "$schema": "./workspace_schema.jsonc",
-  "config_version": 6,
+  "config_version": 7,
   "settings": {
     "workspace": {
       "plugins": {
@@ -115,8 +115,38 @@
           }
         }
       },
+      "session_history": {
+        "loading": {
+          "initial": {
+            "turns": 5,
+            "include": [
+              "user",
+              "metadata",
+              "thinking",
+              "tool_summary",
+              "final_response",
+              "internal"
+            ]
+          },
+          "anchor": {
+            "before_turns": 3,
+            "after_turns": 3,
+            "include": [
+              "user",
+              "metadata",
+              "final_response",
+              "internal"
+            ]
+          }
+        }
+      },
       "resources": {
         "skill_sources": {
+          "bundled_groups": [
+            "gateway-context",
+            "web-search-fetch",
+            "skill-creator"
+          ],
           "sources": [],
           "gateway_updates": {
             "mode": "event",
@@ -595,7 +625,6 @@
         },
         "agent": {
           "run": {
-            "mode": "single_agent",
             "response_mode": "stream",
             "async": true,
             "max_steps": 20,

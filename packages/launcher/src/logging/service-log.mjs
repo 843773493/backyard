@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { spawnSync } from "node:child_process";
 import {
   chmodSync, closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync,
   mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync,
@@ -8,6 +7,7 @@ import path from "node:path";
 import { Writable } from "node:stream";
 import { finished } from "node:stream/promises";
 import { createLocker, Lock } from "@lickle/lock";
+import { captureRuntimeCommand } from "../runtime-command.mjs";
 
 export const SERVICE_LOG_PATH_ENV = "BOXTEAM_SERVICE_LOG_PATH";
 export const SERVICE_LOG_CAPTURED_ENV = "BOXTEAM_SERVICE_LOG_CAPTURED";
@@ -45,7 +45,7 @@ async function withLogGuard(logPath, operation) {
   return file;
 }
 
-function windowsLogHasOpenHandles(logPath) {
+async function windowsLogHasOpenHandles(logPath, processRuntimeRoot) {
   const script = `
     $ErrorActionPreference = 'Stop'
     [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
@@ -59,15 +59,20 @@ function windowsLogHasOpenHandles(logPath) {
       [Console]::Error.WriteLine($errorCause.ToString()); exit 1
     }
   `;
-  const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], {
-    env: { ...process.env, BOXTEAM_LOG_PROBE_PATH: path.toNamespacedPath(logPath) },
-    // 冷启动 PowerShell 在离线安装后可能超过 5 秒，仍需得到实际的共享句柄检查结果。
-    encoding: "utf8", windowsHide: true, timeout: 20_000,
-  });
-  if (result.error) throw new Error(`无法核实日志共享句柄: ${logPath}`, { cause: result.error });
-  if (result.status === 32) return true;
-  if (result.status !== 0) throw new Error(`核实日志共享句柄失败: ${logPath}: ${result.stderr}`);
-  return false;
+  const powershell = path.join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  try {
+    await captureRuntimeCommand(
+      [powershell, "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")],
+      { processRuntimeRoot, env: { ...process.env, BOXTEAM_LOG_PROBE_PATH: path.toNamespacedPath(logPath) },
+        timeout: 20_000 },
+    );
+    return false;
+  } catch (error) {
+    // 退出码只在原生监督器确认命令及其进程组已回收后交付。
+    if (error.code === 32) return true;
+    const detail = error.stderr?.trim();
+    throw new Error(`核实日志共享句柄失败: ${logPath}${detail ? `：${detail}` : ""}`, { cause: error });
+  }
 }
 
 function publishLogOwnership(logPath, sink) {
@@ -114,7 +119,9 @@ export function resolveServiceLogPath(boxteamHome, environment, contract, role =
 }
 
 /** 文件锁随实际 Unix 输出描述符保留；Windows 在同一临界区核对原生共享句柄。 */
-export async function openServiceLogFile(logPath, contract, { role = "launcher", source = "default" } = {}) {
+export async function openServiceLogFile(logPath, contract, {
+  role = "launcher", source = "default", processRuntimeRoot = process.cwd(),
+} = {}) {
   logPath = path.resolve(logPath);
   mkdirSync(path.dirname(logPath), { recursive: true, mode: 0o700 });
   return withLogGuard(logPath, async () => {
@@ -130,7 +137,7 @@ export async function openServiceLogFile(logPath, contract, { role = "launcher",
         throw new Error(`原日志文件身份已变化，拒绝重开或轮转: ${logPath}`);
       }
     }
-    if (nativePlatform === "win32" && existsSync(logPath) && windowsLogHasOpenHandles(logPath)) {
+    if (nativePlatform === "win32" && existsSync(logPath) && await windowsLogHasOpenHandles(logPath, processRuntimeRoot)) {
       throw new Error(`日志仍有活动写入者，拒绝重开或轮转: ${logPath}`);
     }
     const openLocked = async (target = logPath) => {
@@ -236,6 +243,7 @@ export async function openServiceLog({ boxteamHome, contract, environment = proc
   const captured = environment[SERVICE_LOG_CAPTURED_ENV] === "1";
   if (role === "launcher" && captured) return capturedServiceLog(logPath, environment, stdout, stderr, contract);
   const file = await openServiceLogFile(logPath, contract, { role,
+    processRuntimeRoot: environment.BOXTEAM_PROJECT_ROOT,
     source: role === "launcher" && environment[SERVICE_LOG_PATH_ENV]?.trim() ? SERVICE_LOG_PATH_ENV : "default" });
   // 两路输出共用一个有背压的队列，防止轮转期间交错写入或无界缓存。
   const writer = new Writable({

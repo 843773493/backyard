@@ -10,7 +10,7 @@ from tests.support.job_thread_fixture import (
     job_fixture_execution_binding,
     job_fixture_thread_id,
 )
-from tests.unit.services.business.job.ports import enqueue_job
+from tests.unit.services.business.job.ports import enqueue_job, queue_input
 
 
 class FakeJobEventBus:
@@ -80,6 +80,7 @@ async def test_stop_session_jobs_removes_running_and_queued_jobs(job_service_fac
     service._jobs[queued_job.job_id] = queued_job
     service._jobs[other_job.job_id] = other_job
     service._thread_current_job[(session_id, job_fixture_thread_id(session_id))] = running_job.job_id
+    running_job.queue_record = service._input_owner.accept_job_input(running_job, queue_input=queue_input(running_job))
     enqueue_job(service, queued_job, "after_execution")
 
     stopping = asyncio.create_task(service.run_session_control_operation(

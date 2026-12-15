@@ -15,6 +15,7 @@ from ._windows import (
     file_has_open_handles,
     logical_drive_roots,
     native_io_path,
+    validate_portable_path_component,
 )
 
 __all__ = [
@@ -33,4 +34,5 @@ __all__ = [
     "rename_entry_exclusive",
     "require_private_file_access",
     "restrict_private_path_access",
+    "validate_portable_path_component",
 ]

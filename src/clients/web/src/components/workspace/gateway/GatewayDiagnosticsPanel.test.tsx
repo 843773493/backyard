@@ -153,7 +153,7 @@ test("非安全上下文下复制诊断摘要仍走原剪贴板入口", async ()
   await flush();
 
   const copyButton = renderer.root.findAllByType("button").find(
-    (button) => Array.isArray(button.children) && button.children.includes("复制诊断摘要"),
+    (button) => Array.isArray(button.children) && button.props["aria-label"] === "复制诊断摘要",
   );
   expect(copyButton).toBeDefined();
 
@@ -165,6 +165,22 @@ test("非安全上下文下复制诊断摘要仍走原剪贴板入口", async ()
 
   expect(execCommandCalls).toBe(1);
   expect(JSON.stringify(renderer.toJSON())).not.toContain("Cannot read properties of undefined");
+  renderer.unmount();
+});
+
+test("优先列出可读日志，按状态筛选后仍可查看不可用项", async () => {
+  const snapshot = diagnosticsFor("A");
+  snapshot.logs.unshift({ ...logFor("B"), status: "unavailable" }, { ...logFor("C"), status: "empty" });
+  installGatewayFetch(({ path }) => path === "/api/gateway/diagnostics"
+    ? Response.json({ data: snapshot, request_id: "req_logs" }) : undefined, { token: "diag-token" });
+  let renderer!: ReactTestRenderer;
+  act(() => { renderer = create(<GatewayDiagnosticsPanel onOpenLog={() => {}} apiPort={8021} />); });
+  await flush();
+  const labels = () => renderer.root.findAllByType("span").filter(node => node.props.className === "gateway-log-label")
+    .map(node => node.children[0]);
+  expect(labels()).toEqual(["日志-A", "日志-C", "日志-B"]);
+  act(() => renderer.root.findByType("input").props.onChange({ currentTarget: { value: "不可用" } }));
+  expect(labels()).toEqual(["日志-B"]);
   renderer.unmount();
 });
 
@@ -186,6 +202,7 @@ test("展示实际日志进程、stdout-only 与逐进程失败", async () => {
   let renderer!: ReactTestRenderer;
   act(() => { renderer = create(<GatewayDiagnosticsPanel onOpenLog={async () => {}} apiPort={8021} />); });
   await flush();
+  act(() => renderer.root.findAllByType("button").find(item => item.props["aria-label"] === "进程日志设置")!.props.onClick());
   const output = JSON.stringify(renderer.toJSON());
   for (const value of ["gateway-instance", "backend-instance", "actual-revision", "stdout-only", "backend-log",
     "actual-owner", "another-workspace", "日志状态读取失败: browser", "WARNING"]) {
@@ -209,7 +226,7 @@ test("诊断摘要不复制日志、错误正文或未知扩展字段", async ()
   let renderer!: ReactTestRenderer;
   act(() => { renderer = create(<GatewayDiagnosticsPanel onOpenLog={async () => {}} apiPort={8021} />); });
   await flush();
-  const copy = renderer.root.findAllByType("button").find(button => button.children.includes("复制诊断摘要"));
+  const copy = renderer.root.findAllByType("button").find(button => button.props["aria-label"] === "复制诊断摘要");
   expect(copy).toBeDefined();
   await act(async () => { copy!.props.onClick(); await Promise.resolve(); });
   const summary = JSON.parse(copied);
@@ -231,6 +248,7 @@ test("存储位置只展示原诊断归属，设置失败显示简短原因", as
       throw new HttpRequestError(403, "Forbidden", "configuration_read", "/api/gateway/config/sources", "req_retention_denied");
     }} />); });
   await flush();
+  act(() => renderer.root.findAllByType("button").find(item => item.props["aria-label"] === "存储位置与保留")!.props.onClick());
   expect(JSON.stringify(renderer.toJSON())).toContain(JSON.stringify(snapshot.control_directory).slice(1, -1));
   const open = renderer.root.findAllByType("button").find(button => button.children.includes("打开 Gateway 日志保留设置"));
   await act(async () => { open!.props.onClick(); await Promise.resolve(); });
@@ -266,6 +284,7 @@ test("运行统计消费原诊断回执并区分未知与真实零值", async ()
   let renderer!: ReactTestRenderer;
   act(() => { renderer = create(<GatewayDiagnosticsPanel onOpenLog={async () => {}} apiPort={8021} />); });
   await flush();
+  act(() => renderer.root.findAllByType("button").find(item => item.props["aria-label"] === "遥测与运行统计")!.props.onClick());
   const output = JSON.stringify(renderer.toJSON());
   for (const value of ["observed-gateway", "rev-observed", "遥测：已停用", "运行统计：已启用", "HTTP 请求：7", "累计耗时 42 ms",
     "其中代理请求：2", "CPU 时间 0 秒", "CPU 时间 未知 秒", "指标读取失败", "gpu"]) expect(output).toContain(value);
@@ -406,7 +425,7 @@ test("刷新失败保留上次诊断快照并使用固定反馈槽", async () =>
   expect(renderer.root.findByProps({ className: "gateway-console-feedback-slot" }).children).toHaveLength(0);
 
   const refreshButton = renderer.root.findAllByType("button").find((button) => (
-    button.children.some((child) => child === "刷新日志")
+    button.props["aria-label"] === "刷新日志"
   ));
   expect(refreshButton).toBeDefined();
   await act(async () => {

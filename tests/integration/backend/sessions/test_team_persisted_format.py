@@ -12,7 +12,13 @@ import pytest
 from langchain_core.tools import BaseTool
 from pydantic import ValidationError
 
-from app.agents.tools.team import create_team_tools
+from app.agents.custom_tools import CustomToolFactoryContext
+from app.agents.tools.team import (
+    create_assign_team_task_tool,
+    create_get_team_board_tool,
+    create_list_my_teams_tool,
+    create_team_tool,
+)
 from app.container import AppContainer
 from app.core.identifier import create_prefixed_id
 from app.core.mounted_workspaces import MountedWorkspace
@@ -43,10 +49,20 @@ async def team_runtime(
         session_service = container.session_service
         thread_id = await session_service.resolve_main_thread(session_id)
         selection = await session_service.thread_selection(session_id, thread_id)
-        tools = create_team_tools(
-            session_id=session_id, agent_id=selection.agent_id,
+        context = CustomToolFactoryContext(
+            agent_id=selection.agent_id, sender_agent_id=selection.agent_id, workspace_root=root,
+            background_task_registry=container.background_task_registry,
+            background_message_bus=container.background_mailbox, job_event_bus=container.job_event_bus,
+            job_service=container.job_service, session_context_query_service=container.session_context_query_service,
+            workspace_session_context_client=container.workspace_session_context_transport,
+            session_orchestrator=container.session_orchestrator, config_service=container.config_service,
+            terminal_resource_owner=container.terminal_resource_owner,
+            browser_resource_owner=container.browser_resource_owner,
             team_service=container.team_service, invocation_context=invocation,
         )
+        tools = [factory(context) for factory in (
+            create_team_tool, create_assign_team_task_tool, create_get_team_board_tool, create_list_my_teams_tool,
+        )]
         yield container, session_id, {tool.name: tool for tool in tools}
 
 

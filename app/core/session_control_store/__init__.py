@@ -166,7 +166,7 @@ class SessionControlStore(
         "boxteam.contract-files:_schema.py",
         "boxteam.contract-files:migrations/*.sql",
         "boxteam.contract-files:/app/core/session_control_*/migrations/*.sql",
-    ] = 29
+    ] = 30
 
     def __init__(self, database_path: Path, *, read_only: bool = False) -> None:
         if not isinstance(database_path, Path):
@@ -319,7 +319,9 @@ class SessionControlStore(
             raise RuntimeError(_store_failure(self.database_path, "BEGIN IMMEDIATE", reason, error)) from error
 
     @contextmanager
-    def _write_transaction(self, *, notify: bool = True) -> Iterator[sqlite3.Connection]:
+    def _write_transaction(
+        self, *, notify: bool = True, on_publication_error: Callable[[Exception], None] | None = None,
+    ) -> Iterator[sqlite3.Connection]:
         """在同一发布锁内结算写事务并通知已提交的协作记录。"""
         with self._publication_lock:
             with sqlite_transaction(
@@ -331,7 +333,12 @@ class SessionControlStore(
                     revisions = tuple(self._collaboration_notifications)
                 finally:
                     self._collaboration_notifications.clear()
-            self._publish_committed(revisions, notify=notify)
+            try:
+                self._publish_committed(revisions, notify=notify)
+            except Exception as error:
+                if on_publication_error is None:
+                    raise
+                on_publication_error(error)
 
     def _publish_committed(self, revisions: tuple[int, ...], *, notify: bool) -> None:
         failure: BaseException | None = None

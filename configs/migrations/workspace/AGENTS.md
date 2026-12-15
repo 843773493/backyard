@@ -13,4 +13,5 @@
 # 规范
 
 - v3 来源用于用户明确授权的 dev 恢复，不构成已发布版本支持声明。
+- Workspace v6→v7 支持用户确认的 0.0.76（`4123da12d`）配置。沿现有离线维护入口升级 JSONC 和 SQLite 配置正文，不提升 SQLite 结构版本。
 - 跨文件与 SQLite 的锁、备份、冻结来源、发布及恢复归 [maintenance/](../../maintenance)。

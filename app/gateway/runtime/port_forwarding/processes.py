@@ -5,10 +5,19 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import subprocess
 import sys
+import time
 from ipaddress import IPv4Address, IPv6Address, ip_address
+from pathlib import Path
 
 import psutil
+from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
+from boxteam_process_runtime import (
+    OwnedProcess,
+    process_supervisor_path,
+    spawn_owned_process,
+)
 
 from app.core.shielded_cleanup import run_sync_shielded
 from app.gateway.ssh_command import build_ssh_command
@@ -118,28 +127,45 @@ async def _scan_ssh(host: SshHost, ports: set[int]) -> list[Listener]:
 
 
 async def _run_scan(command: list[str]) -> tuple[int, str]:
-    async with asyncio.timeout(8):
-        process = await asyncio.create_subprocess_exec(
-            *command, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL,
+    timeout = 8
+    deadline = time.monotonic() + timeout
+    process: OwnedProcess | None = None
+    reader: asyncio.Task[tuple[int, bytes]] | None = None
+
+    def start() -> OwnedProcess:
+        nonlocal process
+        # 线程创建成功即登记，取消启动的调用方也能收回原进程。
+        process = spawn_owned_process(
+            process_supervisor_path(Path.cwd()), command, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, startup_timeout=timeout,
         )
-        assert process.stdout is not None
-        try:
-            try:
-                await process.stdout.readexactly(_REMOTE_OUTPUT_LIMIT + 1)
-            except asyncio.IncompleteReadError as end:
-                output = end.partial
+        return process
+
+    try:
+        child = await run_sync_shielded(start)
+        reader = asyncio.create_task(asyncio.to_thread(
+            child.capture_stdout, limit=_REMOTE_OUTPUT_LIMIT, deadline=deadline,
+        ))
+        code, output = await asyncio.shield(reader)
+    except asyncio.CancelledError as cancelled:
+        if process is None:
+            raise
+        owned = process
+
+        async def settle() -> None:
+            owned.close_owner()
+            if reader is not None:
+                await reader
             else:
-                raise ValueError("目标进程列表超出大小限制")
-            code = await process.wait()
-        finally:
-            if process.returncode is None:
-                try:
-                    process.kill()
-                except ProcessLookupError:
-                    pass
-                await process.stdout.read()
-                await process.wait()
+                assert owned.stdout is not None
+                with owned.stdout:
+                    await asyncio.to_thread(owned.wait, timeout=3)
+
+        try:
+            await run_cleanup_shielded(settle)
+        except Exception as cleanup_error:
+            raise cancelled from cleanup_error
+        raise
     return code, output.decode(errors="replace")
 
 

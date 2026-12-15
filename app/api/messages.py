@@ -36,9 +36,11 @@ from app.api.deps import (
     verify_local_token,
 )
 from app.api.errors import (
+    client_error_message,
     not_found_http_error,
     state_conflict_error,
     state_conflict_http_error,
+    workspace_business_error,
 )
 from app.api.workspace_file_response import (
     WorkspaceFileResponse,
@@ -173,7 +175,7 @@ async def list_pending_requests(
             result = await job_service.list_pending(session_id, thread_id=thread_id)
     except (KeyError, NotFoundError) as error:
         raise not_found_http_error(error) from error
-    except SessionDeletionPendingError as error:
+    except (SessionDeletionPendingError, SessionArchiveConflictError) as error:
         raise state_conflict_http_error(error) from error
     return APIResponse(data=result, request_id=request_id)
 
@@ -402,7 +404,7 @@ async def get_execution_steer(
     orchestrator: Annotated[SessionMessageOrchestrator, Depends(get_session_orchestrator)],
 ):
     try:
-        result = await orchestrator.execution_steer(session_id, thread_id, execution_id, operation_id)
+        result = await orchestrator.get_execution_steer_receipt(session_id, thread_id, execution_id, operation_id)
     except (KeyError, NotFoundError) as error:
         raise not_found_http_error(error) from error
     except (SteerConflictError, SessionDeletionPendingError) as error:
@@ -427,7 +429,7 @@ async def dispatch_inter_agent_message(
     except SessionArchiveConflictError as error:
         raise state_conflict_error(error) from error
     except ClientStateConflictError as error:
-        raise HTTPException(status_code=409, detail={"code": DIRECTED_TARGET_INELIGIBLE, "reason": str(error)}) from error
+        raise workspace_business_error(409, {"code": DIRECTED_TARGET_INELIGIBLE, "reason": client_error_message(error)}) from error
     except (ValueError, RuntimeError, KeyError) as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     return APIResponse(data=result, request_id=request_id)
@@ -504,7 +506,7 @@ async def observe_communication(
     try:
         result = await service.observations.observe(payload)
     except RemoteObservationError as error:
-        raise HTTPException(status_code=409, detail=error.to_wire()) from error
+        raise workspace_business_error(409, {**error.to_wire(), "owner": "communication_observation"}) from error
     except (ValueError, RuntimeError, KeyError, OSError, sqlite3.Error) as error:
         detail = (
             f"冷观察操作失败: session_id={session_id}, thread_id={payload.target.thread_id}, "

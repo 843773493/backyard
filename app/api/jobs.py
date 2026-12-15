@@ -72,7 +72,7 @@ async def execution_events(
         await sessions.resolve_thread(session_id, thread_id)
 
     async def read_receipt(receipt: ExecutionSteerReceiptDTO) -> ExecutionSteerReceiptDTO:
-        return await orchestrator.execution_steer(session_id, thread_id, receipt.execution_id, receipt.operation_id)
+        return await orchestrator.get_execution_steer_receipt(session_id, thread_id, receipt.execution_id, receipt.operation_id)
 
     async def events():
         async with aclosing(stream_events_with_heartbeat(

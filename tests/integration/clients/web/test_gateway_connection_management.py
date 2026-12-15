@@ -9,7 +9,6 @@ import os
 import shutil
 import sqlite3
 import subprocess
-import sys
 from contextlib import closing
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -18,6 +17,7 @@ from pathlib import Path
 import commentjson
 import httpx
 import pytest
+from boxteam_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
@@ -101,8 +101,7 @@ def test_connections_keep_original_source_and_remote_data(
     (context.artifacts_dir / "assets.json").write_text(json.dumps({
         "path": str(assets), "main_sha256": hashlib.sha256((assets / "out/main.js").read_bytes()).hexdigest(),
     }) + "\n")
-    supervisor = context.project_root / "app/runtime" / ("windows_job.py" if os.name == "nt" else "posix_job.py")
-    command = [sys.executable, str(supervisor), "--memory-limit-kb", "4194304", "--timeout-seconds", "180",
+    command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "180",
         "--", "bun", "tests/integration/clients/web/gateway_connection_management.mjs"]
     with chromium_temporary_environment(context.runtime_root_for_node("browser") / "chromium-tmp") as temporary:
         process = subprocess.run(command, cwd=context.project_root, capture_output=True, text=True, check=False,
@@ -155,7 +154,7 @@ async def test_ports_create_open_and_stop_real_ssh_forward(
         ) as nodes:
             source, target = nodes["a"], nodes["b"]
             assert source.gateway is not None
-            command = [sys.executable, str(context.project_root / "app/runtime/posix_job.py"),
+            command = [*bounded_command_args(context.project_root),
                        "--memory-limit-kb", "4194304", "--timeout-seconds", "120", "--",
                        "bun", "tests/integration/clients/web/port_management.mjs"]
             with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium") as temporary:

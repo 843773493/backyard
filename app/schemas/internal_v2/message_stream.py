@@ -171,6 +171,7 @@ class MessageStreamActivityDTO(_MessageStreamDTO):
     updated_at: str | None = None
     detail_available: bool | None = None
     detail_error: str | None = None
+    settled_by_stream_failure: bool | None = None
     started_seq: int | None = Field(default=None, ge=0)
     last_event_seq: int | None = Field(default=None, ge=0)
     completed_seq: int | None = Field(default=None, ge=0)

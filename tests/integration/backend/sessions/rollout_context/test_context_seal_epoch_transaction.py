@@ -345,7 +345,7 @@ def test_first_sensitive_header_failure_leaves_no_detail_or_key(
         refs=(), plan_creation_idempotency_key="sensitive-header:create",
     )).draft
     snapshot = saver._composer_for(session, thread, "").assembly(
-        plan=plan, session_id=session, thread_id=thread, assembly_id="sensitive-header:assembly",
+        plan=plan, session_id=session, thread_id=thread, assembly_id="sensitive-header-assembly",
         turn_id=accepted["turn_id"], execution_id=accepted["initial_execution_id"],
         provider_version="header-provider",
     )

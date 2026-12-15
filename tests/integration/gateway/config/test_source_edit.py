@@ -225,8 +225,8 @@ def test_installed_upgrade_publishes_saved_window_only_with_builtin_restart_chan
     inline_path = context.artifacts_dir / "gateway_inline.jsonc"
     new_inline = commentjson.loads(Path("configs/gateway_inline.jsonc").read_text(encoding="utf-8"))
     old_inline = json.loads(json.dumps(new_inline))
-    groups = old_inline["settings"]["gateway"]["runtime"]["workspace"]["default_skill_groups"]
-    groups.remove("skill-creator")
+    health_path = ("runtime", "gateway", "process", "health")
+    old_inline["settings"]["gateway"]["runtime"]["gateway"]["process"]["health"]["poll_interval_seconds"] = 0.75
 
     @contextmanager
     def start(version: str) -> Iterator[tuple[SourceGateway, GatewayProcess]]:
@@ -254,7 +254,7 @@ def test_installed_upgrade_publishes_saved_window_only_with_builtin_restart_chan
     inline_path.write_text(json.dumps(old_inline), encoding="utf-8")
     with start("0.0.71") as (case, gateway):
         before = case.document(LOCAL)
-        assert "skill-creator" not in before["effective"]["runtime"]["workspace"]["default_skill_groups"]
+        assert before["effective"]["runtime"]["gateway"]["process"]["health"]["poll_interval_seconds"] == 0.75
         gateway_id = before["gateway_id"]
         windows = {"test": {"name": "测试", "background_scene": {
             "gateway_id": gateway_id, "source": "manual", "library_id": "b" * 64, "project_id": "d-scene",
@@ -286,11 +286,11 @@ def test_installed_upgrade_publishes_saved_window_only_with_builtin_restart_chan
         if saved_state == "builtin_restart":
             assert after["active_revision"] > before["active_revision"]
             assert after["status"]["state"] == "active"
-            assert "skill-creator" in after["effective"]["runtime"]["workspace"]["default_skill_groups"]
+            assert after["effective"]["runtime"]["gateway"]["process"]["health"]["poll_interval_seconds"] == 0.5
             assert projection == {"gateway_id": gateway_id, "windows": windows}
             events = case.client.get("/api/gateway/config/events").raise_for_status().json()["data"]["events"]
             assert events[-1]["result"] == "applied"
-            assert set(events[-1]["applied_paths"]) == {"/auxiliary_windows", "/runtime/workspace/default_skill_groups"}
+            assert set(events[-1]["applied_paths"]) == {"/auxiliary_windows", "/" + "/".join((*health_path, "poll_interval_seconds"))}
         else:
             assert after["active_revision"] == before["active_revision"]
             assert after["status"]["state"] == ("discarded" if saved_state == "discarded" else "pending_restart")

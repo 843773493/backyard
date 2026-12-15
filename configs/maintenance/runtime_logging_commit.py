@@ -8,6 +8,7 @@ import shutil
 import sqlite3
 from collections.abc import Callable
 from contextlib import ExitStack, closing
+from copy import deepcopy
 from pathlib import Path
 from typing import NotRequired, TypedDict, cast
 from uuid import uuid4
@@ -43,9 +44,13 @@ from configs.maintenance.runtime_logging_storage import (
     migrate_database,
     migrated_active_payload,
     migrated_payload,
+    prepare_workspace_v7_snapshot,
     replace_configuration_rows,
 )
 from configs.migrations.gateway.v5_sqlite_to_v6_sqlite import prepare_v6_snapshot
+from configs.migrations.gateway.v6_sqlite_to_v6_sqlite import (
+    migrate_gateway_v6_baseline,
+)
 from configs.migrations.workspace.v3_sqlite_to_v4_sqlite import prepare_v4_snapshot
 from configs.runtime import (
     merge_json_objects,
@@ -160,12 +165,12 @@ def validate_runtime_logging_plan(
                 jsonschema.validate(candidate, schemas["gateway"])
             except jsonschema.ValidationError as error:
                 raise ValueError(f"配置验证失败: Gateway 来源层={item.identity}") from error
-    for path, payload in files.items():
-        if path.name.startswith("gateway"):
+    for item in plan.inputs:
+        if item.kind == "file" and item.domain == "gateway" and item.path in files:
             try:
-                jsonschema.validate(payload, schemas["gateway"])
+                jsonschema.validate(files[item.path], schemas["gateway"])
             except jsonschema.ValidationError as error:
-                raise ValueError(f"配置验证失败: Gateway 来源文件={path}") from error
+                raise ValueError(f"配置验证失败: Gateway 来源文件={item.path}") from error
     for item in plan.inputs:
         if item.kind != "file" or item.domain != "gateway" or item.payload is None or item.config_version == 6:
             continue
@@ -227,12 +232,22 @@ def validate_runtime_logging_plan(
         if item.kind in {"active", "pending"} and item.payload is not None:
             if item.path in workspace_upgrades or item.path in gateway_upgrades:
                 continue
+            if item.domain == "workspace" and item.config_version == 6:
+                prepare_workspace_v7_snapshot(
+                    plan, item.path, item.payload, item.source_baseline or {}, project_root=project_root,
+                )
+                continue
             candidate = migrated_active_payload(item.payload, item.domain, plan)
             if item.domain == "workspace":
                 candidate = cast(dict[str, object], restore_environment_secret_references(candidate))
                 validate_config_payload(candidate, schema=schemas["workspace"])
             else:
                 validate_config_payload(candidate, schema=schemas["gateway"])
+                if item.retires_gateway_defaults:
+                    baseline = migrate_gateway_v6_baseline(deepcopy(item.source_baseline or {}), project_root=project_root)
+                    for detail in baseline.values():
+                        if isinstance(detail, dict) and isinstance(document := detail.get("document"), dict):
+                            validate_config_document_payload(document, schema=schemas["gateway"])
 
 
 def _prepare(

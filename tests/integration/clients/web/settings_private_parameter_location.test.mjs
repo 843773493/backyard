@@ -45,7 +45,7 @@ const sourceDocument = (domain, payload, sourceEffective = payload) => ({ gatewa
   ...(domain === 'workspace' ? { workspace_id: 'workspace-a' } : {}),
   source_key: 'source', origins: ['runtime', 'workspace_defaults'].filter(key => sourceEffective.plugins?.[key]?.entries)
     .map(key => ({ path: `/plugins/${key}/entries`, source_key: 'source' })),
-  jsonc: JSON.stringify({ config_version: 6, settings: { [domain]: payload } }), source_effective: sourceEffective });
+  jsonc: JSON.stringify({ config_version: domain === 'workspace' ? 7 : 6, settings: { [domain]: payload } }), source_effective: sourceEffective });
 const workspaceSource = (payload, sourceEffective) => sourceDocument('workspace', payload, sourceEffective);
 const document = value => workspaceSource(wrap(value));
 

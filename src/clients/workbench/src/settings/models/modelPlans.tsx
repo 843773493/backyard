@@ -1,3 +1,4 @@
+import TooltipButton from '../../../../web/src/components/overlays/TooltipButton.js';
 import { useEffect, useRef, useState } from 'react';
 import { t } from '../../../../shared/core/i18n/index.js';
 import { definitionObject, definitionValue, type DefinitionObject } from '../../../../web/src/components/settings/ConfigurationEntities.js';
@@ -270,6 +271,7 @@ export function ModelPlanSettings({ document, draft, draftKey, selectedId, error
     <SessionNamingSettings document={document} draft={draft} plans={planOptions(entries, modelsByKey)} onEdit={onEditNaming} onChoose={onChoose} />
     <div className="configuration-entity-columns">
       <div className="configuration-agent-sidebar">
+        <div className="configuration-directory-heading">{t('workbench.settings.modelPlans')} · {entries.length}</div>
         {entries.length > 1 || query ? <input className="configuration-list-search" type="search"
           aria-label={t('configuration.entities.filterPlans')} placeholder={t('configuration.entities.filterPlans')}
           value={query} onChange={event => setQuery(event.target.value)} /> : null}
@@ -288,12 +290,12 @@ export function ModelPlanSettings({ document, draft, draftKey, selectedId, error
         </button>
         <div className="configuration-definition-heading">
           <h2 ref={heading} tabIndex={-1}>{selected.name}</h2>
-          {writable && selected.own ? <button type="button" className="configuration-actions-button" aria-label={planRemovalLabel(selected.inherits)}
-            title={planRemovalLabel(selected.inherits)} onClick={() => onRemove(selected.id)}>
+          {writable && selected.own ? <TooltipButton type="button" className="configuration-actions-button" aria-label={planRemovalLabel(selected.inherits)}
+            tooltip={planRemovalLabel(selected.inherits)} onClick={() => onRemove(selected.id)}>
             <span className={`codicon codicon-${selected.inherits ? 'discard' : 'trash'}`} aria-hidden="true" />
-          </button> : null}
-          <button type="button" className="configuration-actions-button" aria-label={t('configuration.plan.more')}
-            onClick={event => onMore(selected.id, event.currentTarget)}><span className="codicon codicon-ellipsis" aria-hidden="true" /></button>
+          </TooltipButton> : null}
+          <TooltipButton type="button" className="configuration-actions-button" aria-label={t('configuration.plan.more')} tooltip={t('configuration.plan.more')}
+            onClick={event => onMore(selected.id, event.currentTarget)}><span className="codicon codicon-ellipsis" aria-hidden="true" /></TooltipButton>
         </div>
         <label className="configuration-entity-field">{t('configuration.entities.name')}
           <input value={string(read('name')) ?? ''} disabled={!writable} onChange={event => edit('name', event.target.value)} />
@@ -314,11 +316,11 @@ export function ModelPlanSettings({ document, draft, draftKey, selectedId, error
             [primary, ...fallbacks.filter((_, offset) => offset !== index)],
             value => edit('fallbacks', fallbacks.map((old, offset) => offset === index ? value : old)))}
           {([[-1, 'arrow-up', 'configuration.plan.up'], [1, 'arrow-down', 'configuration.plan.down']] as const).map(([delta, icon, key]) =>
-            <button key={key} type="button" className="configuration-actions-button" aria-label={t(key)} title={t(key)}
+            <TooltipButton key={key} type="button" className="configuration-actions-button" aria-label={t(key)} tooltip={t(key)}
               disabled={!writable || index + delta < 0 || index + delta >= fallbacks.length} onClick={() => reorder(index, index + delta)}>
-              <span className={`codicon codicon-${icon}`} aria-hidden="true" /></button>)}
-          <button type="button" className="configuration-actions-button" disabled={!writable} aria-label={t('configuration.entities.removeFallback')}
-            onClick={() => edit('fallbacks', fallbacks.filter((_, offset) => offset !== index))}><span className="codicon codicon-close" aria-hidden="true" /></button>
+              <span className={`codicon codicon-${icon}`} aria-hidden="true" /></TooltipButton>)}
+          <TooltipButton type="button" className="configuration-actions-button" disabled={!writable} aria-label={t('configuration.entities.removeFallback')} tooltip={t('configuration.entities.removeFallback')}
+            onClick={() => edit('fallbacks', fallbacks.filter((_, offset) => offset !== index))}><span className="codicon codicon-close" aria-hidden="true" /></TooltipButton>
           {parameterEditor(reference, 'fallbacks', index)}
         </li>)}</ol>
         {modelDropdown(addFallbackLabel, addFallbackLabel, undefined, [primary, ...fallbacks],

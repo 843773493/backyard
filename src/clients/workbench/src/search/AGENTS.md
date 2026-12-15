@@ -12,7 +12,7 @@
 
 # 规范
 
-使用唯一文件投影及现有 Gateway 传输；查询发起前限制根、extraFileResources 和模型。取消和 dispose 释放实际操作；不支持的选项明确拒绝。原生虚拟容器沿原服务，业务资源不进入浏览器文件 handle worker。
+使用唯一文件投影及现有 Gateway 传输；查询发起前限制根、extraFileResources 和模型。取消和 dispose 释放实际操作；不支持的选项明确拒绝。业务资源不进入浏览器文件 handle worker。
 
 Quick Access 统一入口从原 EditorGroupsService 捕获发起组，包括没有活动 Pane 的空组；模式转接及二级选择沿同一 `searchGroup` 传递。文件、来源、符号和历史接受将它交给原 `IEditorOptions.sourceGroup`，不在异步完成时重采活动组，也不在各 Provider 建立第二套选组算法。
 
@@ -38,10 +38,6 @@ Thread 名称与最近候选的分支按钮直接交同一 Session Command，保
 
 运行日志与 Gateway 自有日志使用同一联邦客户端的 `runtime_log` 查询；每个 Gateway 的每种明确来源各一条分支，同时选择时保留两者。工作区只筛选关联进程，共享文件不按工作区重复查询。原行引用仅作具名诊断定位动作，不新造资源 URI，接受后交给原 Output 命令精确读取。
 
-`#` 的明确工作区范围必须等于原 IWorkspaceContextService 的完整窗口工作区集合，确认后才调用原 WorkspaceSymbolProviderRegistry。部分范围和没有 Provider 时显示具体原因，不查其它目标后过滤，不恢复旧用户宿主。原排序、接受、resolve 和取消继续由原 SymbolsQuickAccessProvider 持有。
+`@` 通过原生 Provider 查当前模型的符号。`#` 已退役，直接输入时显示说明。默认入口供给最近记录、会话、Thread 与文件，不查询全根符号。Search Editor 另存时单独确认业务工作区及连接，随后由原文件选择器和原文件服务保存；已保存的查询范围不随写入位置变化。
 
-明确范围沿原 getWorkspaceSymbols 的可选失败回调保留成功候选并报告具体原因；取消后不发布迟到错误。原无范围查询、公开符号命令和未传回调的消费者保持原宽容语义，不复制聚合或维护第二份符号索引。原聚合器公布逐 Provider 结果，增量与最终结果共用原去重和评分；原 Picker 的逐次 token 管输入、关闭及重试取消，失败按钮只重读对应 Provider，不重查成功分支。
-
-默认 Quick Access 的 `search.quickOpen.includeSymbols` 与 `#` 共用明确范围符号查询、原 Provider、评分及单分支重试；默认入口保留原全局符号过滤，附在文件组后。两组结果共用查询 token 和加载状态，文件限定／调用方 delegate／行列定位不启动符号查询。接受和侧开沿原 resolve 与修饰键，通过原生 sourceGroup 固定发起组作为选组起点；不强制目标组或复制符号打开链。
-
-Quick Access 的 PickerEditorState 沿原 Anything Provider 归 Provider 持有，每次 provide 重置；接受时原 Controller 先隐藏并释放 Picker，再执行打开，侧开须等待预览恢复。符号行按钮沿原 Promise<TriggerAction> 等异步 resolve／打开完成后再关闭，Esc 仍取消迟到打开。侧开图标和文案跟随原分屏方向设置。
+Quick Access 的 PickerEditorState 由原 Picker 的会话持有，每次 provide 重置；接受时原 Controller 先隐藏并释放 Picker，再执行打开，侧开须等待预览恢复。Esc 仍取消迟到打开。侧开图标和文案跟随原分屏方向设置。

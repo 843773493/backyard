@@ -21,6 +21,7 @@ from app.abstractions.session_context import (
     WorkspaceSessionContextClientProtocol,
 )
 from app.abstractions.session_messages import SessionMessageOrchestratorProtocol
+from app.abstractions.team import TeamCoordinationProtocol
 from app.agents.model_tool_schema import (
     export_model_tool_json_schema,
     get_model_tool_schema,
@@ -59,6 +60,7 @@ class CustomToolFactoryContext:
     browser_resource_owner: BrowserResourceOwner
     invocation_context: ToolInvocationContext
     session_communication_service: SessionCommunicationProtocol | None = None
+    team_service: TeamCoordinationProtocol | None = None
     gateway_channel_client: GatewayChannelClient | None = None
     tool_options: Mapping[str, object] = field(default_factory=dict)
     node_debug_service: NodeDebugService | None = None

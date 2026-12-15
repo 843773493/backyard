@@ -27,6 +27,8 @@ import {
 
 import { waitForDetachedReady, waitForHttpOk } from "./readiness.mjs";
 import { buildRipgrep } from "../../build-ripgrep.mjs";
+import { buildProcessRuntime } from "../../build-process-runtime.mjs";
+import { processSupervisorPath } from "../../../packages/process-runtime/bindings/node/process-runtime.mjs";
 import { prepareDevelopmentPlugins } from "./bundled-plugins.mjs";
 
 // 冷启动包含完整 Workbench 资源构建和 Vite 源码预热；此期限不用于普通 API。
@@ -178,6 +180,7 @@ function installNodeDebugFixture(workspaceRoot) {
 
 function writeDevelopmentManifest(bundledPlugins) {
   buildRipgrep({ projectRoot });
+  buildProcessRuntime({ projectRoot });
   const runtimeRoot = path.join(boxteamHome, "state");
   const version = JSON.parse(readFileSync(path.join(projectRoot, "package.json"), "utf8")).version;
   if (typeof version !== "string" || !version.trim()) {
@@ -225,6 +228,10 @@ async function launchDetachedManager() {
   const logPath = resolveServiceLogPath(boxteamHome, process.env, logContract);
   rmSync(readyFile, { force: true });
 
+  if (process.platform === "win32" && !existsSync(processSupervisorPath(projectRoot))) {
+    // Windows 重开已有日志时，父入口需要先用监督器核对活动写入者。
+    buildProcessRuntime({ projectRoot });
+  }
   const child = await spawnDetachedProcess({
     command: process.execPath,
     args: [path.join(frontendRoot, "scripts", "launch", "development", "services.mjs")],

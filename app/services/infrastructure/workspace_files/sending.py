@@ -8,6 +8,7 @@ import os
 import stat
 import subprocess
 import sys
+import time
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import aclosing, contextmanager
 from dataclasses import dataclass
@@ -16,6 +17,7 @@ from typing import TYPE_CHECKING, BinaryIO
 
 import httpx
 from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
+from boxteam_process_runtime import process_supervisor_path, spawn_owned_process
 
 from app.core.exceptions import ForbiddenError
 from app.core.filesystem import native_io_path
@@ -44,6 +46,7 @@ logger = logging.getLogger(__name__)
 TRANSFER_PATH = "/api/v1/workspace/files/transfers"
 MAX_CONCURRENT_SENDERS = 2
 READ_SIZE = 256 * 1024
+HASH_TIMEOUT_SECONDS = 300
 
 
 def source_version(value: os.stat_result) -> tuple[int, ...]:
@@ -133,14 +136,19 @@ class WorkspaceServerFileSender:
                 if size:
                     with entry.open_file() as stream:
                         # u2c 只核算已打开的源文件。发包必须走 Gateway 的任务级入口。
+                        command = [sys.executable, "-B", "-m", "copyparty.web.a.u2c", "--stdin", "--chs", "-", str(size)]
+                        deadline = time.monotonic() + HASH_TIMEOUT_SECONDS
                         try:
-                            result = subprocess.run(
-                                [sys.executable, "-B", "-m", "copyparty.web.a.u2c", "--stdin", "--chs", "-", str(size)],
-                                stdin=stream, capture_output=True, check=True, timeout=300,
+                            process = spawn_owned_process(
+                                process_supervisor_path(Path.cwd()), command,
+                                stdin=stream, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             )
-                        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+                            code, stdout, stderr = process.capture(timeout=max(0, deadline - time.monotonic()))
+                            if code:
+                                raise subprocess.CalledProcessError(code, command, stdout, stderr)
+                        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, TimeoutError) as error:
                             raise WorkspaceFileOperationConflictError("本机 u2c 生成服务器源分片清单失败") from error
-                    rows = result.stdout.decode("ascii").splitlines()
+                    rows = stdout.decode("ascii").splitlines()
                     if not rows or rows[0] != "chs:":
                         raise ValueError("随发行版提供的 u2c 未返回分片清单")
                     hashes = [line.split(" ", 1)[0] for line in rows[1:-1]]

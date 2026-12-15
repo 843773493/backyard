@@ -466,7 +466,7 @@ async def test_cancelled_runtime_input_failure_preserves_only_accepted_facts(
 
 
 @pytest.mark.asyncio
-async def test_restart_rejects_same_job_started_owner_drift(
+async def test_trace_diagnostics_reject_same_job_started_owner_drift(
     runner_case: RunnerCase,
 ) -> None:
     session_id, thread_id = await _session(runner_case)
@@ -487,12 +487,13 @@ async def test_restart_rejects_same_job_started_owner_drift(
                 ),
             ),
         )
-    with pytest.raises(RuntimeError, match="started owner 漂移"):
-        await runner_case.container.runtime_service.reconcile_stale_executions()
+    trace = runner_case.container.trace_event_store
+    with pytest.raises(RuntimeError, match="Thread 归属漂移"):
+        trace.event_threads(session_id, trace.read_events(session_id))
 
 
 @pytest.mark.asyncio
-async def test_restart_rejects_started_trace_missing_owner(
+async def test_trace_diagnostics_reject_started_event_missing_owner(
     runner_case: RunnerCase,
 ) -> None:
     session_id, _thread_id = await _session(runner_case)
@@ -519,7 +520,7 @@ async def test_restart_rejects_started_trace_missing_owner(
         + "\n",
     )
     with pytest.raises(RuntimeError, match="Trace 事件协议无效"):
-        await runner_case.container.runtime_service.reconcile_stale_executions()
+        runner_case.container.trace_event_store.read_events(session_id)
 
 
 @pytest.mark.asyncio

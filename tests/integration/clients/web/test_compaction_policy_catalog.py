@@ -11,7 +11,6 @@ import os
 import shutil
 import ssl
 import subprocess
-import sys
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -22,6 +21,7 @@ from pathlib import Path
 import commentjson
 import httpx
 import pytest
+from boxteam_process_runtime import bounded_command_args
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -322,14 +322,8 @@ def _run_browser_phase(
     result_path = context.artifacts_dir / f"{phase}-result.json"
     fixture = {**fixture, "resultPath": str(result_path)}
     command = ["bun", "tests/integration/clients/web/compaction_policy_catalog.mjs"]
-    supervisor = (
-        context.project_root
-        / "app/runtime"
-        / ("windows_job.py" if sys.platform == "win32" else "posix_job.py")
-    )
     supervised = [
-        sys.executable,
-        str(supervisor),
+        *bounded_command_args(context.project_root),
         "--memory-limit-kb",
         str(BROWSER_MEMORY_LIMIT_KB),
         "--timeout-seconds",

@@ -408,9 +408,10 @@ export function TurnActivitySummary({ conversation, groups, usage, showRawDetail
   const succeeded = turnStatus === "completed" || turnStatus === "succeeded";
   const hasFinal = isFinalResponse(groups.at(-1));
   const streamCompleted = conversation.messageStream?.streamStatus === "completed";
-  // 关联 Job 可先结算；真正的流结束或已确认的 final 可以和过程折叠同时呈现。
+  // 有最终回答时等权威正文到达，再同时显示成功和折叠过程。
   const settled = Boolean(boundaryStatus || systemNotice?.recovery)
     || (!turnStatus || succeeded) && streamCompleted
+      && (conversation.messageStream?.terminalOutcome !== "completed" || hasFinal)
     || TERMINAL_TURN_STATUSES.has(turnStatus) && (!succeeded || conversation.displayMode === "history" || hasFinal);
   const terminalActivities = settled ? conversation.messageStream?.activities?.filter(activity =>
     activity.status === "completed" || activity.status === "failed" || activity.status === "unknown") : undefined;

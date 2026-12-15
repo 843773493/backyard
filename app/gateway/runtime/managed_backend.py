@@ -64,7 +64,11 @@ class ManagedBackendContract:
         }
 
 
-class ManagedBackendExitedError(RuntimeError):
+class ManagedBackendUnavailableError(RuntimeError):
+    """当前 Backend 无法接受工作区请求。"""
+
+
+class ManagedBackendExitedError(ManagedBackendUnavailableError):
     """原进程句柄已经确认服务进程退出。"""
 
 
@@ -88,9 +92,9 @@ class ManagedBackendOwner:
 
     def assert_healthy(self) -> None:
         if self.error is not None:
-            raise RuntimeError(self.error)
+            raise ManagedBackendUnavailableError(self.error)
         if self.process is None:
-            raise RuntimeError(f"managed Backend 未运行: owner={self.contract.owner_id}")
+            raise ManagedBackendUnavailableError(f"managed Backend 未运行: owner={self.contract.owner_id}")
         if not self.process.is_alive():
             raise ManagedBackendExitedError(
                 f"managed Backend 进程已退出: owner={self.contract.owner_id}, generation={self.contract.generation}"

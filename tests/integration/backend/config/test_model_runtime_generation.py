@@ -7,7 +7,6 @@ import json
 import threading
 from dataclasses import dataclass
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -57,7 +56,7 @@ async def runtime_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     config_root = tmp_path / "home/config"
     install_user_configuration(config_root=config_root, profile="default", workspace_root=workspace)
     source = config_root / "workspace.jsonc"
-    document = {"config_version": 6, "extends": "builtin:workspace", "settings": {
+    document = {"config_version": 7, "extends": "builtin:workspace", "settings": {
         "network": {"proxy": {"mode": "explicit", "url": "http://127.0.0.1:1", "auth": {
             "username": "owner", "password": "secret:" + PROXY_SECRET,
         }}},
@@ -90,19 +89,17 @@ async def runtime_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             workspace_state_store=store, source_owner=source_owner,
             source_owner_workspace_id=load_or_create_workspace_id(workspace))
         config.validate_workspace_config()
-        mcp_owner = MagicMock()
-        mcp_owner.publication_lock = threading.RLock()
-        mcp_owner.publication_snapshot.return_value = SimpleNamespace(tools={})
         dependencies = MagicMock()
-        dependencies.get_mcp_catalog_owner.return_value = mcp_owner
         executor = AgentExecutionService(
             config_service=config, background_task_registry=MagicMock(), background_mailbox=MagicMock(),
             job_event_bus=MagicMock(), dependency_provider=dependencies,
             tool_selection_store=MagicMock(), message_stream_store=MagicMock(),
             workspace_id=load_or_create_workspace_id(workspace), workspace_root=workspace,
             session_catalog=MagicMock(), residency_tracker=ThreadResidencyTracker(),
-            workspace_file_resource_registry=MagicMock(), resource_activation_factory=MagicMock(),
-            team_resource_subscriber=MagicMock(),
+            workspace_file_resource_registry=MagicMock(),
+            prepare_thread_resources=MagicMock(return_value=(MagicMock(), MagicMock(), MagicMock(), MagicMock())),
+            committed_item_observer=MagicMock(),
+            completion_obligation=lambda _agent_id, _metadata: None,
         )
         built_models = []
 
@@ -115,8 +112,6 @@ async def runtime_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             return model
 
         monkeypatch.setattr(executor, "_assemble_agent", assemble)
-        monkeypatch.setattr("app.services.orchestration.agent_execution_service.build_workspace_skill_catalog", MagicMock())
-        monkeypatch.setattr("app.services.orchestration.agent_execution_service.start_workspace_skill_catalog_publication", MagicMock())
         try:
             yield RuntimeCase(config, executor, document, source, secrets, built_models)
         finally:
@@ -139,7 +134,6 @@ def acquire_runtime(runtime_case: RuntimeCase):
                 admission_idempotency_key=f"admission-{sequence}", execution_origin="turn", turn_id=f"turn-{sequence}"),
             agent_id="default", execution_overrides={}, model_visibility_overrides={},
             model_plan=apply_queued_reasoning_effort(binding, reasoning_effort),
-            include_team_tools=False,
         )
         leases.append(lease)
         return lease

@@ -26,6 +26,12 @@ from app.services.infrastructure.rollout_context.storage.transaction import stri
 
 _REFERENCE_QUERY_BATCH_SIZE = 100
 
+# 原任务回执仍引用派生输入。released 只解除来源 view 占用，不解除输入引用。
+_DERIVED_DETAIL_REFERENCE = (
+    "EXISTS (SELECT 1 FROM retention_refs WHERE reference_id={detail_ref} "
+    "AND (reference_kind='derived_input' OR (reference_kind='derived_summary' AND status='active')))"
+)
+
 # 直接依赖属于原 contribution binding；只保护实际进入封存请求的摘要来源。
 _SUMMARY_RESULT_REFERENCE = (
     "EXISTS (SELECT 1 FROM context_assembly_contributions contribution "
@@ -90,20 +96,11 @@ def _referenced(
         (session_id, thread_id, checkpoint_ns, detail_ref, assembly_id, assembly_id),
     ).fetchone() is not None:
         return True
-    # 原任务回执与冷对账仍直接引用输入详情；released 只解除来源 view 的占用。
     if connection.execute(
-        "SELECT 1 FROM retention_refs retention JOIN context_plan_details detail "
-        "ON detail.assembly_id=retention.retention_id "
-        "WHERE detail.detail_ref=? AND retention.reference_kind='derived_input' "
-        "AND retention.reference_id=detail.detail_ref LIMIT 1", (detail_ref,),
+        "SELECT 1 WHERE " + _DERIVED_DETAIL_REFERENCE.format(detail_ref="?"), (detail_ref,),
     ).fetchone() is not None:
         return True
     # 候选结果沿原 detail 存储；未采用结果不能因没有普通 assembly selection 而被回收。
-    if connection.execute(
-        "SELECT 1 FROM retention_refs WHERE reference_kind='derived_summary' "
-        "AND reference_id=? AND status='active' LIMIT 1", (detail_ref,),
-    ).fetchone() is not None:
-        return True
     if connection.execute(
         "SELECT 1 FROM context_compaction_candidates candidate JOIN context_plan_details detail "
         "ON detail.assembly_id='compaction-'||candidate.candidate_id "
@@ -281,10 +278,7 @@ class DetailRetentionMixin:
                 )
                 context_keys.update(query_referenced_detail_keys(
                     candidates,
-                    "EXISTS (SELECT 1 FROM retention_refs retention "
-                    "WHERE retention.reference_id=c.detail_ref "
-                    "AND ((retention.reference_kind='derived_input' AND retention.retention_id=c.assembly_id) "
-                    "OR (retention.reference_kind='derived_summary' AND retention.status='active')))",
+                    _DERIVED_DETAIL_REFERENCE.format(detail_ref="c.detail_ref"),
                 ))
                 context_keys.update(query_referenced_detail_keys(
                     candidates,

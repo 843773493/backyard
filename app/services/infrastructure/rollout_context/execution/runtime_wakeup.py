@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 from app.core.sqlite_state import utc_now_text
 from app.domain.itemized.execution_admission import TaskTrigger, TurnExecutionIdentity
 from app.domain.itemized.execution_queue import ExecutionQueueInput
+from app.domain.itemized.identity.item_projection import ItemProjectionManifest
 from app.domain.itemized.mutation_intents import ApplySourceLifecycleDecision
 from app.domain.itemized.records import CanonicalItemRecord, InternalDisplayProvenance
 from app.domain.itemized.runtime_wakeup import (
@@ -24,7 +25,11 @@ from app.services.infrastructure.rollout_context.storage.primitives import (
     RolloutNotMaterializedError,
     RolloutReadSnapshot,
 )
-from app.services.mapping.itemized.carrier_dedup import superseded_item_ids
+from app.services.mapping.itemized.carrier_dedup import (
+    ItemCarrierMetadata,
+    superseded_canonical_message_item_ids,
+    superseded_stream_content_item_ids,
+)
 
 if TYPE_CHECKING:
     from sqlite3 import Connection
@@ -184,18 +189,34 @@ class RuntimeWakeupStorageMixin:
             ).fetchone()
             if execution is None:
                 raise KeyError(f"execution 输出来源不存在: {execution_id}")
-            sql = "SELECT item_id FROM item_catalog WHERE execution_id=? AND semantic_kind='assistant_output'"
+            # 正文的替代关系可能登记在同组末尾的工具声明或思考 Item。
+            # 先读组身份选定版本，再从 JSONL 读取保留的正文。
+            sql = (
+                "SELECT item_id,item_sequence,semantic_kind,turn_id,message_group_id,projection_manifest_json "
+                "FROM item_catalog WHERE execution_id=? "
+                "AND semantic_kind IN ('assistant_output','tool_call','reasoning')"
+            )
             args = (execution_id,)
             if final_only:
                 sql += " AND status='completed' AND json_extract(projection_manifest_json,'$.projection_identity.model_call_id')=?"
                 args = (execution_id, execution[0])
-            rows = connection.execute(sql + " ORDER BY item_sequence", args).fetchall()
-            # 同一执行的输出共用 JSONL 流与本次提交/归属校验，不逐块重开和重复核验。
-            items = tuple(self._storage.read_items(
-                session_id, thread_id, item_ids=(row[0] for row in rows), connection=connection,
-            )) if rows else ()
-        superseded = superseded_item_ids(items)
-        items = tuple(item for item in items if item.item_id not in superseded)
+            carriers = []
+            for item_id, sequence, kind, turn_id, group_id, manifest_json in connection.execute(sql, args):
+                manifest = ItemProjectionManifest.from_dict(json.loads(manifest_json))
+                carriers.append(ItemCarrierMetadata(
+                    item_id, sequence, kind, turn_id, group_id, manifest.projection_identity,
+                    manifest.projection_group, manifest.provenance_relations,
+                ))
+            revised = superseded_canonical_message_item_ids(carriers)
+            selected = [item for item in carriers if item.item_id not in revised]
+            shadows = superseded_stream_content_item_ids(selected)
+            output_ids = [
+                item.item_id for item in selected
+                if item.semantic_kind == "assistant_output" and item.item_id not in shadows
+            ]
+            items = self._storage.read_items(
+                session_id, thread_id, item_ids=output_ids, connection=connection,
+            ) if output_ids else []
         codec = self._storage._codec()
         return (
             # 只投影所选输出的正文；组内单项不作为完整消息重建，也不补读思考／工具。

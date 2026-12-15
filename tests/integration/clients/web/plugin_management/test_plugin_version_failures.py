@@ -6,7 +6,6 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 from collections.abc import Iterator
 from pathlib import Path
 from zipfile import ZipFile
@@ -14,6 +13,7 @@ from zipfile import ZipFile
 import commentjson
 import psutil
 import pytest
+from boxteam_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
@@ -120,8 +120,7 @@ def test_workbench_version_failure_keeps_desired_and_requires_explicit_restart(
             "BOXTEAM_PLUGIN_VERSION_FAILURE_FIXTURE": json.dumps({"baseUrl": f"http://127.0.0.1:{version_failure_port}",
                 "packages": packages, "attempts": str(attempts), "resultPath": str(result_path),
                 "phase": phase, "expectedStarts": expected_starts})}
-        supervisor = context.project_root / "app/runtime" / ("windows_job.py" if sys.platform == "win32" else "posix_job.py")
-        command = [sys.executable, str(supervisor), "--memory-limit-kb", "4194304", "--timeout-seconds", "180", "--",
+        command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "180", "--",
             "bun", str(Path(__file__).with_name("plugin_version_failures.mjs"))]
         with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / phase / "chromium-tmp") as temporary:
             run = subprocess.run(command, cwd=context.project_root, env=environment | temporary,

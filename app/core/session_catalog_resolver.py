@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Awaitable, Callable, Iterator, Sequence
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime
@@ -202,6 +202,9 @@ class SessionCatalogPathResolver:
         """把单一运行时/资源复合 drain 回调绑定到共享子树删除流。"""
         self._delete_service.set_session_drain_callback(callback, holders=holders)
 
+    def bind_thread_deletion_drain(self, callback: Callable[[str], Awaitable[None]]) -> None:
+        self._delete_service.bind_thread_deletion_drain(callback)
+
     def bind_fork_retention_release_callback(
         self, callback: Callable[[str], Awaitable[None]],
     ) -> None:
@@ -367,6 +370,9 @@ class SessionCatalogPathResolver:
             for node in self._list_all_catalog_nodes(kind=kind)
         ]
 
+    def maintenance_node_range(self, *, after: str, limit: int) -> list[tuple[str, bool]]:
+        return self._store.maintenance_node_range(after=after, limit=limit)
+
     def catalog_snapshot(
         self, *, check: Callable[[], None] | None = None,
     ) -> tuple[int, list[SessionCatalogNodeProjection]]:
@@ -527,9 +533,20 @@ class SessionCatalogPathResolver:
         finally:
             self._resolved_thread_nodes.reset(token)
 
-    def resolve_thread_node(self, session_id: str, thread_id: str) -> Path:
+    def resolve_thread_node(
+        self, session_id: str, thread_id: str, *, control: SessionControlStore | None = None,
+    ) -> Path:
         """按受检 SessionThread 解析线程资源目录。"""
+        if control is not None:
+            validate_thread_id(thread_id)
+            with self._open_published_threads(session_id, [thread_id], control=control) as (_, paths):
+                return paths[thread_id]
         return self.resolve_thread_nodes(session_id, [thread_id])[thread_id]
+
+    def resolve_readable_thread_node(self, session_id: str, thread_id: str) -> Path:
+        validate_thread_id(thread_id)
+        with self._open_published_threads(session_id, [thread_id], require_present=True) as (_, paths):
+            return paths[thread_id]
 
     def thread_selection(self, session_id: str, thread_id: str) -> ThreadSelection:
         validate_thread_id(thread_id)
@@ -556,7 +573,8 @@ class SessionCatalogPathResolver:
 
     @contextmanager
     def _open_published_threads(
-        self, session_id: str, thread_ids: list[str],
+        self, session_id: str, thread_ids: list[str], *, require_present: bool = False,
+        control: SessionControlStore | None = None,
     ) -> Iterator[tuple[SessionControlStore, dict[str, Path]]]:
         self._ensure_consistency_verified()
         node = self._store.get_node(session_id)
@@ -568,14 +586,18 @@ class SessionCatalogPathResolver:
                 f"thread（fail closed）: session_id={session_id}, "
                 f"thread_id={thread_ids[0]}"
             )
-        with closing(SessionControlStore(control_path, read_only=True)) as control:
+        if control is not None and control.database_path != control_path:
+            raise RuntimeError(f"Thread 定位收到其它 Session 的控制连接: session_id={session_id}")
+        with (closing(SessionControlStore(control_path, read_only=True)) if control is None else nullcontext(control)) as reader:
             paths = {}
             for thread_id in thread_ids:
+                if require_present:
+                    reader.require_thread_present(session_id, thread_id)
                 if thread_id == node.main_thread_id:
-                    control.verify_matches_catalog_main_thread(thread_id)
+                    reader.verify_matches_catalog_main_thread(thread_id)
                     locator = f"threads/{thread_id}"
                 else:
-                    locator = control.get_published_child_thread_locator(thread_id)
+                    locator = reader.get_published_child_thread_locator(thread_id)
                 thread_path = session_dir / locator
                 if (session_dir / "threads").is_symlink() or not thread_path.is_dir() or thread_path.is_symlink():
                     raise RuntimeError(
@@ -584,7 +606,7 @@ class SessionCatalogPathResolver:
                         f"thread_id={thread_id}"
                     )
                 paths[thread_id] = thread_path
-            yield control, paths
+            yield reader, paths
 
     def resolve_session_node_for_runtime(self, session_id: str) -> Path:
         """运行时解析会话目录，统一走 SQLite catalog 路径校验。"""

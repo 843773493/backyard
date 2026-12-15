@@ -30,6 +30,13 @@ export function copyApplicationSources(projectRoot, applicationRoot, { nativeBro
     copyOptions,
   );
   cpSync(
+    path.join(projectRoot, "packages/process-runtime/bindings/python/boxteam_process_runtime.py"),
+    path.join(applicationRoot, "boxteam_process_runtime.py"),
+  );
+  const nodeProcessBinding = "packages/process-runtime/bindings/node/process-runtime.mjs";
+  mkdirSync(path.dirname(path.join(applicationRoot, nodeProcessBinding)), { recursive: true });
+  cpSync(path.join(projectRoot, nodeProcessBinding), path.join(applicationRoot, nodeProcessBinding));
+  cpSync(
     path.join(projectRoot, "configs"),
     path.join(applicationRoot, "configs"),
     copyOptions,

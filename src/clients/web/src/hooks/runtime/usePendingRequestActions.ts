@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef } from "react";
 import { errorMessage } from "../../utils/errorMessage";
+import { HttpRequestError } from "../../api/http";
+import { queryMessageSubmission } from "../../api/session/sessionMessages";
 
 import {
   clearPendingRequests as apiClearPendingRequests,
@@ -105,6 +107,7 @@ export function usePendingRequestActions({
       threadId: string;
     },
     request: () => Promise<PendingRequestList>,
+    confirmAfterLostResponse?: () => Promise<boolean>,
   ) => {
     try {
       const snapshot = await request();
@@ -119,6 +122,8 @@ export function usePendingRequestActions({
           target.cacheKey,
           target.threadId,
         );
+        if (confirmAfterLostResponse && !(error instanceof HttpRequestError && error.status < 500)
+          && await confirmAfterLostResponse()) return;
       } catch (recoveryError) {
         const recoveryMessage = errorMessage(recoveryError);
         // 必须是同一个错误对象：上层按 HttpRequestError 与 status 判断语义。
@@ -131,8 +136,9 @@ export function usePendingRequestActions({
     }
   }, [refreshSnapshot, replaceSnapshot]);
 
-  const removePendingRequest = useCallback(async (messageId: string) => {
+  const removePendingRequest = useCallback(async (messageId: string, operationId?: string) => {
     const target = requireTarget();
+    const workspaceKey = target.workspaceId;
     await applyServerMutation(target, () =>
       apiRemovePendingRequest(
         apiPort,
@@ -140,6 +146,12 @@ export function usePendingRequestActions({
         messageId,
         target.workspaceId,
       ),
+      operationId && workspaceKey ? async () => {
+        const result = await queryMessageSubmission(apiPort, {
+          sessionId: target.sessionId, threadId: target.threadId, workspaceKey,
+        }, operationId);
+        return result.accepted?.message_id === messageId && result.accepted.disposition === "withdrawn";
+      } : undefined,
     );
   }, [apiPort, applyServerMutation, requireTarget]);
 

@@ -24,7 +24,10 @@ from app.services.business.message_service import MessageService
 from app.services.business.runtime_reminder import (
     build_user_interrupt_reminder,
 )
-from app.services.infrastructure.message_stream_store import MessageStreamStore
+from app.services.infrastructure.message_stream_store import (
+    MessageStreamExpiredError,
+    MessageStreamStore,
+)
 
 
 class SessionInterruptService:
@@ -203,6 +206,8 @@ class SessionInterruptService:
                         tool_name=tool_name,
                         interrupted_at=interrupted_at,
                     )
+        except MessageStreamExpiredError as error:
+            raise ClientStateConflictError("打断目标已结束，请刷新后重试") from error
         finally:
             # 接受身份发布后，即使 reminder 或 scope hook 失败，也必须通知已冻结的 Job。
             if cancellation_prepared:

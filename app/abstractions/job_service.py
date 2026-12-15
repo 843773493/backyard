@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import Set as AbstractSet
 from contextlib import AbstractAsyncContextManager
 from typing import Protocol, TypeVar, runtime_checkable
 
@@ -33,6 +34,10 @@ from app.schemas.internal_v2.pending_request import (
 T = TypeVar("T")
 
 
+class ThreadNotIdleError(RuntimeError):
+    """线程仍有挡住 checkpoint 修改的执行。"""
+
+
 @runtime_checkable
 class JobServiceProtocol(Protocol):
     async def dispatch_composer_input(self, session_id: str, thread_id: str) -> None: ...
@@ -40,6 +45,12 @@ class JobServiceProtocol(Protocol):
     def notify_execution_input_changed(self, session_id: str, thread_id: str) -> None: ...
     def advancement_paused(self, session_id: str, thread_id: str) -> bool: ...
     def thread_has_execution_slot(self, session_id: str, thread_id: str) -> bool: ...
+
+    def pending_thread_settlements(self) -> dict[tuple[str, str], str]: ...
+
+    def settle_threads_without_continuation(
+        self, candidates: Mapping[tuple[str, str], str], deciding: AbstractSet[tuple[str, str]],
+    ) -> None: ...
 
     def stream_thread_control(
         self, session_id: str, thread_id: str, *,
@@ -59,7 +70,9 @@ class JobServiceProtocol(Protocol):
 
     def assert_accepting_jobs(self) -> None: ...
 
-    async def drain_preparations(self, session_ids: list[str] | None = None) -> None: ...
+    async def drain_preparations(
+        self, session_ids: list[str] | None = None, *, thread_id: str | None = None,
+    ) -> None: ...
 
     async def shutdown(self) -> None: ...
 
@@ -135,7 +148,7 @@ class JobServiceProtocol(Protocol):
     async def stop_session_jobs(
         self, session_id: str, *, thread_id: str | None = None,
         delete_records: bool = True, discard_pending: bool = True,
-        pause_pending: bool = False,
+        pause_pending: bool = False, thread_deletion: bool = False,
     ) -> int: ...
 
     async def settle_jobs(self, job_ids: list[str]) -> None: ...

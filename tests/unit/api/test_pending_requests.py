@@ -117,7 +117,7 @@ async def test_main_pending_route_resolves_canonical_scope_while_session_route_a
     assert calls == [
         ("enter", session_id), ("resolve", session_id),
         ("pending", session_id, main_thread), ("exit", session_id),
-        ("pending", session_id, None),
+        ("enter", session_id), ("pending", session_id, None), ("exit", session_id),
     ]
 
 
@@ -153,7 +153,7 @@ async def test_pending_read_maps_deleting_and_preserves_real_owner_failure(
         assert str(error) == "原 pending owner 完整性故障"
     else:
         pytest.fail("失败的 pending owner 不能返回虚假的队列")
-    assert calls == ([("enter", session_id)] if main_scope else [("pending", session_id, None)])
+    assert calls == [("enter", session_id)]
 
 
 @pytest.mark.asyncio
@@ -261,4 +261,4 @@ async def test_clear_pending_forwards_validated_scope_and_keeps_request_identity
     expected = [("enter", session_id)]
     if thread_id:
         expected.append(("resolve_thread", session_id, thread_id))
-    assert calls == [*expected, ("clear", session_id, thread_id), ("exit", session_id)]
+    assert calls == [*expected, ("exit", session_id), ("clear", session_id, thread_id)]

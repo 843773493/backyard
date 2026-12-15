@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import AsyncIterator
+from contextlib import AsyncExitStack
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -25,7 +26,13 @@ from app.gateway.plugins.packages import PluginPackageStore
 from app.gateway.plugins.workspaces import WorkspacePluginBindings
 from app.gateway.proxy_upstream import HOP_BY_HOP_HEADERS, UpstreamResponseBody
 from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceTarget
-from app.gateway.runtime.service_plugins.runtime import GatewayPluginRuntime, PluginSlot
+from app.gateway.runtime.managed_backend import ManagedBackendUnavailableError
+from app.gateway.runtime.process_lifecycle import AdoptedManagedProcess, ManagedProcess
+from app.gateway.runtime.service_plugins.runtime import (
+    GatewayPluginRuntime,
+    PluginServiceEndpoint,
+    PluginSlot,
+)
 from app.gateway.runtime.skill_sources import GatewaySkillSourceOwner
 from app.gateway.server import service_plugins as management_plugins
 from app.gateway.server.service_plugin_proxy import (
@@ -42,6 +49,7 @@ from app.schemas.gateway.plugin_installation import (
 from app.schemas.gateway.plugin_private_inputs import PluginPrivateInputWriteRequest
 from app.schemas.gateway.service_plugin import (
     PluginBinding,
+    PluginSlotStatusDTO,
     WorkspacePluginRefreshRequest,
 )
 from app.schemas.gateway.service_plugin_workspace import WorkspacePluginSnapshot
@@ -66,28 +74,26 @@ async def plugin_proxy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
             ])
         raise httpx.ConnectError("具名插件连接已退出", request=request)
 
-    skill_sources = GatewaySkillSourceOwner(gateway_id="gateway_" + "a" * 32, skills_root=tmp_path / "skills")
-    await skill_sources.start()
-    owner = GatewayPluginRuntime(home=tmp_path, gateway_id="gateway_" + "a" * 32,
-        packages=PluginPackageStore(tmp_path / "packages"), settings=dict, workspace_root=lambda _: tmp_path,
-        skill_sources=skill_sources)
-    await owner.client.aclose()
-    owner.client = httpx.AsyncClient(transport=httpx.MockTransport(fail))
-    monkeypatch.setattr(owner, "service", lambda *args, **kwargs: (
-        "http://127.0.0.1:49152/services/echo", "private", stopped, "a" * 64))
-    app = FastAPI()
-    app.add_middleware(TraceMiddleware)
-    app.add_exception_handler(HTTPException, gateway_http_exception_handler)
-    register_service_plugin_proxy(app, {})
-    app.state.service_plugins = owner
-    from app.gateway.registry import GatewayWorkspaceRegistry
-    app.state.registry = GatewayWorkspaceRegistry(storage_path=tmp_path / "registry.json", gateway_id=owner.gateway_id)
-    app.dependency_overrides[verify_gateway_access] = lambda: GatewayAuthContext(kind="local")
-    try:
+    async with AsyncExitStack() as lifetime:
+        skill_sources = GatewaySkillSourceOwner(gateway_id="gateway_" + "a" * 32, skills_root=tmp_path / "skills")
+        await skill_sources.start()
+        lifetime.push_async_callback(skill_sources.close)
+        owner = GatewayPluginRuntime(home=tmp_path, gateway_id="gateway_" + "a" * 32,
+            packages=PluginPackageStore(tmp_path / "packages"), settings=dict, workspace_root=lambda _: tmp_path,
+            skill_sources=skill_sources)
+        lifetime.push_async_callback(owner.close)
+        await owner.client.aclose()
+        owner.client = httpx.AsyncClient(transport=httpx.MockTransport(fail))
+        monkeypatch.setattr(owner, "service_endpoint", lambda binding, *, service_id, instance_id, websocket=False:
+            PluginServiceEndpoint("http://127.0.0.1:49152/services/echo", "private", stopped, instance_id, "a" * 64))
+        app = FastAPI()
+        app.add_middleware(TraceMiddleware)
+        app.add_exception_handler(HTTPException, gateway_http_exception_handler)
+        register_service_plugin_proxy(app, {})
+        app.state.service_plugins = owner
+        app.state.registry = GatewayWorkspaceRegistry(storage_path=tmp_path / "registry.json", gateway_id=owner.gateway_id)
+        app.dependency_overrides[verify_gateway_access] = lambda: GatewayAuthContext(kind="local")
         yield app, calls
-    finally:
-        await owner.close()
-        await skill_sources.close()
 
 
 @pytest.mark.parametrize("plugin_proxy", ["disconnect", "disconnect-and-retire"], indirect=True)
@@ -119,6 +125,31 @@ async def test_service_unexpected_group_is_not_hidden_as_connection_failure(
     assert response.status_code == 500
     assert "业务错误不能归为断网" in caplog.text
     assert len(calls) == 1
+
+
+async def test_candidate_cleanup_does_not_detach_its_own_plugin(
+    plugin_proxy: tuple[FastAPI, list[httpx.Request]], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app, _ = plugin_proxy
+    owner = app.state.service_plugins
+    adopted = Mock(spec=AdoptedManagedProcess)
+    created = Mock(spec=ManagedProcess)
+    for plugin_id, process in (("adopted", adopted), ("created", created)):
+        binding = PluginBinding(
+            package_id="probe.tools", plugin_id=plugin_id, package_version="1.0.0", enabled=True,
+        )
+        owner.slots[owner.key(binding)] = PluginSlot(
+            binding, "candidate", None, owner.gateway_id, package_digest=None, process=process,
+        )
+    stop = AsyncMock()
+    monkeypatch.setattr(owner, "_stop", stop)
+
+    await owner.close(preserve="adopted")
+
+    adopted.detach.assert_called_once_with()
+    created.detach.assert_not_called()
+    key = ("probe.tools", "created", None)
+    stop.assert_awaited_once_with(key, owner.slots[key])
 
 
 async def test_plugin_service_rejects_connection_to_same_gateway_without_workspace(
@@ -353,7 +384,7 @@ async def test_creation_handoff_observes_completed_start_before_marking_signatur
     registry.targets.return_value = (target,)
     registry.backend_owner.return_value = None
     runtime = Mock(spec=GatewayPluginRuntime)
-    runtime.slots = {}
+    runtime.workspace_scopes.return_value = set()
     coordinator = WorkspacePluginBindings(registry, runtime)
     coordinator._task = asyncio.current_task()
 
@@ -389,7 +420,7 @@ async def test_creation_handoff_waits_for_original_managed_runtime() -> None:
     registry.backend_owner.return_value = None
     registry.has_runtime.return_value = False
     runtime = Mock(spec=GatewayPluginRuntime)
-    runtime.slots = {}
+    runtime.workspace_scopes.return_value = set()
     coordinator = WorkspacePluginBindings(registry, runtime)
     coordinator._task = asyncio.current_task()
     coordinator._initialize_creation = AsyncMock()
@@ -418,7 +449,7 @@ async def test_shutdown_finishes_accepted_creation_before_backend_topology_is_cl
     registry.backend_owner.return_value = None
     registry.has_runtime.return_value = True
     runtime = Mock(spec=GatewayPluginRuntime)
-    runtime.slots = {}
+    runtime.workspace_scopes.return_value = set()
     coordinator = WorkspacePluginBindings(registry, runtime)
     accepted, closing, validate = asyncio.Event(), asyncio.Event(), asyncio.Event()
     completed: list[str] = []
@@ -458,14 +489,50 @@ def startup_plugin_handoff():
     registry.gateway_id = target.gateway_id
     registry.resolve.return_value = target
     runtime = Mock(spec=GatewayPluginRuntime)
-    runtime.slots = {}
-    runtime.apply_scope = AsyncMock()
+    runtime.apply_scope = AsyncMock(return_value=[])
     coordinator = WorkspacePluginBindings(registry, runtime)
     return target, runtime, coordinator
 
 
-async def test_startup_handoff_reports_failed_binding_without_rejecting_authenticated_snapshot(
+async def test_shutdown_drains_accepted_startup_handoff_and_rejects_new_refresh(
     startup_plugin_handoff,
+) -> None:
+    target, runtime, coordinator = startup_plugin_handoff
+    accepted, finish, closing = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    coordinator.registry.remove_commit_observer.side_effect = lambda _observer: closing.set()
+
+    async def read_snapshot(_target, *, startup_generation):
+        accepted.set()
+        await finish.wait()
+        return WorkspacePluginSnapshot(
+            workspace_id=target.workspace_id, backend_id="original-backend",
+            backend_generation=startup_generation, revision="saved", bindings=[], referenced_bindings=[],
+        )
+
+    coordinator.read = AsyncMock(side_effect=read_snapshot)
+    handoff = asyncio.create_task(coordinator.refresh_startup(target.workspace_id, "generation"))
+    await accepted.wait()
+    shutdown = asyncio.create_task(coordinator.close())
+    try:
+        await closing.wait()
+        assert not shutdown.done()
+        with pytest.raises(RuntimeError, match="正在关闭"):
+            await coordinator.refresh_startup(target.workspace_id, "generation")
+        with pytest.raises(RuntimeError, match="正在关闭"):
+            coordinator.request_refresh(target.workspace_id)
+        runtime.apply_scope.assert_not_awaited()
+    finally:
+        finish.set()
+        await shutdown
+        result = await handoff
+
+    assert result.state == "ready"
+    runtime.apply_scope.assert_awaited_once()
+
+
+@pytest.mark.parametrize("startup", [True, False])
+async def test_handoff_reports_failed_binding_without_rejecting_authenticated_snapshot(
+    startup_plugin_handoff, startup: bool,
 ) -> None:
     target, runtime, coordinator = startup_plugin_handoff
     binding = PluginBinding(package_id="missing.plugin", plugin_id="probe", package_version="1.0.0",
@@ -475,37 +542,46 @@ async def test_startup_handoff_reports_failed_binding_without_rejecting_authenti
     coordinator.read = AsyncMock(return_value=snapshot)
     slot = PluginSlot(binding, "saved", None, target.gateway_id, package_digest=None,
         state="failed", error="插件包版本不存在")
-    runtime.slots = {GatewayPluginRuntime.key(binding): slot}
+    runtime.apply_scope.return_value = [PluginSlotStatusDTO.model_validate(slot.describe())]
     request = cast(Request, SimpleNamespace(
         app=SimpleNamespace(state=SimpleNamespace(workspace_plugin_bindings=coordinator, service_plugins=runtime)),
         headers={"X-BoxTeam-Backend-Generation": "original-generation"},
         state=SimpleNamespace(request_id="original-request"),
     ))
-    response = await management_plugins.refresh_workspace(target.workspace_id, WorkspacePluginRefreshRequest(bindings=[]), request, wait_for_handoff=True)
-    assert response.data is not None and response.data.state == "failed"
-    assert response.data.workspace_id == target.workspace_id
-    assert response.data.error and "missing.plugin/probe" in response.data.error
+    response = await management_plugins.refresh_workspace(target.workspace_id, WorkspacePluginRefreshRequest(bindings=[]), request, wait_for_handoff=startup)
+    if not startup:
+        assert response.data is not None and response.data.state == "waiting"
+        await coordinator._refresh(target)
+    state = coordinator.states[target.workspace_id]
+    assert state.state == "failed" and state.workspace_id == target.workspace_id
+    assert state.error and "missing.plugin/probe" in state.error
     assert coordinator.snapshots[target.workspace_id] == snapshot
     runtime.apply_scope.assert_awaited_once_with([binding], revision="saved", workspace_id=target.workspace_id,
         parameters={})
 
 
-@pytest.mark.parametrize("failure", ["transport", "authentication", "identity"])
+@pytest.mark.parametrize(("failure", "state"), [
+    ("transport", "waiting"), ("backend-unavailable", "waiting"),
+    ("authentication", "failed"), ("identity", "failed"),
+])
 async def test_startup_handoff_still_rejects_unverified_configuration_owner(
-    startup_plugin_handoff, failure: str,
+    startup_plugin_handoff, failure: str, state: str,
 ) -> None:
     target, runtime, coordinator = startup_plugin_handoff
     request = httpx.Request("GET", target.backend_url + "/api/internal/service-plugins/bindings")
-    error = (httpx.ConnectError("owner 不可达", request=request) if failure == "transport" else
-        httpx.HTTPStatusError("认证失败", request=request, response=httpx.Response(403, request=request))
-        if failure == "authentication" else ValueError("原配置 owner 身份不符"))
+    error = {
+        "transport": httpx.ConnectError("owner 不可达", request=request),
+        "backend-unavailable": ManagedBackendUnavailableError("Backend 尚未运行"),
+        "authentication": httpx.HTTPStatusError("认证失败", request=request, response=httpx.Response(403, request=request)),
+        "identity": ValueError("原配置 owner 身份不符"),
+    }[failure]
     coordinator.read = AsyncMock(side_effect=error)
     with pytest.raises(type(error)) as rejected:
         await coordinator.refresh_startup(target.workspace_id, "original-generation")
     assert rejected.value is error
     assert coordinator.snapshots == {}
     runtime.apply_scope.assert_not_awaited()
-    assert coordinator.states[target.workspace_id].state == ("waiting" if failure == "transport" else "failed")
+    assert coordinator.states[target.workspace_id].state == state
 
 
 @pytest.mark.parametrize("waiting", [True, False])

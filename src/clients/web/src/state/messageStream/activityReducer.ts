@@ -94,10 +94,6 @@ function activityFromPayload(payload: Record<string, unknown>): MessageStreamAct
     detail_ref: optionalTextValue(payload.detail_ref),
     detail_available: booleanValue(payload.detail_available) ?? false,
     detail_error: optionalTextValue(payload.detail_error),
-    // TODO: Activity 的 completion_reason 属于后端内部诊断字段，公共
-    // message.v1 未声明该字段，codec 会在事件投影与快照投影中一律摘除
-    // （app/protocol/codecs/message_stream.py 的 activity.* 与 snapshot
-    // activities 两处）。事件侧既无法收到该字段，也不得自行发明，故不再读写。
     ...lifecycleFromValue(payload),
   };
 }
@@ -171,6 +167,7 @@ export function finishRunningActivities(
     completed.outcome = reason === "execution_lost"
       ? "execution_lost"
       : uncertainInterrupt ? "outcome_unknown" : reason;
+    if (reason === "execution_lost") completed.settled_by_stream_failure = true;
     if (completed.status === "failed") completed.resumable = false;
     applyLifecycle(completed, event, true);
     return completed;

@@ -19,6 +19,19 @@ _BROWSER_TOOL_FACTORIES = MappingProxyType({
     BrowserToolId.RUN_PLAYWRIGHT_CODE.value: "app.agents.tools.browser:create_run_playwright_code_tool",
 })
 
+# 产品固定扩展，统一用工具策略管理，无需写入 tools.custom。
+TEAM_TOOL_FACTORIES = MappingProxyType({
+    "create_team": "app.agents.tools.team:create_team_tool",
+    "list_my_teams": "app.agents.tools.team:create_list_my_teams_tool",
+    "get_team_board": "app.agents.tools.team:create_get_team_board_tool",
+    "create_team_member": "app.agents.tools.team:create_team_member_tool",
+    "assign_team_task": "app.agents.tools.team:create_assign_team_task_tool",
+    "update_team_task": "app.agents.tools.team:create_update_team_task_tool",
+    "control_team_task": "app.agents.tools.team:create_control_team_task_tool",
+    "send_message_to_team": "app.agents.tools.session_messaging:create_send_team_message_tool",
+})
+
+
 _BUILTIN_TOOL_FACTORIES = MappingProxyType(
     {
         SEND_CHANNEL_MESSAGE_TOOL_ID: "app.agents.tools.channel_messages:create_send_channel_message_tool",

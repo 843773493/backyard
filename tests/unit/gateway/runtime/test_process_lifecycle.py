@@ -4,6 +4,7 @@ import subprocess
 import sys
 from types import SimpleNamespace
 
+import httpx
 import psutil
 import pytest
 
@@ -443,6 +444,7 @@ def test_native_shutdown_transport_is_requested_once_and_still_waits_for_owned_e
     calls: list[str] = []
     if adopted:
         handle = AdoptedManagedProcess(pid=4321)
+        monkeypatch.setattr(AdoptedManagedProcess, "is_alive", lambda self: "wait" not in calls)
         monkeypatch.setattr(AdoptedManagedProcess, "_close_target_is_alive", lambda self: "wait" not in calls)
         def wait_closed(*_args, **_kwargs):
             calls.append("wait")
@@ -510,6 +512,7 @@ def test_native_shutdown_rejection_is_not_converted_to_os_kill(
         raise failure
     if adopted:
         handle = AdoptedManagedProcess(pid=4321, shutdown_request=reject)
+        monkeypatch.setattr(AdoptedManagedProcess, "is_alive", lambda self: True)
         monkeypatch.setattr(AdoptedManagedProcess, "_close_target_is_alive", lambda self: True)
     else:
         handle = ManagedProcess(managed_process_stub_factory(timeout_once=False), _LogFile(), shutdown_request=reject)
@@ -518,3 +521,39 @@ def test_native_shutdown_rejection_is_not_converted_to_os_kill(
     with pytest.raises(RuntimeError) as caught:
         handle.close()
     assert caught.value is failure
+
+
+@pytest.mark.skipif(os.name != "posix", reason="使用 POSIX 信号验证剩余进程组的回收")
+@pytest.mark.parametrize("adopted", [False, True])
+@pytest.mark.parametrize("alive_before_request", [False, True])
+def test_dead_service_releases_remaining_process_group(
+    monkeypatch: pytest.MonkeyPatch, managed_process_stub_factory,
+    adopted: bool, alive_before_request: bool,
+) -> None:
+    alive = alive_before_request
+    calls = []
+
+    def request():
+        nonlocal alive
+        calls.append("http")
+        alive = False
+        raise httpx.ConnectError("服务进程已退出")
+
+    if adopted:
+        handle = AdoptedManagedProcess(pid=4321, shutdown_request=request)
+    else:
+        process = managed_process_stub_factory(timeout_once=False)
+        handle = ManagedProcess(process, _LogFile(), shutdown_request=request)
+    monkeypatch.setattr(type(handle), "is_alive", lambda self: alive)
+    monkeypatch.setattr(type(handle), "_close_target_is_alive", lambda self: "terminate" not in calls)
+
+    def terminate_group(pid, sig):
+        assert pid == 4321
+        assert sig == 15
+        calls.append("terminate")
+
+    monkeypatch.setattr(os, "killpg", terminate_group)
+    assert not handle.release_if_exited()
+    handle.close()
+    assert calls == (["http", "terminate"] if alive_before_request else ["terminate"])
+    assert handle.release_if_exited()

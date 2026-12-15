@@ -1713,11 +1713,38 @@ export interface UserQuestionDTO {
   created_at: string;
 }
 
+export interface ThreadActivityNotice {
+  notice_id: string;
+  kind: string;
+  status: string;
+  message?: string | undefined;
+}
+
+export interface ThreadActivityNoticePage {
+  items: ThreadActivityNotice[];
+  next_after?: string | undefined;
+}
+
+export interface ThreadNoticeScope {
+  notice_ids: string[];
+}
+
+export interface ThreadNoticeState {
+  session_id: string;
+  thread_id: string;
+  revision: number;
+  acknowledged_ids: string[];
+  covered_ids: string[];
+  rejected_ids: string[];
+}
+
 export interface UserQuestionSummaryDTO {
   session_id: string;
   thread_id: string;
   count: number;
   revision: number;
+  deleted_id?: string | undefined;
+  cleared_through?: number | undefined;
 }
 
 export interface UserQuestionPageDTO {
@@ -1727,6 +1754,8 @@ export interface UserQuestionPageDTO {
   revision: number;
   items: UserQuestionDTO[];
   next_before?: number | undefined;
+  deleted_id?: string | undefined;
+  cleared_through?: number | undefined;
 }
 
 export interface PendingRequestPolicyUpdateRequest {
@@ -2258,6 +2287,7 @@ export interface ThreadCompactionStatusDTO {
   status: string;
   task_id?: string | undefined;
   error?: string | undefined;
+  attempt?: number | undefined;
 }
 
 /** 仅标识封存来源，不是当前资源定位器或访问凭据。 */
@@ -3316,6 +3346,27 @@ export interface ThreadSelectionDTO {
   thread_archive_operation: ArchiveOperationDTO | undefined;
   display_title?: string | undefined;
   reasoning_effort?: string | undefined;
+  thread_delete_operation: ThreadDeleteResultDTO | undefined;
+}
+
+export interface ThreadDeleteRequest {
+  operation_id: string;
+  expected_session_node_revision: number;
+  expected_thread_catalog_revision: number;
+}
+
+export interface ThreadDeleteResultDTO {
+  session_id: string;
+  thread_id: string;
+  operation_id: string;
+  state: string;
+  receipt_revision: number;
+  committed_revision?: number | undefined;
+  error_code?: string | undefined;
+  error_detail?: string | undefined;
+  parent_operation_id?: string | undefined;
+  parent_settlement?: string | undefined;
+  parent_receipt_revision?: number | undefined;
 }
 
 export interface ThreadArchiveRequest {
@@ -3723,6 +3774,21 @@ export interface ThreadToolResultListDTO {
   source_view_revision: number;
 }
 
+/** 精确正文起点；Item 与 Turn 二选一。码点位置仅适用于 Item。 */
+export interface TurnMessageSearchAnchor {
+  item_id?: string | undefined;
+  turn_id?: string | undefined;
+  codepoint?: number | undefined;
+}
+
+export interface TurnMessageSearchNavigation {
+  /** before 从起点向旧消息查找，after 向新消息查找。 */
+  direction: string;
+  /** user、final、assistant 分别表示用户、模型最终回复及模型过程正文。 */
+  scopes: string[];
+  anchor?: TurnMessageSearchAnchor | undefined;
+}
+
 /** 精确 SessionThread 的字面量正文搜索；cursor 仅由历史 owner 解释。 */
 export interface TurnMessageSearchRequest {
   query: string;
@@ -3732,6 +3798,7 @@ export interface TurnMessageSearchRequest {
     | undefined;
   /** 省略为用户／助手消息；tool_result 必须显式选择，不混合正文类别。 */
   category?: string | undefined;
+  navigation?: TurnMessageSearchNavigation | undefined;
 }
 
 /** 零基 Unicode 码点半开区间，独立于展示片段。 */
@@ -16201,8 +16268,179 @@ export const UserQuestionDTO: MessageFns<UserQuestionDTO> = {
   },
 };
 
+function createBaseThreadActivityNotice(): ThreadActivityNotice {
+  return { notice_id: "", kind: "", status: "", message: undefined };
+}
+
+export const ThreadActivityNotice: MessageFns<ThreadActivityNotice> = {
+  fromJSON(object: any): ThreadActivityNotice {
+    return {
+      notice_id: isSet(object.notice_id) ? globalThis.String(object.notice_id) : "",
+      kind: isSet(object.kind) ? globalThis.String(object.kind) : "",
+      status: isSet(object.status) ? globalThis.String(object.status) : "",
+      message: isSet(object.message) ? globalThis.String(object.message) : undefined,
+    };
+  },
+
+  toJSON(message: ThreadActivityNotice): unknown {
+    const obj: any = {};
+    if (message.notice_id !== "") {
+      obj.notice_id = message.notice_id;
+    }
+    if (message.kind !== "") {
+      obj.kind = message.kind;
+    }
+    if (message.status !== "") {
+      obj.status = message.status;
+    }
+    if (message.message !== undefined) {
+      obj.message = message.message;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ThreadActivityNotice>, I>>(base?: I): ThreadActivityNotice {
+    return ThreadActivityNotice.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ThreadActivityNotice>, I>>(object: I): ThreadActivityNotice {
+    const message = createBaseThreadActivityNotice();
+    message.notice_id = object.notice_id ?? "";
+    message.kind = object.kind ?? "";
+    message.status = object.status ?? "";
+    message.message = object.message ?? undefined;
+    return message;
+  },
+};
+
+function createBaseThreadActivityNoticePage(): ThreadActivityNoticePage {
+  return { items: [], next_after: undefined };
+}
+
+export const ThreadActivityNoticePage: MessageFns<ThreadActivityNoticePage> = {
+  fromJSON(object: any): ThreadActivityNoticePage {
+    return {
+      items: globalThis.Array.isArray(object?.items)
+        ? object.items.map((e: any) => ThreadActivityNotice.fromJSON(e))
+        : [],
+      next_after: isSet(object.next_after) ? globalThis.String(object.next_after) : undefined,
+    };
+  },
+
+  toJSON(message: ThreadActivityNoticePage): unknown {
+    const obj: any = {};
+    if (message.items?.length) {
+      obj.items = message.items.map((e) => ThreadActivityNotice.toJSON(e));
+    }
+    if (message.next_after !== undefined) {
+      obj.next_after = message.next_after;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ThreadActivityNoticePage>, I>>(base?: I): ThreadActivityNoticePage {
+    return ThreadActivityNoticePage.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ThreadActivityNoticePage>, I>>(object: I): ThreadActivityNoticePage {
+    const message = createBaseThreadActivityNoticePage();
+    message.items = object.items?.map((e) => ThreadActivityNotice.fromPartial(e)) || [];
+    message.next_after = object.next_after ?? undefined;
+    return message;
+  },
+};
+
+function createBaseThreadNoticeScope(): ThreadNoticeScope {
+  return { notice_ids: [] };
+}
+
+export const ThreadNoticeScope: MessageFns<ThreadNoticeScope> = {
+  fromJSON(object: any): ThreadNoticeScope {
+    return {
+      notice_ids: globalThis.Array.isArray(object?.notice_ids)
+        ? object.notice_ids.map((e: any) => globalThis.String(e))
+        : [],
+    };
+  },
+
+  toJSON(message: ThreadNoticeScope): unknown {
+    const obj: any = {};
+    if (message.notice_ids?.length) {
+      obj.notice_ids = message.notice_ids;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ThreadNoticeScope>, I>>(base?: I): ThreadNoticeScope {
+    return ThreadNoticeScope.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ThreadNoticeScope>, I>>(object: I): ThreadNoticeScope {
+    const message = createBaseThreadNoticeScope();
+    message.notice_ids = object.notice_ids?.map((e) => e) || [];
+    return message;
+  },
+};
+
+function createBaseThreadNoticeState(): ThreadNoticeState {
+  return { session_id: "", thread_id: "", revision: 0, acknowledged_ids: [], covered_ids: [], rejected_ids: [] };
+}
+
+export const ThreadNoticeState: MessageFns<ThreadNoticeState> = {
+  fromJSON(object: any): ThreadNoticeState {
+    return {
+      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
+      thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : "",
+      revision: isSet(object.revision) ? globalThis.Number(object.revision) : 0,
+      acknowledged_ids: globalThis.Array.isArray(object?.acknowledged_ids)
+        ? object.acknowledged_ids.map((e: any) => globalThis.String(e))
+        : [],
+      covered_ids: globalThis.Array.isArray(object?.covered_ids)
+        ? object.covered_ids.map((e: any) => globalThis.String(e))
+        : [],
+      rejected_ids: globalThis.Array.isArray(object?.rejected_ids)
+        ? object.rejected_ids.map((e: any) => globalThis.String(e))
+        : [],
+    };
+  },
+
+  toJSON(message: ThreadNoticeState): unknown {
+    const obj: any = {};
+    if (message.session_id !== "") {
+      obj.session_id = message.session_id;
+    }
+    if (message.thread_id !== "") {
+      obj.thread_id = message.thread_id;
+    }
+    if (message.revision !== 0) {
+      obj.revision = Math.round(message.revision);
+    }
+    if (message.acknowledged_ids?.length) {
+      obj.acknowledged_ids = message.acknowledged_ids;
+    }
+    if (message.covered_ids?.length) {
+      obj.covered_ids = message.covered_ids;
+    }
+    if (message.rejected_ids?.length) {
+      obj.rejected_ids = message.rejected_ids;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ThreadNoticeState>, I>>(base?: I): ThreadNoticeState {
+    return ThreadNoticeState.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ThreadNoticeState>, I>>(object: I): ThreadNoticeState {
+    const message = createBaseThreadNoticeState();
+    message.session_id = object.session_id ?? "";
+    message.thread_id = object.thread_id ?? "";
+    message.revision = object.revision ?? 0;
+    message.acknowledged_ids = object.acknowledged_ids?.map((e) => e) || [];
+    message.covered_ids = object.covered_ids?.map((e) => e) || [];
+    message.rejected_ids = object.rejected_ids?.map((e) => e) || [];
+    return message;
+  },
+};
+
 function createBaseUserQuestionSummaryDTO(): UserQuestionSummaryDTO {
-  return { session_id: "", thread_id: "", count: 0, revision: 0 };
+  return { session_id: "", thread_id: "", count: 0, revision: 0, deleted_id: undefined, cleared_through: undefined };
 }
 
 export const UserQuestionSummaryDTO: MessageFns<UserQuestionSummaryDTO> = {
@@ -16212,6 +16450,8 @@ export const UserQuestionSummaryDTO: MessageFns<UserQuestionSummaryDTO> = {
       thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : "",
       count: isSet(object.count) ? globalThis.Number(object.count) : 0,
       revision: isSet(object.revision) ? globalThis.Number(object.revision) : 0,
+      deleted_id: isSet(object.deleted_id) ? globalThis.String(object.deleted_id) : undefined,
+      cleared_through: isSet(object.cleared_through) ? globalThis.Number(object.cleared_through) : undefined,
     };
   },
 
@@ -16229,6 +16469,12 @@ export const UserQuestionSummaryDTO: MessageFns<UserQuestionSummaryDTO> = {
     if (message.revision !== 0) {
       obj.revision = Math.round(message.revision);
     }
+    if (message.deleted_id !== undefined) {
+      obj.deleted_id = message.deleted_id;
+    }
+    if (message.cleared_through !== undefined) {
+      obj.cleared_through = Math.round(message.cleared_through);
+    }
     return obj;
   },
 
@@ -16241,12 +16487,23 @@ export const UserQuestionSummaryDTO: MessageFns<UserQuestionSummaryDTO> = {
     message.thread_id = object.thread_id ?? "";
     message.count = object.count ?? 0;
     message.revision = object.revision ?? 0;
+    message.deleted_id = object.deleted_id ?? undefined;
+    message.cleared_through = object.cleared_through ?? undefined;
     return message;
   },
 };
 
 function createBaseUserQuestionPageDTO(): UserQuestionPageDTO {
-  return { session_id: "", thread_id: "", count: 0, revision: 0, items: [], next_before: undefined };
+  return {
+    session_id: "",
+    thread_id: "",
+    count: 0,
+    revision: 0,
+    items: [],
+    next_before: undefined,
+    deleted_id: undefined,
+    cleared_through: undefined,
+  };
 }
 
 export const UserQuestionPageDTO: MessageFns<UserQuestionPageDTO> = {
@@ -16258,6 +16515,8 @@ export const UserQuestionPageDTO: MessageFns<UserQuestionPageDTO> = {
       revision: isSet(object.revision) ? globalThis.Number(object.revision) : 0,
       items: globalThis.Array.isArray(object?.items) ? object.items.map((e: any) => UserQuestionDTO.fromJSON(e)) : [],
       next_before: isSet(object.next_before) ? globalThis.Number(object.next_before) : undefined,
+      deleted_id: isSet(object.deleted_id) ? globalThis.String(object.deleted_id) : undefined,
+      cleared_through: isSet(object.cleared_through) ? globalThis.Number(object.cleared_through) : undefined,
     };
   },
 
@@ -16281,6 +16540,12 @@ export const UserQuestionPageDTO: MessageFns<UserQuestionPageDTO> = {
     if (message.next_before !== undefined) {
       obj.next_before = Math.round(message.next_before);
     }
+    if (message.deleted_id !== undefined) {
+      obj.deleted_id = message.deleted_id;
+    }
+    if (message.cleared_through !== undefined) {
+      obj.cleared_through = Math.round(message.cleared_through);
+    }
     return obj;
   },
 
@@ -16295,6 +16560,8 @@ export const UserQuestionPageDTO: MessageFns<UserQuestionPageDTO> = {
     message.revision = object.revision ?? 0;
     message.items = object.items?.map((e) => UserQuestionDTO.fromPartial(e)) || [];
     message.next_before = object.next_before ?? undefined;
+    message.deleted_id = object.deleted_id ?? undefined;
+    message.cleared_through = object.cleared_through ?? undefined;
     return message;
   },
 };
@@ -19857,7 +20124,7 @@ export const SessionCompactResultDTO: MessageFns<SessionCompactResultDTO> = {
 };
 
 function createBaseThreadCompactionStatusDTO(): ThreadCompactionStatusDTO {
-  return { session_id: "", thread_id: "", status: "", task_id: undefined, error: undefined };
+  return { session_id: "", thread_id: "", status: "", task_id: undefined, error: undefined, attempt: undefined };
 }
 
 export const ThreadCompactionStatusDTO: MessageFns<ThreadCompactionStatusDTO> = {
@@ -19868,6 +20135,7 @@ export const ThreadCompactionStatusDTO: MessageFns<ThreadCompactionStatusDTO> = 
       status: isSet(object.status) ? globalThis.String(object.status) : "",
       task_id: isSet(object.task_id) ? globalThis.String(object.task_id) : undefined,
       error: isSet(object.error) ? globalThis.String(object.error) : undefined,
+      attempt: isSet(object.attempt) ? globalThis.Number(object.attempt) : undefined,
     };
   },
 
@@ -19888,6 +20156,9 @@ export const ThreadCompactionStatusDTO: MessageFns<ThreadCompactionStatusDTO> = 
     if (message.error !== undefined) {
       obj.error = message.error;
     }
+    if (message.attempt !== undefined) {
+      obj.attempt = Math.round(message.attempt);
+    }
     return obj;
   },
 
@@ -19901,6 +20172,7 @@ export const ThreadCompactionStatusDTO: MessageFns<ThreadCompactionStatusDTO> = 
     message.status = object.status ?? "";
     message.task_id = object.task_id ?? undefined;
     message.error = object.error ?? undefined;
+    message.attempt = object.attempt ?? undefined;
     return message;
   },
 };
@@ -26152,6 +26424,7 @@ function createBaseThreadSelectionDTO(): ThreadSelectionDTO {
     thread_archive_operation: undefined,
     display_title: undefined,
     reasoning_effort: undefined,
+    thread_delete_operation: undefined,
   };
 }
 
@@ -26181,6 +26454,9 @@ export const ThreadSelectionDTO: MessageFns<ThreadSelectionDTO> = {
         : undefined,
       display_title: isSet(object.display_title) ? globalThis.String(object.display_title) : undefined,
       reasoning_effort: isSet(object.reasoning_effort) ? globalThis.String(object.reasoning_effort) : undefined,
+      thread_delete_operation: isSet(object.thread_delete_operation)
+        ? ThreadDeleteResultDTO.fromJSON(object.thread_delete_operation)
+        : undefined,
     };
   },
 
@@ -26225,6 +26501,9 @@ export const ThreadSelectionDTO: MessageFns<ThreadSelectionDTO> = {
     if (message.reasoning_effort !== undefined) {
       obj.reasoning_effort = message.reasoning_effort;
     }
+    if (message.thread_delete_operation !== undefined) {
+      obj.thread_delete_operation = ThreadDeleteResultDTO.toJSON(message.thread_delete_operation);
+    }
     return obj;
   },
 
@@ -26252,6 +26531,148 @@ export const ThreadSelectionDTO: MessageFns<ThreadSelectionDTO> = {
         : undefined;
     message.display_title = object.display_title ?? undefined;
     message.reasoning_effort = object.reasoning_effort ?? undefined;
+    message.thread_delete_operation =
+      (object.thread_delete_operation !== undefined && object.thread_delete_operation !== null)
+        ? ThreadDeleteResultDTO.fromPartial(object.thread_delete_operation)
+        : undefined;
+    return message;
+  },
+};
+
+function createBaseThreadDeleteRequest(): ThreadDeleteRequest {
+  return { operation_id: "", expected_session_node_revision: 0, expected_thread_catalog_revision: 0 };
+}
+
+export const ThreadDeleteRequest: MessageFns<ThreadDeleteRequest> = {
+  fromJSON(object: any): ThreadDeleteRequest {
+    return {
+      operation_id: isSet(object.operation_id) ? globalThis.String(object.operation_id) : "",
+      expected_session_node_revision: isSet(object.expected_session_node_revision)
+        ? globalThis.Number(object.expected_session_node_revision)
+        : 0,
+      expected_thread_catalog_revision: isSet(object.expected_thread_catalog_revision)
+        ? globalThis.Number(object.expected_thread_catalog_revision)
+        : 0,
+    };
+  },
+
+  toJSON(message: ThreadDeleteRequest): unknown {
+    const obj: any = {};
+    if (message.operation_id !== "") {
+      obj.operation_id = message.operation_id;
+    }
+    if (message.expected_session_node_revision !== 0) {
+      obj.expected_session_node_revision = Math.round(message.expected_session_node_revision);
+    }
+    if (message.expected_thread_catalog_revision !== 0) {
+      obj.expected_thread_catalog_revision = Math.round(message.expected_thread_catalog_revision);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ThreadDeleteRequest>, I>>(base?: I): ThreadDeleteRequest {
+    return ThreadDeleteRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ThreadDeleteRequest>, I>>(object: I): ThreadDeleteRequest {
+    const message = createBaseThreadDeleteRequest();
+    message.operation_id = object.operation_id ?? "";
+    message.expected_session_node_revision = object.expected_session_node_revision ?? 0;
+    message.expected_thread_catalog_revision = object.expected_thread_catalog_revision ?? 0;
+    return message;
+  },
+};
+
+function createBaseThreadDeleteResultDTO(): ThreadDeleteResultDTO {
+  return {
+    session_id: "",
+    thread_id: "",
+    operation_id: "",
+    state: "",
+    receipt_revision: 0,
+    committed_revision: undefined,
+    error_code: undefined,
+    error_detail: undefined,
+    parent_operation_id: undefined,
+    parent_settlement: undefined,
+    parent_receipt_revision: undefined,
+  };
+}
+
+export const ThreadDeleteResultDTO: MessageFns<ThreadDeleteResultDTO> = {
+  fromJSON(object: any): ThreadDeleteResultDTO {
+    return {
+      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
+      thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : "",
+      operation_id: isSet(object.operation_id) ? globalThis.String(object.operation_id) : "",
+      state: isSet(object.state) ? globalThis.String(object.state) : "",
+      receipt_revision: isSet(object.receipt_revision) ? globalThis.Number(object.receipt_revision) : 0,
+      committed_revision: isSet(object.committed_revision) ? globalThis.Number(object.committed_revision) : undefined,
+      error_code: isSet(object.error_code) ? globalThis.String(object.error_code) : undefined,
+      error_detail: isSet(object.error_detail) ? globalThis.String(object.error_detail) : undefined,
+      parent_operation_id: isSet(object.parent_operation_id)
+        ? globalThis.String(object.parent_operation_id)
+        : undefined,
+      parent_settlement: isSet(object.parent_settlement) ? globalThis.String(object.parent_settlement) : undefined,
+      parent_receipt_revision: isSet(object.parent_receipt_revision)
+        ? globalThis.Number(object.parent_receipt_revision)
+        : undefined,
+    };
+  },
+
+  toJSON(message: ThreadDeleteResultDTO): unknown {
+    const obj: any = {};
+    if (message.session_id !== "") {
+      obj.session_id = message.session_id;
+    }
+    if (message.thread_id !== "") {
+      obj.thread_id = message.thread_id;
+    }
+    if (message.operation_id !== "") {
+      obj.operation_id = message.operation_id;
+    }
+    if (message.state !== "") {
+      obj.state = message.state;
+    }
+    if (message.receipt_revision !== 0) {
+      obj.receipt_revision = Math.round(message.receipt_revision);
+    }
+    if (message.committed_revision !== undefined) {
+      obj.committed_revision = Math.round(message.committed_revision);
+    }
+    if (message.error_code !== undefined) {
+      obj.error_code = message.error_code;
+    }
+    if (message.error_detail !== undefined) {
+      obj.error_detail = message.error_detail;
+    }
+    if (message.parent_operation_id !== undefined) {
+      obj.parent_operation_id = message.parent_operation_id;
+    }
+    if (message.parent_settlement !== undefined) {
+      obj.parent_settlement = message.parent_settlement;
+    }
+    if (message.parent_receipt_revision !== undefined) {
+      obj.parent_receipt_revision = Math.round(message.parent_receipt_revision);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ThreadDeleteResultDTO>, I>>(base?: I): ThreadDeleteResultDTO {
+    return ThreadDeleteResultDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ThreadDeleteResultDTO>, I>>(object: I): ThreadDeleteResultDTO {
+    const message = createBaseThreadDeleteResultDTO();
+    message.session_id = object.session_id ?? "";
+    message.thread_id = object.thread_id ?? "";
+    message.operation_id = object.operation_id ?? "";
+    message.state = object.state ?? "";
+    message.receipt_revision = object.receipt_revision ?? 0;
+    message.committed_revision = object.committed_revision ?? undefined;
+    message.error_code = object.error_code ?? undefined;
+    message.error_detail = object.error_detail ?? undefined;
+    message.parent_operation_id = object.parent_operation_id ?? undefined;
+    message.parent_settlement = object.parent_settlement ?? undefined;
+    message.parent_receipt_revision = object.parent_receipt_revision ?? undefined;
     return message;
   },
 };
@@ -28639,8 +29060,90 @@ export const ThreadToolResultListDTO: MessageFns<ThreadToolResultListDTO> = {
   },
 };
 
+function createBaseTurnMessageSearchAnchor(): TurnMessageSearchAnchor {
+  return { item_id: undefined, turn_id: undefined, codepoint: undefined };
+}
+
+export const TurnMessageSearchAnchor: MessageFns<TurnMessageSearchAnchor> = {
+  fromJSON(object: any): TurnMessageSearchAnchor {
+    return {
+      item_id: isSet(object.item_id) ? globalThis.String(object.item_id) : undefined,
+      turn_id: isSet(object.turn_id) ? globalThis.String(object.turn_id) : undefined,
+      codepoint: isSet(object.codepoint) ? globalThis.Number(object.codepoint) : undefined,
+    };
+  },
+
+  toJSON(message: TurnMessageSearchAnchor): unknown {
+    const obj: any = {};
+    if (message.item_id !== undefined) {
+      obj.item_id = message.item_id;
+    }
+    if (message.turn_id !== undefined) {
+      obj.turn_id = message.turn_id;
+    }
+    if (message.codepoint !== undefined) {
+      obj.codepoint = Math.round(message.codepoint);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<TurnMessageSearchAnchor>, I>>(base?: I): TurnMessageSearchAnchor {
+    return TurnMessageSearchAnchor.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<TurnMessageSearchAnchor>, I>>(object: I): TurnMessageSearchAnchor {
+    const message = createBaseTurnMessageSearchAnchor();
+    message.item_id = object.item_id ?? undefined;
+    message.turn_id = object.turn_id ?? undefined;
+    message.codepoint = object.codepoint ?? undefined;
+    return message;
+  },
+};
+
+function createBaseTurnMessageSearchNavigation(): TurnMessageSearchNavigation {
+  return { direction: "", scopes: [], anchor: undefined };
+}
+
+export const TurnMessageSearchNavigation: MessageFns<TurnMessageSearchNavigation> = {
+  fromJSON(object: any): TurnMessageSearchNavigation {
+    return {
+      direction: isSet(object.direction) ? globalThis.String(object.direction) : "",
+      scopes: globalThis.Array.isArray(object?.scopes)
+        ? object.scopes.map((e: any) => globalThis.String(e))
+        : [],
+      anchor: isSet(object.anchor) ? TurnMessageSearchAnchor.fromJSON(object.anchor) : undefined,
+    };
+  },
+
+  toJSON(message: TurnMessageSearchNavigation): unknown {
+    const obj: any = {};
+    if (message.direction !== "") {
+      obj.direction = message.direction;
+    }
+    if (message.scopes?.length) {
+      obj.scopes = message.scopes;
+    }
+    if (message.anchor !== undefined) {
+      obj.anchor = TurnMessageSearchAnchor.toJSON(message.anchor);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<TurnMessageSearchNavigation>, I>>(base?: I): TurnMessageSearchNavigation {
+    return TurnMessageSearchNavigation.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<TurnMessageSearchNavigation>, I>>(object: I): TurnMessageSearchNavigation {
+    const message = createBaseTurnMessageSearchNavigation();
+    message.direction = object.direction ?? "";
+    message.scopes = object.scopes?.map((e) => e) || [];
+    message.anchor = (object.anchor !== undefined && object.anchor !== null)
+      ? TurnMessageSearchAnchor.fromPartial(object.anchor)
+      : undefined;
+    return message;
+  },
+};
+
 function createBaseTurnMessageSearchRequest(): TurnMessageSearchRequest {
-  return { query: "", limit: 0, cursor: undefined, category: undefined };
+  return { query: "", limit: 0, cursor: undefined, category: undefined, navigation: undefined };
 }
 
 export const TurnMessageSearchRequest: MessageFns<TurnMessageSearchRequest> = {
@@ -28650,6 +29153,7 @@ export const TurnMessageSearchRequest: MessageFns<TurnMessageSearchRequest> = {
       limit: isSet(object.limit) ? globalThis.Number(object.limit) : 0,
       cursor: isSet(object.cursor) ? globalThis.String(object.cursor) : undefined,
       category: isSet(object.category) ? globalThis.String(object.category) : undefined,
+      navigation: isSet(object.navigation) ? TurnMessageSearchNavigation.fromJSON(object.navigation) : undefined,
     };
   },
 
@@ -28667,6 +29171,9 @@ export const TurnMessageSearchRequest: MessageFns<TurnMessageSearchRequest> = {
     if (message.category !== undefined) {
       obj.category = message.category;
     }
+    if (message.navigation !== undefined) {
+      obj.navigation = TurnMessageSearchNavigation.toJSON(message.navigation);
+    }
     return obj;
   },
 
@@ -28679,6 +29186,9 @@ export const TurnMessageSearchRequest: MessageFns<TurnMessageSearchRequest> = {
     message.limit = object.limit ?? 0;
     message.cursor = object.cursor ?? undefined;
     message.category = object.category ?? undefined;
+    message.navigation = (object.navigation !== undefined && object.navigation !== null)
+      ? TurnMessageSearchNavigation.fromPartial(object.navigation)
+      : undefined;
     return message;
   },
 };

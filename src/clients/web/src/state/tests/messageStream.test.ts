@@ -1899,7 +1899,7 @@ describe("message stream reducer", () => {
 });
 
 describe("activity completion_reason 与 tool 展示状态", () => {
-  test("Activity 终态收口不写公共协议无法表达的 completion_reason", () => {
+  test("执行失败结清的 Activity 携带稳定归属，用户中断不共用该归属", () => {
     let interrupted = createMessageStreamState("ses_1", "turn_1", "", "test-workspace::ses_1", "thr_00000000400070008000000000000002");
     interrupted = applyMessageStreamEvent(interrupted, event(1, "activity.started", {
       activity_id: "act_1",
@@ -1917,7 +1917,7 @@ describe("activity completion_reason 与 tool 展示状态", () => {
     // completion_reason 未在公共 message.v1 的 Activity 中声明，codec 在
     // activity.* 事件投影与 snapshot activities 投影两处一律摘除，事件侧
     // 写入只会造出快照永远无法表达的不可恢复字段。
-    expect(interrupted.activities[0]?.completion_reason).toBeUndefined();
+    expect(interrupted.activities[0]?.settled_by_stream_failure).toBeUndefined();
     expect("completion_reason" in (interrupted.activities[0] ?? {})).toBe(false);
 
     let lost = createMessageStreamState("ses_1", "turn_1", "", "test-workspace::ses_1", "thr_00000000400070008000000000000002");
@@ -1934,7 +1934,7 @@ describe("activity completion_reason 与 tool 展示状态", () => {
       resumable: false,
     }));
     expect(lost.activities[0]?.status).toBe("failed");
-    expect(lost.activities[0]?.completion_reason).toBeUndefined();
+    expect(lost.activities[0]?.settled_by_stream_failure).toBe(true);
     expect("completion_reason" in (lost.activities[0] ?? {})).toBe(false);
   });
 
@@ -1953,7 +1953,7 @@ describe("activity completion_reason 与 tool 展示状态", () => {
       completion_reason: "user_interrupt",
     }));
     expect(state.activities[0]?.status).toBe("completed");
-    expect(state.activities[0]?.completion_reason).toBeUndefined();
+    expect("completion_reason" in (state.activities[0] ?? {})).toBe(false);
     // snapshot 路径同样无法表达该字段，两条链路结果一致。
     const snapshotState = applyMessageStreamEvent(
       createMessageStreamState("ses_1", "turn_1", "", "test-workspace::ses_1", "thr_00000000400070008000000000000002"),
@@ -1971,8 +1971,7 @@ describe("activity completion_reason 与 tool 展示状态", () => {
         resumable: true,
       }),
     );
-    expect(snapshotState.activities[0]?.completion_reason)
-      .toBe(state.activities[0]?.completion_reason);
+    expect("completion_reason" in (snapshotState.activities[0] ?? {})).toBe(false);
   });
 
   test("工具展示状态有意与 state 层语义分叉，两者不得趋同", () => {

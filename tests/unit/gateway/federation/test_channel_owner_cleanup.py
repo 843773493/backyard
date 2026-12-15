@@ -29,7 +29,6 @@ from app.gateway.federation.store import (
     federation_control_database,
 )
 from app.gateway.federation.workspace_port import (
-    WorkspaceCatalogPort,
     WorkspaceSessionMainPort,
 )
 
@@ -125,7 +124,6 @@ async def federation_case(tmp_path: Path) -> AsyncIterator[_FederationCase]:
         policy_store=FederationPolicyStore(),
         control_store=control_store,
         signing_key=object(),
-        catalog=WorkspaceCatalogPort(http_client=http_client),
         session_main=WorkspaceSessionMainPort(http_client=http_client),
         credential_store=credential_store,
     )

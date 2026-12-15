@@ -93,6 +93,21 @@ export function applyMessageStreamProjection(
     const liveNotices = stream.contextNotices?.filter(part => !knownNotices.has(part.id)) ?? [];
     const responseItems = [...historicalProcess, ...liveResponseItems, ...notices, ...liveNotices];
     const activityStats = messageStreamActivityStats(responseItems);
+    const messageStream = {
+      turnStreamId: stream.turnStreamId,
+      connectionStatus: stream.connectionStatus,
+      streamStatus: stream.streamStatus,
+      terminalOutcome: stream.terminalOutcome,
+      lastEventSeq: stream.lastEventSeq,
+      failure: stream.failure,
+      protocolError: stream.protocolError,
+      recovery: stream.recovery,
+      activeState: stream.activeState,
+      currentModelCallId: stream.currentModelCallId,
+      modelCalls: stream.modelCalls,
+      activities: stream.activities,
+      resumable: stream.resumable,
+    };
     if (terminalTurn) {
       // Job API/Turn projection 已经确认终态时，任何旧 stream（包括错误的
       // completed）只能作为诊断镜像保留，不能重新驱动聊天状态或活动遮罩。
@@ -114,19 +129,7 @@ export function applyMessageStreamProjection(
         activeJobOverlay: false,
         pending: false,
         activityItems: messageStreamActivityItems(stream),
-        messageStream: {
-          connectionStatus: stream.connectionStatus,
-          streamStatus: stream.streamStatus,
-          lastEventSeq: stream.lastEventSeq,
-          failure: stream.failure,
-          protocolError: stream.protocolError,
-          recovery: stream.recovery,
-          activeState: stream.activeState,
-          currentModelCallId: stream.currentModelCallId,
-          modelCalls: stream.modelCalls,
-          activities: stream.activities,
-          resumable: stream.resumable,
-        },
+        messageStream,
       };
     }
     const terminalStatus = stream.streamStatus === "completed"
@@ -143,19 +146,7 @@ export function applyMessageStreamProjection(
       status: terminalStatus,
       activeJobOverlay: !isTerminalStatus(stream.streamStatus),
       activityItems: messageStreamActivityItems(stream),
-      messageStream: {
-        connectionStatus: stream.connectionStatus,
-        streamStatus: stream.streamStatus,
-        lastEventSeq: stream.lastEventSeq,
-        failure: stream.failure,
-        protocolError: stream.protocolError,
-        recovery: stream.recovery,
-        activeState: stream.activeState,
-        currentModelCallId: stream.currentModelCallId,
-        modelCalls: stream.modelCalls,
-        activities: stream.activities,
-        resumable: stream.resumable,
-      },
+      messageStream,
     };
   });
 }

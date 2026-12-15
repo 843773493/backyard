@@ -1,0 +1,148 @@
+diff --git a/lib/coreBundle.js b/lib/coreBundle.js
+--- a/lib/coreBundle.js
++++ b/lib/coreBundle.js
+@@ -8749,40 +8749,29 @@
+   installedHandlers.clear();
+ }
+ async function launchProcess(options) {
+-  const stdio = options.stdio === "pipe" ? ["ignore", "pipe", "pipe", "pipe", "pipe"] : ["pipe", "pipe", "pipe"];
++  if (options.stdio !== "pipe" || options.shell)
++    throw new Error("Browser requires a directly launched process with private protocol pipes");
+   options.log(`<launching> ${options.command} ${options.args ? options.args.join(" ") : ""}`);
+-  const spawnOptions = {
+-    // On non-windows platforms, `detached: true` makes child process a leader of a new
+-    // process group, making it possible to kill child process tree with `.kill(-pid)` command.
+-    // @see https://nodejs.org/api/child_process.html#child_process_options_detached
+-    detached: process.platform !== "win32",
+-    env: options.env,
+-    cwd: options.cwd,
+-    shell: options.shell,
+-    stdio
+-  };
+-  const spawnedProcess = childProcess.spawn(options.command, options.args || [], spawnOptions);
++  let spawnedProcess;
+   const cleanup = async () => {
+-    options.log(`[pid=${spawnedProcess.pid || "N/A"}] starting temporary directories cleanup`);
++    options.log(`[pid=${spawnedProcess?.pid || "N/A"}] starting temporary directories cleanup`);
+     const errors = await removeFolders(options.tempDirectories);
+     for (let i = 0; i < options.tempDirectories.length; ++i) {
+       if (errors[i])
+-        options.log(`[pid=${spawnedProcess.pid || "N/A"}] exception while removing ${options.tempDirectories[i]}: ${errors[i]}`);
++        options.log(`[pid=${spawnedProcess?.pid || "N/A"}] exception while removing ${options.tempDirectories[i]}: ${errors[i]}`);
+     }
+-    options.log(`[pid=${spawnedProcess.pid || "N/A"}] finished temporary directories cleanup`);
++    options.log(`[pid=${spawnedProcess?.pid || "N/A"}] finished temporary directories cleanup`);
+   };
+-  spawnedProcess.on("error", () => {
+-  });
+-  if (!spawnedProcess.pid) {
+-    let failed;
+-    const failedPromise = new Promise((f, r) => failed = f);
+-    spawnedProcess.once("error", (error) => {
+-      failed(new Error("Failed to launch: " + error));
+-    });
+-    return failedPromise.then(async (error) => {
+-      await cleanup();
+-      throw error;
++  try {
++    const { loadPluginProcessRuntime } = await import("../../../src/processRuntime.js");
++    const spawn = await loadPluginProcessRuntime();
++    spawnedProcess = await spawn([options.command, ...(options.args || [])], {
++      cwd: options.cwd, env: options.env, stdin: "ignore", extraPipes: true
+     });
++    spawnedProcess.stdio = [null, spawnedProcess.stdout, spawnedProcess.stderr, ...spawnedProcess.protocolPipes];
++  } catch (error) {
++    await cleanup();
++    throw error;
+   }
+   options.log(`<launched> pid=${spawnedProcess.pid}`);
+   const stdout = readline.createInterface({ input: spawnedProcess.stdout });
+@@ -8794,18 +8783,19 @@
+     options.log(`[pid=${spawnedProcess.pid}][err] ` + data);
+   });
+   let processClosed = false;
+-  let fulfillCleanup = () => {
+-  };
+-  const waitForCleanup = new Promise((f) => fulfillCleanup = f);
+-  spawnedProcess.once("close", (exitCode, signal) => {
++  const waitForCleanup = spawnedProcess.closed.then(async ({ code: exitCode, signal, error }) => {
+     options.log(`[pid=${spawnedProcess.pid}] <process did exit: exitCode=${exitCode}, signal=${signal}>`);
+     processClosed = true;
+     gracefullyCloseSet.delete(gracefullyClose);
+-    killSet.delete(killProcessAndCleanup);
++    killSet.delete(killProcess);
+     removeProcessHandlersIfNeeded();
++    spawnedProcess.closeOwner();
+     options.onExit(exitCode, signal);
+-    cleanup().then(fulfillCleanup);
++    if (error)
++      throw error;
++    await cleanup();
+   });
++  waitForCleanup.catch(error => options.log(String(error)));
+   addProcessHandlerIfNeeded("exit");
+   if (options.handleSIGINT)
+     addProcessHandlerIfNeeded("SIGINT");
+@@ -8814,7 +8804,7 @@
+   if (options.handleSIGHUP)
+     addProcessHandlerIfNeeded("SIGHUP");
+   gracefullyCloseSet.add(gracefullyClose);
+-  killSet.add(killProcessAndCleanup);
++  killSet.add(killProcess);
+   let gracefullyClosing = false;
+   async function gracefullyClose() {
+     if (gracefullyClosing) {
+@@ -8831,40 +8821,11 @@
+   }
+   function killProcess() {
+     gracefullyCloseSet.delete(gracefullyClose);
+-    killSet.delete(killProcessAndCleanup);
++    killSet.delete(killProcess);
+     removeProcessHandlersIfNeeded();
+     options.log(`[pid=${spawnedProcess.pid}] <kill>`);
+-    if (spawnedProcess.pid && !spawnedProcess.killed && !processClosed) {
+-      options.log(`[pid=${spawnedProcess.pid}] <will force kill>`);
+-      try {
+-        if (process.platform === "win32") {
+-          const taskkillProcess = childProcess.spawnSync(`taskkill /pid ${spawnedProcess.pid} /T /F`, { shell: true });
+-          const [stdout2, stderr2] = [taskkillProcess.stdout.toString(), taskkillProcess.stderr.toString()];
+-          if (stdout2)
+-            options.log(`[pid=${spawnedProcess.pid}] taskkill stdout: ${stdout2}`);
+-          if (stderr2)
+-            options.log(`[pid=${spawnedProcess.pid}] taskkill stderr: ${stderr2}`);
+-        } else {
+-          process.kill(-spawnedProcess.pid, "SIGKILL");
+-        }
+-      } catch (e) {
+-        options.log(`[pid=${spawnedProcess.pid}] exception while trying to kill process: ${e}`);
+-      }
+-    } else {
+-      options.log(`[pid=${spawnedProcess.pid}] <skipped force kill spawnedProcess.killed=${spawnedProcess.killed} processClosed=${processClosed}>`);
+-    }
+-  }
+-  function killProcessAndCleanup() {
+-    killProcess();
+-    options.log(`[pid=${spawnedProcess.pid || "N/A"}] starting temporary directories cleanup`);
+-    for (const dir of options.tempDirectories) {
+-      try {
+-        import_fs6.default.rmSync(dir, { force: true, recursive: true, maxRetries: 5 });
+-      } catch (e) {
+-        options.log(`[pid=${spawnedProcess.pid || "N/A"}] exception while removing ${dir}: ${e}`);
+-      }
+-    }
+-    options.log(`[pid=${spawnedProcess.pid || "N/A"}] finished temporary directories cleanup`);
++    if (!processClosed)
++      spawnedProcess.kill();
+   }
+   function killAndWait() {
+     killProcess();
+@@ -39233,8 +39194,7 @@
+               new Promise((resolve, reject) => timer = setTimeout(reject, timeout))
+             ]);
+           } catch (ignored) {
+-            await kill().catch((ignored2) => {
+-            });
++            await kill();
+           } finally {
+             clearTimeout(timer);
+           }

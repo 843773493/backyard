@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
+from math import isfinite
 from time import monotonic
 from typing import Literal
 
@@ -17,6 +18,8 @@ class ExecutionPause:
         self._paused_at: float | None = None
         self._paused_seconds = 0.0
         self._changed = asyncio.Event()
+        self._operation_deadlines: dict[object, float] = {}
+        self._last_progress = self.clock()
 
     @property
     def state(self) -> Literal["running", "pausing", "paused"]:
@@ -55,7 +58,10 @@ class ExecutionPause:
 
     async def sleep_active(self, seconds: float) -> None:
         deadline = self.clock() + seconds
-        while (remaining := deadline - self.clock()) > 0:
+        await self.sleep_until(lambda: deadline)
+
+    async def sleep_until(self, deadline: Callable[[], float]) -> None:
+        while (remaining := deadline() - self.clock()) > 0:
             changed = self._changed
             if self._paused_at is not None:
                 await changed.wait()
@@ -64,6 +70,32 @@ class ExecutionPause:
                     await asyncio.wait_for(changed.wait(), timeout=remaining)
                 except TimeoutError:
                     pass
+
+    def record_progress(self) -> None:
+        self._last_progress = self.clock()
+        self._notify()
+
+    @property
+    def last_progress(self) -> float:
+        return self._last_progress
+
+    @property
+    def latest_operation_deadline(self) -> float | None:
+        return max(self._operation_deadlines.values(), default=None)
+
+    @contextmanager
+    def bounded_operation(self, timeout_seconds: float) -> Iterator[None]:
+        """把已有超时监督的在途操作交给同一个 Job 时钟观察。"""
+        if not isfinite(timeout_seconds) or timeout_seconds <= 0:
+            raise ValueError("在途操作的超时必须是有限正数")
+        operation = object()
+        self._operation_deadlines[operation] = self.clock() + timeout_seconds
+        self._notify()
+        try:
+            yield
+        finally:
+            del self._operation_deadlines[operation]
+            self.record_progress()
 
     @asynccontextmanager
     async def boundary(self) -> AsyncIterator[None]:

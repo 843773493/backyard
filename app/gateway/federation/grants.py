@@ -402,8 +402,8 @@ def required_wait_grant_lifetime(
 ) -> float:
     """wait grant 的剩余寿命下界：effective timeout + 时钟偏差。"""
 
-    if effective_timeout_seconds <= 0:
-        raise ValueError("effective timeout 必须为正数")
+    if effective_timeout_seconds < 0:
+        raise ValueError("effective timeout 不得为负数")
     return effective_timeout_seconds + max(clock_skew_seconds, 0.0)
 
 

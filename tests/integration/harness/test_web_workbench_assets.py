@@ -14,6 +14,7 @@ from pathlib import Path
 
 import psutil
 import pytest
+from boxteam_process_runtime import process_supervisor_path
 
 
 def _owned_build_processes(project: Path) -> list[psutil.Process]:
@@ -37,10 +38,9 @@ def workbench_project(tmp_path: Path) -> Iterator[Path]:
     tests = project / "tests"
     tests.mkdir(parents=True)
     (project / "src/clients/workbench").mkdir(parents=True)
-    runtime = project / "app/runtime"
-    runtime.mkdir(parents=True)
-    for guard in ("posix_job.py", "windows_job.py"):
-        shutil.copyfile(Path.cwd() / "app/runtime" / guard, runtime / guard)
+    supervisor = process_supervisor_path(project)
+    supervisor.parent.mkdir(parents=True)
+    shutil.copy2(process_supervisor_path(Path.cwd()), supervisor)
     (project / "build_fixture.py").write_text('''
 import json
 import os

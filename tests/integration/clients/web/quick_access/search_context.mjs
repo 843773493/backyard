@@ -25,6 +25,7 @@ export async function verifySearchContext({ page, command, result, fileUri, owne
     'search.searchEditor.defaultNumberOfContextLines': 1 });
 
   result.phase = 'clean-view-to-editor-automatic-context-rerun';
+  await command('workbench.action.closePanel');
   // 恢复的视图在初始化后首次查询，应捕获此刻明确的 A；不能记住启动早期的无范围错误。
   await command('_workbench.open', await fileUri(owner), [undefined, { pinned: true }]);
   await command('workbench.action.findInFiles', { query: 'contextbranchonly', triggerSearch: true,
@@ -36,6 +37,8 @@ export async function verifySearchContext({ page, command, result, fileUri, owne
   await command('search.action.openInEditor');
   await expect.poll(() => result.searches.slice(before).some(request => request.query === 'contextbranchonly'
     && request.search_options.context_lines === 1)).toBe(true);
+  await command('workbench.action.closePanel');
+  await expect(page.locator('.part.panel')).not.toBeVisible();
   await expect(lines).toContainText('A context before');
   await expect(lines).toContainText('A context after');
   await expect(lines).not.toContainText('B context');

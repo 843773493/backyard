@@ -266,7 +266,7 @@ test('配置和模型菜单传递精确身份，不在正文重复放删除按�
   const view = create(<ConfigurationEntities selectedId="team" selectedModelId="main"
     draft={providerDraft()} document={sourceDocument()} {...callbacks} onShowActions={onShowActions} />);
   const anchor = {} as HTMLElement;
-  view.root.findByProps({ 'aria-label': t('configuration.entities.definitionActions', t('configuration.modelPicker.unnamedProvider')) }).props.onClick({ currentTarget: anchor });
+  view.root.findByProps({ 'aria-label': t('configuration.entities.definitionActions', 'my-model') }).props.onClick({ currentTarget: anchor });
   view.root.findByProps({ 'aria-label': t('configuration.entities.modelActions', 'my-model') }).props.onClick({ currentTarget: anchor });
   expect(onShowActions.mock.calls).toEqual([['team', undefined, anchor], ['team', 'main', anchor]]);
   expect(view.root.findAllByType('button').some(button => button.children.includes(t('configuration.entities.copyModel')))).toBe(false);

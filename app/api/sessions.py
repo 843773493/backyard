@@ -39,6 +39,7 @@ from app.api.errors import (
     not_found_http_error,
     state_conflict_error,
     state_conflict_http_error,
+    workspace_business_error,
 )
 from app.core.exceptions import NotFoundError
 from app.core.execution_identity import (
@@ -97,6 +98,8 @@ from app.schemas.internal_v2.session import (
     ThreadArchiveRequest,
     ThreadArchiveResultDTO,
     ThreadCompactionStatusDTO,
+    ThreadDeleteRequest,
+    ThreadDeleteResultDTO,
     ThreadSelectionDTO,
     ThreadSelectionUpdateRequest,
 )
@@ -311,7 +314,7 @@ async def transfer_session_fork(
     try:
         result = await fork_service.transfer(payload)
     except IncompleteForkSourceCaptureError as error:
-        raise HTTPException(status_code=409, detail=error.to_detail(action=payload.action)) from error
+        raise workspace_business_error(409, error.to_detail(action=payload.action)) from error
     except ClientStateConflictError as error:
         raise state_conflict_error(error) from error
     except WorkspaceSessionContextAccessError as error:
@@ -503,6 +506,44 @@ async def update_thread_archival(
     return APIResponse(data=result, request_id=request_id)
 
 
+@router.get("/{session_id}/threads/{thread_id}/deletion", response_model=APIResponse[ThreadDeleteResultDTO | None])
+async def read_session_thread_deletion(
+    session_id: CanonicalSessionId, thread_id: CanonicalThreadId,
+    operation_id: Annotated[str, Query(pattern=r"^op_[0-9a-f]{32}$")],
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    service: Annotated[SessionService, Depends(get_session_service)],
+):
+    try:
+        result = await service.thread_deletion.read(session_id, thread_id, (
+            require_current_gateway_id("Thread 删除回执"), require_current_navigation_actor("Thread 删除回执"), operation_id,
+        ))
+    except ClientStateConflictError as error:
+        raise state_conflict_error(error) from error
+    return APIResponse(data=result, request_id=request_id)
+
+
+@router.put("/{session_id}/threads/{thread_id}/deletion", response_model=APIResponse[ThreadDeleteResultDTO])
+async def delete_session_thread(
+    session_id: CanonicalSessionId, thread_id: CanonicalThreadId, payload: ThreadDeleteRequest,
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    service: Annotated[SessionService, Depends(get_session_service)],
+):
+    try:
+        result = await service.thread_deletion.delete(
+            session_id, thread_id, payload, gateway_id=require_current_gateway_id("Thread 删除"),
+            actor=require_current_navigation_actor("Thread 删除"),
+        )
+    except ClientStateConflictError as error:
+        raise state_conflict_error(error) from error
+    except SessionDeletionPendingError as error:
+        raise state_conflict_http_error(error) from error
+    except (KeyError, NotFoundError) as error:
+        raise not_found_http_error(error) from error
+    return APIResponse(data=result, request_id=request_id)
+
+
 @router.patch("/{session_id}/threads/{thread_id}/selection", response_model=APIResponse[ThreadSelectionDTO])
 async def update_thread_selection(
     session_id: CanonicalSessionId, thread_id: CanonicalThreadId, payload: ThreadSelectionUpdateRequest,
@@ -536,7 +577,8 @@ async def child_thread_events(
     if thread_id is None:
         await service.get(session_id)
     else:
-        await service.resolve_thread(session_id, thread_id)
+        async with service.session_read_admission(session_id):
+            await service.thread_selection(session_id, thread_id)
 
     async def events():
         source_events = (
@@ -571,21 +613,22 @@ async def list_session_child_threads(
     saver: Annotated[RolloutCheckpointSaver, Depends(get_rollout_checkpoint_saver)],
     team_service: Annotated[TeamCoordinationService, Depends(get_team_service)],
     teams_only: bool = False,
+    report_thread_id: CanonicalThreadId | None = None,
 ):
     try:
         async with session_service.session_read_admission(session_id):
             main_thread_id = await session_service.resolve_main_thread(session_id)
-            result = None if teams_only else await session_service.list_child_threads(session_id)
-            teams = await team_service.list_summaries(
-                requester_session_id=session_id, requester_thread_id=main_thread_id, include_details=not teams_only,
-                visible_threads=None if result is None else frozenset((main_thread_id, *(item.thread_id for item in result.items))),
+            result = (
+                ChildThreadListDTO(parent_session_id=session_id, items=[], total=0)
+                if teams_only and report_thread_id is None
+                else await session_service.list_child_threads(session_id, report_thread_id=report_thread_id if teams_only else None)
             )
-            if result is None:
-                return APIResponse(
-                    data=ChildThreadListDTO(parent_session_id=session_id, items=[], total=0, teams=teams),
-                    request_id=request_id,
-                )
-            result.teams = teams
+            result.teams = await team_service.list_summaries(
+                requester_session_id=session_id, requester_thread_id=main_thread_id, include_details=not teams_only,
+                visible_threads=None if teams_only else frozenset((main_thread_id, *(item.thread_id for item in result.items))),
+            )
+            if not result.items:
+                return APIResponse(data=result, request_id=request_id)
             task_times, reports = await run_sync_shielded(
                 saver.child_thread_list_states, session_id,
                 {item.thread_id: item.report_execution_id if item.admission_state == "bound" else None

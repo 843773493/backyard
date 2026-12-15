@@ -1,4 +1,4 @@
-// Workspace v5：节点文档、完整 scope settings 与业务 API 投影各有明确校验入口。
+// Workspace 配置分别校验节点文档、完整 scope settings 和业务 API 投影。
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
@@ -768,13 +768,6 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "mode": {
-              "enum": [
-                "single_agent",
-                "team"
-              ],
-              "default": "single_agent"
-            },
             "response_mode": {
               "type": "string",
               "minLength": 1,
@@ -2011,13 +2004,34 @@
         }
       }
     },
+    "historyInclude": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 16,
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "user",
+          "assistant_text",
+          "assistant",
+          "tool_summary",
+          "tool_call",
+          "tool_result",
+          "thinking",
+          "internal",
+          "metadata",
+          "final_response"
+        ]
+      }
+    },
     "workspaceSettings": {
       "type": "object",
       "additionalProperties": false,
       "required": [
         "llm",
         "default_agent",
-        "agents"
+        "agents",
+        "session_history"
       ],
       "properties": {
         "llm": {
@@ -2060,6 +2074,39 @@
             }
           }
         },
+        "session_history": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["loading"],
+          "properties": {
+            "loading": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["initial", "anchor"],
+              "properties": {
+                "initial": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["turns", "include"],
+                  "properties": {
+                    "turns": { "type": "integer", "minimum": 1, "maximum": 8 },
+                    "include": { "$ref": "#/$defs/historyInclude" }
+                  }
+                },
+                "anchor": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["before_turns", "after_turns", "include"],
+                  "properties": {
+                    "before_turns": { "type": "integer", "minimum": 1, "maximum": 256 },
+                    "after_turns": { "type": "integer", "minimum": 1, "maximum": 256 },
+                    "include": { "$ref": "#/$defs/historyInclude" }
+                  }
+                }
+              }
+            }
+          }
+        },
         "resources": {
           "type": "object",
           "additionalProperties": false,
@@ -2071,9 +2118,20 @@
               "type": "object",
               "additionalProperties": false,
               "required": [
-                "gateway_updates"
+                "gateway_updates",
+                "bundled_groups"
               ],
               "properties": {
+                "bundled_groups": {
+                  "type": "array",
+                  "description": "此 Workspace 在下一项 Job 中启用的发行包 Skill 组。",
+                  "uniqueItems": true,
+                  "maxItems": 32,
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9-]{1,63}$"
+                  }
+                },
                 "sources": {
                   "type": "array",
                   "default": [],
@@ -2442,18 +2500,22 @@
         "network",
         "llm",
         "default_agent",
-        "agents"
+        "agents",
+        "session_history"
       ],
       "properties": {
         "config_version": {
           "type": "integer",
-          "const": 6
+          "const": 7
         },
         "network": {
           "$ref": "#/$defs/networkSettings"
         },
         "llm": {
           "$ref": "#/$defs/workspaceSettings/properties/llm"
+        },
+        "session_history": {
+          "$ref": "#/$defs/workspaceSettings/properties/session_history"
         },
         "resources": {
           "$ref": "#/$defs/workspaceSettings/properties/resources"
@@ -2494,7 +2556,7 @@
     },
     "config_version": {
       "type": "integer",
-      "const": 6
+      "const": 7
     },
     "extends": {
       "type": "string",
@@ -2513,7 +2575,7 @@
       }
     }
   },
-  "$id": "https://boxteam.dev/schemas/workspace-config-v6.json",
+  "$id": "https://boxteam.dev/schemas/workspace-config-v7.json",
   "title": "BoxTeam Workspace Config Schema",
   "x-boxteam-config-domain": "workspace",
   "x-boxteam-policy-manifest": [
@@ -2656,12 +2718,6 @@
       "identity_key": null
     },
     {
-      "pattern": "/runtime/agent/run/mode",
-      "policy": "next_session",
-      "activation_scope": "next_session",
-      "identity_key": null
-    },
-    {
       "pattern": "/runtime/gateway/connection/**",
       "policy": "next_job",
       "activation_scope": "next_job",
@@ -2707,6 +2763,18 @@
       "pattern": "/context/source_messages/grouping",
       "policy": "immediate_read",
       "activation_scope": "current",
+      "identity_key": null
+    },
+    {
+      "pattern": "/session_history/loading/**",
+      "policy": "immediate_read",
+      "activation_scope": "current",
+      "identity_key": null
+    },
+    {
+      "pattern": "/resources/skill_sources/bundled_groups",
+      "policy": "next_job",
+      "activation_scope": "next_job",
       "identity_key": null
     },
     {

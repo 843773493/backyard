@@ -24,7 +24,7 @@ def test_managed_ssh_forward_uses_only_requested_ports(
     process = managed_process_stub_factory(timeout_once=False)
     process.returncode = 0
     monkeypatch.setattr(
-        "app.gateway.runtime.ssh_process.subprocess.run",
+        "app.gateway.runtime.ssh_process.capture_ssh_command",
         lambda *args, **kwargs: SimpleNamespace(
             returncode=0,
             stdout=(
@@ -93,14 +93,18 @@ def test_managed_ssh_forward_uses_only_requested_ports(
     assert not configuration_path.exists()
 
 
-def test_ssh_config_isolates_forward_rules_and_keeps_connection_options(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("app.gateway.runtime.ssh_process.subprocess.run", lambda *args, **kwargs: SimpleNamespace(
-        returncode=0, stdout="hostname server.example.com\nproxyjump bastion\nidentityfile /tmp/key with space\nlocalforward 3000 127.0.0.1:3000\nremoteforward 10808 127.0.0.1:10808\n", stderr="",
+@pytest.mark.parametrize("jump", ["none", "bastion"])
+def test_ssh_config_isolates_forward_rules_and_keeps_connection_options(
+    monkeypatch: pytest.MonkeyPatch, jump: str,
+) -> None:
+    monkeypatch.setattr("app.gateway.runtime.ssh_process.capture_ssh_command", lambda *args, **kwargs: SimpleNamespace(
+        returncode=0, stdout=f"hostname server.example.com\nproxyjump {jump}\nidentityfile /tmp/key with space\nlocalforward 3000 127.0.0.1:3000\nremoteforward 10808 127.0.0.1:10808\n", stderr="",
     ))
     configuration = _effective_forward_config(host="server.example.com", port=22, username="developer",
                                             private_key_path=None, ssh_config_host="development-alias")
     assert 'localforward' not in configuration and 'remoteforward' not in configuration
-    assert 'proxyjump bastion' in configuration and 'identityfile "/tmp/key with space"' in configuration
+    assert f"proxyjump {jump}" in configuration and 'identityfile "/tmp/key with space"' in configuration
+    assert ("\nInclude " in configuration) == (jump == "bastion")
 
 
 def test_ipv6_forward_arguments_keep_brackets() -> None:
@@ -124,7 +128,7 @@ def test_forward_snapshot_does_not_override_proxyjump_host(
     )
     real_run = subprocess.run
     monkeypatch.setattr(Path, "home", lambda: home)
-    monkeypatch.setattr("app.gateway.runtime.ssh_process.subprocess.run", lambda *args, **kwargs: SimpleNamespace(
+    monkeypatch.setattr("app.gateway.runtime.ssh_process.capture_ssh_command", lambda *args, **kwargs: SimpleNamespace(
         returncode=0, stdout="hostname 192.0.2.18\nuser target-user\nport 22\nproxyjump bastion\nlocalforward 10808 localhost:10808\n", stderr="",
     ))
     generated = tmp_path / "forward.ssh-config"

@@ -65,7 +65,7 @@ def stub_ssh_config_resolution(monkeypatch: pytest.MonkeyPatch) -> Mock:
         return subprocess.CompletedProcess(command, 0, options[alias], "")
 
     process = Mock(side_effect=run)
-    monkeypatch.setattr("app.gateway.ssh_config.subprocess.run", process)
+    monkeypatch.setattr(ssh_config, "capture_ssh_command", process)
     return process
 
 
@@ -95,7 +95,7 @@ def rejected_ssh_config(
     detail = f"{path} line 3: Bad configuration option: unknownoption"
     run = Mock(return_value=subprocess.CompletedProcess(["ssh", "-G", "dev"], 255,
                                                         f"stdout: {detail}", f"stderr: {detail}"))
-    monkeypatch.setattr("app.gateway.ssh_config.subprocess.run", run)
+    monkeypatch.setattr(ssh_config, "capture_ssh_command", run)
     return config, detail, run
 
 
@@ -113,7 +113,7 @@ def test_ssh_config_failure_keeps_raw_process_output_in_diagnostics(
     assert "ssh-config-location-marker" not in str(raised.value)
     assert f"stdout: {detail}" in caplog.text
     assert f"stderr: {detail}" in caplog.text
-    run.assert_called_once_with(["ssh", "-G", "dev"], capture_output=True, text=True, timeout=10, check=False)
+    run.assert_called_once_with(["ssh", "-G", "dev"])
 
 
 @pytest.mark.parametrize("rejected_ssh_config", [
@@ -135,14 +135,14 @@ def test_ssh_config_process_failure_survives_diagnostic_sink_failure(
     )
     assert "location-marker" not in str(raised.value)
     emit.assert_called_once()
-    record = emit.call_args.args[0]
-    assert record.exc_info is not None
+    diagnostic = emit.call_args.args[0].getMessage()
     original = raised.value.__cause__
-    assert isinstance(original, RuntimeError) and original is record.exc_info[1]
+    assert isinstance(original, RuntimeError)
+    assert f"stdout: {detail}" in diagnostic and f"stderr: {detail}" in diagnostic
     notes = "\n".join(original.__notes__)
     assert f"stdout: {detail}" in notes and f"stderr: {detail}" in notes
     assert str(sink) in notes
-    run.assert_called_once_with(["ssh", "-G", "dev"], capture_output=True, text=True, timeout=10, check=False)
+    run.assert_called_once_with(["ssh", "-G", "dev"])
     # 配置修复后同入口重新解析，不因日志次错缓存失败或空连接清单。
     run.return_value = subprocess.CompletedProcess(["ssh", "-G", "dev"], 0, "hostname example.invalid\nuser developer\nport 22\n", "")
     assert resolve_user_ssh_host("dev", config).hostname == "example.invalid"
@@ -207,9 +207,8 @@ def test_ssh_config_read_failure_keeps_native_details_only_in_diagnostics(
     assert str(failed.value) == expected
     assert "ssh-read-location-marker" not in str(failed.value)
     assert failed.value.__cause__ is original
-    record, = [record for record in caplog.records if "stage=config_read" in record.message]
-    assert record.exc_info is not None and record.exc_info[1] is original
-    assert str(original) in caplog.text
+    record, = [record for record in caplog.records if "stage=config_read" in record.getMessage()]
+    assert str(original) in record.getMessage()
     attempts.assert_called_once()
     stub_ssh_config_resolution.assert_not_called()
     # 同入口的显式重试重新读取，不能把失败当成空清单或丢失 Include。
@@ -281,6 +280,14 @@ def test_ssh_command_preserves_config_alias_and_explicit_connection(
     identity_path = Path("~/.ssh/id_ed25519").expanduser().resolve()
     assert ssh_path_option("IdentityFile", str(identity_path)) in explicit_command
     assert "-p" in explicit_command
+
+
+@pytest.mark.parametrize(("path", "expected"), [
+    ("/plain/key", "IdentityFile=/plain/key"),
+    ("/with spaces/percent%/key", 'IdentityFile="/with spaces/percent%%/key"'),
+])
+def test_ssh_path_option_quotes_only_when_needed(path: str, expected: str) -> None:
+    assert ssh_path_option("IdentityFile", path) == expected
 
 
 @pytest.mark.parametrize("field", ["identity", "known_hosts"])
@@ -447,8 +454,7 @@ def test_ssh_include_expansion_failure_preserves_cause_and_retry(
         assert isinstance(caught.value, OSError)
         assert caught.value.errno == original.errno and caught.value.filename is None
     record, = [record for record in caplog.records if "stage=include_expand" in record.getMessage()]
-    assert record.exc_info is not None and record.exc_info[1] is original
-    assert str(original) in caplog.text
+    assert str(original) in record.getMessage()
     assert list_user_ssh_hosts(config) == []
 
 

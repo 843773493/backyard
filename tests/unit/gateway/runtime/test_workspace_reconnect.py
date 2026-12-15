@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
 from io import StringIO
@@ -53,12 +54,16 @@ from app.gateway.runtime.local_workspace import (
     start_managed_backend_runtime,
     verify_managed_backend_group,
     wait_for_workspace_health,
-    workspace_config_proof_expectation,
 )
 from app.gateway.runtime.port_forwarding import PortForwardManager
 from app.gateway.runtime.process_lifecycle import ManagedProcess
 from app.gateway.runtime.workspace import WorkspaceRuntime
 from app.gateway.server.port_forwarding import get_port_forward_manager
+from app.schemas.internal_v2.config import (
+    ConfigPendingHealthProofRequest,
+    ConfigRestartCandidateDTO,
+    ConfigStartupContractDTO,
+)
 from tests.support.gateway_managed_backends import ManagedBackendGraph, ProcessProbe
 
 REMOTE_GATEWAY_ID = "gateway_00000000000040008000000000000002"
@@ -67,6 +72,18 @@ GATEWAY_ID = "gateway_00000000000040008000000000000001"
 UUID_A = "00000000-0000-4000-8000-000000000001"
 UUID_B = "00000000-0000-4000-8000-000000000002"
 UUID_C = "00000000-0000-4000-8000-000000000003"
+
+
+@pytest.fixture
+def config_startup_contract() -> ConfigStartupContractDTO:
+    return ConfigStartupContractDTO(
+        candidate_ref="candidate-ref", target_generation="config-generation", fencing_token="fence",
+        expected_proof=ConfigPendingHealthProofRequest(
+            config_domain="workspace", loaded_source="pending", candidate_id="candidate", loaded_commit_revision=2,
+            candidate_digest="candidate-digest", effective_digest="effective-digest", secret_binding_digest="bindings",
+            generation_id="config-generation", fencing_token_digest="fence-digest",
+        ),
+    )
 
 
 @pytest.fixture
@@ -274,7 +291,7 @@ def workspace_runtime_controller_case(tmp_path: Path, managed_backend_factory, p
 
     monkeypatch.setattr(controller, "_runtime_action", runtime_action)
     monkeypatch.setattr(controller, "_runtime_status", runtime_status)
-    monkeypatch.setattr(controller, "_pending_startup_contract", pending)
+    monkeypatch.setattr(controller, "_prepare_config_restart", pending)
     monkeypatch.setattr(registry, "list_dtos", listed)
     yield WorkspaceRuntimeControllerCase(
         registry=registry,
@@ -741,17 +758,26 @@ async def test_runtime_controller_blocks_stop_for_gateway_proxy_stream(workspace
 
 
 @pytest.mark.asyncio
-async def test_shared_safe_restart_blocks_and_force_interrupts_every_member(workspace_runtime_controller_case, process_boundary) -> None:
+async def test_shared_safe_restart_blocks_and_force_interrupts_every_member(
+    workspace_runtime_controller_case, process_boundary, monkeypatch,
+) -> None:
     registry = workspace_runtime_controller_case.registry
     graph = workspace_runtime_controller_case.graph
     controller = workspace_runtime_controller_case.controller
     runtime_actions = workspace_runtime_controller_case.runtime_actions
     lifecycle_states = workspace_runtime_controller_case.lifecycle_states
     blockers_by_workspace = workspace_runtime_controller_case.blockers_by_workspace
+    prepared = ConfigRestartCandidateDTO(
+        candidate_ref="candidate", pending_revision=2, target_generation="previous-generation", state="recovery_required",
+    )
+    monkeypatch.setattr(controller, "_prepare_config_restart", AsyncMock(side_effect=[prepared, None]))
+    start_config = AsyncMock()
+    monkeypatch.setattr(controller, "_start_config_restart", start_config)
     blockers_by_workspace["00000000-0000-4000-8000-000000000002"] = [{"kind": "job", "resource_id": "job-b", "session_id": "session-b", "status": "running"}]
     blocked = await controller.safe_restart_managed_backend("00000000-0000-4000-8000-000000000001", request_id="safe", group_request=graph.group_request)
     assert blocked.status == "blocked" and blocked.blockers[0].workspace_id == "00000000-0000-4000-8000-000000000002"
     assert not process_boundary.starts
+    start_config.assert_not_awaited()
     forced = await controller.force_restart_managed_backend("00000000-0000-4000-8000-000000000001", request_id="force", group_request=graph.group_request)
     assert forced.status == "restarted" and forced.forced
     assert {member_id for member_id, path in runtime_actions if path.endswith("/force")} == {"00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"}
@@ -793,17 +819,20 @@ async def test_runtime_controller_serializes_managed_restarts(workspace_runtime_
 @pytest.mark.parametrize("native", ["/private-restart/backend", r"C:\private-restart\backend", r"\\server\private-restart\backend"])
 async def test_runtime_controller_records_restart_failure_after_old_runtime_recovery(
     workspace_runtime_controller_case, process_boundary, monkeypatch, recovery_fails: bool, native: str,
+    config_startup_contract: ConfigStartupContractDTO,
 ) -> None:
     registry = workspace_runtime_controller_case.registry
     graph = workspace_runtime_controller_case.graph
     controller = workspace_runtime_controller_case.controller
     recorded = {}
-    startup = {"candidate_ref": "candidate", "target_generation": "config-new", "fencing_token": "secret"}
-    async def pending(*_, **__):
-        return startup
+    prepared = ConfigRestartCandidateDTO(
+        candidate_ref=config_startup_contract.candidate_ref, pending_revision=2,
+        target_generation="config-generation", state="pending_restart",
+    )
     async def record(_target, **options):
         recorded.update(options)
-    monkeypatch.setattr(controller, "_pending_startup_contract", pending)
+    monkeypatch.setattr(controller, "_prepare_config_restart", AsyncMock(return_value=prepared))
+    monkeypatch.setattr(controller, "_start_config_restart", AsyncMock(return_value=config_startup_contract))
     monkeypatch.setattr(controller, "_record_pending_restart_failure", record)
     original = RuntimeError(f"候选启动失败 {native}")
     process_boundary.backend_outcomes[:] = [original, RuntimeError("旧组恢复失败") if recovery_fails else None]
@@ -811,33 +840,51 @@ async def test_runtime_controller_records_restart_failure_after_old_runtime_reco
     with pytest.raises(RuntimeError, match="候选启动失败"):
         await controller.safe_restart_managed_backend("00000000-0000-4000-8000-000000000001", request_id="recovery", group_request=graph.group_request)
     assert recorded["old_runtime_recovered"] is not recovery_fails
-    assert recorded["candidate_ref"] == "candidate"
+    assert recorded["candidate_ref"] == config_startup_contract.candidate_ref
     assert recorded["error"] is original
     assert graph.owner.contract == old
     assert all((registry.resolve(member_id).connection_error is not None) is recovery_fails for member_id in old.workspace_ids)
 
 
 @pytest.mark.asyncio
-async def test_runtime_controller_resolves_pending_after_candidate_restart(tmp_path: Path, local_http) -> None:
-    captured = {}
+@pytest.mark.parametrize("receipt", ["normal", "lost-committed", "lost-unconfirmed"])
+async def test_runtime_controller_resolves_pending_after_candidate_restart(
+    tmp_path: Path, local_http, config_startup_contract: ConfigStartupContractDTO, receipt: str,
+) -> None:
+    captured = []
     def response(request: httpx.Request) -> httpx.Response:
-        captured[request.method] = request
-        if request.method == "GET":
-            return httpx.Response(200, json={"workspace_id": UUID_A, "config_proof": {"loaded_source": "pending", "config_domain": "workspace"}})
+        captured.append(request)
+        if request.url.path.endswith("/receipt"):
+            return httpx.Response(200, json={"data": {"committed": receipt == "lost-committed"}})
+        if receipt != "normal":
+            raise httpx.ReadError("提交响应丢失", request=request)
         return httpx.Response(200, json={})
     local_http(response)
     controller = GatewayWorkspaceRuntimeController(
         registry=GatewayWorkspaceRegistry(gateway_id=GATEWAY_ID, storage_path=tmp_path / "gateway.json"),
         project_root=tmp_path, log_dir=tmp_path / "logs",
     )
-    await controller._resolve_pending_restart(WorkspaceTarget(gateway_id=GATEWAY_ID,
+    target = WorkspaceTarget(gateway_id=GATEWAY_ID,
         workspace_id=UUID_A, name="Candidate", root_path=str(tmp_path),
         backend_url="http://127.0.0.1:42000", connection_kind="local",
-    ), candidate_ref="candidate-ref", request_id="request-id")
-    assert captured["GET"].headers["X-BoxTeam-Workspace-Id"] == UUID_A
-    assert captured["POST"].url.path == "/api/v1/config/pending/resolve"
-    assert captured["POST"].url.params["candidate_ref"] == "candidate-ref"
-    assert captured["POST"].headers["X-Request-ID"] == "request-id"
+    )
+    resolve = controller._resolve_pending_restart(
+        target, candidate_ref="candidate-ref", health_proof=config_startup_contract.expected_proof, request_id="request-id",
+    )
+    if receipt == "lost-unconfirmed":
+        with pytest.raises(httpx.ReadError, match="提交响应丢失"):
+            await resolve
+    else:
+        await resolve
+    paths = ["/api/v1/config/pending/resolve"]
+    if receipt != "normal":
+        paths.append(f"/api/internal/workspaces/{UUID_A}/config/managed-restart/receipt")
+    assert [request.url.path for request in captured] == paths
+    for request in captured:
+        assert request.method == "POST" and request.url.params["candidate_ref"] == "candidate-ref"
+        assert request.headers["X-Request-ID"] == "request-id"
+        assert request.headers["X-BoxTeam-Workspace-Id"] == UUID_A
+        assert json.loads(request.content) == config_startup_contract.expected_proof.model_dump()
 
 
 @pytest.mark.asyncio
@@ -855,30 +902,20 @@ async def test_candidate_runtime_start_failure_detaches_adopted_and_closes_new_p
     assert single_workspace_graph.owner.process is None
 
 
-def test_workspace_config_proof_expectation_redacts_fencing_token() -> None:
-    proof = workspace_config_proof_expectation({
-        "candidate_id": "candidate-1", "pending_revision": 4, "candidate_digest": "candidate-digest",
-        "effective_digest": "effective-digest", "target_generation": "generation-2",
-        "fencing_token": "fence-secret", "secret_binding_digest": "binding-digest",
-    })
-    assert proof["loaded_commit_revision"] == 4 and proof["generation_id"] == "generation-2"
-    assert proof["fencing_token_digest"] != "fence-secret" and "fencing_token" not in proof
-
-
 @pytest.mark.asyncio
 async def test_backend_restart_preserves_runtime_auxiliary_processes(single_workspace_graph, process_boundary, tmp_path, single_workspace_registry) -> None:
     owner = single_workspace_graph.owner
     old_handle = owner.process
     runtime = single_workspace_graph.runtimes["00000000-0000-4000-8000-000000000001"]
     auxiliary_handles = dict(runtime.processes)
-    contract, runtimes = await rebuild_managed_backend_runtime(
+    startup = await rebuild_managed_backend_runtime(
         owner=owner, registry=single_workspace_registry, desired_members=owner.contract.members, runtimes=single_workspace_graph.runtimes,
         project_root=tmp_path, log_dir=tmp_path / "logs",
     )
     assert old_handle.closed and owner.process is process_boundary.handles[0]
     assert runtime.processes == auxiliary_handles and all(not handle.closed for handle in auxiliary_handles.values())
-    assert runtimes["00000000-0000-4000-8000-000000000001"] is runtime
-    assert contract.generation != owner.contract.generation
+    assert startup.runtimes["00000000-0000-4000-8000-000000000001"] is runtime
+    assert startup.contract.generation != owner.contract.generation
     assert "workspace_api" not in runtime.processes
 
 
@@ -920,14 +957,12 @@ async def test_backend_restart_keeps_process_exit_budget_separate_from_http_drai
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failure", ["health", "config-proof"])
-async def test_backend_restart_failure_keeps_old_generation(single_workspace_graph, process_boundary, tmp_path, failure, single_workspace_registry) -> None:
+async def test_backend_restart_failure_keeps_old_generation(
+    single_workspace_graph, process_boundary, tmp_path, failure, single_workspace_registry,
+    config_startup_contract: ConfigStartupContractDTO,
+) -> None:
     old_contract = single_workspace_graph.owner.contract
     old_handle = single_workspace_graph.owner.process
-    startup = {
-        "candidate_ref": "candidate-ref", "candidate_id": "candidate", "pending_revision": 2,
-        "candidate_digest": "candidate-digest", "effective_digest": "effective-digest",
-        "target_generation": "config-generation", "fencing_token": "fence", "secret_binding_digest": "bindings",
-    }
     if failure == "health":
         process_boundary.backend_outcomes[:] = [RuntimeError("candidate backend unhealthy"), None]
     else:
@@ -936,16 +971,16 @@ async def test_backend_restart_failure_keeps_old_generation(single_workspace_gra
         await rebuild_managed_backend_runtime(
             owner=single_workspace_graph.owner, registry=single_workspace_registry, desired_members=old_contract.members, runtimes=single_workspace_graph.runtimes,
             project_root=tmp_path, log_dir=tmp_path / "logs",
-            startup_contracts={"00000000-0000-4000-8000-000000000001": startup} if failure == "config-proof" else None,
+            startup_contracts={UUID_A: config_startup_contract} if failure == "config-proof" else None,
         )
     assert old_handle.closed and process_boundary.handles[0].closed
     assert single_workspace_graph.owner.process is None
-    restored_contract, _ = await start_managed_backend_runtime(
+    restored = await start_managed_backend_runtime(
         owner=single_workspace_graph.owner, registry=single_workspace_registry, mount_contract=old_contract, reusable_runtimes=single_workspace_graph.runtimes,
         project_root=tmp_path, log_dir=tmp_path / "logs",
         preferred_backend_port=41000, preserve_generation=True,
     )
-    assert restored_contract == old_contract
+    assert restored.contract == old_contract
     assert single_workspace_graph.owner.process is process_boundary.handles[1]
     assert single_workspace_graph.owner.contract == old_contract
     assert single_workspace_graph.runtimes["00000000-0000-4000-8000-000000000001"].service_urls["workspace_api"] == old_contract.backend_url
@@ -964,7 +999,10 @@ async def test_gateway_adopts_matching_workspace_backend(workspace_runtime_contr
     requests = []
     adopted_logs = []
     windows_process_tree_stub.add_process(43212, parent_pid=None, starttime=1.0)
-    ownership = SimpleNamespace(process_tree_identity=lambda pid: (pid, 1.0, 1.0))
+    ownership = SimpleNamespace(
+        process_tree_identity=lambda pid: (pid, 1.0, 1.0),
+        supervisor_identity=lambda: None,
+    )
     logging_state = {
         "service": "backend", "pid": 43212, "runtime_instance_id": "backend-instance",
         "applied_revision": None, "level": "info", "pretty": True, "log_sink": None,
@@ -1040,11 +1078,11 @@ async def test_managed_runtime_adopts_or_reclaims_persisted_backend_once(single_
     async def adopt_backend_handle(**_):
         return backend
     monkeypatch.setattr(local_workspace, "_adopt_workspace_backend", adopt_backend_handle)
-    contract, runtimes = await start_managed_backend_runtime(
+    startup = await start_managed_backend_runtime(
         owner=single_workspace_graph.owner, registry=single_workspace_registry, project_root=tmp_path, log_dir=tmp_path / "logs", adopt_existing_backend=adopt_backend,
     )
-    assert contract.workspace_ids == ("00000000-0000-4000-8000-000000000001",)
-    assert runtimes["00000000-0000-4000-8000-000000000001"].processes == {}
+    assert startup.contract.workspace_ids == ("00000000-0000-4000-8000-000000000001",)
+    assert startup.runtimes["00000000-0000-4000-8000-000000000001"].processes == {}
     assert len(process_boundary.starts) == (0 if adopt_backend else 1)
     assert backend.closed is not adopt_backend
     assert single_workspace_graph.owner.adopted is adopt_backend
@@ -1117,7 +1155,8 @@ async def test_full_health_proof_requires_all_mounts_same_process(
 ) -> None:
     registry = workspace_runtime_controller_case.registry
     graph = workspace_runtime_controller_case.graph
-    assert await verify_managed_backend_group(graph.owner.contract, mounts=registry.resolve_backend_mounts(graph.owner.contract)) == 7000
+    verified = await verify_managed_backend_group(graph.owner.contract, mounts=registry.resolve_backend_mounts(graph.owner.contract))
+    assert verified.process_id == 7000
 
 
 @pytest.mark.asyncio
@@ -1134,9 +1173,10 @@ async def test_started_backend_confirms_service_only_after_all_mounts(
         observed.append(workspace_id)
         return await health(url, workspace_id, *args, **kwargs)
     monkeypatch.setattr(local_workspace, "wait_for_workspace_health", observe)
-    assert await verify_managed_backend_group(
+    verified = await verify_managed_backend_group(
         graph.owner.contract, mounts=registry.resolve_backend_mounts(graph.owner.contract), process=cast(ManagedProcess, process),
-    ) == 7000
+    )
+    assert verified.process_id == 7000
     assert observed == [UUID_A, UUID_B]
     assert process.confirmed_service_pids == [7000]
 
@@ -1500,7 +1540,8 @@ async def test_stopped_delete_http_preserves_offline_contract_then_starts_only_r
     mounts = process_boundary.starts[0]["mounts"]
     assert [(mount.workspace_id, mount.workspace_root) for mount in mounts] == [(UUID_B, registry.local_workspace_root(UUID_B))]
     assert graph.owner.contract.workspace_ids == ("00000000-0000-4000-8000-000000000002",)
-    assert await verify_managed_backend_group(graph.owner.contract, mounts=registry.resolve_backend_mounts(graph.owner.contract)) == 7001
+    verified = await verify_managed_backend_group(graph.owner.contract, mounts=registry.resolve_backend_mounts(graph.owner.contract))
+    assert verified.process_id == 7001
 
 
 @pytest.mark.asyncio
@@ -1948,7 +1989,7 @@ async def test_stopped_ordinary_action_without_desired_set_keeps_existing_reject
     previous = graph.owner.contract
     async def unexpected_pending(*_, **__):
         raise AssertionError("普通停机动作不能进入配置 pending 启动入口")
-    monkeypatch.setattr(controller, "_pending_startup_contract", unexpected_pending)
+    monkeypatch.setattr(controller, "_prepare_config_restart", unexpected_pending)
     invoke = {
         "stop": controller.stop_managed_backend,
         "restart-safe": controller.safe_restart_managed_backend,
@@ -2149,7 +2190,7 @@ async def test_pending_candidate_write_is_checked_in_original_status_chain_befor
     app, headers = paired_deletion_http_application
     app.dependency_overrides.pop(verify_gateway_access)
     controller = case.controller
-    monkeypatch.setattr(controller, "_pending_startup_contract", GatewayWorkspaceRuntimeController._pending_startup_contract.__get__(controller))
+    monkeypatch.setattr(controller, "_prepare_config_restart", GatewayWorkspaceRuntimeController._prepare_config_restart.__get__(controller))
     app.state.federation_policy_store.publish({"rules": [
         {"capability": "managed_workspace_admin", "effect": "allow", "principal_ref": principal_ref_for_gateway("peer")},
     ]})
@@ -2158,10 +2199,10 @@ async def test_pending_candidate_write_is_checked_in_original_status_chain_befor
 
     def backend_response(request: httpx.Request) -> httpx.Response:
         requests.append(request)
-        assert request.url.path == "/api/v1/config/reload-status"
-        return httpx.Response(200, json={"data": {
-            "state": "recovery_required" if recovery else "pending", "restart_required": True, "candidate_ref": "candidate",
-        }})
+        assert request.url.path == f"/api/internal/workspaces/{UUID_A}/config/managed-restart"
+        prepared = ConfigRestartCandidateDTO(candidate_ref="candidate", pending_revision=1, target_generation="generation",
+            state="recovery_required" if recovery else "pending_restart")
+        return httpx.Response(200, json={"data": {"candidate": prepared.model_dump(mode="json")}})
 
     monkeypatch.setattr(runtime_controller_module.httpx, "AsyncClient", lambda **options: client_type(
         **options, transport=httpx.MockTransport(backend_response),
@@ -2174,6 +2215,6 @@ async def test_pending_candidate_write_is_checked_in_original_status_chain_befor
             json=case.graph.group_request.model_dump(mode="json"),
         )
     assert response.status_code == 403 and "configuration_write" in response.json()["detail"]
-    assert [(request.method, request.url.path) for request in requests] == [("GET", "/api/v1/config/reload-status")]
+    assert [(request.method, request.url.path) for request in requests] == [("GET", f"/api/internal/workspaces/{UUID_A}/config/managed-restart")]
     assert case.graph.owner.process is process and case.graph.owner.contract is contract and not process.closed
     assert not case.runtime_actions and not process_boundary.starts

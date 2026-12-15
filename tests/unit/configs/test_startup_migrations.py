@@ -30,6 +30,9 @@ from app.gateway.control.gateway_state import (
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
+from app.services.infrastructure.rollout_context.storage.schema import (
+    ROLLOUT_SCHEMA_VERSION,
+)
 from app.services.infrastructure.rollout_context.store import RolloutContextStore
 from app.services.infrastructure.workspace_state_store import WorkspaceStateStore
 from configs import WORKSPACE_CONFIG_VERSION
@@ -41,6 +44,8 @@ from configs.maintenance.session_history import (
     REPLAY_HEADER_INDEX_JOURNAL,
     SESSION_ARCHIVE_JOURNAL,
     SESSION_NAMING_JOURNAL,
+    THREAD_DELETION_JOURNAL,
+    THREAD_NOTICES_JOURNAL,
     THREAD_REASONING_EFFORT_JOURNAL,
     TURNLESS_EXECUTION_INDEX_JOURNAL,
     WORKSPACE_COPY_JOURNAL,
@@ -62,6 +67,11 @@ def _restore_v15_catalog_shape(source: sqlite3.Connection) -> None:
     source.execute("ALTER TABLE fork_source_captures DROP COLUMN workspace_copy_creation_key")
     source.execute("ALTER TABLE session_creation_records DROP COLUMN model_cache_affinity_id")
     source.execute("PRAGMA user_version=15")
+
+
+def _remove_thread_deletion_schema(source: sqlite3.Connection) -> None:
+    source.execute("DROP TABLE thread_delete_operations")
+    source.execute("ALTER TABLE thread_catalog DROP COLUMN deletion_revision")
 
 
 @pytest.fixture
@@ -115,6 +125,7 @@ def pre_archive_session(tmp_path: Path) -> tuple[Path, Path, Path, str, str]:
         source.execute("ALTER TABLE nodes DROP COLUMN archived_at")
         source.execute("PRAGMA user_version=14")
     with closing(sqlite3.connect(control)) as source, source:
+        _remove_thread_deletion_schema(source)
         # 归档的 v24 来源没有后来 v26 增加的通信结构。
         source.executescript("""
             DROP TABLE communication_withdrawal_results;
@@ -234,6 +245,7 @@ def test_initialize_upgrades_v15_local_fork_lineage_and_control_before_serving(
         ).fetchall()
     for control in controls:
         with closing(sqlite3.connect(control)) as source, source:
+            _remove_thread_deletion_schema(source)
             source.execute("DROP TRIGGER thread_catalog_revision_title")
             source.execute("ALTER TABLE thread_catalog DROP COLUMN display_title")
             source.execute("PRAGMA user_version=26")
@@ -305,7 +317,7 @@ def test_initialize_leaves_v37_to_workspace_but_recovers_frozen_fork_journal(
     monkeypatch.setattr("sys.argv", [*arguments, "--preview"])
     with pytest.raises(ValueError, match="会话命名升级不支持 rollout v37"):
         main()
-    with pytest.raises(RuntimeError, match="current=37, target=41"), storage.read_connection(session_id, thread_id):
+    with pytest.raises(RuntimeError, match=f"current=37, target={ROLLOUT_SCHEMA_VERSION}"), storage.read_connection(session_id, thread_id):
         pytest.fail("旧 rollout 不能被当前 Workspace 打开")
     assert not journal.exists() and not startup_home.exists()
     assert index.read_bytes() == sqlite_before
@@ -373,6 +385,7 @@ def test_initialize_upgrades_supported_session_naming_history_and_retains_backup
     jsonl = index.with_name("rollout.jsonl")
     control = index.parents[3] / "session-control.sqlite"
     with closing(sqlite3.connect(control)) as connection, connection:
+        _remove_thread_deletion_schema(connection)
         connection.execute("DROP TRIGGER thread_catalog_revision_title")
         connection.execute("ALTER TABLE thread_catalog DROP COLUMN display_title")
         connection.execute("PRAGMA user_version=27")
@@ -385,6 +398,7 @@ def test_initialize_upgrades_supported_session_naming_history_and_retains_backup
         connection.execute("DROP VIEW context_text_members")
         connection.execute("DROP INDEX execution_queue_first_human_text")
         connection.execute("ALTER TABLE execution_queue DROP COLUMN human_text_admitted")
+        connection.execute("DROP TABLE thread_notice_acknowledgements")
         connection.execute("UPDATE database_meta SET schema_version=40")
         connection.execute(
             "UPDATE schema_migrations SET to_version=40, migration_name='rollout_sqlite_v40',migration_checksum=?",
@@ -401,14 +415,51 @@ def test_initialize_upgrades_supported_session_naming_history_and_retains_backup
 
     monkeypatch.setattr("sys.argv", arguments)
     main()
-    assert json.loads(capsys.readouterr().out)["upgrades"]["session_naming"]["state"] == "completed"
+    upgrades = json.loads(capsys.readouterr().out)["upgrades"]
+    assert upgrades["session_naming"]["state"] == "completed"
+    assert upgrades["thread_notices"]["state"] == "completed"
+    notices_journal = json.loads((workspace / ".boxteam" / THREAD_NOTICES_JOURNAL).read_bytes())
+    with closing(sqlite3.connect(notices_journal["assets"][0]["before"])) as original:
+        assert original.execute("SELECT schema_version FROM database_meta").fetchone() == (41,)
+        assert original.execute("SELECT 1 FROM sqlite_schema WHERE name='thread_notice_acknowledgements'").fetchone() is None
     completed = json.loads(journal.read_bytes())
     assert {Path(entry["path"]): Path(entry["before"]).read_bytes()
             for entry in completed["assets"]} == {control: before[control], index: before[index]}
     with closing(SessionControlStore(control, read_only=True)) as opened, storage.read_connection(session_id, thread_id) as rollout:
         assert opened.get_main_thread()["thread_id"] == thread_id
-        assert rollout.execute("SELECT schema_version FROM database_meta").fetchone() == (41,)
+        assert rollout.execute("SELECT schema_version FROM database_meta").fetchone() == (42,)
+        assert rollout.execute("SELECT COUNT(*) FROM thread_notice_acknowledgements").fetchone() == (0,)
     assert jsonl.read_bytes() == before[jsonl]
+    main()
+    assert json.loads(capsys.readouterr().out)["upgrades"] == {}
+
+
+def test_initialize_adds_thread_deletion_to_v29_control(
+    tmp_path: Path, startup_home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    workspace = tmp_path / "workspace"
+    session = session_id_at(datetime(2026, 12, 1, tzinfo=UTC))
+    bundle = seed_catalog_session_bundle(workspace / ".boxteam/sessions", session)
+    control = bundle.directory / "session-control.sqlite"
+    with closing(sqlite3.connect(control)) as source, source:
+        _remove_thread_deletion_schema(source)
+        source.execute("PRAGMA user_version=29")
+    original = control.read_bytes()
+    arguments = ["boxteam", "initialize", "--workspace", str(workspace)]
+    monkeypatch.setattr("sys.argv", [*arguments, "--preview"])
+    main()
+    assert json.loads(capsys.readouterr().out)["upgrades"]["thread_deletion"]["state"] == "migration_required"
+    assert control.read_bytes() == original and not startup_home.exists()
+
+    monkeypatch.setattr("sys.argv", arguments)
+    main()
+    assert json.loads(capsys.readouterr().out)["upgrades"]["thread_deletion"]["state"] == "completed"
+    journal = json.loads((workspace / ".boxteam" / THREAD_DELETION_JOURNAL).read_bytes())
+    assert [(Path(entry["path"]), Path(entry["before"]).read_bytes()) for entry in journal["assets"]] == [(control, original)]
+    with closing(SessionControlStore(control, read_only=True)) as opened, closing(sqlite3.connect(control)) as source:
+        assert opened.get_main_thread()["thread_id"] == bundle.main_thread_id
+        assert source.execute("PRAGMA user_version").fetchone() == (30,)
+        assert source.execute("SELECT COUNT(*) FROM thread_delete_operations").fetchone() == (0,)
     main()
     assert json.loads(capsys.readouterr().out)["upgrades"] == {}
 
@@ -429,6 +480,7 @@ async def test_initialize_upgrades_pending_delete_after_previous_upgrade_complet
         async def fail_with_legacy_control(target_session_id: str) -> None:
             # 删除已提交时旧版留下控制库，新版复用原回收入口会被 schema 拒绝。
             with closing(sqlite3.connect(control)) as connection, connection:
+                _remove_thread_deletion_schema(connection)
                 connection.execute("DROP TRIGGER thread_catalog_revision_title")
                 connection.execute("ALTER TABLE thread_catalog DROP COLUMN display_title")
                 connection.execute("ALTER TABLE thread_catalog DROP COLUMN reasoning_effort")
@@ -536,7 +588,7 @@ def test_startup_rollout_index_upgrade_resumes_and_restores(
     old_version = 37 if interrupted_step == "replay_header_index" else 38
     with pytest.raises(ValueError, match=f"会话命名升级不支持 rollout v{old_version}"):
         main()
-    with pytest.raises(RuntimeError, match=f"current={old_version}, target=41"), storage.read_connection(session_id, thread_id):
+    with pytest.raises(RuntimeError, match=f"current={old_version}, target={ROLLOUT_SCHEMA_VERSION}"), storage.read_connection(session_id, thread_id):
         pytest.fail("旧 rollout 不能被当前 Workspace 打开")
     assert not journal.exists() and not startup_home.exists() and index.read_bytes() == before
 

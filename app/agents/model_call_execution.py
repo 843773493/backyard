@@ -390,7 +390,7 @@ class _GraphRequestState:
     compaction_applied: bool = False
     steer_operation_id: str | None = None
     steer_candidate: ExecutionSteerReceipt | None = None
-    task_wrap_up: bool = False
+    requires_tool_free_finalization: bool = False
     unsealed_retry: ProviderSealInputChanged | None = None
     composer_inputs_committed: bool = False
 
@@ -999,10 +999,10 @@ class ModelCallExecution:
         if sealed is None and self._prepare_debug_context is not None:
             await self._prepare_debug_context(context.admission)
         if sealed is None and self._prepare_task_context is not None:
-            wrap_up = await self._prepare_task_context(context.admission)
-            if wrap_up and state is not None:
-                state.task_wrap_up = True
-            if wrap_up or (state is not None and state.task_wrap_up):
+            requires_tool_free_finalization = await self._prepare_task_context(context.admission)
+            if requires_tool_free_finalization and state is not None:
+                state.requires_tool_free_finalization = True
+            if requires_tool_free_finalization or (state is not None and state.requires_tool_free_finalization):
                 # 同一图节点回退时不能恢复已撤下的工具，否则收尾可能再次执行外部操作。
                 context = replace(context, tools_enabled=False, response_format=None, include_structured_output=False)
         pending = None
@@ -1208,7 +1208,7 @@ class ModelCallExecution:
         state = self._graph_request.get()
         # 候选读取与封存准入之间可以成功撤回；即使没有后继 Steer，也要重建原请求。
         if state is not None and state.steer_candidate is not None:
-            steer = self._checkpointer.execution_steer(session_id, thread_id, state.steer_candidate.operation_id)
+            steer = self._checkpointer.get_execution_steer_receipt(session_id, thread_id, state.steer_candidate.operation_id)
             if steer is not None and steer.status == "not_applied" and steer.reason == "withdrawn":
                 raise SteerPendingError("准备期间原协作补充已撤回，须重取候选")
         checkpoint_ns = context.checkpoint_ns

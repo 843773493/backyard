@@ -237,10 +237,8 @@ def _normalize_payload(event_type: str, payload: Mapping[str, Any]) -> dict[str,
                     # 可见的失败原因，不能让旧字段把整个 snapshot 编码成 500。
                     tool_call.pop("error", None)
             for activity in snapshot.get("activities", []):
-                if isinstance(activity, dict):
-                    # Activity 的完成原因属于内部诊断字段，公共快照只投影
-                    # schema 已声明的生命周期、结果和时间字段。
-                    activity.pop("completion_reason", None)
+                if isinstance(activity, dict) and activity.pop("completion_reason", None) == "execution_lost":
+                    activity["settled_by_stream_failure"] = True
     else:
         # workspace_id 属于消息流信封身份，普通 oneof payload 不重复承载。
         normalized.pop("workspace_id", None)

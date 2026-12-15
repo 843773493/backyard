@@ -1,5 +1,4 @@
 import { spawn } from "node:child_process";
-import { once } from "node:events";
 import net from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
 import { LAUNCHER_STARTUP_TIMEOUT_MS, openGatewayClient } from "./client.mjs";
@@ -10,6 +9,7 @@ import {
 } from "./control-channel.mjs";
 import { createGatewayPublicListener } from "./public-listener.mjs";
 import { closeServer, listenServer } from "./server-lifetime.mjs";
+import { spawnRuntimeProcess } from "../runtime-command.mjs";
 
 const GATEWAY_HOST = "127.0.0.1";
 const GATEWAY_PORT = 8014;
@@ -207,14 +207,19 @@ export function spawnGateway({
   runtime,
   environment,
   port = null,
-  spawnImpl = spawn,
+  spawnProcess = spawnRuntimeProcess,
   platform = process.platform,
 }) {
   const endpoint = gatewayEndpoint(runtime.distribution, environment);
   const listenPort = port ?? endpoint.port;
-  return spawnImpl(
-    runtime.pythonExecutable,
+  const env = gatewayEnvironment(runtime, environment);
+  const allowWindowsBreakaway = platform === "win32";
+  delete env.BOXTEAM_GATEWAY_PROCESS_JOB;
+  // Windows 跨代接管的进程显式脱离当前 Gateway 的 Job。其它子进程仍随本代回收。
+  if (allowWindowsBreakaway) env.BOXTEAM_GATEWAY_PROCESS_JOB = "1";
+  return spawnProcess(
     [
+      runtime.pythonExecutable,
       "-m",
       "app.runtime.http_server",
       "app.gateway.main:app",
@@ -228,12 +233,7 @@ export function spawnGateway({
     ],
     {
       cwd: runtime.applicationRoot,
-      env: gatewayEnvironment(runtime, environment),
-      stdio: ["pipe", "pipe", "pipe"],
-      // POSIX 终端会把 Ctrl+C 发给整个前台进程组。让 Gateway 进入独立
-      // 进程组后，由 Launcher 通过 stdin 通知它执行有序关闭。
-      detached: platform !== "win32",
-      windowsHide: true,
+      env, allowWindowsBreakaway,
     },
   );
 }
@@ -255,7 +255,10 @@ async function waitForChildClose(childState, timeoutMs) {
   const controller = new AbortController();
   try {
     return await Promise.race([
-      childState.closeResult.then(() => true),
+      childState.closeResult.then(({ error }) => {
+        if (error) throw error;
+        return true;
+      }),
       sleep(timeoutMs, false, { signal: controller.signal }),
     ]);
   } finally { controller.abort(); }
@@ -265,14 +268,17 @@ export function stopGatewayChild(childState, { timeoutMs = GATEWAY_SHUTDOWN_TIME
   // POSIX 的 Uvicorn 会在完成关闭后重放信号，Windows 的 SIGTERM 会硬终止。统一走已有 EOF 关闭入口。
   childState.stopResult ??= (async () => {
     try {
-      if (childState.child.exitCode === null && childState.child.signalCode === null) {
-        childState.child.stdin.end();
+      // 启动回执也可能尚在途中。绑定负责收尾未成功交付的创建。
+      const child = await childState.childReady.catch(() => null);
+      if (!child) return;
+      if (!childState.exited) {
+        child.stdin.end();
       }
       if (!await waitForChildClose(childState, timeoutMs)) {
         childState.logger.warning(`Gateway 未在 ${timeoutMs}ms 内退出，发送 SIGKILL`);
-        childState.child.kill("SIGKILL");
+        child.kill();
         if (!await waitForChildClose(childState, forceTimeoutMs)) {
-          throw new Error(`Gateway 强制终止后仍未核实退出: pid=${childState.child.pid}`);
+          throw new Error(`Gateway 强制终止后仍未核实退出: pid=${child.pid}`);
         }
       }
       childState.removeOutputForwarding();
@@ -365,6 +371,7 @@ export async function superviseGateway({
   openBrowser = true,
   onReady,
   spawnImpl = spawn,
+  spawnProcess = spawnRuntimeProcess,
   fetchImpl = fetch,
   logger,
   gatewayStdout = process.stdout,
@@ -438,29 +445,37 @@ export async function superviseGateway({
         address: controlAddress, pid: process.pid,
       });
     }
-    const child = spawnGateway({
-      runtime,
-      environment: managedEnvironment,
-      port: childPort,
-      spawnImpl,
-    });
-    const removeOutputForwarding = forwardGatewayOutput(child, gatewayStdout, gatewayStderr);
     const removeSignalHandlers = installSignalHandlers
       ? installSignalForwarding(stopChildren, processObject)
       : () => {};
-    const exitResult = once(child, "exit");
-    const closeResult = once(child, "close");
     const readinessController = new AbortController();
-    const childState = { child, childPort, closeResult, removeOutputForwarding, removeSignalHandlers, readinessController, logger };
+    let removeOutputForwarding = () => {};
+    const childReady = Promise.resolve().then(() => spawnGateway({
+      runtime, environment: managedEnvironment, port: childPort, spawnProcess,
+    })).then(child => {
+      removeOutputForwarding = forwardGatewayOutput(child, gatewayStdout, gatewayStderr);
+      return child;
+    });
+    const childState = {
+      childReady, childPort, exited: false,
+      closeResult: childReady.then(child => child.closed).catch(error => ({ error })),
+      removeOutputForwarding: () => removeOutputForwarding(), removeSignalHandlers, readinessController, logger,
+    };
     startingChild = childState;
     try {
+      const child = await childReady;
+      const exitResult = child.exited.then(outcome => {
+        childState.exited = true;
+        return outcome;
+      });
       await Promise.race([
         waitForGateway({
           fetchImpl,
           url: `http://${endpoint.host}:${childPort}/api/gateway/health`,
           signal: readinessController.signal,
         }),
-        exitResult.then(([code, signal]) => {
+        exitResult.then(({ code, signal, error }) => {
+          if (error) throw error;
           throw new Error(
             `Gateway 就绪前退出: exit=${String(code)} signal=${String(signal)}`,
           );
@@ -529,7 +544,7 @@ export async function superviseGateway({
                 throw new Error("连接请求的 Launcher 实例身份不匹配");
               }
               await startupFinished.promise;
-              if (stopping || currentChild === null || currentChild.child.exitCode !== null || currentChild.child.signalCode !== null) {
+              if (stopping || currentChild === null || currentChild.exited) {
                 throw new Error("Launcher 未就绪或正在停止，请检查启动日志");
               }
               return { pid: launcherInstance.pid, version: runtime.version, url: endpoint.url };
@@ -539,7 +554,8 @@ export async function superviseGateway({
               authorizeStop(payload);
               // 同时关闭在途候选和 active，不等待候选180秒就绪期限；初始启动也可锁定停止意图。
               // 等实际退出结果，不能让 Launcher PID 消失掩盖 Gateway 非零退出或强制回收。
-              const [code, signal] = await stopChildren() ?? [0, null];
+              const { code, signal, error } = await stopChildren() ?? { code: 0, signal: null };
+              if (error) throw error;
               if (code !== 0 || signal !== null) {
                 throw new Error(`Gateway 未正常退出: exit=${String(code)} signal=${String(signal)}，请检查服务日志`);
               }
@@ -592,12 +608,13 @@ export async function superviseGateway({
       if (observedChild === null) {
         throw new Error("Gateway supervisor active generation 丢失");
       }
-      const [code, signal] = await Promise.race([
+      const { code, signal, error } = await Promise.race([
         observedChild.closeResult, stopFailure.then(error => { throw error; }),
       ]);
       observedChild.removeOutputForwarding();
       observedChild.removeSignalHandlers();
       if (currentChild !== observedChild) continue;
+      if (error) throw error;
       return signal ? 128 : typeof code === "number" ? code : 1;
     }
   } finally {

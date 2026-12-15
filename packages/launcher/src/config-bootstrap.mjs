@@ -1,7 +1,7 @@
 import os from "node:os";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
 import { resolveNodeExecutable } from "./configuration/runtime-manifest.mjs";
+import { captureRuntimeCommand } from "./runtime-command.mjs";
 
 export function defaultBoxteamHome(distribution, homeDirectory = os.homedir()) {
   return path.join(
@@ -10,11 +10,12 @@ export function defaultBoxteamHome(distribution, homeDirectory = os.homedir()) {
   );
 }
 
-export function initializeUserConfiguration({
+export async function initializeUserConfiguration({
   runtime,
   environment,
   args = [],
-  spawnSyncImpl = spawnSync,
+  processRuntimeRoot = runtime.applicationRoot,
+  captureCommand = captureRuntimeCommand,
 }) {
   const boxteamHome =
     environment.BOXTEAM_HOME?.trim() ||
@@ -34,31 +35,24 @@ export function initializeUserConfiguration({
       .filter(Boolean)
       .join(path.delimiter),
   };
-  const result = spawnSyncImpl(
-    runtime.pythonExecutable,
-    ["-m", "configs.boxteam", ...args, "--bundled-plugins", JSON.stringify(runtime.bundledPlugins)],
-    {
-      cwd: runtime.applicationRoot,
-      env: childEnvironment,
-      encoding: "utf8",
-      windowsHide: true,
-    },
-  );
-  if (result.error) {
+  const command = [
+    runtime.pythonExecutable, "-m", "configs.boxteam", ...args,
+    "--bundled-plugins", JSON.stringify(runtime.bundledPlugins),
+  ];
+  try {
+    const { stdout } = await captureCommand(command, {
+      cwd: runtime.applicationRoot, env: childEnvironment, processRuntimeRoot,
+    });
+    return { boxteamHome, environment: childEnvironment, output: stdout.trim() };
+  } catch (error) {
+    if (typeof error.code === "number" || error.signal) {
+      throw new Error(
+        `用户配置初始化失败: exit=${String(error.code ?? error.signal)}\n${error.stderr.trim()}`,
+      );
+    }
     throw new Error(
-      `启动内置 Python 配置初始化失败: ${runtime.pythonExecutable}: ${result.error.message}`,
-      { cause: result.error },
+      `启动内置 Python 配置初始化失败: ${runtime.pythonExecutable}: ${error.message}`,
+      { cause: error },
     );
   }
-  if (result.status !== 0) {
-    throw new Error(
-      `用户配置初始化失败: exit=${String(result.status)}\n` +
-        `${String(result.stderr ?? "").trim()}`,
-    );
-  }
-  return {
-    boxteamHome,
-    environment: childEnvironment,
-    output: String(result.stdout ?? "").trim(),
-  };
 }

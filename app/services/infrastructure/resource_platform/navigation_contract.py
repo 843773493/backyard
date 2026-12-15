@@ -48,6 +48,12 @@ class ResourceFileOperationError(ValueError):
         return {"owner": "resource_file_operations", "code": self.code,
                 "reason": self.reason, "message": str(self)}
 
+    def search_detail(self) -> dict[str, object]:
+        detail = self.detail()
+        if self.reason in {"invalid_cursor", "stale_cursor"}:
+            detail["requery"] = True
+        return detail
+
 
 NAVIGATION_DEADLINE_HEADER = "X-BoxTeam-Resource-Navigation-Deadline"
 

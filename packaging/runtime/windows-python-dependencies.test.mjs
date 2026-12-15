@@ -154,12 +154,15 @@ async function observeBuilderDependencyCall(builderUrl, mode) {
   for (const [relative, content] of [
     ["LICENSE", "fixture license\n"],
     ["packages/ui/src/action-button/button.css", "fixture button"],
+    ["packages/process-runtime/bindings/python/boxteam_process_runtime.py", "# fixture binding\n"],
+    ["packages/process-runtime/bindings/node/process-runtime.mjs", "// fixture binding\n"],
     ["bun.lock", "fixture lock\n"], ["uv.lock", "fixture lock\n"],
     ["packages/runtime-windows-x64/package.json", '{"version":"fixture"}\n'],
     ["scripts/release/package-runtime.mjs", "export {};\n"],
     ["scripts/release/internal/package-product.mjs", "export {};\n"],
     ["scripts/release/source-policy.mjs", "export {};\n"],
     ["scripts/install/runtime-postinstall.mjs", "export {};\n"],
+    ["scripts/build-process-runtime.mjs", "export {};\n"],
   ]) {
     const file = path.join(projectRoot, relative);
     fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -207,6 +210,12 @@ async function observeBuilderDependencyCall(builderUrl, mode) {
     else if (specifier === "../../scripts/plugins/pack-mcp-stdio.mjs") exports = {
       packMcpStdio: async () => {},
     };
+    else if (specifier === "../../scripts/build-process-runtime.mjs") exports = {
+      buildProcessRuntime(options) {
+        assert.equal(options.projectRoot, projectRoot);
+        assert.equal(options.outputRoot, path.join(runtimePackageRoot, "application"));
+      },
+    };
     else if (specifier === "./windows-python-dependencies.mjs") exports = {
       installWindowsPythonDependencies(options) {
         installations++;
@@ -251,6 +260,7 @@ async function observeBuilderDependencyCall(builderUrl, mode) {
     ["fixture-run", ["argument"], projectRoot],
   ]);
   assert.equal(fs.readFileSync(path.join(runtimePackageRoot, "application/resources/fixture.txt"), "utf8"), "resources");
+  assert.equal(fs.readFileSync(path.join(runtimePackageRoot, "application/boxteam_process_runtime.py"), "utf8"), "# fixture binding\n");
   assert.equal(fs.readFileSync(path.join(runtimePackageRoot, "application/src/clients/shared/web-ui/attach/terminal/fixture.txt"), "utf8"), "src/clients/shared/web-ui/attach/terminal");
   return { scenario: mode, commands: commands.length };
 }

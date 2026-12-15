@@ -126,84 +126,30 @@ class WorkspaceRuntimeLifecycleService:
         result.interrupted_resources = interrupted_jobs + interrupted_background
         return result
 
-    def _read_trace_job_owners(self) -> dict[str, tuple[str, str]]:
-        """完整校验历史，只保留恢复需要的 Job 归属，不驻留事件正文。"""
-        terminal_types = {
-            "job_completed",
-            "job_cancelled",
-            "job_failed",
-            "session_interrupted",
-        }
-        job_owners: dict[str, tuple[str, str]] = {}
-        lifecycle_jobs_by_session: dict[str, set[str]] = {}
-        for session_id in self._trace_event_store.list_session_ids():
-            lifecycle_jobs: set[str] = set()
-            owner_error: RuntimeError | None = None
-            for event in self._trace_event_store.iter_events(session_id):
-                if event.type in {"job_created", "job_started"} and owner_error is None:
-                    owner = (event.payload.session_id, event.payload.thread_id)
-                    phase = event.type.removeprefix("job_")
-                    if owner[0] != session_id:
-                        owner_error = RuntimeError(
-                            f"Job {phase} owner 与 Trace 会话冲突: job_id={event.job_id!r}, "
-                            f"trace_session={session_id!r}, owner={owner!r}"
-                        )
-                    else:
-                        previous = job_owners.setdefault(event.job_id, owner)
-                        if previous != owner:
-                            owner_error = RuntimeError(
-                                f"同一 Job 的 {phase} owner 漂移: job_id={event.job_id!r}, "
-                                f"previous={previous!r}, current={owner!r}"
-                            )
-                if event.type == "job_started" or event.type in terminal_types:
-                    lifecycle_jobs.add(event.job_id)
-            lifecycle_jobs_by_session[session_id] = lifecycle_jobs
-            # 保留完整文件格式／协议错误优先于 owner 冲突的原归因顺序。
-            if owner_error is not None:
-                raise owner_error
-
-        # 先校验全部 Trace 的 owner，再调用恢复端口或写入终态，避免跨会话冲突留下部分副作用。
-        for session_id, lifecycle_jobs in lifecycle_jobs_by_session.items():
-            for job_id in lifecycle_jobs:
-                owner = job_owners.get(job_id)
-                if owner is not None and owner[0] != session_id:
-                    raise RuntimeError(
-                        f"Job 终态 Trace 与 started owner 冲突: job_id={job_id!r}, "
-                        f"trace_session={session_id!r}, owner={owner!r}"
-                    )
-
-        return job_owners
-
     async def reconcile_stale_executions(self) -> int:
         """保留首个 Provider 前的原 runtime 准入，恢复安全 checkpoint，其余执行标为丢失。"""
         self._startup_reconciliation_errors = []
         reconciled = 0
         resumed_job_ids: set[str] = set()
-        job_owners = await run_sync_shielded(self._read_trace_job_owners)
-
-        # 先恢复门，再装载任何队列或启动自动化；暂停意图不因原协程丢失而消失。
-        self._job_service.restore_paused_threads(await self._execution_queue_service.pauses())
-
-        records = await self._execution_queue_service.records()
+        stream_sessions = await self._message_stream_store.prepare_activity_indexes()
+        pauses, records = await self._execution_queue_service.startup_state()
+        writer = self._terminal_status_writer
+        pending = []
+        active_job_ids: set[str] = set()
         for record in records:
             admission = record.cursor.admission
-            owner = (admission.session_id, admission.thread_id)
-            traced_owner = job_owners.get(admission.job_id)
-            if traced_owner is not None and traced_owner != owner:
-                raise RuntimeError(f"执行队列与 Trace owner 冲突: job_id={admission.job_id}, queue={owner}, trace={traced_owner}")
-        for record in records:
-            admission = record.cursor.admission
-            if self._terminal_status_writer is None:
+            if admission.job_id in active_job_ids:
+                raise RuntimeError(f"活跃执行队列中的 Job owner 冲突: job_id={admission.job_id}")
+            active_job_ids.add(admission.job_id)
+            if writer is None:
                 raise RuntimeError("启动恢复缺少 canonical terminal owner")
-            committed = await run_sync_shielded(
-                self._terminal_status_writer.execution_terminal_result, admission,
-            )
-            if committed is not None:
-                # 原 convergence 的 execution 更新已由同事务 trigger 收尾队列。
-                # 不重建 Job、不读取 checkpoint、不追加矛盾的失联 Trace。
-                continue
-            if record.phase == "queued":
-                continue
+            committed = await run_sync_shielded(writer.execution_terminal_result, admission)
+            if committed is None and record.phase != "queued":
+                pending.append(record)
+
+        # 原终态事务已负责收尾队列。校验全部活跃准入后再恢复门和未结执行。
+        self._job_service.restore_paused_threads(pauses)
+        for record in pending:
             admission = record.cursor.admission
             claim = await self._execution_queue_service.claim(record)
             if claim is None:
@@ -253,8 +199,7 @@ class WorkspaceRuntimeLifecycleService:
                         if self._terminal_status_writer is None:
                             raise RuntimeError("无法安全恢复的执行缺少 canonical terminal owner")
                         await self._message_stream_store.reconcile_job_tools(
-                            session_id=admission.session_id, thread_id=admission.thread_id, job_id=job.job_id,
-                            terminal_status_writer=self._terminal_status_writer,
+                            admission=admission, terminal_status_writer=self._terminal_status_writer,
                         )
                         if not self._terminal_status_writer.mark_job_terminal_status(
                             session_id=admission.session_id, thread_id=admission.thread_id,
@@ -281,6 +226,7 @@ class WorkspaceRuntimeLifecycleService:
                     await claim.close()
         reconciled += await self._message_stream_store.reconcile_unfinished_streams(
             resumed_job_ids=resumed_job_ids, terminal_status_writer=self._terminal_status_writer,
+            prepared_sessions=stream_sessions,
         )
         return reconciled
 

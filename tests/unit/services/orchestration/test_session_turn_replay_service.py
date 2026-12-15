@@ -9,6 +9,7 @@ from uuid import uuid4
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
+from app.abstractions.job_service import ThreadNotIdleError
 from app.core.checkpoint_config import build_checkpoint_config
 from app.core.execution_admission_context import execution_admission_scope
 from app.core.session_control_store.contracts import (
@@ -23,6 +24,7 @@ from app.schemas.internal_v2.common import JobStatus, RunMode
 from app.schemas.internal_v2.job import JobDispatchSnapshotDTO, JobDTO
 from app.schemas.internal_v2.message import MessageReplayRequest, MessageRunAccepted
 from app.services.business.job.input_admission import ThreadInputAdmission
+from app.services.business.job.lifecycle import TERMINAL_JOB_STATUSES
 from app.services.infrastructure.rollout_context.checkpoint.codec.message_channel import (
     checkpoint_messages,
 )
@@ -68,22 +70,16 @@ def _job(message_id: str, status: JobStatus, *, job_id: str = "job_target") -> d
 class FakeJobService:
     def __init__(self, jobs: list[JobDTO]) -> None:
         self.jobs = jobs
-        self.thread_input_admission = ThreadInputAdmission().hold
+        self.admission = ThreadInputAdmission()
 
-    async def list(self, session_id: str | None = None) -> list[JobDTO]:
-        return [
-            job
-            for job in self.jobs
-            if session_id is None or job.session_id == session_id
-        ]
-
-
-class FakeTraceEventStore:
-    def __init__(self, events: list[object] | None = None) -> None:
-        self.events = events or []
-
-    def iter_message_job_events(self, session_id: str, message_id: str) -> list[object]:
-        return self.events
+    async def run_thread_idle_operation(self, session_id, thread_id, operation):
+        async with self.admission.hold(session_id, thread_id):
+            if any(
+                (job.session_id, job.thread_id) == (session_id, thread_id)
+                and job.status not in TERMINAL_JOB_STATUSES for job in self.jobs
+            ):
+                raise ThreadNotIdleError("线程仍有执行")
+            return await operation()
 
 
 class RecordingDispatcher:
@@ -218,9 +214,9 @@ async def _build_service(
     tmp_path,
     session_bundle_factory,
     jobs: list[dict[str, object]],
-    trace_events: list[object] | None = None,
     *,
     second_reply_content: str | list[str | dict[str, object]] = "第二答",
+    include_tool_history: bool = True,
 ):
     session_bundle_factory(tmp_path, "ses_019c205391bb7a4b81b6728df70f63e6")
     saver = RolloutCheckpointSaver(sessions_dir=tmp_path)
@@ -263,15 +259,18 @@ async def _build_service(
     second_admission = saver.execution_admission(
         owner.session_id, thread_id=owner.thread_id, execution_id="execution-turn-2",
     )
-    second_messages = [
-        *first_messages,
-        HumanMessage(id="msg_2", content="第二问", response_metadata=_metadata("msg_2")),
+    tool_history = [
         AIMessage(
             id="assistant-call-1",
             content="",
             tool_calls=[{"id": "call_1", "name": "read_file", "args": {}}],
         ),
         ToolMessage(id="tool-result-1", content="partial", tool_call_id="call_1"),
+    ] if include_tool_history else []
+    second_messages = [
+        *first_messages,
+        HumanMessage(id="msg_2", content="第二问", response_metadata=_metadata("msg_2")),
+        *tool_history,
         AIMessage(id="assistant_2", content=second_reply_content, response_metadata=_metadata("assistant_2")),
     ]
     await _put_checkpoint(
@@ -299,7 +298,6 @@ async def _build_service(
             resolve_thread_input_selection=resolve_thread_input_selection),
         job_service=FakeJobService([JobDTO(thread_id=owner.thread_id, **job) for job in jobs]),
         dispatcher=dispatcher,
-        trace_event_store=FakeTraceEventStore(trace_events),
     )
     return service, saver, dispatcher
 
@@ -486,6 +484,9 @@ async def test_replay_rejects_a_changed_frozen_range_before_branch_or_admission(
         frozen_provider_prepare, tmp_path, session_bundle_factory, [],
     )
     owner = saver.forks.source.resolve_main_thread_owner("ses_019c205391bb7a4b81b6728df70f63e6")
+    assert saver.mark_turn_terminal_status(
+        session_id=owner.session_id, thread_id=owner.thread_id, turn_id="turn-2", status="failed",
+    )
     storage = saver._storage.storage
 
     def read_boundary_state():
@@ -510,7 +511,7 @@ async def test_replay_rejects_a_changed_frozen_range_before_branch_or_admission(
     with pytest.raises(ValueError, match="replay-source-conflict"):
         await service.replay_turn(
             owner.session_id, "turn-2",
-            MessageReplayRequest(action="edit_and_continue", content="仍是已冻结的切点", acknowledge_context_only=True),
+            MessageReplayRequest(action="retry_failed", acknowledge_context_only=True),
         )
     assert read_boundary_state() == before
     assert dispatcher.dispatched_message_id == ""
@@ -542,17 +543,21 @@ async def test_regenerate_last_reply_reuses_original_prompt(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure_status", [JobStatus.failed, JobStatus.timed_out])
+@pytest.mark.parametrize("failure_status", ["failed", "timed_out", "execution_lost"])
 async def test_retry_failed_clears_partial_tool_messages(
     tmp_path,
     session_bundle_factory,
-    failure_status: JobStatus,
+    failure_status: str,
     frozen_provider_prepare,
 ) -> None:
     service, saver, dispatcher = await _build_service(frozen_provider_prepare,
         tmp_path,
         session_bundle_factory,
-        [_job("msg_2", failure_status)],
+        [], include_tool_history=failure_status != "execution_lost",
+    )
+    owner = saver.forks.source.resolve_main_thread_owner("ses_019c205391bb7a4b81b6728df70f63e6")
+    assert saver.mark_turn_terminal_status(
+        session_id=owner.session_id, thread_id=owner.thread_id, turn_id="turn-2", status=failure_status,
     )
 
     result = await service.replay_message(
@@ -585,83 +590,33 @@ async def test_retry_failed_clears_partial_tool_messages(
 
 
 @pytest.mark.asyncio
-async def test_retry_failed_uses_persisted_trace_after_job_service_restart(
-    tmp_path,
-    session_bundle_factory,
-    frozen_provider_prepare,
+@pytest.mark.parametrize(("latest_outcome", "reason"), [
+    (None, "没有已提交终态"),
+    ("completed_empty", "不是失败轮次"),
+    ("cancelled", "不是失败轮次"),
+])
+async def test_retry_uses_latest_execution_even_when_an_earlier_attempt_timed_out(
+    tmp_path, session_bundle_factory, frozen_provider_prepare, latest_outcome, reason,
 ) -> None:
-    service, _, _ = await _build_service(frozen_provider_prepare,
-        tmp_path,
-        session_bundle_factory,
-        [],
-        trace_events=[
-            SimpleNamespace(
-                type="job_created",
-                job_id="job_persisted_failure",
-                payload=SimpleNamespace(message_id="msg_2"),
-            ),
-            SimpleNamespace(
-                type="job_failed",
-                job_id="job_persisted_failure",
-                payload=SimpleNamespace(error="模型失败"),
-            ),
-        ],
+    service, saver, dispatcher = await _build_service(
+        frozen_provider_prepare, tmp_path, session_bundle_factory, [],
     )
-
-    assert await service._turn_has_failed("ses_019c205391bb7a4b81b6728df70f63e6", "msg_2") is True
-
-
-@pytest.mark.asyncio
-async def test_retry_failed_accepts_execution_lost_session_interrupted_trace(
-    tmp_path,
-    session_bundle_factory,
-    frozen_provider_prepare,
-):
-    service, _, _ = await _build_service(frozen_provider_prepare,
-        tmp_path,
-        session_bundle_factory,
-        [],
-        trace_events=[
-            SimpleNamespace(
-                type="job_created",
-                job_id="job_lost",
-                payload=SimpleNamespace(message_id="msg_2"),
-            ),
-            SimpleNamespace(
-                type="session_interrupted",
-                job_id="job_lost",
-                payload=SimpleNamespace(
-                    phase="process_exit",
-                    code="execution_lost",
-                ),
-            ),
-        ],
+    owner = saver.forks.source.resolve_main_thread_owner("ses_019c205391bb7a4b81b6728df70f63e6")
+    assert saver.mark_turn_terminal_status(
+        session_id=owner.session_id, thread_id=owner.thread_id, turn_id="turn-2", status="timed_out",
     )
-
-    assert await service._turn_has_failed("ses_019c205391bb7a4b81b6728df70f63e6", "msg_2") is True
-
-
-@pytest.mark.asyncio
-async def test_retry_requires_failed_or_timed_out_job(
-    tmp_path,
-    session_bundle_factory,
-    frozen_provider_prepare,
-) -> None:
-    service, _, _ = await _build_service(frozen_provider_prepare,
-        tmp_path,
-        session_bundle_factory,
-        [_job("msg_2", JobStatus.completed)],
-    )
-
-    with pytest.raises(ValueError, match="不是失败轮次"):
-        await service.replay_message(
-            "ses_019c205391bb7a4b81b6728df70f63e6",
-            "msg_2",
-            MessageReplayRequest(
-                action="retry_failed",
-                acknowledge_context_only=True,
-            ),
+    resumed = saver.resume_turn(owner.session_id, thread_id=owner.thread_id, turn_id="turn-2", job_id="job_resumed")
+    if latest_outcome is not None:
+        saver.converge_execution(
+            owner.session_id, thread_id=owner.thread_id, turn_id="turn-2",
+            execution_id=resumed["execution_id"], outcome=latest_outcome, turn_status=latest_outcome,
         )
+    before = await _read_latest(saver)
+    request = MessageReplayRequest(action="retry_failed", acknowledge_context_only=True)
+    with pytest.raises(ValueError, match=reason):
+        await service.replay_turn(owner.session_id, "turn-2", request)
+    assert await _read_latest(saver) == before
+    assert dispatcher.dispatched_message_id == ""
 
 
 @pytest.mark.asyncio

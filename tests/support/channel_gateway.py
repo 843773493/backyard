@@ -8,7 +8,6 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
@@ -19,6 +18,7 @@ from urllib.parse import urlsplit
 import commentjson
 import httpx
 import pytest
+from boxteam_process_runtime import bounded_command_args
 
 from app.testing.model_stream import build_cassette, chat_completion_frames
 from tests.harness.python.run_context import TestRunContext
@@ -71,12 +71,8 @@ def _run_bun(
     cwd: Path,
     timeout_seconds: int,
 ) -> subprocess.CompletedProcess[str]:
-    supervisor = context.project_root / "app/runtime" / (
-        "windows_job.py" if os.name == "nt" else "posix_job.py"
-    )
     command = [
-        sys.executable,
-        str(supervisor),
+        *bounded_command_args(context.project_root),
         "--memory-limit-kb",
         "4194304",
         "--timeout-seconds",

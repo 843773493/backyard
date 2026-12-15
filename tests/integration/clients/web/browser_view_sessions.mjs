@@ -176,11 +176,11 @@ async function verifyHistoryBootstrap(page, expectCache, open) {
     let cachedControlCount = 0;
     if (expectCache) {
       await expect(cached).toBeVisible();
-      const sync = thread.locator('[data-status-section="system"]');
-      await expect(sync).toHaveText("提示 1");
-      await sync.click();
-      await expect(thread.locator('[data-status-panel="system"]')).toContainText("正在显示本机历史缓存");
-      assert.equal(await cached.locator(".native-thread-status").count(), 0, "同步状态不插入 transcript 顶部");
+      const sync = thread.locator('[data-status-section="availability"]');
+      await expect(sync).toBeVisible();
+      await expect(thread.getByTestId("thread-status")).toHaveCount(1);
+      await expect(thread.locator('[data-status-section="system"]')).toHaveCount(0);
+      assert.equal(await cached.getByTestId("thread-status").count(), 0, "同步状态不插入 transcript 顶部");
       // Playwright 的 disabled matcher 只识别表单控件，不识别 fieldset 自身。
       await expect(cached.locator("fieldset")).toHaveJSProperty("disabled", true);
       const controls = await cached.locator("fieldset button, fieldset input, fieldset select, fieldset textarea").evaluateAll(nodes =>
@@ -214,7 +214,7 @@ async function verifyHistoryBootstrap(page, expectCache, open) {
     } else {
       await expect(cached).toHaveCount(0);
       await expect(thread.locator(".chat-turn")).toHaveCount(0);
-      await expect(thread.locator(".chat-stream-empty-title")).toHaveText("正在加载最新 Turn");
+      await expect(thread.locator('[data-status-section="availability"]')).toBeVisible();
     }
     const responseReady = page.waitForResponse(response => {
       const request = response.request();
@@ -291,15 +291,18 @@ async function completeNotificationJob(page, content) {
 }
 
 async function assertUnreadSearch(page) {
-  await page.getByRole("button", { name: "会话部分", exact: true }).hover();
-  await page.getByRole("toolbar", { name: "会话操作", exact: true })
-    .getByRole("button", { name: "搜索会话", exact: true }).click();
+  const header = page.getByRole("button", { name: "会话部分", exact: true });
+  const searchButton = page.getByRole("toolbar", { name: "会话操作", exact: true })
+    .getByRole("button", { name: "搜索会话", exact: true });
+  await header.hover();
+  await searchButton.click();
   const searchReady = page.waitForResponse(response => {
     const url = new URL(response.url());
     return response.request().method() === "POST" && url.pathname === "/api/gateway/search"
       && response.request().postDataJSON().queries.some(query => query.category === "catalog" && query.query === notificationSessionId);
   });
   const searchBox = page.getByRole("searchbox", { name: "查找会话", exact: true });
+  await expect(searchBox).toBeFocused();
   await searchBox.fill(notificationSessionId);
   const response = await searchReady;
   assert.equal(response.status(), 200, await response.text());
@@ -323,7 +326,16 @@ async function assertUnreadSearch(page) {
   await expect(searchResult).toHaveCount(1);
   await expect(searchResult.getByRole("status", { name: "会话有未读结果", exact: true })).toBeVisible();
   unreadReadProof.search = { requestId, gatewayId, workspaceId, sessionId: node.session_id };
+  await header.hover();
+  await searchButton.click();
+  await expect(searchBox).toBeHidden();
+  await expect(notificationRow(page)).toBeVisible();
+  await header.hover();
+  await searchButton.click();
+  await expect(searchBox).toBeFocused();
+  await expect(searchBox).toHaveValue("");
   await searchBox.press("Escape");
+  await expect(searchBox).toBeHidden();
 }
 
 async function verifyUnreadReplies(pageB) {

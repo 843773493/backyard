@@ -294,6 +294,26 @@ class WorkspaceStateStoreApplyMixin:
             ).fetchone()
         return self._apply_journal_from_row(row) if row is not None else None
 
+    def read_authorized_apply_effects(
+        self, *, config_domain: str, apply_id: str, candidate_id: str, attempt_id: str, fencing_token: str,
+    ) -> list[dict[str, object]]:
+        """在同一 SQLite 读快照中核对在途应用权与原准备记录。"""
+        with self._read_connection() as connection:
+            row = connection.execute(
+                """
+                SELECT claim.lease_expires_at, journal.side_effects_json
+                FROM config_apply_claim AS claim
+                JOIN config_apply_journal AS journal USING (config_domain, apply_id, candidate_id, attempt_id, owner)
+                WHERE claim.config_domain = ? AND claim.apply_id = ?
+                  AND claim.candidate_id = ? AND claim.attempt_id = ?
+                  AND claim.fencing_token = ? AND journal.state = 'applying'
+                """,
+                (config_domain, apply_id, candidate_id, attempt_id, fencing_token),
+            ).fetchone()
+        if row is None or datetime.fromisoformat(row[0]) <= datetime.now(UTC):
+            raise ConfigConflictError("插件候选的原配置应用权已失效")
+        return cast(list[dict[str, object]], json.loads(row[1]))
+
     def list_config_apply_journals(
         self,
         *,

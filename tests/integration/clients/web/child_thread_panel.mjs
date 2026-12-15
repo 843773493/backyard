@@ -1,12 +1,16 @@
 import { observeRealtime } from "../../../support/workbench/realtime.mjs";
 import assert from "node:assert/strict";
-import { writeFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { mkdir, unlink, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import process from "node:process";
+import { promisify } from "node:util";
 import { chromium } from "playwright";
 import { expect } from "playwright/test";
 import { TestRunContext } from "../../../harness/js/run-context.mjs";
 import { parseTaggedContextSources } from "../../../support/context_sources.mjs";
 import { openSessionThreads } from "../../../support/workbench/session-navigation.mjs";
+import { testControl } from "../../../support/e2e_control/browser_client.mjs";
 
 function requiredEnvironment(name) {
   const value = process.env[name];
@@ -23,6 +27,8 @@ let threadOwner;
 let browser;
 let context;
 let page;
+let pageSocket;
+let observeQueueFrame;
 const resultPath = requiredEnvironment("BOXTEAM_BROWSER_RESULT_PATH");
 const screenshotPath = requiredEnvironment("BOXTEAM_BROWSER_SCREENSHOT_PATH");
 // 与 child-thread-delegate cassette 的脚本化序列保持一致。
@@ -34,6 +40,8 @@ const parentFinalText = "子代理任务已完成。";
 const childFinalText = "子线程已完成示例任务。";
 const reportFinalText = "已收到子线程执行结果。";
 const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined;
+const contrastPort = process.env.BOXTEAM_BROWSER_CONTRAST_PORT;
+const deletionOnly = process.env.BOXTEAM_CHILD_THREAD_SCENARIO === "deletion";
 
 async function localToken(page) {
   return page.evaluate(async () => {
@@ -139,6 +147,236 @@ async function createSessionThroughGateway(page, workspaceId) {
   return sessionId;
 }
 
+async function forkChildren(sessionId, headers, title, count) {
+  const path = `/api/v1/sessions/${sessionId}`;
+  const mode = "full_rollout_copy";
+  const { data: point } = await api(page, `${path}/fork-source-point?mode=${mode}`);
+  const children = [];
+  for (let index = 0; index < count; index++) {
+    const { data } = await api(page, `${path}/fork-context`, {
+      method: "POST", headers, body: JSON.stringify({
+        idempotency_key: crypto.randomUUID(), source_uri: point.source_uri,
+        source_view_id: point.source_view_id, source_view_revision: point.source_view_revision,
+        target_container_uri: point.child_container_uri, mode, title,
+      }),
+    });
+    children.push(data.thread_id);
+  }
+  return children;
+}
+
+async function verifyQueueDeletion(headers) {
+  const session = await createSessionThroughGateway(page, expectedWorkspaceId);
+  const sibling = threadOwner.thread_id;
+  const [child] = await forkChildren(session, headers, "删除前有队列", 1);
+  const path = `/api/v1/sessions/${session}`;
+  const pending = async (thread) => (await api(page, path + "/pending-requests"
+    + (thread ? `?thread_id=${thread}` : ""))).data;
+  const enqueue = async (thread, content) => {
+    const reply = await api(page, `${path}/threads/${thread}/messages`, {
+      method: "POST", headers, body: JSON.stringify({
+        operation_id: `op_${crypto.randomUUID().replaceAll("-", "")}`,
+        message: { role: "user", content }, run: {},
+      }),
+    });
+    assert.equal(reply.data.disposition, "queued");
+    assert.equal(reply.data.job_id, null);
+    return reply.request_id;
+  };
+  // 使用正式暂停推进入口保留已提交队列，无须卡住模型或伪造待处理记录。
+  for (const thread of [sibling, child]) {
+    const { data } = await api(page, `/api/v1/jobs/control?session_id=${session}&thread_id=${thread}`, {
+      method: "POST", headers, body: JSON.stringify({ action: "pause", expected_execution_id: null }),
+    });
+    assert.equal(data.advancement_paused, true);
+  }
+  await selectSession(page, session, 1);
+  let priorFrame;
+  let holdAfter;
+  let delayed;
+  let replayed = false;
+  let replayVersion;
+  observeQueueFrame = (frame, message, socket) => {
+    if (frame.event !== "pending" || frame.data?.thread_id !== sibling) return;
+    if (!priorFrame && frame.data.requests.length === 1) priorFrame = frame;
+    if (holdAfter !== undefined && !delayed && frame.data.requests.length === 1
+        && frame.data.snapshot_version > holdAfter) {
+      delayed = { message, version: frame.data.snapshot_version };
+      return true;
+    }
+    if (!replayed && delayed && frame.data.requests.length === 2) {
+      assert.ok(frame.data.snapshot_version > delayed.version);
+      // 只调整真实帧顺序，每个 Gateway 实际计费的帧仍只交付一次。
+      socket.send(message);
+      socket.send(delayed.message);
+      replayVersion = delayed.version;
+      replayed = true;
+      return true;
+    }
+  };
+  try {
+    await enqueue(sibling, "兄弟队列原消息");
+    await enqueue(child, "删除目标第一条");
+    await enqueue(child, "删除目标第二条");
+    const queue = parentThread.locator('[data-status-section="queue"]');
+    await expect(queue).toHaveText("队列 1");
+    await expect.poll(() => priorFrame?.data.requests[0].content).toBe("兄弟队列原消息");
+    const [before, beforeSibling, beforeChild] = await Promise.all([pending(), pending(sibling), pending(child)]);
+    assert.ok(beforeChild.thread_revision > beforeSibling.thread_revision);
+    assert.deepEqual(new Set(before.requests.map(entry => entry.thread_id)), new Set([sibling, child]));
+
+    const panel = await openSessionThreads(page, { workspaceId: expectedWorkspaceId, sessionId: session });
+    await panel.locator(`article[data-thread-id="${child}"] .child-thread-main`).press("Shift+F10");
+    const menuItem = page.getByRole("menuitem", { name: "删除 Thread", exact: true });
+    await expect(menuItem).toBeVisible();
+    await page.keyboard.press("End");
+    await expect(menuItem).toBeFocused();
+    await page.keyboard.press("Enter");
+    const deleting = page.waitForResponse(response => response.request().method() === "PUT"
+      && new URL(response.url()).pathname === `${path}/threads/${child}/deletion`);
+    await page.getByRole("dialog", { name: "删除 Thread", exact: true }).getByRole("button", { name: "删除", exact: true }).click();
+    const response = await deleting;
+    assert.equal(response.status(), 200, await response.text());
+    assert.equal((await response.json()).data.state, "deleting");
+    await expect(panel.locator(`article[data-thread-id="${child}"]`)).toHaveCount(0);
+    const after = await pending();
+    assert.ok(after.snapshot_version > before.snapshot_version);
+    assert.deepEqual(after.requests.map(entry => entry.thread_id), [sibling]);
+    assert.deepEqual(await pending(sibling), beforeSibling);
+    await expect(queue).toHaveText("队列 1");
+
+    holdAfter = beforeSibling.snapshot_version;
+    const entry = beforeSibling.requests[0];
+    const { data: changed } = await api(page, `${path}/pending-requests/${entry.message_id}/policy`, {
+      method: "PATCH", headers, body: JSON.stringify({
+        thread_id: sibling, expected_thread_revision: beforeSibling.thread_revision,
+        queue_dispatch_policy: "after_execution_interrupt",
+      }),
+    });
+    await expect.poll(() => delayed?.version).toBe(changed.snapshot_version);
+
+    const requestId = await enqueue(sibling, "删除以后增加的兄弟队列消息");
+    const [latest, latestSibling] = await Promise.all([pending(), pending(sibling)]);
+    assert.ok(latest.snapshot_version > after.snapshot_version);
+    assert.ok(latestSibling.thread_revision > beforeSibling.thread_revision);
+    assert.deepEqual(latest.requests.map(entry => entry.thread_id), [sibling, sibling]);
+    await expect.poll(() => replayed).toBe(true);
+    await expect(queue).toHaveText("队列 2");
+    await queue.click();
+    const queueDetails = parentThread.locator('[data-status-panel="queue"]');
+    await expect(queueDetails).toContainText("兄弟队列原消息");
+    await expect(queueDetails).toContainText("删除以后增加的兄弟队列消息");
+    await expect(queueDetails).not.toContainText("删除目标");
+    return { requestId, before: before.snapshot_version, after: after.snapshot_version,
+      latest: latest.snapshot_version, replayVersion, siblingVersion: latestSibling.snapshot_version };
+  } finally {
+    observeQueueFrame = undefined;
+  }
+}
+
+async function verifyParentHandoff(headers, failParent = false) {
+  const session = await createSessionThroughGateway(page, expectedWorkspaceId);
+  const title = failParent ? "父删除失败接续测试" : "父删除接续测试";
+  const [child] = await forkChildren(session, headers, title, 1);
+  await selectSession(page, session, 1);
+  const panel = await openSessionThreads(page, { gatewayId: expectedGatewayId, workspaceId: expectedWorkspaceId, sessionId: session });
+  await panel.locator(`article[data-thread-id="${child}"] .child-thread-main`).press("Shift+F10");
+  const childDelete = page.getByRole("menuitem", { name: "删除 Thread", exact: true });
+  await expect(childDelete).toBeVisible();
+  await page.keyboard.press("End");
+  await expect(childDelete).toBeFocused();
+  await page.keyboard.press("Enter");
+  const dialog = page.getByRole("dialog", { name: "删除 Thread", exact: true });
+  await expect(dialog).toContainText(title);
+  const confirm = dialog.getByRole("button", { name: "删除", exact: true });
+  const parent = `op_${crypto.randomUUID().replaceAll("-", "")}`;
+  const barrier = { operation_id: parent, phase: `deletion.drain_waiting/${session}` };
+  const childPath = `/api/v1/sessions/${session}/threads/${child}/deletion`;
+  const parentRead = new URL("/api/v1/session-catalog/operations", baseUrl);
+  parentRead.searchParams.set("operation_id", parent);
+  const readHeaders = { ...headers, "X-Local-Token": await localToken(page),
+    "X-BoxTeam-Target-Gateway-Id": expectedGatewayId };
+  let conflictPath;
+  const heldChild = Promise.withResolvers();
+  const deliverChild = Promise.withResolvers();
+  const observeResponse = response => new URL(response.url()).pathname === childPath;
+  let childWrites = 0;
+  const countChildWrite = request => {
+    if (request.method() === "PUT" && new URL(request.url()).pathname === childPath) childWrites++;
+  };
+  page.on("request", countChildWrite);
+  await page.route(`**${childPath}`, async route => {
+    const response = await route.fetch();
+    heldChild.resolve((await response.json()).data);
+    await deliverChild.promise;
+    await route.fulfill({ response });
+  }, { times: 1 });
+  await testControl({ action: "arm", ...barrier });
+  try {
+    await confirm.click();
+    const childReceipt = await heldChild.promise;
+    assert.equal(childReceipt.state, "deleting");
+    const unknownPath = `/api/v1/sessions/${session}/threads/thr_${Bun.randomUUIDv7().replaceAll("-", "")}/deletion`;
+    const unknownOperation = `op_${crypto.randomUUID().replaceAll("-", "")}`;
+    assert.equal((await api(page, `${unknownPath}?operation_id=${unknownOperation}`)).data, null);
+    const { data: snapshot } = await api(page, "/api/v1/session-catalog/snapshot");
+    await api(page, "/api/v1/session-catalog/operations:enqueue", { method: "POST", headers, body: JSON.stringify({
+      intents: [{ client_operation_id: parent, client_sequence: 1, kind: "delete_session",
+        target_node_id: session, base_catalog_revision: snapshot.catalog_revision }],
+    }) });
+    await testControl({ action: "acknowledged", ...barrier });
+    const pendingRead = page.waitForResponse(response => observeResponse(response) && response.request().method() === "GET");
+    deliverChild.resolve();
+    const pending = (await (await pendingRead).json()).data;
+    assert.equal(pending.parent_operation_id, parent);
+    assert.equal(pending.parent_settlement, "pending");
+    await expect(page.locator(".statusbar").getByText(`${title} · 所属会话正在删除。`)).toBeVisible();
+    await expect(parentThread).toHaveCount(0);
+    assert.ok(pageSocket, "断线前须已连接真实 Gateway");
+    await context.setOffline(true);
+    await pageSocket.close();
+    if (failParent) {
+      // 隔离测试工作区内阻止本次操作建立隔离目录，原控制库与历史保持可读。
+      const directory = join(requiredEnvironment("BOXTEAM_BROWSER_WORKSPACE_ROOT"), ".boxteam/sessions/.deleting");
+      await mkdir(directory, { recursive: true });
+      const candidate = join(directory, parent);
+      await writeFile(candidate, "测试隔离目录冲突", { flag: "wx" });
+      conflictPath = candidate;
+    }
+    await testControl({ action: "release", ...barrier });
+    const terminalState = failParent ? "repair_required" : "settled";
+    await waitUntil(async () => {
+      // 从独立请求上下文观察原导航 owner，浏览器保持离线。
+      const response = await context.request.get(parentRead.href, { headers: readHeaders, timeout: 5000 });
+      assert.equal(response.status(), 200, await response.text());
+      const { data } = await response.json();
+      return data.items[0]?.settlement === terminalState;
+    }, `父删除进入 ${terminalState}`);
+    const terminalRead = page.waitForResponse(response => observeResponse(response) && response.request().method() === "GET");
+    await context.setOffline(false);
+    const response = await terminalRead;
+    const terminal = (await response.json()).data;
+    assert.equal(terminal.parent_settlement, terminalState);
+    assert.equal(terminal.parent_operation_id, parent);
+    if (failParent) {
+      assert.equal(terminal.error_code, "delete_settlement_repair_required");
+      assert.match(terminal.error_detail, /FileExistsError/);
+    }
+    // 原版 toast 折叠长错误正文，这里核对可见摘要与同一次回执的详细原因。
+    const feedback = failParent ? terminal.error_detail.split(":")[0] : "所属会话已删除。";
+    await expect(page.locator(".notifications-toasts").getByText(`${title} · ${feedback}`)).toBeVisible();
+    assert.equal(childWrites, 1);
+    return { childWrites, pendingRevision: pending.parent_receipt_revision, terminalRevision: terminal.parent_receipt_revision,
+      terminalState, requestId: response.headers()["x-request-id"] };
+  } finally {
+    deliverChild.resolve();
+    if (conflictPath) await unlink(conflictPath);
+    await context.setOffline(false);
+    await testControl({ action: "release", ...barrier });
+    page.off("request", countChildWrite);
+  }
+}
+
 async function selectSession(page, sessionId, expectedTraceCount) {
   const sessionButton = page.locator(`button[data-session-id="${sessionId}"]`);
   await sessionButton.waitFor({ state: "visible", timeout: 30_000 });
@@ -196,6 +434,168 @@ async function waitForChildThreadItem(panel) {
   return item;
 }
 
+async function checkThreadListContrast(menuRow) {
+  if (!contrastPort) return;
+  const check = async (name, selector) => {
+    const { stdout, stderr } = await promisify(execFile)("bun", ["run", "check:theme-contrast", "--", page.url(),
+      "--cdp", `http://127.0.0.1:${contrastPort}`, "--selector", selector], { timeout: 25_000 });
+    await writeFile(join(dirname(resultPath), `child-thread-${name}.log`), stdout + stderr);
+  };
+  for (const [name, scheme] of [["Light Modern", "vs"], ["Dark Modern", "vs-dark"]]) {
+    const selecting = page.evaluate(() => globalThis.workbench.commands.executeCommand("workbench.action.selectTheme"));
+    const picker = page.locator(".quick-input-widget input");
+    await expect(picker).toBeVisible();
+    await picker.fill(name);
+    await page.locator(".quick-input-list .monaco-list-row").filter({ hasText: name }).first().click();
+    await selecting;
+    await expect(page.locator(".monaco-workbench").first()).toHaveClass(new RegExp(`(?:^| )${scheme}(?: |$)`));
+    await check(`contrast-${scheme}`, ".boxteam-react-surface >> .child-thread-list");
+    await page.screenshot({ path: join(dirname(resultPath), `child-thread-panel-${scheme}.png`) });
+    if (menuRow) {
+      await menuRow.press("Shift+F10");
+      const deleteItem = page.getByRole("menuitem", { name: "删除 Thread", exact: true });
+      await expect(deleteItem).toBeVisible();
+      await page.keyboard.press("End");
+      await expect(deleteItem).toBeFocused();
+      await check(`menu-contrast-${scheme}`, ".monaco-menu-container");
+      await page.screenshot({ path: join(dirname(resultPath), `child-thread-menu-${scheme}.png`) });
+      await page.keyboard.press("Escape");
+      await expect(deleteItem).toBeHidden();
+    }
+  }
+}
+
+async function verifyThreadDeletion(childThreadId, title) {
+  const panel = await openThreadNavigation();
+  const activeRow = panel.locator(`article[data-thread-id="${childThreadId}"] .child-thread-main`);
+  const mainRow = panel.locator(".child-thread-owner-item .child-thread-main");
+  const mainDelete = page.getByRole("menuitem", { name: "永久删除会话", exact: true });
+  const childDelete = page.getByRole("menuitem", { name: "删除 Thread", exact: true });
+  const menuMs = [];
+  for (let sample = 0; sample < 20; sample++) {
+    const started = performance.now();
+    if (sample % 2) await activeRow.press("Shift+F10");
+    else await activeRow.click({ button: "right" });
+    await expect(childDelete).toBeVisible();
+    await page.keyboard.press("End");
+    await expect(childDelete).toBeFocused();
+    menuMs.push(performance.now() - started);
+    await page.keyboard.press("Escape");
+    await expect(childDelete).toBeHidden();
+  }
+  await mainRow.click({ button: "right" });
+  await mainDelete.click({ delay: 120 });
+  const sessionConfirm = page.getByRole("dialog", { name: "永久删除会话", exact: true });
+  await expect(sessionConfirm).toContainText("级联删除整棵子会话树");
+  await sessionConfirm.getByRole("button", { name: "取消", exact: true }).click();
+
+  const peerContext = await browser.newContext({ viewport: { width: 1230, height: 940 } });
+  scope.addCleanup("删除订阅端 Chromium context", () => peerContext.close());
+  const peer = await peerContext.newPage();
+  let peerSocket;
+  let connections = 0;
+  let priorSelection;
+  let replayed = false;
+  await peer.routeWebSocket("**/api/gateway/realtime", socket => {
+    peerSocket = socket;
+    connections++;
+    const upstream = socket.connectToServer();
+    upstream.onMessage(message => {
+      const frame = typeof message === "string" ? JSON.parse(message) : null;
+      socket.send(message);
+      if (frame?.event !== "thread_selection" || frame.data?.thread_id !== childThreadId) return;
+      if (!frame.data.thread_delete_operation) priorSelection = frame.data;
+      else if (!replayed && priorSelection) {
+        // 用之前同一 Thread 的真实快照模拟迟到，保留新连接的帧信封。
+        replayed = true;
+        socket.send(JSON.stringify({ ...frame, data: priorSelection }));
+      }
+    });
+  });
+  await openWorkbenchPage(peer);
+  const uri = `boxteam-thread://${expectedGatewayId}/${expectedWorkspaceId}/${result.sessionId}/${childThreadId}`;
+  const peerPane = peer.locator(`section.boxteam-thread[data-thread-id="${childThreadId}"]`);
+  const opened = performance.now();
+  await peer.evaluate(uri => globalThis.workbench.commands.executeCommand("_workbench.open", uri, [undefined, { pinned: true }]), uri);
+  const peerInput = peerPane.getByTestId("composer-input");
+  await expect(peerInput).toBeEditable();
+  const openMs = performance.now() - opened;
+  await expect.poll(() => priorSelection?.thread_id).toBe(childThreadId);
+  await peerInput.fill("删除前另一窗口的草稿");
+  const resources = peerPane.getByRole("button", { name: "切换会话资源", exact: true });
+  if (await resources.getAttribute("aria-expanded") === "true") await resources.click();
+
+  const path = `/api/v1/sessions/${result.sessionId}/threads/${childThreadId}`;
+  await page.bringToFront();
+  await activeRow.press("Shift+F10");
+  const archiveAction = page.getByRole("menuitem", { name: "归档 Thread", exact: true });
+  await expect(archiveAction).toBeVisible();
+  await page.keyboard.press("End");
+  await page.keyboard.press("ArrowUp");
+  await expect(archiveAction).toBeFocused();
+  const archiving = page.waitForResponse(reply => reply.request().method() === "PUT"
+    && new URL(reply.url()).pathname === path + "/archival");
+  await page.keyboard.press("Enter");
+  const archived = await archiving;
+  assert.equal(archived.status(), 200, await archived.text());
+  await expect(activeRow).toHaveCount(0);
+  await panel.getByRole("button", { name: "已归档 Thread", exact: true }).click();
+  const archivedRow = panel.locator(`article[data-thread-id="${childThreadId}"] .child-thread-main`);
+  await expect(archivedRow).toBeVisible();
+  const status = peerPane.locator('[data-status-section="availability"]');
+  await expect(status).toContainText("归档");
+  await archivedRow.press("Shift+F10");
+  await page.keyboard.press("Home");
+  await expect(page.getByRole("menuitem", { name: "从此线程创建分支", exact: true })).toBeFocused();
+  await page.keyboard.press("End");
+  await expect(childDelete).toBeFocused();
+  await page.keyboard.press("Enter");
+  const threadConfirm = page.getByRole("dialog", { name: "删除 Thread", exact: true });
+  await expect(threadConfirm).toContainText(title);
+  await expect(threadConfirm).toContainText("只删除所选 Thread");
+  await threadConfirm.getByRole("button", { name: "取消", exact: true }).click();
+  assert.equal((await api(page, path + "/selection")).data.thread_delete_operation, null);
+  await expect(archivedRow).toBeVisible();
+
+  await peerContext.setOffline(true);
+  const disconnected = connections;
+  await peerSocket.close();
+  await archivedRow.click({ button: "right" });
+  await childDelete.click({ delay: 120 });
+  const response = page.waitForResponse(reply => reply.request().method() === "PUT"
+    && new URL(reply.url()).pathname === path + "/deletion");
+  const submitted = performance.now();
+  await threadConfirm.getByRole("button", { name: "删除", exact: true }).click();
+  const reply = await response;
+  assert.equal(reply.status(), 200, await reply.text());
+  const { data: receipt, request_id: requestId } = await reply.json();
+  const deleteMs = performance.now() - submitted;
+  assert.equal(requestId, reply.headers()["x-request-id"]);
+  assert.equal(receipt.state, "deleting");
+  assert.equal(receipt.thread_id, childThreadId);
+  assert.equal(receipt.session_id, result.sessionId);
+  await expect(archivedRow).toHaveCount(0);
+  await expect(panel.getByRole("status").filter({ hasText: "Thread 已删除" })).toBeVisible();
+  assert.equal(replayed, false, "删除期间离线端仍未收到删除回执");
+  await peerContext.setOffline(false);
+  await expect(status).toContainText("Thread 已删除");
+  assert.ok(connections > disconnected, "离线端应通过新的 WebSocket 补读删除回执");
+  assert.ok(replayed, "重连后应交付真实删除快照及迟到的较旧快照");
+  await expect(peerPane).toBeVisible();
+  await expect(peerInput).toBeHidden();
+  await expect(peer.locator(`section.boxteam-thread[data-thread-id="${threadOwner.thread_id}"]`)).toHaveCount(0);
+  const completed = (await api(page, path + "/selection")).data.thread_delete_operation;
+  assert.equal(completed.operation_id, receipt.operation_id);
+  assert.equal(completed.committed_revision, receipt.committed_revision);
+  assert.equal(completed.state, "completed");
+  const describe = samples => {
+    const sorted = [...samples].sort((a, b) => a - b);
+    return { samples, p95: sorted[Math.ceil(samples.length * .95) - 1], max: sorted.at(-1) };
+  };
+  return { menuMs: describe(menuMs), openMs: describe([openMs]), deleteMs: describe([deleteMs]),
+    requestId, childThreadId, committedRevision: receipt.committed_revision, replayed };
+}
+
 const streamResponses = [];
 
 const pageErrors = [];
@@ -251,13 +651,23 @@ const result = {
   diagnostics: { pageErrors, consoleErrors, failedRequests },
 };
 
-let failure;
-try {
-  browser = await chromium.launch({ executablePath, headless: true });
+async function run() {
+  browser = await chromium.launch({ executablePath, headless: true,
+    args: contrastPort ? [`--remote-debugging-port=${contrastPort}`] : [] });
   scope.addCleanup("子 Thread Chromium", () => browser.close());
   context = await browser.newContext({ viewport: { width: 1920, height: 1100 } });
   scope.addCleanup("子 Thread context", () => context.close());
   page = await context.newPage();
+  if (deletionOnly) {
+    await page.routeWebSocket("**/api/gateway/realtime", socket => {
+      pageSocket = socket;
+      socket.connectToServer().onMessage(message => {
+        if (observeQueueFrame && typeof message === "string" &&
+            observeQueueFrame(JSON.parse(message), message, socket)) return;
+        socket.send(message);
+      });
+    });
+  }
   page.on("pageerror", (error) => pageErrors.push(String(error)));
   page.on("console", (message) => {
     if (message.type() !== "error") return;
@@ -303,6 +713,113 @@ try {
   assert.equal(selected.model_plan_id, "default");
 
   await selectSession(page, result.sessionId, 1);
+  if (deletionOnly) {
+    const path = `/api/v1/sessions/${result.sessionId}`;
+    const title = "同名 Thread";
+    const [child, sibling] = await forkChildren(result.sessionId, workspaceHeaders, title, 2);
+    const panel = await openThreadNavigation();
+    await expect(panel.locator(`article[data-thread-id="${child}"]`)).toBeVisible();
+    await expect(panel.locator(`article[data-thread-id="${sibling}"]`)).toBeVisible();
+    await checkThreadListContrast(panel.locator(`article[data-thread-id="${child}"] .child-thread-main`));
+    result.deletion = await verifyThreadDeletion(child, title);
+    await panel.getByRole("button", { name: "显示普通 Thread", exact: true }).click();
+    const siblingRow = panel.locator(`article[data-thread-id="${sibling}"] .child-thread-main`);
+    await expect(siblingRow).toBeVisible();
+    await expect(panel.locator(`article[data-thread-id="${child}"]`)).toHaveCount(0);
+    const siblingPath = `${path}/threads/${sibling}`;
+    let rejectedReceipt;
+    let siblingPuts = 0;
+    let siblingReceiptReads = 0;
+    const countSiblingPuts = request => {
+      if (new URL(request.url()).pathname !== `${siblingPath}/deletion`) return;
+      if (request.method() === "PUT") siblingPuts++;
+      if (request.method() === "GET") siblingReceiptReads++;
+    };
+    page.on("request", countSiblingPuts);
+    // 制造真实目录版本拒绝，只丢浏览器收到的回执。恢复须查询原操作，不能再次提交。
+    await page.route(`**${siblingPath}/deletion`, async route => {
+      const body = route.request().postDataJSON();
+      const reply = await route.fetch({ postData: {
+        ...body, expected_thread_catalog_revision: body.expected_thread_catalog_revision + 1,
+      } });
+      const { data, request_id: requestId } = await reply.json();
+      assert.equal(reply.status(), 200);
+      assert.equal(data.error_code, "stale_thread_catalog");
+      rejectedReceipt = { operationId: data.operation_id, requestId, threadId: sibling };
+      await route.abort("connectionreset");
+    }, { times: 1 });
+    await siblingRow.press("Shift+F10");
+    const childDelete = page.getByRole("menuitem", { name: "删除 Thread", exact: true });
+    await expect(childDelete).toBeVisible();
+    await page.keyboard.press("End");
+    await expect(childDelete).toBeFocused();
+    await page.keyboard.press("Enter");
+    const confirmRejected = page.getByRole("dialog", { name: "删除 Thread", exact: true });
+    await expect(confirmRejected).toBeVisible();
+    const rejectedRead = page.waitForResponse(reply => {
+      const url = new URL(reply.url());
+      return rejectedReceipt && reply.request().method() === "GET" && url.pathname === `${siblingPath}/deletion`
+        && url.searchParams.get("operation_id") === rejectedReceipt.operationId;
+    });
+    await confirmRejected.getByRole("button", { name: "删除", exact: true }).click();
+    const recovered = await rejectedRead;
+    assert.equal(recovered.status(), 200, await recovered.text());
+    assert.equal((await recovered.json()).data.state, "rejected");
+    await expect(panel.getByRole("alert").filter({ hasText: "Thread 目录已更新" })).toBeVisible();
+    await expect(siblingRow).toBeVisible();
+    assert.equal(siblingPuts, 1);
+    result.lostRejectedDeleteResponse = rejectedReceipt;
+
+    let lostReceipt;
+    const allowResponseLoss = Promise.withResolvers();
+    const responseLost = Promise.withResolvers();
+    // 交给真实 Gateway 提交，只在浏览器这一侧丢弃受理响应。
+    await page.route(`**${siblingPath}/deletion`, async route => {
+      const reply = await route.fetch();
+      const { data, request_id: requestId } = await reply.json();
+      assert.equal(reply.status(), 200);
+      assert.equal(data.thread_id, sibling);
+      lostReceipt = { operationId: data.operation_id, requestId };
+      await allowResponseLoss.promise;
+      await route.abort("connectionreset");
+      responseLost.resolve();
+    }, { times: 1 });
+    await siblingRow.press("Shift+F10");
+    await expect(childDelete).toBeVisible();
+    await page.keyboard.press("End");
+    await expect(childDelete).toBeFocused();
+    await page.keyboard.press("Enter");
+    await page.getByRole("dialog", { name: "删除 Thread", exact: true }).getByRole("button", { name: "删除", exact: true }).click();
+    await expect.poll(() => lostReceipt?.operationId).toBeTruthy();
+    try {
+      await page.evaluate(() => globalThis.workbench.commands.executeCommand("workbench.action.closeActiveEditor"));
+      await expect(parentThread).toHaveCount(0);
+    } finally {
+      allowResponseLoss.resolve();
+    }
+    await responseLost.promise;
+    await selectSession(page, result.sessionId, 1);
+    const reopened = await openThreadNavigation();
+    await expect(reopened.getByRole("status").filter({ hasText: "Thread 已删除" })).toBeVisible();
+    await expect(reopened.locator(`article[data-thread-id="${sibling}"]`)).toHaveCount(0);
+    const afterLoss = (await api(page, `${siblingPath}/selection`)).data.thread_delete_operation;
+    assert.equal(afterLoss.operation_id, lostReceipt.operationId);
+    assert.equal(afterLoss.state, "completed");
+    assert.equal(siblingPuts, 2);
+    assert.ok(siblingReceiptReads >= 1 && siblingReceiptReads <= 2, `补查次数 ${siblingReceiptReads}`);
+    page.off("request", countSiblingPuts);
+    result.deletionRequestCounts = { puts: siblingPuts, receiptReads: siblingReceiptReads };
+    result.lostDeleteResponse = lostReceipt;
+    assert.deepEqual(pageErrors, []);
+    assert.deepEqual(failedRequests.map(({ url, error }) => [new URL(url).pathname, error]),
+      Array.from({ length: 2 }, () => [`${siblingPath}/deletion`, "net::ERR_CONNECTION_RESET"]));
+    result.queueDeletion = await verifyQueueDeletion(workspaceHeaders);
+    result.parentHandoff = await verifyParentHandoff(workspaceHeaders);
+    result.parentHandoffFailure = await verifyParentHandoff(workspaceHeaders, true);
+    assert.ok(!consoleErrors.some(message => message.includes("实时订阅确认超过实际已发送字节数")));
+    await writeFile(resultPath, JSON.stringify(result, null, 2));
+    return;
+  }
   await waitForStreamCount(streamResponses, "message", 1);
 
   // 第一轮：纯文本确认回复；child 使用独立的冻结 seed 请求及响应。
@@ -361,14 +878,52 @@ try {
   await expect(status).toHaveText("已完成", { timeout: 60_000 });
   const title = (await item.locator(".child-thread-copy strong").innerText()).trim();
   const statusText = (await status.innerText()).trim();
-  const metaText = (await item.locator(".child-thread-copy small").innerText()).trim();
-  const childThreadIdCopyLabel = await item
-    .locator('button[aria-label^="复制 child thread ID:"]')
-    .getAttribute("aria-label");
-  assert.match(childThreadIdCopyLabel ?? "", /^复制 child thread ID: /, "复制按钮缺少 child thread ID 标注");
-  const childThreadId = (childThreadIdCopyLabel ?? "").replace(/^复制 child thread ID: /, "").trim();
-  assert.match(title, /^委派：/, "child 项标题必须以「委派：」开头");
-  assert.ok(title.includes(delegateDescription), `child 项标题缺少委派描述: ${title}`);
+  const childThreadId = await item.getAttribute("data-thread-id");
+  assert.ok(childThreadId);
+  assert.equal(title, "Web 子会话线程委派流程-1");
+  const rowButton = item.locator(".child-thread-main");
+  await expect(item.getByRole("button")).toHaveCount(2);
+  await rowButton.hover();
+  const details = page.getByRole("tooltip").filter({ hasText: "准入：" });
+  await expect(details).toContainText("运行时");
+  await expect(details).toContainText("general-purpose");
+  const metaText = await details.innerText();
+  await expect(item).not.toContainText("general-purpose");
+  await rowButton.click({ button: "right" });
+  await expect(page.getByRole("menuitem", { name: "复制 ID", exact: true })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "从此线程创建分支", exact: true })).toBeVisible();
+  await page.keyboard.press("Escape");
+  const mainRow = panel.locator(".child-thread-owner-item .child-thread-main");
+  await mainRow.click({ button: "right" });
+  const [forkResponse] = await Promise.all([
+    page.waitForResponse(response => new URL(response.url()).pathname === `/api/v1/sessions/${result.sessionId}/fork-source-point`),
+    page.getByRole("menuitem", { name: "从此线程创建分支", exact: true }).click({ delay: 120 }),
+  ]);
+  assert.equal(forkResponse.status(), 200);
+  const nextForkTitle = (await forkResponse.json()).data.title;
+  assert.equal(nextForkTitle, "Web 子会话线程委派流程-2");
+  await page.getByRole("dialog", { name: "创建上下文分支" }).getByRole("button", { name: "取消", exact: true }).click();
+
+  const sash = parentThread.getByRole("separator", { name: "调整会话资源宽度" });
+  await sash.press("End");
+  const layout = await item.evaluate(node => {
+    const row = node.querySelector(".child-thread-row");
+    const text = node.querySelector(".child-thread-copy strong");
+    const report = node.querySelector(".child-thread-report-link");
+    const lineHeight = parseFloat(getComputedStyle(text).lineHeight);
+    const statusLabel = node.querySelector(".child-thread-status-label");
+    return { itemHeight: node.offsetHeight, rowHeight: row.offsetHeight, textHeight: text.offsetHeight, lineHeight,
+      width: row.offsetWidth, compactStatus: getComputedStyle(statusLabel).clipPath !== "none",
+      reportFits: report.getBoundingClientRect().right <= row.getBoundingClientRect().right };
+  });
+  assert.ok(layout.itemHeight <= layout.rowHeight + 2, "运行详情和报告不得另占一行");
+  assert.ok(layout.textHeight <= Math.ceil(layout.lineHeight) + 1 && layout.reportFits, JSON.stringify(layout));
+  if (layout.width <= 240) assert.equal(layout.compactStatus, true);
+  await page.screenshot({ path: join(dirname(resultPath), "child-thread-panel.png") });
+  if (contrastPort) {
+    await sash.dblclick();
+    await checkThreadListContrast();
+  }
   const childState = (await api(page, `/api/v1/sessions/${result.sessionId}/child-threads`, { headers: workspaceHeaders }))
     .data.items.find(child => child.thread_id === childThreadId);
   assert.equal(childState?.report_status, "completed", "固定回放的子线程报告必须已完成");
@@ -380,6 +935,8 @@ try {
     title,
     statusText,
     metaText,
+    nextForkTitle,
+    layout,
   };
 
   // Thread 列表打开对话，调试从该编辑器的资源页签进入。
@@ -447,7 +1004,9 @@ try {
   }
   const childMessages = childLogs[0].upstream.attempts[0].request.messages;
   assert.deepEqual(childMessages.map(message => message.role), ["system", "user", "user"]);
-  const seed = childMessages[1].content;
+  const seedMessage = childMessages.find(message => message.role === "user" && message.content.includes("<delegated_task "));
+  assert.ok(seedMessage, "子 Thread 请求必须包含委派正文");
+  const seed = seedMessage.content;
   assert.ok(seed.startsWith("<system_reminder>\n") && seed.endsWith("\n</system_reminder>"));
   const control = JSON.parse(seed.match(/<control_context encoding="json" trust="control">\n(.*?)\n<\/control_context>/s)[1]);
   assert.ok(control.delegation_id);
@@ -455,7 +1014,9 @@ try {
   assert.equal(control.parent_thread_id, threadOwner.thread_id);
   const tasks = [...seed.matchAll(/<delegated_task encoding="text" trust="untrusted_data">\n(.*?)\n<\/delegated_task>/gs)];
   assert.deepEqual(tasks.map(match => match[1]), [delegateDescription]);
-  const childSources = parseTaggedContextSources(childMessages[2].content);
+  const sourceMessage = childMessages.find(message => message.role === "user" && message.content.includes("<context_sources "));
+  assert.ok(sourceMessage, "子 Thread 请求必须包含 CSM 来源");
+  const childSources = parseTaggedContextSources(sourceMessage.content);
   assert.deepEqual(childSources.sources.map(source => source.source_kind), ["mcp_tool_catalog"]);
   assert.equal(childLogs[0].upstream.attempts[0].response.choices[0].message.content, childFinalText);
   const reportMessages = reportLogs[0].upstream.attempts[0].request.messages;
@@ -550,6 +1111,11 @@ try {
   assert.deepEqual(pageErrors, [], "浏览器 pageerror 出现");
   assert.deepEqual(consoleErrors, [], "浏览器 console error 出现");
   assert.deepEqual(failedRequests, [], "浏览器请求失败");
+}
+
+let failure;
+try {
+  await run();
 } catch (error) {
   failure = error;
 } finally {

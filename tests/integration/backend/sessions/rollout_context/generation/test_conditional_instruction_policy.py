@@ -31,10 +31,6 @@ def isolated_policy_workspace(request: pytest.FixtureRequest) -> None:
     ("source_id", "policy_key", "tool_names"),
     [
         pytest.param(
-            "instruction:team-coordination-policy", "team_coordination",
-            ("create_team",), id="R03",
-        ),
-        pytest.param(
             "instruction:todo-list", "todo_list", ("write_todos",), id="R04",
         ),
         pytest.param(
@@ -56,7 +52,7 @@ def test_conditional_source_follows_visible_tool_policy_and_preserves_sealed_ret
     disabled_selection: tuple[bool, bool],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """create_team 是受信注册桩；这里只证明 policy/source，不执行团队创建。"""
+    """验证直接工具开关及封存；团队扩展由配置 generation 集成场景覆盖。"""
     saver, session, thread, _connection, selection, manager, captured, registered, dispatch, _file_registry = factory_context
     owner = ContextSourceOwnerKey(session, thread)
     bridge = captured["execution"]

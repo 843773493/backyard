@@ -1,6 +1,6 @@
 # 目录用途
 
-编排同一Session的团队fanout投递、恢复和team_state资源发布。`fanout_service.py`调度既有Session control ledger与各精确Thread的pending source owner；本目录不保存第二份协作事实。
+编排同一 Session 的团队 fanout 投递、恢复和团队来源发布。`fanout_service.py` 通过 Session control ledger 结算精确 Thread 的投递，并经 ResourceRegistry 提供 CSM 冻结来源。
 
 # 可修改内容
 
@@ -18,7 +18,7 @@
 
 - ledger mutation与fanout记录同事务冻结generation、revision、event hash和recipient集合；提交后不按当前成员重算收件人。
 - fence关闭后的原member取消只结清既有ledger记录，由删除drain终结原fanout；不申请新lease、创建新fanout或写pending source。
-- 各recipient只通过其原owner提交pending observation；重启仅补未完成者，已提交revision不重写。
+- 各 recipient 的投递结果由原 Session control ledger 提交。重启只补未完成者，已就绪版本经公共冻结来源交给 CSM 观察与封存。投递本身不物化冷 Thread 的 rollout。
 - 默认turn在active slot冻结team_state且整个tool-loop不漂移；显式model_call仅在安全call边界消费Registry最新已发布snapshot。
 - 启动恢复与required snapshot就绪先于dispatch；fence关闭后的未投递者明确terminal，不晚到append。
 - 原operation lease、holder token和Session删除归既有生命周期owner；本目录只协调，不建立第二状态机。

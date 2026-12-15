@@ -1,4 +1,4 @@
-"""真实终端的 Worker 退出与诊断故障装具。"""
+"""真实终端的 原生 PTY 退出与诊断故障装具。"""
 
 from __future__ import annotations
 

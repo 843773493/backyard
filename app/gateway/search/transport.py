@@ -52,7 +52,7 @@ class SearchTransport:
                     gateway_id=job.key.diagnostics.gateway_id, request_id=self.request_id,
                     gateway_connection_id=job.key.diagnostics.gateway_connection_id, max_bytes=job.max_bytes))
             except RuntimeLogQueryError as error:
-                raise SearchBranchError(error.code, str(error), retryable=True, error_owner="runtime_log",
+                raise SearchBranchError(error.code, str(error), retryable=error.retryable, requery=error.requery, error_owner="runtime_log",
                                         reason=error.reason, http_status=error.http_status) from error
             except LookupError as error:
                 raise SearchBranchError("owner_unavailable", str(error), retryable=True) from error
@@ -85,7 +85,7 @@ class SearchTransport:
         except LookupError as error:
             raise SearchBranchError("target_unavailable", f"{unavailable}；{error}", retryable=True) from error
         except CatalogCursorError as error:
-            raise SearchBranchError(error.code, str(error), retryable=True,
+            raise SearchBranchError(error.code, str(error), requery=True,
                                     error_owner="session_catalog", reason=error.reason) from error
         except (ValueError, TypeError) as error:
             raise SearchBranchError("owner_rejected", str(error)) from error
@@ -177,13 +177,9 @@ class SearchTransport:
         provider_id = detail.get("provider_id") if isinstance(detail, dict) and detail.get("owner") == "search_provider" else None
         owner = detail.get("owner") if isinstance(detail, dict) else None
         reason = detail.get("reason") if isinstance(detail, dict) else None
-        raise SearchBranchError(code, message, retryable=status >= 500 or code in {
-                                    "deadline", "owner_rejected", "invalid_catalog_cursor", "stale_catalog_cursor",
-                                    "invalid_thread_cursor", "stale_thread_cursor", "stale_thread_catalog",
-                                    "invalid_turn_cursor", "stale_turn_cursor", "stale_message_search_cursor",
-                                    "invalid_request_log_cursor", "stale_request_log_cursor",
-                                    "invalid_trace_search_cursor", "stale_trace_search_cursor",
-                                } or (owner == "resource_file_operations" and reason in {"invalid_cursor", "stale_cursor"}),
+        requery = isinstance(detail, dict) and detail.get("requery") is True
+        retryable = isinstance(detail, dict) and detail.get("retryable") is True
+        raise SearchBranchError(code, message, retryable=retryable and not requery, requery=True if requery else None,
                                 provider_id=provider_id if isinstance(provider_id, str) else None,
                                 error_owner=owner if isinstance(owner, str) else None,
                                 reason=reason if isinstance(reason, str) else None, http_status=status)

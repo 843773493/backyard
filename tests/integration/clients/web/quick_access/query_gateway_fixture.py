@@ -17,7 +17,7 @@ from app.schemas.internal_v2.search import WorkspaceSearchResultDTO
 
 
 class FaultRequest(BaseModel):
-    mode: Literal["delay", "fail", "cancel", "release"]
+    mode: Literal["delay", "delay_continuation", "fail", "cancel", "release"]
     categories: list[str] = ["catalog", "thread"]
     workspace_ids: list[str] = []
 
@@ -29,6 +29,7 @@ class ReadObservation:
     request_id: str
     deadline: float | None
     resource_uri: str | None = None
+    cursor: str | None = None
     received: bool = False
     cancelled: bool = False
     settled: bool = False
@@ -70,9 +71,11 @@ class FaultSearchTransport(SearchTransport):
             return await super()._read(job, route)
         selected = not fault.request.workspace_ids or job.key.owner.workspace_id in fault.request.workspace_ids
         read = ReadObservation(job.key.owner.workspace_id, job.key.category, self.request_id, job.request.deadline_at,
-                               resource_uri=job.key.resource_uri)
+                               resource_uri=job.key.resource_uri, cursor=job.request.cursor)
         fault.reads.append(read)
         try:
+            if selected and job.key.category in fault.request.categories and fault.request.mode == "delay_continuation" and job.request.cursor:
+                await fault.gate.wait()
             if selected and job.key.category in fault.request.categories and fault.request.mode == "cancel":
                 raise asyncio.CancelledError("显式测试故障：owner 取消读取")
             if selected and job.key.category in fault.request.categories and fault.request.mode == "fail":

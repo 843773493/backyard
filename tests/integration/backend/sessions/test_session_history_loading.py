@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
 from collections.abc import Iterable, Iterator
@@ -8,6 +9,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import commentjson
 import httpx
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
@@ -40,8 +42,21 @@ from app.services.infrastructure.rollout_context.checkpoint.saver import (
 )
 from app.services.infrastructure.rollout_context.store import RolloutContextStore
 from app.services.infrastructure.rollout_history.reader import RolloutHistoryReader
-from tests.support.api_helpers import checkpoint_fixture, create_session
+from tests.support.api_helpers import (
+    checkpoint_fixture,
+    create_session,
+    wait_for_opened_message,
+    with_message_run_operation_id,
+)
+from tests.support.communication.cases import (
+    FederatedCommunicationCase,
+    _completed,
+)
+from tests.support.communication.cases import (
+    communication_triad as communication_triad,  # noqa: PLC0414
+)
 from tests.support.ports import integration_ports_for_file
+from tests.support.processes.gateway import LOCAL_TOKEN_HEADERS
 from tests.support.rollout.fixture_output import commit_fixture_output
 from tests.support.rollout.view_mutations import mutate_view_members
 
@@ -247,6 +262,105 @@ async def _load_history(
     data = response.json()["data"]
     assert isinstance(data, dict)
     return data
+
+
+async def test_workspace_history_policy_applies_to_all_routes_and_freezes_anchor_windows(
+    communication_triad: FederatedCommunicationCase,
+    frozen_provider_prepare,
+) -> None:
+    entry, origin = (communication_triad.nodes[name] for name in ("a", "c"))
+    header = {"X-BoxTeam-History-Loading": "invalid policy from caller"}
+    remote_headers = {
+        **header,
+        "X-BoxTeam-Target-Gateway-Id": origin.gateway_id,
+        "X-BoxTeam-Workspace-Id": origin.workspace_id,
+        "X-BoxTeam-Gateway-Connection-Id": "rgw_c3_c",
+    }
+    config_path = origin.workspace / ".boxteam/workspace.jsonc"
+    document = commentjson.loads(config_path.read_text(encoding="utf-8"))
+    workspace_settings = document["settings"].setdefault("workspace", {})
+
+    async def apply_policy(policy: dict) -> None:
+        endpoint = "/api/v1/config/reload-status"
+        previous = (await origin.client.get(endpoint)).raise_for_status().json()["data"]["active_revision"]
+        workspace_settings["session_history"] = {"loading": policy}
+        config_path.write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
+        async with asyncio.timeout(15):
+            while True:
+                state = (await origin.client.get(endpoint)).raise_for_status().json()["data"]
+                assert state["last_error"] is None, state
+                if state["active_revision"] != previous:
+                    return
+                await asyncio.sleep(0.05)
+
+    await apply_policy({
+        "initial": {"turns": 2, "include": ["user"]},
+        "anchor": {"before_turns": 1, "after_turns": 2, "include": ["final_response"]},
+    })
+    session_id = await create_session(origin.client, "Workspace 历史归属")
+    await communication_triad.plan(origin, session_id, [{"content": f"答复 {n}"} for n in range(1, 9)])
+    for n in range(1, 9):
+        response = await origin.client.post(f"/api/v1/sessions/{session_id}/messages", json=with_message_run_operation_id({
+            "message": {"content": f"问题 {n}"}, "run": {"mode": "single_agent", "agent_id": "default"},
+        }))
+        accepted = response.raise_for_status().json()["data"]
+        if not accepted.get("job_id"):
+            accepted = await wait_for_opened_message(origin.client, accepted)
+        await _completed(origin.client, accepted["job_id"])
+
+    base = f"/api/v1/sessions/{session_id}"
+    async with httpx.AsyncClient(
+        base_url=f"http://127.0.0.1:{origin.backend.port}",
+        headers={**LOCAL_TOKEN_HEADERS, "X-BoxTeam-Workspace-Id": origin.workspace_id,
+                 "X-BoxTeam-Gateway-Id": origin.gateway_id},
+        trust_env=False, timeout=15,
+    ) as backend_client:
+        routes = [(backend_client, header), (origin.client, header), (entry.client, remote_headers)]
+        windows = []
+        for client, headers in routes:
+            bootstrap_response = await client.get(f"{base}/bootstrap", headers=headers)
+            assert bootstrap_response.is_success, bootstrap_response.text
+            bootstrap = bootstrap_response.json()["data"]
+            assert bootstrap["latest_turn"]["ordinal"] == 8
+            tail = (await client.post(f"{base}/history", json={}, headers=headers)).raise_for_status().json()["data"]
+            assert [item["ordinal"] for item in tail["items"]] == [7, 8]
+            assert all(item["user_messages"] and item["final_response"] == "" for item in tail["items"]), tail["items"]
+            head = (await client.post(f"{base}/history", headers=headers,
+                json={"direction": "head", "turns": 4, "include": ["user"]})).raise_for_status().json()["data"]
+            around = (await client.post(
+                f"{base}/threads/{bootstrap['thread_id']}/history",
+                headers=headers, json={"direction": "around", "anchor_turn_id": head["items"][-1]["turn_id"]},
+            )).raise_for_status().json()["data"]
+            assert [item["ordinal"] for item in around["items"]] == [3, 4, 5, 6]
+            assert all(item["final_response"] and not item["user_messages"] for item in around["items"])
+            windows.append(around)
+        assert windows[0] == windows[1] == windows[2]
+
+        await apply_policy({
+            "initial": {"turns": 3, "include": ["user", "final_response"]},
+            "anchor": {"before_turns": 2, "after_turns": 1, "include": ["user"]},
+        })
+        before = await _load_history(origin.client, session_id, {"direction": "before", "cursor": windows[0]["before_cursor"]})
+        after = (await entry.client.post(f"{base}/history", headers=remote_headers,
+            json={"direction": "after", "cursor": windows[0]["after_cursor"]})).raise_for_status().json()["data"]
+        assert [item["ordinal"] for item in before["items"]] == [2]
+        assert [item["ordinal"] for item in after["items"]] == [7, 8]
+        assert all(item["final_response"] and not item["user_messages"] for page in (before, after) for item in page["items"])
+        current = await _load_history(origin.client, session_id, {})
+        assert [item["ordinal"] for item in current["items"]] == [6, 7, 8]
+
+    sibling_root = origin.workspace.parent / "history-policy-sibling"
+    sibling_root.mkdir(exist_ok=True)
+    response = await origin.client.post("/api/gateway/managed-workspaces", json={"root_path": str(sibling_root)})
+    response.raise_for_status()
+    sibling_id = read_workspace_id(sibling_root)
+    async with httpx.AsyncClient(base_url=origin.client.base_url, timeout=30, trust_env=False,
+        headers={**LOCAL_TOKEN_HEADERS, "X-BoxTeam-Workspace-Id": sibling_id}) as sibling:
+        sibling_session = await create_session(sibling, "另一个 Workspace 历史")
+        _seed_rollout(frozen_provider_prepare, sibling_root, sibling_session, count=6)
+        defaults = await _load_history(sibling, sibling_session, {})
+        assert [item["ordinal"] for item in defaults["items"]] == [2, 3, 4, 5, 6]
+        assert all(item["final_response"] and item["user_messages"] for item in defaults["items"])
 
 
 @pytest.mark.asyncio

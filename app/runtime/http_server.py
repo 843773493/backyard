@@ -19,14 +19,24 @@ class ManagedHTTPServer(uvicorn.Server):
     def __init__(self, config: uvicorn.Config, *, shutdown_on_stdin_eof: bool = False) -> None:
         super().__init__(config)
         self.shutdown_on_stdin_eof = shutdown_on_stdin_eof
+        self.stopped_before_startup = False
         self.http_startup_error: BaseException | None = None
         self.http_startup_task: asyncio.Task[None] | None = None
         self._shutdown_wakeup: asyncio.Event | None = None
 
     async def startup(self, sockets: list[socket.socket] | None = None) -> None:
+        # 应用导入是同步的，先交付期间已由 stdin 观察线程排入的退出回调。
+        if self.shutdown_on_stdin_eof:
+            await asyncio.sleep(0)
+        # Uvicorn 在加载应用前已接管信号；已收到退出请求时无需进入 lifespan。
+        if self.should_exit:
+            self.stopped_before_startup = True
+            return
         # 原 ASGI lifespan state 会由 Uvicorn 交给各请求，不另建服务注册或进程 owner。
         self.lifespan.state["request_process_shutdown"] = self.request_process_shutdown
         await super().startup(sockets=sockets)
+        if not self.started or self.should_exit:
+            return
         after_http_startup = cast(
             Callable[[], Coroutine[Any, Any, None]] | None,
             self.lifespan.state.get("after_http_startup"),
@@ -184,7 +194,7 @@ def main() -> None:
         ChangeReload(config, target=server.run, sockets=sockets).run()
         return
     server.run()
-    if not server.started or server.lifespan.shutdown_failed:
+    if not (server.started or server.stopped_before_startup) or server.lifespan.shutdown_failed:
         raise SystemExit(3)
 
 

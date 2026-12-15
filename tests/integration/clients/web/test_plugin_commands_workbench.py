@@ -8,7 +8,6 @@ import os
 import re
 import shutil
 import subprocess
-import sys
 import zipfile
 from collections.abc import Iterator
 from pathlib import Path
@@ -16,6 +15,7 @@ from pathlib import Path
 import commentjson
 import psutil
 import pytest
+from boxteam_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import source_workbench_assets
@@ -132,8 +132,7 @@ def test_workbench_plugin_commands_lifecycle(request: pytest.FixtureRequest, plu
         wait_for_http_ok(f"{base_url}/api/v1/health", gateway.process, headers=LOCAL_TOKEN_HEADERS)
         node = shutil.which("node")
         assert node, "Workbench Playwright 驱动需要发行 Node"
-        supervisor = context.project_root / "app/runtime" / ("windows_job.py" if os.name == "nt" else "posix_job.py")
-        command_line = [sys.executable, str(supervisor), "--memory-limit-kb", "4194304", "--timeout-seconds", "150", "--",
+        command_line = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "150", "--",
             node, "tests/integration/clients/web/plugin_commands_workbench.mjs"]
         output = context.artifacts_dir / "executions.txt"
         with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:

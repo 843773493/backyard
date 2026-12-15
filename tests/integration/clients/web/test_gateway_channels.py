@@ -6,10 +6,10 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
+from boxteam_process_runtime import bounded_command_args
 
 from tests.harness.python.web_workbench import (
     source_workbench_assets,
@@ -56,8 +56,7 @@ async def test_channel_management_binding_and_reply_in_real_workbench(
     assert executable, "通道工作台验收需要 Chromium"
     context = case.context
     cdp_port = integration_ports_for_file(Path(__file__)).port("channel-theme-contrast")
-    supervisor = context.project_root / "app/runtime" / ("windows_job.py" if os.name == "nt" else "posix_job.py")
-    command = [sys.executable, str(supervisor), "--memory-limit-kb", "4194304", "--timeout-seconds", "240",
+    command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "240",
                "--", "bun", "tests/integration/clients/web/gateway_channels.mjs"]
     with chromium_temporary_environment(context.runtime_root_for_node("browser") / "chromium-tmp") as temporary:
         completed = await asyncio.to_thread(subprocess.run, command, cwd=context.project_root,

@@ -77,7 +77,7 @@ class SearchHTTP:
         headers = {"X-Request-ID": request_id, "Content-Type": "application/json"}
         if self.cursor_rejection is not None:
             error, status = self.cursor_rejection
-            return httpx.Response(status, headers=headers, json={"detail": error.detail()})
+            return httpx.Response(status, headers=headers, json={"detail": {**error.detail(), "requery": error.cursor_rejected}})
         if self.mode == "paused":
             return httpx.Response(200, headers=headers, stream=self.paused)
         if self.mode in {"error", "wrong-error-id"}:
@@ -87,17 +87,19 @@ class SearchHTTP:
         if self.mode == "provider-read-error":
             return httpx.Response(500, headers=headers, json={"detail": {
                 "owner": "search_provider", "code": "provider_read_failed", "provider_id": "session-catalog",
-                "category": "catalog", "operation": "name", "message": "原目录 SQLite 无法读取: errno=13",
+                "category": "catalog", "operation": "name", "message": "原目录 SQLite 无法读取: errno=13", "retryable": True,
             }})
         if self.mode in {"file-query-error", "file-cursor-error", "file-stale-cursor"}:
             reason = {"file-query-error": "invalid_search_pattern", "file-cursor-error": "invalid_cursor", "file-stale-cursor": "stale_cursor"}[self.mode]
             return httpx.Response(400, headers=headers, json={"detail": {
                 "owner": "resource_file_operations", "code": "execution_failed", "reason": reason,
-                "message": "文件查询被原 owner 拒绝",
+                "message": "文件查询被原 owner 拒绝", "requery": self.mode != "file-query-error",
             }})
         if self.mode in {"authentication-error", "permission-error"}:
             return httpx.Response(401 if self.mode == "authentication-error" else 403,
                                   headers=headers, json={"detail": "原访问权限拒绝"})
+        if self.mode == "server-error":
+            return httpx.Response(500, headers=headers, json={"detail": "原服务错误"})
         if self.mode == "offline":
             raise httpx.ConnectError("目标断开", request=request)
         if self.mode == "wrong-id":
@@ -291,7 +293,8 @@ async def test_original_domain_reason_distinguishes_same_failure_code(search_htt
     assert failure.code == "execution_failed" and failure.reason == reason
     assert failure.error_owner == "resource_file_operations" and failure.http_status == 400
     assert failure.state == "failed" and failure.returned_results == summary.returned_results == 0
-    assert failure.retryable is (reason in {"invalid_cursor", "stale_cursor"})
+    assert not failure.retryable
+    assert bool(failure.requery) is (mode != "file-query-error")
     terminal, = [event.branch for event in result if event.type == "branch"]
     assert terminal == failure
 
@@ -316,7 +319,7 @@ async def test_request_and_trace_cursor_failure_can_restart_original_branch(
     summary = result[-1].summary
     assert summary is not None
     failure, = summary.branches
-    assert failure.state == "failed" and failure.retryable
+    assert failure.state == "failed" and failure.requery and not failure.retryable
     assert failure.branch.model_dump(mode="json", exclude_none=True) == branch
     assert (failure.error_owner, failure.code, failure.reason, failure.message) == (
         error.detail()["owner"], error.code, error.reason, str(error))
@@ -330,7 +333,7 @@ async def test_request_and_trace_cursor_failure_can_restart_original_branch(
     assert sent.headers["X-Request-ID"] == "req_search"
 
 
-@pytest.mark.parametrize("mode,status", [("authentication-error", 401), ("permission-error", 403)])
+@pytest.mark.parametrize("mode,status", [("authentication-error", 401), ("permission-error", 403), ("server-error", 500)])
 async def test_plain_http_rejection_keeps_actual_status_without_invented_owner(search_http: SearchHTTP, mode: str, status: int) -> None:
     search_http.mode = mode
     summary = events(await search_http.search(OWNERS[:1]))[-1].summary
@@ -338,7 +341,7 @@ async def test_plain_http_rejection_keeps_actual_status_without_invented_owner(s
     failure, = summary.branches
     assert failure.code == "owner_http_error" and failure.http_status == status
     assert failure.error_owner is None and failure.reason is None
-    assert not failure.retryable
+    assert not failure.retryable and not failure.requery
 
 
 @pytest.mark.parametrize("error_type,code", [
@@ -452,7 +455,7 @@ def mirrored_owner(search_http: SearchHTTP) -> _CatalogSnapshot:
     owner = workspace_owner(search_http.registry.resolve((GATEWAY, OWNERS[0]["workspace_id"])))
     nodes = [SessionCatalogNodeDTO(node_id=f"folder-{index}", kind="folder", name=f"needle {index}", node_revision=1)
              for index in range(3)]
-    snapshot = _CatalogSnapshot(owner=owner, revision="mirror-v1", catalog_revision=7,
+    snapshot = _CatalogSnapshot(owner=owner, catalog_view_revision="mirror-v1", catalog_revision=7,
                                 updated_at=datetime.now(UTC), nodes_by_id={node.node_id: node for node in nodes})
     search_http.mirror._snapshots[owner] = snapshot
     return snapshot
@@ -495,7 +498,7 @@ async def test_mirror_cursor_rejection_keeps_original_owner_without_http_status(
     page, = [event for event in first if event.type == "page"]
     assert first[0].scope is not None and page.branch is not None
     assert search_http.mirror is not None
-    search_http.mirror._snapshots[mirrored_owner.owner] = replace(mirrored_owner, revision="mirror-v2") if stale else mirrored_owner
+    search_http.mirror._snapshots[mirrored_owner.owner] = replace(mirrored_owner, catalog_view_revision="mirror-v2") if stale else mirrored_owner
     cursor = page.branch.cursor if stale else "%%%"
     rejected = events(await search_http.search(scope={"mode": "resume", "scope": first[0].scope.scope.model_dump(mode="json")},
         queries=[query], continuations=[{"branch": page.branch.branch.model_dump(mode="json"), "cursor": cursor}]))
@@ -503,7 +506,8 @@ async def test_mirror_cursor_rejection_keeps_original_owner_without_http_status(
     failure, = rejected[-1].summary.branches
     assert failure.state == "failed" and failure.code == ("stale_catalog_cursor" if stale else "invalid_catalog_cursor")
     assert failure.error_owner == "session_catalog" and failure.reason == ("revision" if stale else "format")
-    assert failure.http_status is None and failure.retryable and failure.cursor == cursor and failure.returned_results == 0
+    assert failure.http_status is None and failure.requery and not failure.retryable
+    assert failure.cursor == cursor and failure.returned_results == 0
     assert not any(event.type == "page" for event in rejected)
 
 

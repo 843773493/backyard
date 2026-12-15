@@ -1,12 +1,12 @@
 .settings-editor .settings-management-actions { flex: 0 0 auto; }
 .settings-editor .settings-tree-container { position: relative; display: flex; flex-direction: column; }
-.settings-management-view { order: -1; flex: 0 0 auto; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.settings-management-view { flex: 0 0 auto; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .settings-management-view.is-active { flex: 1; }
 .settings-management-view.is-inline { flex: 0 1 auto; max-height: min(52%, 520px); border-bottom: 1px solid var(--vscode-widget-border); }
 .settings-management-view.is-inline .settings-management-body { flex: 0 1 auto; height: auto; overflow: hidden; }
 .settings-management-view.is-inline .settings-management-body > .boxteam-react-surface { height: auto !important; max-height: 100%; }
-.settings-management-header { display: flex; align-items: center; gap: 12px; min-height: 42px; padding: 0 24px; flex: 0 0 auto; box-sizing: border-box; }
-.settings-editor > .settings-body .settings-tree-container .settings-management-header > h2 { flex: 1; height: auto; min-width: 0; padding: 0; margin: 0; line-height: normal; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.settings-management-header { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 3px 16px; flex: 0 0 auto; box-sizing: border-box; }
+.settings-editor.boxteam-settings > .settings-body .settings-tree-container .settings-management-header > h2 { font-size: 17px; font-weight: 600; flex: 1; height: auto; min-width: 0; padding: 0; margin: 0; line-height: normal; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .settings-management-body { flex: 1; min-height: 0; }
 .settings-network-content { box-sizing: border-box; height: 100%; overflow: auto; padding: 8px 24px 24px; font-size: 13px; }
 .settings-network-content .configuration-proxy-fields { max-width: 480px; }
@@ -364,3 +364,19 @@
   .settings-auxiliary-window-layout { grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .settings-auxiliary-window-list { max-block-size: 108px; }
 }
+
+.settings-editor .settings-management-actions .monaco-action-bar .action-item .action-label:not(.codicon) {
+  padding: 4px 8px; font-size: 12px; border-radius: 3px; white-space: nowrap;
+  background: var(--bt-button-secondary-background); color: var(--bt-button-secondary-foreground);
+}
+.settings-editor .settings-management-actions .monaco-action-bar .action-item .action-label:not(.codicon):hover {
+  background: var(--bt-button-secondary-hover-background);
+}
+.settings-editor .settings-management-actions .monaco-action-bar .actions-container { gap: 4px; }
+@container settings-content (max-width: 540px) {
+  .settings-editor .settings-management-header { flex-wrap: wrap; padding-inline: 10px; gap: 4px; }
+  .settings-editor .settings-management-header > h2 { flex-basis: 100% !important; }
+  .settings-editor .settings-management-actions { max-width: 100%; overflow-x: auto; }
+}
+.gateway-settings-content, .settings-network-content, .appearance-settings { padding-inline: 16px; }
+.appearance-settings-group { padding-block: 8px; border-bottom: 1px solid var(--bt-settings-divider); }

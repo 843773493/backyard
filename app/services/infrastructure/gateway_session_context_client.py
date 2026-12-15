@@ -12,6 +12,7 @@ from pydantic import BaseModel, ValidationError
 from app.abstractions.session_context import (
     ForkTargetAgentUnavailableError,
     SessionContextCursorError,
+    SessionContextRevisionChangedError,
     SessionContextSearchBudgetError,
     SessionContextSearchPatternError,
     WorkspaceCopyTransportError,
@@ -373,6 +374,16 @@ class GatewaySessionContextClient:
                 cursor_error = SessionContextCursorError(detail["reason"], original_message)
                 cursor_error.add_note(message)
                 raise cursor_error
+            if (response_type in {SessionContextReadResultDTO, SessionContextSearchResultDTO}
+                    and response.status_code == 409 and identity_valid
+                    and isinstance(federation, dict) and federation.get("code") == FEDERATION_TARGET_OWNER_REJECTED
+                    and isinstance(detail, dict) and detail.get("owner") == "context_revision"
+                    and detail.get("code") == "snapshot_changed"):
+                expected, actual = detail.get("expected_revision"), detail.get("actual_revision")
+                if isinstance(expected, str) and isinstance(actual, str):
+                    revision_error = SessionContextRevisionChangedError(expected_revision=expected, actual_revision=actual)
+                    revision_error.add_note(message)
+                    raise revision_error
             if response.status_code in MODEL_RECOVERABLE_HTTP_STATUSES:
                 raise WorkspaceSessionContextAccessError(
                     message, owner_rejected=identity_valid and isinstance(federation, dict)

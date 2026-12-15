@@ -7,11 +7,11 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from boxteam_process_runtime import bounded_command_args
 from starlette.types import ASGIApp
 
 from tests.harness.python.run_context import TestRunContext
@@ -95,8 +95,7 @@ def test_remote_model_coverage_precedes_quota_and_keeps_query_generation(
     registered.raise_for_status()
     assert registered.json()["request_id"] == registered.headers["X-Request-ID"]
     result_path = context.artifacts_dir / "remote-model-coverage.json"
-    supervisor = context.project_root / "app/runtime" / ("windows_job.py" if sys.platform == "win32" else "posix_job.py")
-    command = [sys.executable, str(supervisor), "--memory-limit-kb", "4194304", "--timeout-seconds", "240", "--",
+    command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "240", "--",
                "node", "tests/integration/clients/web/quick_access/remote_model_coverage.mjs"]
     fixture = {"baseUrl": str(network.clients[0].base_url).rstrip("/"), "gatewayIds": network.gateway_ids,
                "workspaceId": network.workspace_id, "resultPath": str(result_path),

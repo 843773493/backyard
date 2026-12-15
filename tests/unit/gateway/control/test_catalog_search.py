@@ -31,7 +31,7 @@ from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
 from app.schemas.gateway.workspace_identity import GatewaySearchWorkspaceOwnerDTO
 from app.schemas.internal_v2.session_navigation import SessionCatalogNodeDTO
 from app.services.business.session_navigation.catalog_query import (
-    catalog_projection_revision,
+    compute_catalog_view_revision,
 )
 
 OWNER = GatewaySearchWorkspaceOwnerDTO(gateway_id="gateway_" + "a" * 32, workspace_id="00000000-0000-4000-8000-000000000001")
@@ -79,7 +79,7 @@ async def test_remote_catalog_sync_uses_registered_target_gateway_and_original_s
         requests.append(request)
         if request.url.path.endswith("/version"):
             return VersionResponse(200, json={"data": {"workspace_id": OWNER.workspace_id, "catalog_revision": 1, "projection_revision": "config-one"}})
-        return httpx.Response(200, json={"data": {"revision": catalog_projection_revision(1, "config-one"), "catalog_revision": 1, "items": [], "complete": True,
+        return httpx.Response(200, json={"data": {"revision": compute_catalog_view_revision(1, "config-one"), "catalog_revision": 1, "items": [], "complete": True,
             "sync": {"gateway_id": remote_gateway_id, "workspace_id": OWNER.workspace_id, "source": "authoritative", "stale": False}}})
 
     try:
@@ -189,7 +189,7 @@ def catalog_snapshot() -> _CatalogSnapshot:
         created_at=datetime.fromisoformat("2026-10-21T00:30:00+08:00"),
     )
     return _CatalogSnapshot(
-        owner=OWNER, catalog_revision=7, revision=catalog_projection_revision(7, "config-one"),
+        owner=OWNER, catalog_revision=7, catalog_view_revision=compute_catalog_view_revision(7, "config-one"),
         updated_at=datetime.now(UTC),
         nodes_by_id={node.node_id: node for node in (folder, session)},
     )
@@ -267,7 +267,7 @@ def test_catalog_search_limits_matches_after_stable_name_sort(
         ),
     ]
     snapshot = _CatalogSnapshot(
-        owner=OWNER, catalog_revision=7, revision=catalog_projection_revision(7, "config-one"),
+        owner=OWNER, catalog_revision=7, catalog_view_revision=compute_catalog_view_revision(7, "config-one"),
         updated_at=datetime.now(UTC),
         nodes_by_id={node.node_id: node for node in nodes},
     )
@@ -294,7 +294,7 @@ def test_mirror_search_uses_owner_creation_key_before_id_for_same_name(
         )
     ]
     snapshot = _CatalogSnapshot(
-        owner=OWNER, catalog_revision=7, revision="same-name", updated_at=datetime.now(UTC),
+        owner=OWNER, catalog_revision=7, catalog_view_revision="same-name", updated_at=datetime.now(UTC),
         nodes_by_id={node.node_id: node for node in nodes},
     )
     matches = _mirror(catalog_service, snapshot, "sndl", limit=1)
@@ -495,7 +495,7 @@ async def test_catalog_failures_preserve_target_and_snapshot_without_publishing_
         workspace_id = target.workspace_id if request.url.host == "failed.test" else healthy.workspace_id
         if request.url.path.endswith("/version"):
             return httpx.Response(200, json={"data": {"workspace_id": workspace_id, "catalog_revision": revision, "projection_revision": "config-one"}})
-        return httpx.Response(200, json={"data": {"revision": catalog_projection_revision(revision, "config-one"), "catalog_revision": revision, "items": nodes,
+        return httpx.Response(200, json={"data": {"revision": compute_catalog_view_revision(revision, "config-one"), "catalog_revision": revision, "items": nodes,
             "complete": True, "sync": {"gateway_id": OWNER.gateway_id, "workspace_id": workspace_id, "source": "authoritative", "stale": False}}})
 
     original_write = catalog_search.atomic_write_json
@@ -686,7 +686,7 @@ async def test_mirror_103_cannot_confirm_105_or_absence_and_revoked_owner(catalo
             assert catalog_service.browse_mirror(target, path=path, query=httpx.QueryParams(query), request_id="req_105") is None
         # catalog 数字不变时，权威配置 token 也不能被旧镜像冒充确认。
         assert catalog_service.browse_mirror(target, path=["session-catalog", "children"], query=httpx.QueryParams(),
-            request_id="req_projection", known_revision="new-config-projection") is None
+            request_id="req_projection", known_catalog_view_revision="new-config-projection") is None
         catalog_service._registry.invalidate_route(target.key)
         await asyncio.gather(*catalog_service._in_flight.values(), return_exceptions=True)
         catalog_service._registry.remove(target.key)

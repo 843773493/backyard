@@ -21,6 +21,7 @@ class ContextReplayMixin:
     def read_replay_target(
         self, session_id: str, thread_id: str, target_id: str, *, target_kind: Literal["message", "turn"],
         require_latest_user: bool = False, require_assistant_reply: bool = False,
+        require_failed_execution: bool = False,
     ) -> tuple[RolloutReplayTarget, BaseMessage] | None:
         try:
             snapshot = self._context_reader.open_snapshot(session_id, thread_id, "")
@@ -30,7 +31,7 @@ class ContextReplayMixin:
             checkpoints = self._storage.checkpoints
             resolved = checkpoints.resolve_replay_target(
                 snapshot, target_id, target_kind=target_kind, require_latest_user=require_latest_user,
-                require_assistant_reply=require_assistant_reply,
+                require_assistant_reply=require_assistant_reply, require_failed_execution=require_failed_execution,
             )
             if resolved is None:
                 return None

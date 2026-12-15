@@ -29,7 +29,7 @@ from app.schemas.internal_v2.persistent_task import (
 )
 from app.services.business.persistent_task_service import PersistentTaskService
 from app.services.business.session_goal_service import GoalRequestRejected
-from app.services.orchestration.persistent_tasks.goal import goal_seen_by_model
+from app.services.orchestration.persistent_tasks.goal import require_goal_revision_for_model_call
 from app.services.orchestration.persistent_tasks.goal_control import (
     clear_goal,
     set_goal,
@@ -71,11 +71,12 @@ async def _manage_goal(
     if action in _GoalStatusActions:
         binding = context.thread_binding
         assert binding is not None
-        goal_id, revision = await run_sync_shielded(
-            goal_seen_by_model, runtime, session_id, binding.thread_id, model_call_id=context.require_model_call_id(),
+        goal_id, control_revision = await run_sync_shielded(
+            require_goal_revision_for_model_call, runtime, session_id, binding.thread_id,
+            model_call_id=context.require_model_call_id(),
         )
         goal = await goals.update_for_agent(session_id, _GoalStatusActions[action],
-                                           goal_id=goal_id, control_revision=revision)
+                                           goal_id=goal_id, control_revision=control_revision)
         return goal_public_view(goal).model_dump(mode="json")
 
     if expected_revision is None:

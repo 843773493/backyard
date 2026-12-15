@@ -229,6 +229,41 @@ try {
     expect(result.editorOpen.milliseconds).toBeLessThanOrEqual(2000);
     await phase('split-and-refill-search');
     await selectWorkspace(alternate);
+    const roots = await api('/api/v1/workspace/files/roots', { ...b, connectionId: second });
+    const childReads = [];
+    const observeChild = response => {
+      const request = response.request();
+      if (new URL(response.url()).pathname === '/api/v1/workspace/files/raw') {
+        childReads.push({ page: request.frame().page(), headers: request.headers(),
+          requestId: response.headers()['x-request-id'], status: response.status() });
+      }
+    };
+    context.on('response', observeChild);
+    const childOpened = context.waitForEvent('page');
+    await page.evaluate(({ owner, root }) => {
+      const { commands, URI } = globalThis.workbench;
+      const fileUri = URI.from({ scheme: 'boxteam-file', authority: owner.gatewayId,
+        path: `/${owner.workspaceId}/${encodeURIComponent(root)}/same-uri.txt` });
+      return commands.executeCommand('_files.windowOpen', [{ fileUri }], { forceNewWindow: true });
+    }, { owner: b, root: roots.workspace_uri });
+    const child = await childOpened;
+    try {
+      await expect(child.locator('.editor-instance .monaco-editor .view-lines')).toContainText('REMOTE-TEXT-B', { timeout: 30_000 });
+      expect(new URL(child.url()).hash).toBe('');
+      const reads = childReads.filter(read => read.page === child);
+      expect(reads.length).toBeGreaterThan(0);
+      for (const read of reads) {
+        expect(read.status).toBe(200);
+        expect(read.headers).toMatchObject({ 'x-boxteam-target-gateway-id': b.gatewayId,
+          'x-boxteam-workspace-id': b.workspaceId, 'x-boxteam-gateway-connection-id': first });
+        expect(read.requestId).toBeTruthy();
+      }
+      result.newWindowWorkingCopyRoute = { connectionId: first, requestIds: reads.map(read => read.requestId) };
+    } finally {
+      context.off('response', observeChild);
+      await child.close();
+      await page.bringToFront();
+    }
     // 第二条连接再次打开同一文件，工作副本仍沿首次打开的连接。
     await scmAction(/^(打开文件|Open File)$/);
     await command('workbench.action.splitEditor');

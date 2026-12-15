@@ -262,7 +262,8 @@ export function queryFederatedSearchBranches(owners: readonly WorkspaceRouteOwne
       if (!alive()) return;
       // 本地总期限可能先于 Gateway 终态到达；沿机器类型保留超时语义，不伪造领域终态。
       const deadlineExceeded = error instanceof DOMException && error.name === 'TimeoutError';
-      const pageFailure = deadlineExceeded ? { code: 'deadline', retryable: true } : searchPageFailure(error);
+      const pageFailure = deadlineExceeded || error instanceof IncompleteSearchStreamError || error instanceof SearchStreamReadError
+        ? { retryable: true } : searchPageFailure(error);
       for (const branch of active) {
         if (inFlight.get(branch) !== operation) continue;
         const failureId = error instanceof HttpRequestError || error instanceof IncompleteSearchStreamError || error instanceof SearchStreamReadError ? error.requestId : requestId;

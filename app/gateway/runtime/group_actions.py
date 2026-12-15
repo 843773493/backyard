@@ -184,12 +184,13 @@ class ManagedBackendGroupActions(ManagedWorkspaceMemberActions):
                     try:
                         # start 的目录/身份校验也由唯一 owner 结算，不由创建入口补写状态。
                         await run_sync_shielded(owner.close)
-                        contract, runtimes = await start_managed_backend_runtime(
+                        startup = await start_managed_backend_runtime(
                             owner=owner, registry=self._registry, project_root=self._project_root, log_dir=self._log_dir,
                             mount_contract=start_contract,
                             reusable_runtimes=previous_runtimes, **self._startup_options(),
                         )
-                        self._registry.publish_backend_runtime(owner, contract, runtimes)
+                        contract = startup.contract
+                        self._registry.publish_backend_runtime(owner, contract, startup.runtimes)
                     except BaseException as start_error:
                         if contract is not None and owner.contract is contract:
                             # 发布已提交时只报告观察者错误，不能关闭已公布的完整组。
@@ -260,13 +261,15 @@ class ManagedBackendGroupActions(ManagedWorkspaceMemberActions):
                         self._registry.resolve_backend_mounts(desired_contract), self._project_root,
                         check_mount_access=True,
                     )
-                startup_contract = await self._pending_startup_contract(
+                prepared_config = await self._prepare_config_restart(
                     target, request_id=request_id,
-                    authorize_configuration_write=authorize_configuration_write,
                 ) if restart and workspace_id in desired_ids and not remove_target else None
+                if prepared_config is not None and authorize_configuration_write is not None:
+                    authorize_configuration_write()
                 targets = [self._registry.resolve(member_id) for member_id in owner.contract.workspace_ids]
                 drained: list[WorkspaceTarget] = []
                 candidate_contract = None
+                startup_contract = None
                 try:
                     for member_target in targets:
                         await self._runtime_action(member_target, "/api/v1/runtime/drain", request_id=request_id)
@@ -285,6 +288,10 @@ class ManagedBackendGroupActions(ManagedWorkspaceMemberActions):
                             await self._cancel_group_drain(drained, request_id=request_id)
                             return await self._group_result(workspace_id, "blocked", owner, affected, restart=restart, forced=forced, blockers=blockers)
                         await asyncio.sleep(self._drain_poll_interval_seconds)
+                    if prepared_config is not None:
+                        if authorize_configuration_write is not None:
+                            authorize_configuration_write()
+                        startup_contract = await self._start_config_restart(target, prepared_config, request_id=request_id)
                     if forced:
                         # 所有 mount 的 interrupted durable 提交成功之后，才能关闭唯一 Backend。
                         for member_target in targets:
@@ -302,19 +309,21 @@ class ManagedBackendGroupActions(ManagedWorkspaceMemberActions):
                                 owner, None, {}, removed_target_id=workspace_id if remove_target else None,
                             )
                             return await self._group_result(workspace_id, "stopped", owner, affected, restart=True, forced=forced, blockers=blockers if forced else None)
-                        candidate_contract, candidate_runtimes = await rebuild_managed_backend_runtime(
+                        startup = await rebuild_managed_backend_runtime(
                             owner=owner, registry=self._registry, desired_members=tuple(members), runtimes=old_runtimes,
                             project_root=self._project_root, log_dir=self._log_dir,
                             startup_contracts={workspace_id: startup_contract} if startup_contract is not None else None,
                             **self._startup_options(),
                         )
+                        candidate_contract = startup.contract
                         if startup_contract is not None:
                             candidate_target = replace(target, backend_url=candidate_contract.backend_url)
                             await self._resolve_pending_restart(
-                                candidate_target, candidate_ref=str(startup_contract["candidate_ref"]), request_id=request_id,
+                                candidate_target, candidate_ref=startup_contract.candidate_ref,
+                                health_proof=startup.config_proofs[workspace_id], request_id=request_id,
                             )
                         self._registry.publish_backend_runtime(
-                            owner, candidate_contract, candidate_runtimes,
+                            owner, candidate_contract, startup.runtimes,
                             removed_target_id=workspace_id if remove_target else None,
                         )
                     except BaseException as publish_error:
@@ -324,13 +333,13 @@ class ManagedBackendGroupActions(ManagedWorkspaceMemberActions):
                         # 候选未公布时恢复原完整拓扑；配置提交结果由配置 owner 保持权威。
                         try:
                             await run_sync_shielded(owner.close)
-                            restored_contract, restored = await start_managed_backend_runtime(
+                            restored = await start_managed_backend_runtime(
                                 owner=owner, registry=self._registry, mount_contract=old_contract, reusable_runtimes=old_runtimes,
                                 preferred_backend_port=urlparse(old_contract.backend_url).port,
                                 preserve_generation=True, project_root=self._project_root,
                                 log_dir=self._log_dir, **self._startup_options(),
                             )
-                            self._registry.publish_backend_runtime(owner, restored_contract, restored)
+                            self._registry.publish_backend_runtime(owner, restored.contract, restored.runtimes)
                         except BaseException as recovery_error:  # noqa: BLE001 — 原候选失败仍为主异常。
                             self._registry.mark_backend_error(owner, failure_detail(
                                 recovery_error, stage="backend_recovery", label=f"Backend 完整组恢复失败: owner={owner.contract.owner_id}",
@@ -356,7 +365,7 @@ class ManagedBackendGroupActions(ManagedWorkspaceMemberActions):
                     if startup_contract is not None:
                         try:
                             await self._record_pending_restart_failure(
-                                target, candidate_ref=str(startup_contract["candidate_ref"]), error=error,
+                                target, candidate_ref=startup_contract.candidate_ref, error=error,
                                 old_runtime_recovered=recovered, request_id=request_id,
                             )
                         except Exception as record_error:  # noqa: BLE001 — 失败记录不能覆盖主异常。
@@ -368,7 +377,6 @@ class ManagedBackendGroupActions(ManagedWorkspaceMemberActions):
             "health_request_timeout_seconds": self._health_request_timeout_seconds,
             "health_poll_interval_seconds": self._health_poll_interval_seconds,
             "connection_drain_timeout_seconds": self._connection_drain_timeout_seconds,
-            "default_skill_groups": self._default_skill_groups,
         }
 
     async def _invalidate_and_drain_group_routes(self, affected: list[str]) -> None:

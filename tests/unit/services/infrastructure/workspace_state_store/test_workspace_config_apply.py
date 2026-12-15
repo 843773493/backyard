@@ -438,8 +438,14 @@ def test_expired_workspace_apply_recovers_candidate_journal_and_claim(workspace_
             pending_revision=pending.pending_revision,
             source_baseline={},
             active_baseline={},
-            lease_seconds=0.01,
         )
+        authority = {"config_domain": "workspace", "apply_id": claim.apply_id,
+                     "candidate_id": claim.candidate_id, "attempt_id": claim.attempt_id,
+                     "fencing_token": claim.fencing_token}
+        effect = {"resource": "workspace-plugin-runtime", "action": "candidate-start-intent"}
+        store.append_config_apply_side_effect(apply_id=claim.apply_id, side_effect=effect)
+        assert store.read_authorized_apply_effects(**authority) == [effect]
+        active_before_expiry = store.get_active_config_snapshot("workspace")
         connection = store.connection()
         try:
             connection.execute(
@@ -449,6 +455,9 @@ def test_expired_workspace_apply_recovers_candidate_journal_and_claim(workspace_
             connection.commit()
         finally:
             connection.close()
+        with pytest.raises(ConfigConflictError, match="原配置应用权已失效"):
+            store.read_authorized_apply_effects(**authority)
+        assert store.get_active_config_snapshot("workspace") == active_before_expiry
         assert store.recover_expired_config_applies(config_domain="workspace") == (
             pending.candidate_id,
         )

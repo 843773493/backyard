@@ -8,11 +8,11 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 from uuid import uuid4
 
 import httpx
 import pytest
+from boxteam_process_runtime import bounded_command_args
 
 from tests.harness.python.web_workbench import (
     source_workbench_assets,
@@ -50,8 +50,7 @@ async def _run_workbench(case: SharedBackendCase, request: pytest.FixtureRequest
     chromium = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
     assert chromium, "默认工作区 Workbench 验收需要 Chromium"
     root = case.context.artifacts_dir
-    supervisor = case.context.project_root / "app/runtime" / ("windows_job.py" if os.name == "nt" else "posix_job.py")
-    command = [sys.executable, str(supervisor), "--memory-limit-kb", "4194304", "--timeout-seconds", "120",
+    command = [*bounded_command_args(case.context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "120",
                "--", "bun", "tests/integration/clients/web/default_workspace_selection.mjs"]
     receipt_path = root / "workbench-observation.json"
     with chromium_temporary_environment(case.context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:

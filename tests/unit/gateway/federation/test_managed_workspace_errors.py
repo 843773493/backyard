@@ -130,7 +130,8 @@ async def test_remote_http_rejection_keeps_status_without_copying_body_and_can_r
                                          headers={"X-Request-ID": "req_management_retry"})
         assert recovered.status_code == 200, recovered.text
         assert recovered.json()["data"] == {**managed_list, "gateway_connection_id": "rgw_management",
-                                             "gateway_name": "指定远端", "connection_kind": "remote_gateway"}
+                                             "gateway_name": "指定远端", "connection_kind": "remote_gateway",
+                                             "created_workspace_id": None}
         assert recovered.json()["request_id"] == recovered.headers["X-Request-ID"] == "req_management_retry"
         refresh.assert_awaited_once_with(registry=registry, connection_id="rgw_management")
     assert [request.headers["X-Request-ID"] for request in reply.requests] == ["req_management_failure", "req_management_retry"]

@@ -94,7 +94,8 @@ async def test_parameter_reconfiguration_orders_plugin_handoff_before_mcp_promot
     ordinary = commentjson.loads(source_file.read_text(encoding="utf-8"))
     ordinary["settings"]["workspace"].setdefault("ui", {})["ignored_paths"] = ["ordinary-config-no-plugin"]
     gateway_log = artifacts / "gateway/gateway.stderr.log"
-    before_config_requests = gateway_log.read_text(encoding="utf-8").count("/apply-candidate HTTP/")
+    before_trace = gateway_log.read_text(encoding="utf-8")
+    before_config_requests = before_trace.count("/apply-candidate HTTP/")
     source_file.write_text(json.dumps(ordinary), encoding="utf-8")
     async with asyncio.timeout(15):
         while True:
@@ -125,6 +126,13 @@ async def test_parameter_reconfiguration_orders_plugin_handoff_before_mcp_promot
     trace = gateway_log.read_text(encoding="utf-8")
     assert trace.count("/apply-candidate HTTP/") == before_config_requests + 1
     assert trace.count("/candidate-receipt HTTP/") == 1
+    request_id = source_response.headers["X-Request-ID"]
+    outbound = [
+        line for line in trace.splitlines()
+        if f'request_id="{request_id}"' in line and "logger=httpx " in line
+    ]
+    assert sum("/api/internal/service-plugins/authorize-preparation " in line for line in outbound) == 1
+    assert not any("/api/internal/service-plugins/bindings " in line for line in outbound)
 
     after_plugin = await _plugin(case, state="ready")
     assert after_plugin["instance"]["process_id"] != before_pid
@@ -211,6 +219,14 @@ async def test_parameter_reconfiguration_orders_plugin_handoff_before_mcp_promot
     )
     assert stale_receipt.status_code == 404, stale_receipt.text
     assert stale_receipt.headers["X-Request-ID"] == "late-original-plugin-candidate"
+    source_parameters = source["settings"]["workspace"]["plugins"]["configuration"]["values"]
+    stale_delivery = await case.client.post(
+        f"/api/internal/service-plugins/workspaces/{case.workspace_id}/apply-candidate",
+        json={"operation": prepared["operation"], "fencing_token": "已失效的旧配置应用权",
+              "parameters": source_parameters, "delivery": {"values": source_parameters}},
+        headers={"X-Request-ID": "late-original-plugin-delivery"},
+    )
+    assert stale_delivery.status_code == 409 and "原配置应用权已失效" in stale_delivery.text, stale_delivery.text
     assert (await _plugin(case, state="ready"))["instance"] == repaired_plugin["instance"]
     await _agent_call(case, phase="after-repair")
 

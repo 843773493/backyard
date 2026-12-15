@@ -31,7 +31,7 @@ type TranscriptListener = {
 };
 
 type TranscriptOwner = {
-  workspaceId: string | null;
+  workspaceRequestKey: string | null;
   sessionId: string;
   threadId: string;
 };
@@ -45,7 +45,7 @@ const observations = new Map<string, {
 export function observeTranscript(
   port: number, owner: TranscriptOwner, listener: TranscriptListener, reload = false,
 ): () => void {
-  const key = JSON.stringify([port, owner.workspaceId, owner.sessionId, owner.threadId]);
+  const key = JSON.stringify([port, owner.workspaceRequestKey, owner.sessionId, owner.threadId]);
   const existing = observations.get(key);
   if (existing) {
     if (reload) existing.restart();
@@ -91,7 +91,9 @@ export function observeTranscript(
     if (controller.signal.aborted) return;
     void streamThreadTranscript(port, owner, {
       signal: controller.signal,
-      cursor: () => current && { turnStreamId: current.turnStreamId, afterSeq: current.lastEventSeq },
+      cursor: () => current && (!position || position.active_turn_stream_id === current.turnStreamId)
+        ? { turnStreamId: current.turnStreamId, afterSeq: current.lastEventSeq }
+        : null,
       onDisconnected: error => {
         if (current && !isTerminalStatus(current.streamStatus)) {
           publish({ ...current, connectionStatus: "disconnected", protocolError: errorMessage(error) });
@@ -185,7 +187,7 @@ export function useSessionMessageStream({
     if (apiPort === null || !sessionId || !threadId || !sessionCacheKey || observationState.paused) return;
     const controller = new AbortController();
     const unregister = registerWorkspaceObservation(observationWorkspaceId, controller);
-    const owner = { sessionId, threadId, workspaceId };
+    const owner = { sessionId, threadId, workspaceRequestKey: workspaceId };
     const reload = lastReload.current !== reloadNonce;
     lastReload.current = reloadNonce;
     let pendingPosition: TranscriptHistoryVersion | null = null;

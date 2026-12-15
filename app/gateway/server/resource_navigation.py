@@ -22,6 +22,7 @@ from app.gateway.auth import (
 )
 from app.gateway.federation.messages import FEDERATION_DEADLINE_SECONDS
 from app.gateway.proxy_upstream import parse_target_gateway_id
+from app.gateway.registry.routes import WorkspaceQueryRouteInvalidated
 from app.gateway.routes._shared import get_registry
 from app.gateway.server.workspace_proxy import (
     _proxy_workspace_request,
@@ -60,6 +61,27 @@ from app.services.infrastructure.resource_platform.virtual_resources.resolver im
 router = APIRouter()
 
 
+async def _navigate_native_directory(
+    payload: ResourceNavigationRequest, request: Request, *, auth: GatewayAuthContext | None,
+    workspace_id: str | None, deadline: float,
+) -> Response:
+    registry = get_registry(request)
+    try:
+        with registry.native_directory_query_route(workspace_id, request_id=get_request_id(request)) as route:
+            return await route.read(lambda: _proxy_workspace_request(
+                "resources/navigation", request, auth=auth, include_credentials=True,
+                target_workspace_id=(route.lease.gateway_id, route.lease.workspace_id), navigation_route=route,
+                request_body=payload.model_dump_json(exclude_unset=True).encode("utf-8"),
+                navigation_deadline_at=navigation_deadline_at(deadline),
+            ))
+    except WorkspaceQueryRouteInvalidated as error:
+        raise HTTPException(503, detail=str(error)) from error
+    except LookupError as error:
+        if workspace_id is not None:
+            raise HTTPException(503, detail=str(error)) from error
+        raise ResourceUriResolveError("unknown_resource", str(error)) from error
+
+
 async def _navigate(
     payload: ResourceNavigationRequest, request: Request, *, auth: GatewayAuthContext | None,
     workspace_id: str | None = None,
@@ -93,6 +115,7 @@ async def _navigate_target(
         resource = parse_resource_uri(payload.uri, local_gateway_id=gateway_id)
         uri_gateway_id = parse_target_gateway_id(resource.gateway_authority)
         payload = payload.model_copy(update={"uri": resource.display_uri})
+        native_directory = resource.scope == "gateway" and resource.kind == "files"
         skill_workspace_id = None
         if resource.scope == "gateway" and resource.kind == "skills":
             skill_workspace_id = workspace_id or request.headers.get("X-BoxTeam-Workspace-Id")
@@ -112,6 +135,10 @@ async def _navigate_target(
             if resource.gateway_authority not in {None, owner_gateway_id} or (resource.scope == "workspace" and resource.scope_id != workspace_id):
                 raise ResourceUriResolveError("scope_mismatch", "导航 URI 与固定 Workspace 路由不一致")
             if workspace_target.connection_kind != "remote_gateway":
+                if native_directory:
+                    return await _navigate_native_directory(
+                        payload, request, auth=auth, workspace_id=workspace_id, deadline=deadline,
+                    )
                 return await _proxy_workspace_request(
                     f"workspaces/{workspace_id}/resources/navigation", request,
                     auth=auth, include_credentials=True,
@@ -140,24 +167,9 @@ async def _navigate_target(
         if resource.gateway_authority is None:
             if resource.scope != "gateway" or resource.scope_id != gateway_id:
                 raise ResourceUriResolveError("scope_mismatch", "此导航 scope 需要显式 Workspace 路由")
-            if resource.kind == "files":
-                # 资源固定属于本机 Gateway；按稳定身份选择同机执行进程，不读取激活态。
-                file_owner = min(
-                    (
-                        target
-                        for target in get_registry(request).targets()
-                        if target.connection_kind == "local"
-                        and target.backend_url.strip()
-                    ),
-                    key=lambda target: target.workspace_id,
-                    default=None,
-                )
-                if file_owner is None:
-                    raise ResourceUriResolveError("unknown_resource", "原生目录没有可用的同机文件 owner")
-                return await _proxy_workspace_request(
-                    "resources/navigation", request, auth=auth, include_credentials=True, target_workspace_id=file_owner.key,
-                    request_body=payload.model_dump_json(exclude_unset=True).encode("utf-8"),
-                    navigation_deadline_at=navigation_deadline_at(deadline),
+            if native_directory:
+                return await _navigate_native_directory(
+                    payload, request, auth=auth, workspace_id=None, deadline=deadline,
                 )
             result = await request.app.state.skill_source_owner.navigate(
                 reserve_navigation_envelope(payload, get_request_id(request)), deadline=deadline, workspace_id=skill_workspace_id)
@@ -166,15 +178,16 @@ async def _navigate_target(
                 raise ResourceUriResolveError("scope_mismatch", "远端导航 scope 需要明确的目标 owner")
             payload = payload.model_copy(update={"response_uri_prefix_bytes": len(resource.gateway_authority) + 1})
             target = ResourceNavigationGrantTarget(gateway_id=resource.gateway_authority, uri=resource.display_uri)
-            if connection_id is not None and (resource.scope == "workspace" or skill_workspace_id is not None):
+            relay_workspace_id = workspace_id if native_directory else skill_workspace_id
+            if connection_id is not None and (resource.scope == "workspace" or relay_workspace_id is not None):
                 registry = get_registry(request)
                 try:
-                    workspace = registry.resolve_request_target(skill_workspace_id or resource.scope_id, target.gateway_id)
+                    workspace = registry.resolve_request_target(relay_workspace_id or resource.scope_id, target.gateway_id)
                     registry.remote_connection_for_target(workspace, connection_id=connection_id)
                 except LookupError as error:
                     raise HTTPException(404, detail=str(error)) from error
             envelope = ResourceNavigationRelayRequest(source_gateway_id=gateway_id, navigation_target=target,
-                                                     navigation=payload, workspace_id=skill_workspace_id)
+                                                     navigation=payload, workspace_id=relay_workspace_id)
             data = await request.app.state.federation_rpc_service.relay_operation(
                 target=target, operation="read", body=envelope.model_dump(mode="json"),
                 deadline_at=min(time.time() + FEDERATION_DEADLINE_SECONDS, navigation_deadline_at(deadline)),

@@ -58,6 +58,26 @@ async def test_no_historical_input_creates_no_task_or_candidate(compaction_runti
     candidates.freeze.assert_not_called()
 
 
+def test_compaction_notice_requires_manual_failure_and_current_attempt(compaction_runtime_case):
+    owner, compactor, registry, candidates = compaction_runtime_case
+    handle = SimpleNamespace(thread_id=owner.thread_id, task_name=CompactionTaskHandler.kind,
+                             status="failed", fencing_token=2)
+    registry.get_handle = Mock(return_value=handle)
+    candidates.is_manual_task = Mock(return_value=True)
+    assert compactor.notice_is_failed(owner.session_id, owner.thread_id, "task:2")
+    candidates.is_manual_task.assert_called_once_with(owner.session_id, owner.thread_id, "task")
+    assert not compactor.notice_is_failed(owner.session_id, "another-thread", "task:2")
+    handle.fencing_token = 3
+    handle.status = "running"
+    assert not compactor.notice_is_failed(owner.session_id, owner.thread_id, "task:2")
+    assert not compactor.notice_is_failed(owner.session_id, owner.thread_id, "task:3")
+    handle.status = "failed"
+    assert not compactor.notice_is_failed(owner.session_id, owner.thread_id, "task:2")
+    assert compactor.notice_is_failed(owner.session_id, owner.thread_id, "task:3")
+    candidates.is_manual_task.return_value = False
+    assert not compactor.notice_is_failed(owner.session_id, owner.thread_id, "task:3")
+
+
 async def test_capacity_rejection_remains_explicit_and_never_freezes_candidate(compaction_runtime_case):
     owner, compactor, registry, candidates = compaction_runtime_case
     with pytest.raises(RuntimeError, match="compaction-capacity-exhausted"):

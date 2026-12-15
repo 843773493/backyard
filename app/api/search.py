@@ -102,44 +102,48 @@ async def search_workspace(
         raise
     except SearchContractError as error:
         raise HTTPException(status_code=400, detail={"code": error.code, "message": str(error)}) from error
-    except (SessionContextSearchPatternError, SessionContextSearchBudgetError, SessionContextCursorError) as error:
+    except (SessionContextSearchPatternError, SessionContextSearchBudgetError) as error:
         raise HTTPException(status_code=400, detail=error.detail()) from error
+    except SessionContextCursorError as error:
+        raise HTTPException(status_code=400, detail={**error.detail(), "requery": True}) from error
     except (CatalogCursorError, ThreadSearchCursorError, ThreadCatalogRevisionChangedError) as error:
-        raise HTTPException(status_code=409, detail=error.detail()) from error
+        raise HTTPException(status_code=409, detail={**error.detail(), "requery": True}) from error
     except WorkspaceMessageSearchCursorError as error:
         raise HTTPException(status_code=400 if error.code == "invalid_turn_cursor" else 409,
-                            detail=error.detail()) from error
+                            detail={**error.detail(), "requery": True}) from error
     except LLMRequestLogError as error:
         raise HTTPException(status_code=400 if error.code == "invalid_request_log_cursor" else 409,
-                            detail=error.detail()) from error
+                            detail={**error.detail(), "requery": error.cursor_rejected}) from error
     except TraceSearchError as error:
         raise HTTPException(status_code=400 if error.code == "invalid_trace_search_cursor" else 409,
-                            detail=error.detail()) from error
+                            detail={**error.detail(), "requery": error.cursor_rejected}) from error
     except SearchProviderReadError as error:
         raise HTTPException(status_code=500, detail=error.detail()) from error
     except SessionContextRevisionChangedError as error:
-        raise session_context_revision_http_error(error) from error
+        raise session_context_revision_http_error(error, search=True) from error
     except ResourceUriGrammarError as error:
         raise HTTPException(400, detail={"owner": "resource_uri_grammar", "code": error.reason_code, "message": str(error)}) from error
     except ResourceUriResolveError as error:
         status = 404 if error.reason_code == "unknown_resource" else 403
         raise HTTPException(status, detail={"owner": "resource_uri_resolver", "code": error.reason_code, "message": str(error)}) from error
     except ResourceFileOperationError as error:
-        raise HTTPException(400, detail=error.detail()) from error
+        raise HTTPException(400, detail=error.search_detail()) from error
     except FederationError as error:
         raise HTTPException(409, detail=error.to_wire()) from error
     except NotFoundError as error:
         raise not_found_http_error(error) from error
     except InvalidTurnCursorError as error:
-        raise HTTPException(status_code=400, detail={"code": "invalid_turn_cursor", "message": str(error)}) from error
-    except (StaleTurnCursorError, StaleTurnReferenceError) as error:
+        raise HTTPException(status_code=400, detail={"code": "invalid_turn_cursor", "message": str(error), "requery": True}) from error
+    except StaleTurnCursorError as error:
+        raise HTTPException(status_code=409, detail={**error.detail.model_dump(mode="json"), "requery": True}) from error
+    except StaleTurnReferenceError as error:
         raise HTTPException(status_code=409, detail=error.detail.model_dump(mode="json")) from error
     except SessionDeletionPendingError as error:
         raise state_conflict_http_error(error) from error
     except ValidationError:
         raise
     except TimeoutError as error:
-        raise HTTPException(status_code=409, detail={"code": "deadline", "message": str(error)}) from error
+        raise HTTPException(status_code=409, detail={"code": "deadline", "message": str(error), "retryable": True}) from error
     finally:
         disconnected.cancel()
         await asyncio.gather(disconnected, return_exceptions=True)

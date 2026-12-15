@@ -133,8 +133,10 @@ export interface ConversationView {
   activityItems?: import("../state/messageStream/types").LiveActivityItem[];
   responseItems?: TurnResponseItem[];
   messageStream?: {
+    turnStreamId?: MessageStreamState["turnStreamId"];
     connectionStatus: MessageStreamState["connectionStatus"];
     streamStatus: MessageStreamState["streamStatus"];
+    terminalOutcome?: MessageStreamState["terminalOutcome"];
     lastEventSeq: number;
     failure: MessageStreamState["failure"];
     protocolError?: MessageStreamState["protocolError"];

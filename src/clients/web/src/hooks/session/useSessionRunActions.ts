@@ -5,7 +5,7 @@ import { MessageSubmissionUnknownError, ThreadSelectionChangedError, reconcileMe
 import { loadMessageSubmissions, messageSubmissionKey } from "../../state/messageSubmissions/storage";
 import { mergeSubmissionConversation, submissionConversation } from "../../state/messageSubmissions/projection";
 import { subscribeBrowserViews } from "../../state/browserViewStore";
-import { UnconfirmedPlanSelectionError, withPlanSelection } from "../../state/modelPicker";
+import { UnconfirmedPlanSelectionError, withPlanSelection } from "../../state/modelPlanState";
 import { createSnapshotReadCoordinator, SnapshotReadSupersededError } from "../../../../shared/core/syncState";
 import {
   compactSessionContext as apiCompactSessionContext,

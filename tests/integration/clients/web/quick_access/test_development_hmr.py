@@ -8,11 +8,11 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 import httpx
 import pytest
+from boxteam_process_runtime import bounded_command_args
 
 from app.gateway.runtime.process_lifecycle import ManagedProcess
 from tests.harness.python.run_context import TestRunContext
@@ -105,10 +105,9 @@ async def test_source_update_reaches_real_workbench_without_manual_reload(
             "shared_i18n_url_import_count": settings_contents.count(expected_import),
         }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         driver = ["node", "tests/integration/clients/web/quick_access/development_hmr.mjs"]
-        supervisor = context.project_root / "app/runtime" / ("windows_job.py" if sys.platform == "win32" else "posix_job.py")
         # 五次按钮样式采样各含一次恢复，随后仍需等待原 NLS 重建与重载。
         driver_timeout = 300
-        protected = [sys.executable, str(supervisor), "--memory-limit-kb", "4194304",
+        protected = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304",
                      "--timeout-seconds", str(driver_timeout), "--", *driver]
         with chromium_temporary_environment(runtime / "chromium-tmp") as temporary:
             browser = await asyncio.to_thread(subprocess.run, protected, cwd=context.project_root,

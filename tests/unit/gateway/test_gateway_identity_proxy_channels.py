@@ -14,7 +14,7 @@ from boxteam_plugin_sdk.request_context import (
 
 from app.core.path_utils import get_gateway_root
 from app.gateway.credentials import load_or_create_gateway_id
-from app.gateway.federation.workspace_port import WorkspaceCatalogPort
+from app.gateway.federation.workspace_port import WorkspaceSessionMainPort
 from app.gateway.registry import GatewayWorkspaceRegistry
 from app.gateway.runtime.controller import GatewayWorkspaceRuntimeController
 
@@ -70,11 +70,11 @@ def catalog_request_id():
 
 
 @pytest.mark.asyncio
-async def test_workspace_catalog_port_injects_authoritative_gateway_id(
+async def test_workspace_discovery_injects_authoritative_gateway_id(
     tmp_path: Path,
     catalog_request_id: str,
 ) -> None:
-    """联邦冷 catalog 端口对工作区后端的请求带真实 gateway_id。"""
+    """联邦发现端口对工作区后端的请求带真实 gateway_id。"""
 
     captured: list[dict[str, str]] = []
 
@@ -85,8 +85,9 @@ async def test_workspace_catalog_port_injects_authoritative_gateway_id(
             json={
                 "request_id": request.headers["X-Request-ID"],
                 "data": {
-                    "items": [{"session_id": "session_catalog_identity"}],
-                    "catalog_revision": "rev_34c",
+                    "session_id": "ses_019b9dffc29a779e8564d196f78bb0a6",
+                    "workspace_id": "00000000-0000-4000-8000-000000000001",
+                    "main_thread_id": "thr_019b9dffc29a779e8564d196f78bb0a6",
                 },
             },
             headers={"X-Request-ID": request.headers["X-Request-ID"]},
@@ -95,13 +96,16 @@ async def test_workspace_catalog_port_injects_authoritative_gateway_id(
     async with httpx.AsyncClient(
         transport=httpx.MockTransport(handler), trust_env=False
     ) as client:
-        port = WorkspaceCatalogPort(http_client=client)
+        port = WorkspaceSessionMainPort(http_client=client)
         port.project_workspaces(
             (("00000000-0000-4000-8000-000000000001", "http://127.0.0.1:41100"),)
         )
-        workspaces = await port.local_session_workspaces("session_catalog_identity")
+        workspaces = await port.discover_local_sessions(
+            gateway_id="gateway_origin", session_id="ses_019b9dffc29a779e8564d196f78bb0a6",
+            workspace_id=None,
+        )
 
-    assert workspaces == ("00000000-0000-4000-8000-000000000001",)
+    assert workspaces == {"00000000-0000-4000-8000-000000000001": "thr_019b9dffc29a779e8564d196f78bb0a6"}
     assert len(captured) == 1
     # httpx 头部名统一小写；断言线上可见的真实权威值。
     assert captured[0]["x-boxteam-gateway-id"] == _gateway_id(tmp_path)

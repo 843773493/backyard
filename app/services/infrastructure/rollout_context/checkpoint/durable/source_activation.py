@@ -8,22 +8,12 @@ from functools import cache
 
 from app.core.sqlite_state import utc_now_text as _now
 from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
-from app.domain.itemized.epoch.prefix_epoch import SourceFrames, restore_source_text
 from app.domain.itemized.errors import ItemSchemaError
-from app.domain.itemized.hashing import canonical_json_bytes, sha256_jcs
+from app.domain.itemized.hashing import sha256_jcs
 from app.domain.itemized.identity.item_projection import ItemProjectionIdentity
 from app.domain.itemized.identity.tool_call_identity import (
     matches_tool_call_id,
     provider_tool_call_id,
-)
-from app.domain.itemized.resource_activation import ResourceActivationSnapshotRef
-from app.services.business.resource_derivations.team import (
-    TEAM_EVENT_SOURCE_ID,
-    TEAM_FACETS,
-    TEAM_LEDGER_SOURCE_ID,
-    TEAM_RESOURCE_IDS,
-    TEAM_SOURCE_IDS,
-    team_facet_payload,
 )
 from app.services.infrastructure.mcp.extension_catalog import (
     extension_schema_hash,
@@ -33,9 +23,6 @@ from app.services.infrastructure.rollout_context.checkpoint.durable.context_sour
     _TABLE_NAME,
     _state_from_row,
 )
-from app.services.infrastructure.rollout_context.runtime.context_sources.delta import (
-    index_source_frames,
-)
 from app.services.infrastructure.rollout_context.runtime.context_sources.tool_definitions import (
     definition_source_values,
     is_tool_definition_source,
@@ -43,84 +30,6 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.tool_de
 from app.services.infrastructure.rollout_context.storage.catalog.history_scope import (
     require_historical_scope,
 )
-
-_TEAM_GUIDANCE_SOURCE_IDS = frozenset(TEAM_SOURCE_IDS.values())
-
-
-def _team_observation_hashes(session_id: str, thread_id: str, ledger_revision: int,
-                             event_hash: str, payload_json: str) -> str:
-    payload = json.loads(payload_json)
-    if (payload["session_id"], payload["ledger_revision"], payload["event_hash"]) != (session_id, ledger_revision, event_hash):
-        raise ValueError("team pending observation 的冻结 owner/revision/hash 不一致")
-    # 正文归原 fanout；recipient 只持久保存其真实语义 facet 的提交凭据。
-    return canonical_json_bytes({
-        facet: sha256_jcs(team_facet_payload(payload, thread_id=thread_id, facet=facet))
-        for facet in TEAM_FACETS
-    }).decode()
-
-
-def _team_guidance_frames(
-    snapshot: ContextAssemblySnapshot | None,
-) -> dict[str, SourceFrames]:
-    frames = () if snapshot is None or snapshot.seal_binding is None else snapshot.seal_binding.prefix.state.frames
-    return index_source_frames(frames, _TEAM_GUIDANCE_SOURCE_IDS)
-
-
-def _validate_team_activation_guidance(
-    connection: sqlite3.Connection, snapshot: ContextAssemblySnapshot,
-    frames: dict[str, SourceFrames],
-    previous_frames: dict[str, SourceFrames],
-    *, resource_id: str, source_id: str,
-) -> None:
-    """同一 assembly 事务核 exact guidance 与唯一 activation 父行，不更新 CSM 控制行。"""
-    rows = connection.execute(
-        "SELECT r.revision, r.content_hash, r.availability FROM resource_activation_assembly_bindings a "
-        "JOIN resource_activation_bindings r ON r.activation_snapshot_id = a.activation_snapshot_id "
-        "AND r.session_id = a.session_id AND r.thread_id = a.thread_id "
-        "WHERE a.assembly_id = ? AND a.session_id = ? AND a.thread_id = ? AND r.resource_id = ?",
-        (snapshot.assembly_id, snapshot.session_id, snapshot.thread_id, resource_id),
-    ).fetchall()
-    if len(rows) > 1:
-        raise ItemSchemaError("context-source-seal-conflict: team activation parent 不唯一")
-    binding = snapshot.seal_binding
-    selected = frames.get(source_id)
-    previous_selected = previous_frames.get(source_id)
-    if not rows and previous_selected is None and selected is None:
-        return
-    # 首次空来源不发送通知；后续清空仍须保留精确撤销帧和 applied 回执。
-    if (selected is None and previous_selected is None and len(rows) == 1
-            and rows[0][1] == sha256_jcs({"content": ""}) and rows[0][2] == "available"):
-        if any(source.source_id == source_id for source in binding.source_revisions):
-            raise ItemSchemaError("context-source-seal-conflict: 空来源不得伪造 applied revision")
-        return
-    if selected is None:
-        raise ItemSchemaError("context-source-seal-conflict: activation guidance 缺少 selected frame")
-    _, ref = selected[-1]
-    content = restore_source_text(selected)
-    expected_revision, expected_hash = (
-        (rows[0][0], rows[0][1]) if rows else
-        (sha256_jcs({"content": ""}), sha256_jcs({"content": ""}))
-    )
-    if (
-        ref.source_revision != expected_revision
-        or sha256_jcs({"content": content}) != expected_hash
-        or (rows and rows[0][2] != "available")
-        or (not rows and content != "")
-        or any(source.source_identity == source_id for source in (() if binding.root is None else binding.root.sources))
-    ):
-        raise ItemSchemaError("context-source-seal-conflict: guidance 正文/revision 与冻结 activation 不一致")
-    previous_revision = previous_selected[-1][1].source_revision if previous_selected else None
-    applied = tuple(source for source in binding.source_revisions if source.source_id == source_id)
-    # 新 epoch 复用相同 activation revision 时仍校验完整指引帧，
-    # 但它没有推进来源 revision，不得伪造一份重复 applied 回执。
-    required = previous_revision != expected_revision
-    if len(applied) != int(required) or any(
-        source.revision != expected_revision or source.previous_revision != previous_revision
-        or source.expected_control_revision is not None
-        for source in applied
-    ):
-        raise ItemSchemaError("context-source-seal-conflict: guidance applied revision 与原 assembly 不一致")
-
 
 
 def _validate_definition_sources(
@@ -199,57 +108,6 @@ def _validate_definition_sources(
 
 
 class ContextSourceActivationMixin:
-    def receive_team_source_observation(self, session_id: str, thread_id: str, *, ledger_revision: int,
-                                       event_hash: str, payload_json: str) -> None:
-        """cold recipient 只提交 pending observation；不创建 admission、CSM 或 canonical item。"""
-        self._context_source_rollout_owner(session_id, thread_id)
-        facet_hashes = _team_observation_hashes(session_id, thread_id, ledger_revision, event_hash, payload_json)
-        if not self._context_source_control_index_ready(session_id, thread_id):
-            self._storage.initialize(session_id, "", thread_id=thread_id, validate_jsonl_items=False)
-        with self._context.executions._execution_input_transaction(session_id, thread_id) as connection:
-            row = connection.execute("SELECT event_hash,facet_hashes_json FROM team_source_observations "
-                                     "WHERE session_id=? AND thread_id=? AND ledger_revision=?",
-                                     (session_id, thread_id, ledger_revision)).fetchone()
-            if row is not None:
-                if tuple(row) != (event_hash, facet_hashes):
-                    raise RuntimeError("team pending observation 同 revision preimage 冲突")
-                return
-            connection.execute("INSERT INTO team_source_observations VALUES (?,?,?,?,?)",
-                               (session_id, thread_id, ledger_revision, event_hash, facet_hashes))
-    def require_team_source_observation(self, session_id: str, thread_id: str, *, ledger_revision: int,
-                                       event_hash: str, payload_json: str) -> None:
-        """发布 ready 前按状态索引精确核持久提交，不重投已完成 recipient。"""
-        with self._storage._connect(thread_id, "", session_id=session_id, read_only=True) as connection:
-            self._storage._require_current_rollout_format(connection)
-            row = connection.execute("SELECT event_hash,facet_hashes_json FROM team_source_observations "
-                                     "WHERE session_id=? AND thread_id=? AND ledger_revision=?",
-                                     (session_id, thread_id, ledger_revision)).fetchone()
-            if row is None or tuple(row) != (event_hash, _team_observation_hashes(session_id, thread_id, ledger_revision, event_hash, payload_json)):
-                raise RuntimeError("team-state-not-ready: recipient 持久 observation 与原 fanout 不一致")
-    def validate_team_activation_observations(self, connection: sqlite3.Connection,
-                                             snapshot: ResourceActivationSnapshotRef) -> None:
-        """冻结向量与原 pending 状态索引核对；不读取当前 collaboration ledger。"""
-        facet_hashes: dict[int, dict[str, str]] = {}
-        for binding in snapshot.bindings:
-            if binding.resource_kind != "team_state":
-                continue
-            if binding.facet not in TEAM_FACETS or binding.resource_id != TEAM_RESOURCE_IDS[binding.facet] or binding.source_lineage_ref is None:
-                raise ItemSchemaError("team-state-snapshot-conflict: 未知 facet 或缺少冻结 lineage")
-            lineage = dict(binding.source_lineage_ref.sources)
-            revision = int(lineage[TEAM_LEDGER_SOURCE_ID])
-            if revision == 0:
-                digest = sha256_jcs({"content": ""})
-            else:
-                row = connection.execute("SELECT event_hash,facet_hashes_json FROM team_source_observations "
-                                         "WHERE session_id=? AND thread_id=? AND ledger_revision=?",
-                                         (snapshot.owner_session_id, snapshot.owner_thread_id, revision)).fetchone()
-                if row is None or row[0] != lineage[TEAM_EVENT_SOURCE_ID]:
-                    raise ItemSchemaError("team-state-not-ready: required revision 尚未持久 reconcile")
-                if revision not in facet_hashes:
-                    facet_hashes[revision] = json.loads(str(row[1]))
-                digest = facet_hashes[revision][binding.facet]
-            if binding.revision != digest or binding.content_hash != digest:
-                raise ItemSchemaError("team-state-snapshot-conflict: facet 与原 pending observation 不一致")
     def _apply_sealed_context_sources(
         self,
         connection: sqlite3.Connection,
@@ -296,20 +154,12 @@ class ContextSourceActivationMixin:
                 raise ItemSchemaError("context-seal-epoch-conflict: rebuild ordinal 必须连续")
         elif binding.prefix.state.epoch.ordinal != 1 or binding.prefix.parent is not None:
             raise ItemSchemaError("context-seal-epoch-conflict: 首个 assembly 必须是 initial epoch")
-        # 当前与前驱前缀在同次 seal 内不可变，团队 facet 共用一次身份扫描。
-        # 这里只缓存定位；正文、版本、activation 父行与回执仍逐 facet 完整校验。
-        guidance_frames = _team_guidance_frames(snapshot)
-        previous_guidance_frames = _team_guidance_frames(previous)
         _validate_definition_sources(connection, snapshot, previous)
-        for facet in TEAM_FACETS:
-            _validate_team_activation_guidance(connection, snapshot, guidance_frames, previous_guidance_frames,
-                                          resource_id=TEAM_RESOURCE_IDS[facet], source_id=TEAM_SOURCE_IDS[facet])
         latest_skill_selections: dict[str, int] | None = None
         selected_source_versions: set[tuple[str | None, str | None]] | None = None
         selected_frames_indexed = False
         for source in binding.source_revisions:
-            if (is_tool_definition_source(source.source_id)
-                    or source.source_id in _TEAM_GUIDANCE_SOURCE_IDS):
+            if is_tool_definition_source(source.source_id):
                 continue
             row = connection.execute(
                 f"SELECT {_SELECT_COLUMNS} FROM {_TABLE_NAME} "

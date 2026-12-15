@@ -259,7 +259,7 @@ async def discover_gateway_workspaces(
     except (ValueError, LookupError) as error:
         detail: dict[str, str | bool] = {"owner": "workspace_discovery", "message": str(error)}
         if isinstance(error, WorkspaceDiscoveryCursorError):
-            detail.update(code=error.code, reason=error.reason, retryable=False)
+            detail.update(code=error.code, reason=error.reason, retryable=False, requery=True)
         raise HTTPException(409, detail=detail) from error
     return APIResponse(data=result, request_id=request_id)
 

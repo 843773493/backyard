@@ -6,6 +6,7 @@ import hashlib
 import json
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
+from itertools import chain
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -14,8 +15,15 @@ from app.core.config_sources import (
     StableConfigFile,
     verify_stable_config_file,
 )
+from app.schemas.gateway.plugin_installation import PluginCleanupVersion
 from app.schemas.gateway.service_plugin import PluginBinding
-from app.schemas.internal_v2.config import ConfigSourceOriginDTO
+from app.schemas.gateway.service_plugin_workspace import WorkspacePluginPackageReference
+from app.schemas.internal_v2.config import (
+    ConfigPendingHealthProofRequest,
+    ConfigRestartCandidateDTO,
+    ConfigSourceOriginDTO,
+    ConfigStartupContractDTO,
+)
 from app.services.infrastructure.config import (
     ConfigReloadStatus,
     ConfigSnapshot,
@@ -209,34 +217,7 @@ class ConfigSnapshotMixin:
         restored = restore_environment_secret_references(record.payload)
         if not isinstance(restored, dict):
             raise TypeError("持久化配置恢复结果必须是对象")
-        validate_config_payload(restored, schema=self._load_schema())
-        self._validate_agent_tool_policies(restored)
-        source_details, _ = self._persisted_source_details(record.source_baseline)
-        documents = {}
-        runtime_override = {}
-        for key, raw in record.source_baseline.items():
-            if not isinstance(raw, dict) or not isinstance(raw.get("document"), dict):
-                raise ConfigConflictError("配置快照缺少冻结来源文档，不能读取当前文件补齐旧历史")
-            if key == self._RUNTIME_OVERRIDE_CONFIG_KEY:
-                runtime_override = raw["document"]["settings"]["workspace"]["ui"]
-            else:
-                documents[raw["uri"]] = raw["document"]
-        frozen_inline_uri = next((source.uri for source in source_details if source.layer == "inline"), None)
-        graph = self._build_source_graph(
-            source_documents=documents, runtime_override=runtime_override, frozen_inline_uri=frozen_inline_uri,
-        )
-        graph.resolve_scope()
-        source_paths = tuple(graph.source_locations.values())
-        snapshot = build_config_snapshot(
-            restored,
-            graph=graph,
-            source_paths=source_paths,
-            source_details=source_details,
-            schema_path=self._resolve_schema_path(),
-            origins=[ConfigSourceOriginDTO(path=path, source_key=source_key, shadowed_sources=shadowed).model_dump()
-                for source_key, detail in record.source_baseline.items()
-                for path, shadowed in cast(dict[str, list[str]], cast(dict, detail).get("value_origins", {})).items()],
-        )
+        snapshot = self._build_frozen_snapshot(restored, record.source_baseline)
         expected_digest = record.effective_digest
         if snapshot.revision != expected_digest:
             raise ConfigConflictError(
@@ -249,6 +230,39 @@ class ConfigSnapshotMixin:
         ):
             raise ConfigConflictError("pending candidate digest 与 payload 不匹配")
         return snapshot
+
+    def _build_frozen_snapshot(
+        self, restored: dict[str, object], baseline: dict[str, object],
+    ) -> ConfigSnapshot:
+        """从有效正文与冻结来源构建快照，也用于离线升级验证候选。"""
+        validate_config_payload(restored, schema=self._load_schema())
+        self._validate_agent_tool_policies(restored)
+        source_details, _ = self._persisted_source_details(baseline)
+        documents = {}
+        runtime_override = {}
+        for key, raw in baseline.items():
+            if not isinstance(raw, dict) or not isinstance(raw.get("document"), dict):
+                raise ConfigConflictError("配置快照缺少冻结来源文档，不能读取当前文件补齐旧历史")
+            if key == self._RUNTIME_OVERRIDE_CONFIG_KEY:
+                runtime_override = raw["document"]["settings"]["workspace"]["ui"]
+            else:
+                documents[raw["uri"]] = raw["document"]
+        frozen_inline_uri = next((source.uri for source in source_details if source.layer == "inline"), None)
+        graph = self._build_source_graph(
+            source_documents=documents, runtime_override=runtime_override, frozen_inline_uri=frozen_inline_uri,
+        )
+        graph.resolve_scope()
+        source_paths = tuple(graph.source_locations.values())
+        return build_config_snapshot(
+            restored,
+            graph=graph,
+            source_paths=source_paths,
+            source_details=source_details,
+            schema_path=self._resolve_schema_path(),
+            origins=[ConfigSourceOriginDTO(path=path, source_key=source_key, shadowed_sources=shadowed).model_dump()
+                for source_key, detail in baseline.items()
+                for path, shadowed in cast(dict[str, list[str]], cast(dict, detail).get("value_origins", {})).items()],
+        )
 
     def _verify_snapshot_sources(self, snapshot: ConfigSnapshot) -> None:
         """发布核磁盘真实依赖；固定历史定义不能冒充当前 CAS。"""
@@ -376,16 +390,18 @@ class ConfigSnapshotMixin:
             ),
         }
 
-    def get_pending_startup_contract(
-        self,
-        *,
-        candidate_ref: str,
-    ) -> dict[str, object]:
-        """只返回新 Workspace generation 所需的 pending 绑定元数据。"""
+    def prepare_managed_restart(self) -> ConfigRestartCandidateDTO | None:
+        return self._pending_restart.prepare_managed_restart()
 
-        return self._pending_restart.get_pending_startup_contract(
-            candidate_ref=candidate_ref
-        )
+    def start_managed_restart(self, candidate: ConfigRestartCandidateDTO) -> ConfigStartupContractDTO:
+        return self._pending_restart.start_managed_restart(candidate, revalidate=self._validate_pending_restart_source)
+
+    def managed_restart_committed(self, *, candidate_ref: str, proof: ConfigPendingHealthProofRequest) -> bool:
+        return self._pending_restart.managed_restart_committed(candidate_ref=candidate_ref, proof=proof)
+
+    def _validate_pending_restart_source(self, pending: ConfigPendingCandidateRecord) -> None:
+        if pending.source_edit is not None:
+            self._validate_agent_definition_references(self._build_persisted_snapshot(pending, loaded_source="pending"))
 
     def record_pending_restart_failure(
         self,
@@ -407,8 +423,7 @@ class ConfigSnapshotMixin:
 
         if self._workspace_state_store is not None:
             pending = self._workspace_state_store.load_pending_config_candidate(candidate_ref=candidate_ref, allow_recovery=True)
-            if pending.source_edit is not None:
-                self._validate_agent_definition_references(self._build_persisted_snapshot(pending, loaded_source="pending"))
+            self._validate_pending_restart_source(pending)
         return self._pending_restart.retry_pending_restart(candidate_ref=candidate_ref)
 
     def resolve_pending_restart(
@@ -487,25 +502,40 @@ class ConfigSnapshotMixin:
 
     def get_workspace_plugin_binding_snapshot(self) -> tuple[list[PluginBinding], list[PluginBinding]]:
         """返回 active 绑定与仍未结清候选引用，不把 pending 当作启用事实。"""
-        service = cast("ConfigService", self)
-        snapshot = self._require_snapshot()
-        active = workspace_plugin_bindings_for_root(
-            snapshot.to_dict(), workspace_root=service._workspace_root,
-        )
+        active, pending = self._workspace_plugin_reference_sources()
         referenced = {
-            (binding.package_id, binding.plugin_id, binding.package_version, binding.workspace_id): binding
-            for binding in active
+            (binding.package_id, binding.plugin_id, binding.package_version): binding
+            for binding in chain(active, (binding for _, binding in pending))
         }
-        if service._workspace_state_store is not None:
-            for pending in service._workspace_state_store.list_pending_config_candidates(
-                config_domain=service._CONFIG_DOMAIN,
-            ):
-                for binding in workspace_plugin_bindings_for_root(
-                    pending.payload, workspace_root=service._workspace_root,
-                ):
-                    key = (binding.package_id, binding.plugin_id, binding.package_version, binding.workspace_id)
-                    referenced[key] = binding
         return active, list(referenced.values())
+
+    def get_workspace_plugin_package_references(
+        self, versions: list[PluginCleanupVersion],
+    ) -> list[WorkspacePluginPackageReference]:
+        selected = {(version.package_id, version.package_version) for version in versions}
+        active, pending = self._workspace_plugin_reference_sources()
+        return [
+            WorkspacePluginPackageReference(package_id=binding.package_id, package_version=binding.package_version,
+                                            plugin_id=binding.plugin_id, candidate_id=candidate_id)
+            for candidate_id, binding in chain(((None, binding) for binding in active), pending)
+            if (binding.package_id, binding.package_version) in selected
+        ]
+
+    def _workspace_plugin_reference_sources(self) -> tuple[list[PluginBinding], list[tuple[str, PluginBinding]]]:
+        service = cast("ConfigService", self)
+        with self._snapshot_store.publication_lock:
+            active = workspace_plugin_bindings_for_root(
+                self._require_snapshot().read_only, workspace_root=service._workspace_root,
+            )
+            store = service._workspace_state_store
+            pending = [
+                (candidate_id, binding)
+                for candidate_id, entries in store.list_pending_plugin_entries(config_domain=service._CONFIG_DOMAIN)
+                for binding in workspace_plugin_bindings_for_root(
+                    {"plugins": {"runtime": {"entries": entries}}}, workspace_root=service._workspace_root,
+                )
+            ] if store is not None else []
+        return active, pending
 
     def get_revision(self) -> str:
         return self._require_snapshot().revision

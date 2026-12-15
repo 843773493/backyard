@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-from pathlib import Path
 
 import commentjson
 import pytest
@@ -21,15 +20,7 @@ from tests.integration.backend.sessions.test_runtime_source_pipeline import (
 from tests.support.api_helpers import create_session
 
 
-@pytest.fixture(autouse=True)
-def bundled_skill_groups(monkeypatch: pytest.MonkeyPatch) -> None:
-    # 装具直接挂载 Backend，补上正式启动时 Gateway 从产品配置传入的列表。
-    gateway = commentjson.loads(Path("configs/gateway_inline.jsonc").read_text(encoding="utf-8"))
-    groups = gateway["settings"]["gateway"]["runtime"]["workspace"]["default_skill_groups"]
-    monkeypatch.setenv("BOXTEAM_DEFAULT_SKILL_GROUPS", json.dumps(groups))
-
-
-@pytest.mark.parametrize("source_case", [{"managed_gateway": True}], indirect=True)
+@pytest.mark.parametrize("source_case", [{}, {"managed_gateway": True}], indirect=True)
 async def test_create_skill_uses_extension_catalog_and_publishes_loadable_markdown(source_case: RuntimeSourceCase) -> None:
     case = source_case
     session = await create_session(case.client, "创建并加载 Skill")
@@ -84,6 +75,22 @@ async def test_create_skill_uses_extension_catalog_and_publishes_loadable_markdo
     assert "先确认审查范围，再查找受影响的调用方。" in json.dumps(
         case.request(load_calls[1])["messages"], ensure_ascii=False,
     )
+
+    config = case.workspace / ".boxteam/workspace.jsonc"
+    document = commentjson.loads(config.read_text(encoding="utf-8"))
+    document["settings"]["workspace"]["resources"] = {
+        "skill_sources": {"bundled_groups": []},
+    }
+    config.write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
+    async with asyncio.timeout(15):
+        while case.container.config_service.get_bundled_skill_groups():
+            await asyncio.sleep(0.05)
+    calls = await case.plan(session, [
+        _tool_reply("skill_load", {"name": "skill-creator"}, "removed-creator-guide"),
+        {"content": "已使用新的 Skill 配置。"},
+    ])
+    await _job(case, (await _send(case, session, "用当前配置重新查找 Skill。"))["job_id"])
+    assert case.tool_result(f"{calls[0]}:tool-call:removed-creator-guide")["status"] != "loaded"
 
 
 @pytest.mark.parametrize("source_case", [{"managed_gateway": True}], indirect=True)

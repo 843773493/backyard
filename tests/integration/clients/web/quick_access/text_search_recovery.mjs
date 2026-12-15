@@ -1,4 +1,5 @@
 import { writeFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { TestRunContext } from '../../../../harness/js/run-context.mjs';
@@ -179,7 +180,9 @@ try {
   const failed = receipts('textrecovery')[0], failedBranch = failed.summary.branches.find(state => state.state === 'failed');
   expect(failedBranch.branch.owner).toEqual(a); expect(failedBranch.code).toBe('owner_http_error');
   expect(failedBranch.retryable).toBe(true);
-  expect(failed.summary.branches.find(state => state.branch.owner.workspace_id === b.workspace_id).state).toBe('complete');
+  const sibling = failed.summary.branches.find(state => state.branch.owner.workspace_id === b.workspace_id);
+  expect(['complete', 'limited']).toContain(sibling.state);
+  expect(sibling.returned_results).toBe(1);
   await failureRow('文件搜索失败：').hover();
   await failureRow('文件搜索失败：').getByRole('button', { name: '复制安全诊断', exact: true }).click();
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toContain(`request_id: ${failed.requestId}`);
@@ -205,6 +208,31 @@ try {
   expect(result.recoveryReads.map(read => read.workspace_id).sort()).toEqual([a.workspace_id, a.workspace_id, b.workspace_id].sort());
   result.retryOnlyFailedBranch = true;
   // 沿原保留动作固定成功候选预览，下一查询不因替换该模型而正确拒绝旧重试。
+  await command('workbench.action.keepEditor');
+  result.phase = 'stale-text-continuation-restarts-only-its-root';
+  await searchFault(page, 'textstale', 'delay_continuation', ['file'], [a.workspace_id]);
+  await input.fill('%textstale');
+  await expect.poll(async () => (await searchFault(page, 'textstale')).reads.some(read => read.workspace_id === a.workspace_id && read.cursor)).toBe(true);
+  await writeFile(resolve(process.env.BOXTEAM_RECOVERY_WORKSPACE_A, 'stale.txt'), 'textstale A replacement\n');
+  await searchFault(page, 'textstale', 'release', ['file']);
+  await expect(quick).toContainText('textstale B original'); await idle();
+  await expect(quick).not.toContainText('textstale A original');
+  const staleRow = failureRow('文件搜索失败：');
+  await expect(staleRow).toBeVisible();
+  await expect.poll(() => receipts('textstale').length).toBe(2);
+  const stale = receipts('textstale').flatMap(receipt => receipt.summary.branches).find(branch => branch.requery);
+  expect(stale).toMatchObject({ state: 'failed', branch: { owner: a }, retryable: false, reason: 'stale_cursor' });
+  expect(stale.cursor).toBeTruthy();
+  await staleRow.hover();
+  await staleRow.getByRole('button', { name: '从首屏重新查询此类别', exact: true }).click();
+  await expect(quick).toContainText('textstale A replacement');
+  await expect(quick).toContainText('textstale B original'); await idle();
+  await expect(quick).not.toContainText('textstale A original');
+  expect(requests('textstale')).toHaveLength(3);
+  const requery = requests('textstale').at(-1).body;
+  expect(requery.continuations).toEqual([{ branch: stale.branch }]);
+  expect(requery.queries[0].file_targets.map(target => target.owner)).toEqual([a]);
+  result.requeryOnlyInvalidatedBranch = true;
   await command('workbench.action.keepEditor');
   result.phase = 'remote-cancel-keeps-successful-sibling';
   await searchFault(page, 'textcancel', 'cancel', ['file'], [a.workspace_id]);

@@ -7,6 +7,7 @@ import { Codicon } from '../../../upstream/src/vs/base/common/codicons.js';
 import { generateUuid } from '../../../upstream/src/vs/base/common/uuid.js';
 import { equals } from '../../../upstream/src/vs/base/common/objects.js';
 import { ThemeIcon } from '../../../upstream/src/vs/base/common/themables.js';
+import { ActionViewItem } from '../../../upstream/src/vs/base/browser/ui/actionbar/actionViewItems.js';
 import { ToolBar } from '../../../upstream/src/vs/base/browser/ui/toolbar/toolbar.js';
 import { IContextMenuService } from '../../../upstream/src/vs/platform/contextview/browser/contextView.js';
 import { IActionWidgetService } from '../../../upstream/src/vs/platform/actionWidget/browser/actionWidget.js';
@@ -90,16 +91,19 @@ export class ConfigurationEntityView extends Disposable {
     const container = document.createElement('div');
     container.style.cssText = 'display:flex;flex-direction:column;height:100%;min-height:0';
     const header = document.createElement('div');
-    header.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:12px;padding:0 24px;height:42px;flex-shrink:0;line-height:1.4em';
+    header.className = 'settings-management-header';
     this.heading = document.createElement('h2');
     this.heading.className = 'settings-group-title-label settings-group-level-1';
     this.heading.style.cssText = 'min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis';
-    const actions = document.createElement('div'); actions.style.flexShrink = '0';
+    const actions = document.createElement('div'); actions.className = 'settings-management-actions';
     this.agentSaveStatus = document.createElement('small');
     this.agentSaveStatus.style.cssText = 'flex:0 0 auto;margin-inline-start:auto;max-width:35%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--bt-text-muted)';
     this.agentSaveStatus.setAttribute('role', 'status');
     header.append(this.heading, this.agentSaveStatus, actions);
-    this.toolbar = this._register(new ToolBar(actions, this.menus));
+    this.toolbar = this._register(new ToolBar(actions, this.menus, {
+      actionViewItemProvider: (action, options) => action === this.addAction || action === this.saveAction
+        ? new ActionViewItem(undefined, action, { ...options, icon: false, label: true }) : undefined,
+    }));
     const body = document.createElement('div'); body.style.cssText = 'flex:1;min-height:0';
     container.append(header, body); element.replaceChildren(container);
     this.surface = this._register(new ReactSurface(body, [styles, toolStyles], diagnostic => this.log.error(diagnostic)));
@@ -151,10 +155,9 @@ export class ConfigurationEntityView extends Disposable {
     try { draft = this.source.readDraft(); } catch (cause) { error = cause instanceof Error ? cause.message : String(cause); }
     this.element.dataset.definitionKind = this.kind;
     this.heading.textContent = t(this.kind === 'providers' ? 'workbench.settings.modelsProviders' : this.kind === 'agents' ? 'configuration.entities.agentsTitle' : 'workbench.settings.modelPlans');
-    this.heading.title = `${this.heading.textContent}\n${t('configuration.entities.sourceBoundary', document.source_key)}`;
     const agentStatus = this.kind === 'agents' && (this.source.model.isDirty() ? 'configuration.plan.unsaved'
       : document.status?.restart_required ? 'configuration.plan.pending' : undefined);
-    this.agentSaveStatus.textContent = this.agentSaveStatus.title = agentStatus ? t(agentStatus) : '';
+    this.agentSaveStatus.textContent = agentStatus ? t(agentStatus) : '';
     this.agentSaveStatus.hidden = !agentStatus;
     this.addAction.label = t(this.kind === 'providers' ? 'configuration.entities.addProvider' : this.kind === 'agents' ? 'configuration.entities.addAgent' : 'configuration.plan.add');
     this.addAction.enabled = this.saveAction.enabled = document.writable && Boolean(draft);

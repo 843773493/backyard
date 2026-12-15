@@ -1,5 +1,5 @@
 import React, { useMemo, useRef } from "react";
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { ComposerContext, type ComposerContextType } from "../../hooks/app/appContext";
 import {
@@ -15,6 +15,7 @@ import { gatewayWorkspaceKey } from "../../api/workspaceIdentity";
 import { sessionScopeKey } from "../../state/session/sessionScope";
 import Composer from "./Composer";
 import { installComposerTestGlobals } from "./composerTestFixtures";
+import * as executionApi from "../../api/jobs";
 
 const WORKSPACE_ID = "00000000-0000-0000-0000-000000000001";
 const WORKSPACE_KEY = gatewayWorkspaceKey({ gateway_id: "gateway-test", workspace_id: WORKSPACE_ID });
@@ -123,7 +124,12 @@ function mountComposer(state: AppState, actions: Actions): ReactTestRenderer {
 let restoreComposerGlobals = () => {};
 
 function installComposerEnvironment(): void {
-  restoreComposerGlobals = installComposerTestGlobals();
+  const restoreGlobals = installComposerTestGlobals();
+  const observe = spyOn(executionApi, "observeThreadExecution").mockResolvedValue(undefined);
+  restoreComposerGlobals = () => {
+    observe.mockRestore();
+    restoreGlobals();
+  };
 }
 
 afterEach(() => {

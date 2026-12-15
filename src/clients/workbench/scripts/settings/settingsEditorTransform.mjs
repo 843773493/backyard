@@ -7,6 +7,7 @@ export const settingsEditorSourcePaths = [
   'src/vs/workbench/services/preferences/browser/preferencesService.ts',
   'src/vs/workbench/contrib/preferences/browser/settingsLayout.ts',
   'src/vs/workbench/contrib/files/browser/editors/fileEditorHandler.ts',
+  'src/vs/workbench/contrib/preferences/browser/tocTree.ts',
 ];
 function section(source, start, end, replacement, replaceOnce) {
   const from = source.indexOf(start), to = source.indexOf(end, from + start.length);
@@ -20,6 +21,19 @@ export function transformSettingsEditor(root, path, contents, replaceOnce) {
   const editor = JSON.stringify(resolve(root, 'src/settings/sources/editor.js'));
   const scope = JSON.stringify(resolve(root, 'src/settings/scope.js'));
   const sourceEditor = JSON.stringify(resolve(root, 'src/settings/sources/sourceEditor.js'));
+  if (path === paths[6]) {
+    contents = `import { settingsCategory } from ${JSON.stringify(resolve(root, 'src/settings/categories.js'))};
+import { t } from ${JSON.stringify(resolve(root, '../shared/core/i18n/index.js'))};
+` + contents;
+    contents = replaceOnce(contents, 'return 22;', 'return 28;');
+    return section(contents, '\t\ttemplate.labelElement.textContent = label;', '\n\t\tif (count)', `    const category = settingsCategory(element.id);
+    DOM.clearNode(template.labelElement);
+    if (category) DOM.append(template.labelElement, $('.codicon.codicon-' + category.icon, { 'aria-hidden': 'true' }));
+    DOM.append(template.labelElement, $('span')).textContent = label;
+    template.elementDisposables.add(this._hoverService.setupDelayedHover(template.labelElement,
+      { content: category ? label + ' · ' + t('settings.index.' + category.id) : label }));
+`, replaceOnce);
+  }
   if (path === paths[5]) {
     contents = replaceOnce(contents, '@IFileService private readonly fileService: IFileService\n',
       '@IFileService private readonly fileService: IFileService,\n\t\t@IInstantiationService private readonly instantiationService: IInstantiationService\n');
@@ -192,12 +206,7 @@ import { t } from ${i18n};
 `, replaceOnce);
   }
   if (path === paths[3]) {
-    contents = `import { isDefaultWorkbenchWorkspace, isPlaceholderFolder } from ${JSON.stringify(resolve(root, 'src/workspace/filesystem.js'))};\n` + contents;
     contents = replaceOnce(contents, 'new SettingsEditor2Input(this)', 'new SettingsEditor2Input(undefined, undefined, this, this.instantiationService)');
-    contents = replaceOnce(contents, 'return workspace.configuration || workspace.folders[0].toResource(FOLDER_SETTINGS_PATH);',
-      'return isDefaultWorkbenchWorkspace(workspace) ? null : workspace.configuration || workspace.folders[0].toResource(FOLDER_SETTINGS_PATH);');
-    contents = replaceOnce(contents, 'return folder ? folder.toResource(FOLDER_SETTINGS_PATH) : null;',
-      'return folder && !isPlaceholderFolder(folder.uri) ? folder.toResource(FOLDER_SETTINGS_PATH) : null;');
     contents = replaceOnce(contents, 'return Promise.reject(null);', 'return Promise.resolve(undefined);');
   }
   if (path === paths[1]) {
@@ -429,7 +438,7 @@ export class SettingsEditor2 extends EditorPane {`);
     this.rootElement.classList.toggle('boxteam-business-settings', business);
     this.rootElement.classList.toggle('boxteam-settings-appearance', !business && isAppearanceSection(this.settingsSection));
     this.rootElement.classList.toggle('boxteam-settings-pick-scope', pickScope);
-    this.scopePrompt.textContent = t(unsupported ? 'settings.category.unsupportedScope' : 'settings.category.chooseWorkspace');
+    if (pickScope) this.settingsNavigation.renderScopePrompt(this.scopePrompt);
     this.refreshTOCTree();
     this.updateSettingsCategoryFilter();
     if (this.searchingSettings) return;

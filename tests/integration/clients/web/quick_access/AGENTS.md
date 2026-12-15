@@ -79,7 +79,7 @@ Thread 分支候选合同同时运行真实名称查询与最近编辑器投影�
 
 `configuration_cache.test.mjs` 使用真实 ConfigurationCache、FolderConfiguration、FileService 和内存 Provider，经唯一文件投影核对非本地配置更新／删除；在目录准备边界延迟或拒绝操作，验证单条目顺序、失败传播与独立 key。默认配置／schema 更新使用原 Registry／DefaultConfiguration，事件到 reparse 为具名编排回调，核反复重解析零新增读取／缓存写入及实际信任过滤；不代表完整 WorkspaceService 编排。该检查不替代真实 IndexedDB、页面刷新或打包 Electron；本地设置保存／刷新由 `test_workspace_metadata_bootstrap.py` 的真实入口验证。
 
-`test_configuration_cache.py` 经真实 Gateway 和正式 Workbench 验证原 Profile、A/B 配置归属及正常关闭恢复；故障变体只在独占资产副本的原 IndexedDB Provider 插入精确写入屏障，放行后继续原方法。保留全部资产指纹及唯一插入差异，不修改共享构建、预写 IndexedDB 或变异原型；插桩变体属于 Integration，不代替未修改发行产物或 Electron 验收。
+`test_configuration_cache.py` 经真实 Gateway 和正式 Workbench 验证默认和具名 Profile、空窗口 IndexedDB 状态、A/B 工作区配置隔离及正常关闭恢复。使用按窗口实际写入检查存储，旧虚拟配置原件保留并保持原样。Electron 验收走原生打包入口。
 
 `test_request_content` 经真实消息执行生成请求日志，原页面定位后再核损坏／异查询／catalog变化的续点拒绝；正式Python搜索SDK消费同一Gateway联邦诊断，不在驱动内复制SSE解码。首次选择核活动稳定身份后走真实Enter，后续保留鼠标选择和精确位置断言。
 

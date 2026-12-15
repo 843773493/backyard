@@ -30,6 +30,7 @@ from app.core.execution_identity import get_current_gateway_id
 from app.core.job_context import get_current_model_plan_binding
 from app.core.key_lock_pool import KeyLockPool
 from app.core.session_control_store.contracts import ThreadSelection
+from app.core.shielded_cleanup import run_sync_shielded
 from app.core.thread_creation import ThreadCreationResult, ThreadCreationService
 from app.schemas.internal_v2.session import SessionTaskContext, SessionTaskEmptyContext
 from app.services.orchestration.initial_execution_binding_worker import (
@@ -160,11 +161,11 @@ class SessionSubagentService:
                 subagent_type=subagent_type,
             )
         self._thread_creation_factory.validate_owner_thread(parent_session_id, parent_thread_id)
-        normalized_title = self._build_title(title or normalized_description)
+        requested_title = " ".join((title or "").split()) or None
         explicit_request: dict[str, object] = {
             "description": normalized_description,
             "subagent_type": subagent_type,
-            "title": normalized_title,
+            "title": requested_title,
             "parent_job_id": parent_job_id,
             "parent_tool_call_id": parent_tool_call_id,
             "trusted_context": dict(trusted_context or {}),
@@ -202,6 +203,7 @@ class SessionSubagentService:
                         "agent_id", "model_plan_id",
                     }} != explicit_request:
                         raise RuntimeError("同一委派操作的请求意图冲突")
+                    frozen_title = thread_owner.control_store.get_collaboration_member(delegation_id).title
                 else:
                     parent_plan = get_current_model_plan_binding()
                     if parent_plan is None:
@@ -219,12 +221,14 @@ class SessionSubagentService:
                         "agent_id": parent_agent_id if agent_id is None else agent_id,
                         "model_plan_id": requested_model_plan_id,
                     }
+                    frozen_title = None
                 session_metadata["task_seed"] = task_seed
                 publish = partial(
                     self._publish_child,
                     thread_owner, delegation_id=delegation_id, parent_session_id=parent_session_id,
                     parent_thread_id=parent_thread_id, context=context, session_metadata=session_metadata,
-                    subagent_type=subagent_type, title=normalized_title, collaboration_member=collaboration_member,
+                    subagent_type=subagent_type, title=requested_title, frozen_title=frozen_title,
+                    collaboration_member=collaboration_member,
                 )
                 if original is None or original.state == "preparing":
                     result = await self._jobs.run_session_preparation(
@@ -248,16 +252,22 @@ class SessionSubagentService:
     async def _publish_child(
         self, thread_owner: ThreadCreationService, *, delegation_id: str,
         parent_session_id: str, parent_thread_id: str, context: SessionTaskContext,
-        session_metadata: dict[str, object], subagent_type: str, title: str,
+        session_metadata: dict[str, object], subagent_type: str, title: str | None, frozen_title: str | None,
         collaboration_member: dict[str, object] | None,
     ) -> ThreadCreationResult:
         member = {
             "role": "delegated_subagent",
             "subagent_type": subagent_type,
-            "title": title,
             **dict(collaboration_member or {}),
+            "title": frozen_title or title,
         }
         if context.mode == "empty":
+            if frozen_title is None:
+                _, default_title, _ = await run_sync_shielded(
+                    self._thread_creation_factory.branch_labels, parent_session_id, parent_thread_id,
+                    operation_key=delegation_id,
+                )
+                member["title"] = title or default_title
             seed = session_metadata["task_seed"]
             return await thread_owner.create(
                 idempotency_key=delegation_id, session_id=parent_session_id,
@@ -270,8 +280,3 @@ class SessionSubagentService:
             key=delegation_id, context=context, session_metadata=session_metadata,
             collaboration_member=member,
         )
-
-    @staticmethod
-    def _build_title(description: str) -> str:
-        single_line = " ".join(description.split())
-        return f"委派：{single_line[:48]}"

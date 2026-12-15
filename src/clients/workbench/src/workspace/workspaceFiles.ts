@@ -60,6 +60,22 @@ export function withWorkspaceFileConnection(resource: URI, connectionId?: string
   return candidate;
 }
 
+/** 原文件选择器派生子路径时沿用本次选择的工作区和连接。 */
+export function workspaceFileDialogResource(defaultUri: URI | undefined, resource: URI): URI {
+  if (!defaultUri || defaultUri.scheme !== scheme || resource.scheme !== scheme) return resource;
+  const route = openRoutes.get(defaultUri);
+  if (!route) return resource;
+  const rootPath = defaultUri.path.split('/').slice(0, 3).join('/');
+  if (resource.authority !== defaultUri.authority || (resource.path !== rootPath && !resource.path.startsWith(rootPath + '/'))) {
+    throw new Error(t('workbench.files.dialogOutsideRoot'));
+  }
+  if (route.entry !== workspaceContext.getSnapshot().gatewayId) throw new Error(t('quickAccess.resource.identityChanged'));
+  const existing = editorRoutes.get(editorRouteKey(resource));
+  if (existing && existing.connectionId !== route.connectionId) throw new Error(t('workbench.files.closeComparison'));
+  openRoutes.set(resource, route);
+  return resource;
+}
+
 export function canonicalWorkspaceModelResource(resource: URI, canonical: URI): URI {
   const captured = openRoutes.get(resource);
   if (!captured || resource === canonical) return canonical;
@@ -108,7 +124,7 @@ export function workspaceFileConnection(owner: WorkspaceRouteOwner, resource?: U
 }
 
 export function workspaceFileRestoreRoute(resource: URI): FileRoute | undefined {
-  const route = resource.scheme === scheme && editorRoutes.get(editorRouteKey(resource));
+  const route = resource.scheme === scheme && (editorRoutes.get(editorRouteKey(resource)) ?? openRoutes.get(resource));
   return route ? { entry: route.entry, connectionId: route.connectionId } : undefined;
 }
 
@@ -362,6 +378,7 @@ class WorkspaceFiles implements IFileSystemProviderWithFileReadWriteCapability, 
 
   private async access<T>(resource: URI, action: (workspaceKey: string) => Promise<T>, signal?: AbortSignal): Promise<T> {
     const source = workspaceFileSource(resource);
+    if (openRoutes.get(resource)?.entry && !workspaceContext.getSnapshot().gatewayId) await workspaceContext.ensureGatewayReady();
     // 真实请求由 Gateway 按完整 owner 解析和授权，不在每次 I/O 前重复枚举登记表。
     const workspaceKey = workspaceFileRequestKey(source, resource);
     signal?.throwIfAborted();

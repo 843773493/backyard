@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from contextlib import AbstractAsyncContextManager
 from pathlib import Path
-from typing import Protocol
+from typing import Protocol, TypedDict
 
 from app.abstractions.workspace_resources import (
     ResourceChanges,
@@ -16,6 +16,16 @@ from app.abstractions.workspace_resources import (
 
 TerminalSnapshot = dict[str, object]
 TERMINAL_EXECUTION_CAPACITY_CODE = "terminal_workspace_execution_limit_exceeded"
+TERMINAL_INDEPENDENT_REJECTIONS = {
+    "terminal_independent_platform_unsupported": "目标平台尚无独立后台命令运行设施。",
+    "terminal_independent_service_unavailable": "目标需要可用的 systemd 用户管理器（254 或更新版本）和 GNU split。",
+}
+
+
+class IndependentTerminalCommand(TypedDict):
+    command: str
+    shell: str | None
+    login: bool
 
 
 class TerminalPluginDisabled(ResourceRequestNotDispatched):
@@ -55,8 +65,15 @@ class TerminalRequestError(ResourceRequestError):
             return self.capacity_limit
         return None
 
+    independent_rejection: str | None = None
+
 
 class TerminalTransport(ResourceTransport, Protocol):
+    @property
+    def request_timeout_seconds(self) -> float:
+        """单次 Terminal 请求的传输总预算。"""
+        ...
+
     async def sync_owner_revision(
         self, resource_id: str, owner_revision: int, *, for_stop: bool,
         retained_associations: list[str | None] | None = None,
@@ -71,6 +88,7 @@ class TerminalTransport(ResourceTransport, Protocol):
         self, *, terminal_id: str, owner_revision: int, title: str, cwd: str,
         agent_id: str | None = None,
         cols: int = 100, rows: int = 30,
+        independent: IndependentTerminalCommand | None = None,
     ) -> TerminalSnapshot: ...
 
     async def read_terminal(self, terminal_id: str) -> TerminalSnapshot: ...

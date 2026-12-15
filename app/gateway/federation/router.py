@@ -10,12 +10,12 @@ from __future__ import annotations
 import time
 from contextlib import ExitStack
 from dataclasses import asdict
-from datetime import UTC, datetime
 from typing import Annotated
 
 from boxteam_plugin_sdk.http import verify_local_control_request
 from boxteam_plugin_sdk.request_context import require_current_request_id
-from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, WebSocket
+from pydantic import FiniteFloat
 
 from app.core.resource_uri import parse_resource_uri
 from app.gateway.auth import verify_gateway_token
@@ -28,7 +28,7 @@ from app.gateway.federation.messages import FEDERATION_DEADLINE_SECONDS
 from app.gateway.federation.rpc import FederationRpcService
 from app.gateway.routes._shared import get_registry
 from app.gateway.routes.workspace_migration import get_transport
-from app.protocol.federation import FederationError
+from app.protocol.federation import WAIT_RELAY_DEADLINE_HEADER, FederationError
 from app.protocol.gateway_http import WORKSPACE_COPY_ROUTES_HEADER
 from app.schemas.gateway.federation_targets import GrantTarget
 from app.schemas.gateway.workspaces import WorkspaceCopyRoutes
@@ -36,7 +36,6 @@ from app.schemas.internal_v2.common import APIResponse
 from app.schemas.internal_v2.communication import (
     CommunicationDiscoveryRequest,
     CommunicationGatewayRequest,
-    CommunicationObservationRequest,
 )
 from app.schemas.internal_v2.session_fork_transfer import (
     FORK_OWNER_RESPONSE_TIMEOUT_SECONDS,
@@ -98,7 +97,10 @@ async def discover_communication_target(payload: CommunicationDiscoveryRequest, 
 
 
 @router.post("/relay")
-async def relay_communication(payload: CommunicationGatewayRequest, request: Request, _: Annotated[str, Depends(verify_gateway_token)]):
+async def relay_communication(
+    payload: CommunicationGatewayRequest, request: Request, _: Annotated[str, Depends(verify_gateway_token)],
+    wait_deadline_at: Annotated[FiniteFloat | None, Header(alias=WAIT_RELAY_DEADLINE_HEADER)] = None,
+):
     service = request.app.state.federation_rpc_service
     try:
         timeout = FEDERATION_DEADLINE_SECONDS
@@ -133,10 +135,8 @@ async def relay_communication(payload: CommunicationGatewayRequest, request: Req
                 raise TypeError("通信 relay 缺少 source")
             service.session_main.require_local_source(service.gateway_id, source)
             target = GrantTarget(payload.target.gateway_id, payload.target.workspace_id, payload.target.session_id)
-        if payload.operation == "wait":
-            observation = CommunicationObservationRequest.model_validate(payload.body)
-            deadline = observation.query["deadline"]["deadline_at_utc"]
-            timeout = max((datetime.fromisoformat(deadline) - datetime.now(UTC)).total_seconds(), 0) + 10
+        if (payload.operation == "wait") != (wait_deadline_at is not None):
+            raise ValueError("只有 wait relay 必须提供来源 Workspace 的传输期限")
         with ExitStack() as stack:
             if (copy_routes := request.headers.get(WORKSPACE_COPY_ROUTES_HEADER)) is not None:
                 verify_local_control_request(request)
@@ -148,7 +148,10 @@ async def relay_communication(payload: CommunicationGatewayRequest, request: Req
                     raise ValueError("Fork artifact 不属于本批冻结的来源工作区")
                 transport = get_transport(request, get_registry(request), require_current_request_id("会话复制传输"))
                 stack.enter_context(transport.bound_routes(binding))
-            result = await service.relay_operation(target=target, operation=payload.operation, body=payload.body, deadline_at=time.time() + timeout)
+            result = await service.relay_operation(
+                target=target, operation=payload.operation, body=payload.body,
+                deadline_at=wait_deadline_at if wait_deadline_at is not None else time.time() + timeout,
+            )
         while isinstance(result.get("result"), dict) and "relayed_by" in result:
             result = result["result"]
     except FederationError as error:

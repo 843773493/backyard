@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 
+from app.schemas.gateway.plugin_installation import PluginCleanupVersion
 from app.schemas.gateway.plugin_private_inputs import PluginParameterDelivery
 from app.schemas.gateway.service_plugin import PluginBinding, PluginSlotStatusDTO
 from configs.plugin_parameters import PluginParameters
@@ -38,18 +39,39 @@ class WorkspacePluginApplyReceipt(BaseModel):
     status: PluginSlotStatusDTO
 
 
-class WorkspacePluginCandidateApply(WorkspacePluginValidation):
+class WorkspacePluginPrepareAuthorization(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+
+    operation: WorkspacePluginApplyIdentity
+    fencing_token: SecretStr = Field(min_length=1)
+
+
+class WorkspacePluginCandidateApply(WorkspacePluginPrepareAuthorization):
     """原 Workspace claim 内对一个插件执行一次性参数替换。"""
 
-    expected_revision: str = Field(min_length=1)
-    operation: WorkspacePluginApplyIdentity
-    expected_binding: PluginBinding | None = None
+    parameters: PluginParameters
+    delivery: PluginParameterDelivery
 
-    @model_validator(mode="after")
-    def candidate_binding_is_current(self) -> WorkspacePluginCandidateApply:
-        if self.operation.binding not in self.bindings:
-            raise ValueError("插件参数替换必须绑定当前候选中的精确插件")
-        return self
+
+class WorkspacePluginOwnerIdentity(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+    workspace_id: str = Field(min_length=1)
+    backend_id: str = Field(min_length=1)
+    backend_generation: str = Field(min_length=1)
+
+
+class WorkspacePluginPrepareApproval(WorkspacePluginOwnerIdentity):
+    operation: WorkspacePluginApplyIdentity
+
+
+class WorkspacePluginPackageReference(PluginCleanupVersion):
+    plugin_id: str
+    candidate_id: str | None = None
+
+
+class WorkspacePluginPackageReferences(WorkspacePluginOwnerIdentity):
+    references: list[WorkspacePluginPackageReference]
 
 
 class WorkspacePluginCreation(BaseModel):
@@ -74,11 +96,8 @@ class WorkspacePluginCreation(BaseModel):
         return self
 
 
-class WorkspacePluginSnapshot(WorkspacePluginCandidate):
+class WorkspacePluginSnapshot(WorkspacePluginCandidate, WorkspacePluginOwnerIdentity):
 
-    workspace_id: str = Field(min_length=1)
-    backend_id: str = Field(min_length=1)
-    backend_generation: str = Field(min_length=1)
     revision: str = Field(min_length=1)
     referenced_bindings: list[PluginBinding]
 
@@ -92,5 +111,7 @@ class WorkspacePluginSnapshot(WorkspacePluginCandidate):
 
 __all__ = [
     "WorkspacePluginApplyIdentity", "WorkspacePluginApplyReceipt", "WorkspacePluginCandidate",
-    "WorkspacePluginCandidateApply", "WorkspacePluginCreation", "WorkspacePluginSnapshot",
+    "WorkspacePluginCandidateApply", "WorkspacePluginCreation", "WorkspacePluginOwnerIdentity",
+    "WorkspacePluginPackageReference", "WorkspacePluginPackageReferences", "WorkspacePluginPrepareApproval",
+    "WorkspacePluginPrepareAuthorization", "WorkspacePluginSnapshot",
 ]

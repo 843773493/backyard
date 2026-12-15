@@ -179,7 +179,8 @@ async def test_exact_scopes_partial_failure_and_restart_continuation(federated_s
                 rejected, = invalid[-1]["summary"]["branches"]
                 assert (rejected["code"], rejected["reason"], rejected["error_owner"], rejected["http_status"]) == (
                     "invalid_catalog_cursor", reason, "session_catalog", 409)
-                assert rejected["cursor"] == invalid_cursor and rejected["returned_results"] == 0 and rejected["retryable"]
+                assert rejected["cursor"] == invalid_cursor and rejected["returned_results"] == 0
+                assert rejected["requery"] and not rejected["retryable"]
                 assert not any(event["type"] == "page" for event in invalid)
 
             roots = {}
@@ -317,6 +318,7 @@ async def test_exact_scopes_partial_failure_and_restart_continuation(federated_s
             assert (stale_branch["state"], stale_branch["error_owner"], stale_branch["reason"], stale_branch["http_status"]) == (
                 "failed", "resource_file_operations", "stale_cursor", 400)
             assert stale_branch["cursor"] == content_page["branch"]["cursor"] and stale_branch["returned_results"] == 0
+            assert stale_branch["requery"] and not stale_branch["retryable"]
             assert not any(event["type"] == "page" for event in stale_content)
             resumed = await search({"scope": {"mode": "resume", "scope": frozen}, "queries": [query],
                                     "continuations": [{"branch": b_page["branch"]["branch"], "cursor": b_page["branch"]["cursor"]}]}, "req_federation_resume")
@@ -336,7 +338,7 @@ async def test_exact_scopes_partial_failure_and_restart_continuation(federated_s
             failed = next(item for item in invalidated[-1]["summary"]["branches"] if item["branch"]["owner"] == owners[workspace_b])
             assert failed["state"] == "failed" and failed["code"] == "stale_catalog_cursor"
             assert failed["error_owner"] == "session_catalog" and failed["http_status"] == 409
-            assert failed["reason"] == "revision" and failed["retryable"]
+            assert failed["reason"] == "revision" and failed["requery"] and not failed["retryable"]
             assert failed["cursor"] == b_page["branch"]["cursor"]
             retried = await search({"scope": {"mode": "resume", "scope": frozen}, "queries": [query],
                                     "continuations": [{"branch": b_page["branch"]["branch"]}]}, "req_federation_retry")
@@ -395,7 +397,8 @@ async def test_exact_scopes_partial_failure_and_restart_continuation(federated_s
                 rejection, = rejected_events[-1]["summary"]["branches"]
                 assert (rejection["code"], rejection["error_owner"], rejection["reason"], rejection["http_status"]) == (
                     "invalid_thread_cursor", "session_thread_search", reason, 409)
-                assert rejection["cursor"] == cursor and rejection["returned_results"] == 0 and rejection["retryable"]
+                assert rejection["cursor"] == cursor and rejection["returned_results"] == 0
+                assert rejection["requery"] and not rejection["retryable"]
                 assert not any(event["type"] == "page" for event in rejected_events)
             await publish_child("search-thread-second-child")
             thread_stale = await search({"scope": {"mode": "resume", "scope": thread_first[0]["scope"]["scope"]},
@@ -405,7 +408,8 @@ async def test_exact_scopes_partial_failure_and_restart_continuation(federated_s
             assert failed_thread["branch"]["owner"] == owners[workspace_a]
             assert (failed_thread["code"], failed_thread["error_owner"], failed_thread["reason"], failed_thread["http_status"]) == (
                 "stale_thread_catalog", "session_thread_catalog", "thread_revision", 409)
-            assert failed_thread["cursor"] == thread_a["branch"]["cursor"] and failed_thread["returned_results"] == 0 and failed_thread["retryable"]
+            assert failed_thread["cursor"] == thread_a["branch"]["cursor"] and failed_thread["returned_results"] == 0
+            assert failed_thread["requery"] and not failed_thread["retryable"]
             assert [page["branch"]["branch"]["owner"] for page in thread_stale if page["type"] == "page"] == [owners[workspace_b]]
             thread_retry = await search({"scope": {"mode": "resume", "scope": thread_first[0]["scope"]["scope"]},
                 "queries": [thread_query], "continuations": [{"branch": failed_thread["branch"]}]}, "req_federation_thread_retry")

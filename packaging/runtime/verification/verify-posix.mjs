@@ -24,6 +24,7 @@ import { generationLocation } from "../../../packages/launcher/src/configuration
 import { waitForInstalledGateway } from "./verification-readiness.mjs";
 import { verifyBrowserResource } from "./browser-product.mjs";
 import { verifyFileTransferProduct } from "./file-transfer-product.mjs";
+import { verifyInstalledProcessRuntime } from "./process-runtime.mjs";
 
 const projectRoot = path.resolve(
   process.env.BOXTEAM_PROJECT_ROOT ?? process.cwd(),
@@ -322,9 +323,10 @@ async function main() {
       throw new Error(`首次启动未生成配置资源: ${configPath}`);
     }
   }
+  const manifestPath = path.join(installedRuntimeRoot, "runtime-manifest.json");
   const manifest = JSON.parse(
     readFileSync(
-      path.join(installedRuntimeRoot, "runtime-manifest.json"),
+      manifestPath,
       "utf8",
     ),
   );
@@ -342,6 +344,7 @@ async function main() {
       `安装包缺少共享 Skill 资源: ${manifest.skill_resources}`,
     );
   }
+  verifyInstalledProcessRuntime(manifestPath, environment);
   process.stdout.write(`relocation 验证通过: ${relocatedRoot}\n`);
   } finally {
     server.close();

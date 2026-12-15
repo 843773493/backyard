@@ -23,6 +23,7 @@ from app.core.resource_uri import parse_session_artifact_uri
 from app.domain.itemized.execution_admission import ExecutionBinding
 from app.schemas.internal_v2.job import JobDispatchSnapshotDTO
 from app.schemas.internal_v2.pending_request import (
+    ComposerDelivery,
     QueueDispatchBoundary,
     QueueDispatchPolicy,
 )
@@ -132,7 +133,7 @@ class StatusChangePayload(BaseModel):
     pending_job_count: int | None = Field(default=None, ge=1)
     message_id: str | None = None
     enqueue_sequence: int | None = Field(default=None, ge=1)
-    queue_dispatch_policy: QueueDispatchPolicy | None = None
+    queue_dispatch_policy: ComposerDelivery | None = None
     boundary: QueueDispatchBoundary | None = None
     queue_snapshot_version: int = Field(default=0, ge=0)
 

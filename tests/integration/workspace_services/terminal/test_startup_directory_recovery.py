@@ -74,9 +74,8 @@ async def test_unverified_startup_keeps_directory_until_original_management_stop
     )
     control = run.artifacts_dir / "control"
     control.mkdir(parents=True, exist_ok=True)
-    for marker in ["late-native-identity", "drop-stop-proof"]:
-        (control / marker).touch()
-    (control / "mode").write_text("late-native-identity")
+    (control / "drop-stop-proof").touch()
+    (control / "mode").write_text("stop-receipt")
     home = run.boxteam_home_for_node(request.node.nodeid)
     monkeypatch.setenv("BOXTEAM_HOME", str(home))
     async with (

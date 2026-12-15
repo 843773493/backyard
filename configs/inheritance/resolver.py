@@ -74,7 +74,9 @@ class ConfigGraph:
         allowed_aliases = {f"builtin:{domain}", f"user:{domain}", f"user:{domain}_local"}
         if self._aliases.keys() - allowed_aliases:
             raise ValueError("配置别名不属于当前配置域")
-        self._registered_uris = dict(registered_uris or {})
+        self._registered_uris = {
+            uri: path.expanduser().resolve() for uri, path in (registered_uris or {}).items()
+        }
         for uri in self._registered_uris:
             self._require_config_uri(uri)
         self._source_uri_provider, self._authorize_source, self._read_source = source_uri, authorize_source, read_source
@@ -226,20 +228,19 @@ class ConfigGraph:
                 return self.resolve_provider(provider_id).location
             raise ValueError("上下文引用不属于当前配置域")
         if source in self._aliases:
-            path = self._aliases[source]
-        elif source in self._registered_uris:
-            path = self._registered_uris[source]
-        elif not source:
-            path = declared_at.path
-        else:
-            parsed = urlsplit(source)
-            if parsed.scheme and not Path(source).is_absolute():
-                raise ValueError("未知配置别名、未登记 URI 或不支持的网络来源")
-            # 文件引用和 fragment 分别解码；文件名里的 # 不得变成节点分隔符。
-            path = Path(unquote(source)).expanduser()
-            if not path.is_absolute():
-                path = declared_at.path.parent / path
-        return NodeLocation(path.expanduser().resolve(), pointer)
+            return NodeLocation(self._aliases[source], pointer)
+        if source in self._registered_uris:
+            return NodeLocation(self._registered_uris[source], pointer)
+        if not source:
+            return NodeLocation(declared_at.path, pointer)
+        parsed = urlsplit(source)
+        if parsed.scheme and not Path(source).is_absolute():
+            raise ValueError("未知配置别名、未登记 URI 或不支持的网络来源")
+        # 文件引用和 fragment 分别解码；文件名里的 # 不得变成节点分隔符。
+        path = Path(unquote(source)).expanduser()
+        if not path.is_absolute():
+            path = declared_at.path.parent / path
+        return NodeLocation(path.resolve(), pointer)
 
     def _document(self, path: Path) -> Mapping[str, ConfigValue]:
         if path in self._documents:

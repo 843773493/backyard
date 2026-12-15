@@ -7,7 +7,6 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 from uuid import uuid4
 
@@ -181,14 +180,12 @@ def prepare_developer_tools_configuration(
 def build_developer_tools_package(project_root: Path, archive: Path, *, receipt: Path | None = None) -> None:
     bun = shutil.which("bun")
     node = os.environ.get("BOXTEAM_NODE_BIN") or shutil.which("node")
-    python = os.environ.get("BOXTEAM_PYTHON_BIN") or sys.executable
-    node_gyp = project_root / "node_modules/node-gyp/bin/node-gyp.js"
-    if not bun or not node or not node_gyp.is_file():
-        raise RuntimeError("开发工具插件打包需要 Bun、目标 Node 和 node-gyp")
+    if not bun or not node:
+        raise RuntimeError("开发工具插件打包需要 Bun 和目标 Node")
     subprocess.run(
         [bun, "scripts/plugins/pack-developer-tools.mjs", "--out", str(archive.resolve()),
          "--target-json", json.dumps(native_plugin_target("node")), "--bun", bun,
-         "--node", node, "--node-gyp", str(node_gyp.resolve()), "--python", python,
+         "--node", node,
          *(["--receipt", str(receipt)] if receipt is not None else [])],
         cwd=project_root,
         check=True,

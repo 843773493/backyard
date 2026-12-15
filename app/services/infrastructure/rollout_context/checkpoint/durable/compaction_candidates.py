@@ -343,6 +343,16 @@ class RolloutCompactionCandidates:
                 "status": "applied" if row[2] is not None else "discarded" if row[3] is not None else "ready" if row[4] is not None else "preparing",
                 "reason": row[3], "created_at": row[5]}
 
+    def is_manual_task(self, session_id: str, thread_id: str, task_id: str) -> bool:
+        try:
+            with self._storage.read_connection(session_id, thread_id, "") as connection:
+                return connection.execute(
+                    "SELECT 1 FROM context_compaction_candidates WHERE task_id=? AND apply_on_next_request=1",
+                    (task_id,),
+                ).fetchone() is not None
+        except RolloutNotMaterializedError:
+            return False
+
     def reusable_prefix(self, session_id: str, thread_id: str, item_ids: Sequence[str], *, checkpoint_ns: str = "") -> FrozenCompactionRange | None:
         """只复用当前真实范围的完整前缀；不产生候选或读取全部历史。"""
         ids = tuple(item_ids)

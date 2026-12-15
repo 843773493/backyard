@@ -7,7 +7,6 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 from collections.abc import Iterator
 from contextlib import ExitStack
 from pathlib import Path
@@ -15,6 +14,7 @@ from pathlib import Path
 import commentjson
 import httpx
 import pytest
+from boxteam_process_runtime import bounded_command_args
 
 from app.gateway.federation.ports import principal_ref_for_gateway
 from tests.harness.python.run_context import TestRunContext
@@ -150,8 +150,7 @@ def test_remote_gateway_uri_keeps_owner_across_open_copy_restore_and_route_reuse
         tracked.write_text("REMOTE-TEXT-B 😀\n", encoding="utf-8")
     result_path = context.artifacts_dir / "remote-uri.json"
     screenshot_path = context.artifacts_dir / "remote-uri.png"
-    supervisor = context.project_root / "app/runtime" / ("windows_job.py" if sys.platform == "win32" else "posix_job.py")
-    command = [sys.executable, str(supervisor), "--memory-limit-kb", "4194304", "--timeout-seconds", "330", "--",
+    command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "330", "--",
                "node", "tests/integration/clients/web/quick_access/resources/remote_gateway_uri.mjs"]
     fixture = {
         "baseUrl": str(client_a.base_url).rstrip("/"), "gatewayA": gateway_a, "gatewayB": gateway_b,
@@ -266,6 +265,8 @@ def test_remote_gateway_uri_keeps_owner_across_open_copy_restore_and_route_reuse
         assert result["connectionCapacity"]
     elif scenario == "shared-working-copy":
         assert result["sharedWorkingCopy"]
+        assert result["newWindowWorkingCopyRoute"]["connectionId"] == connection_id
+        assert result["newWindowWorkingCopyRoute"]["requestIds"]
     else:
         assert all(result[name] for name in ("remoteText", "remoteReadonlySource", "lateOpenKeptOwnerAndGroup",
             "exactMainChild", "copyWithoutBody", "normalRestore", "offlineRejected", "reusedRouteRejected", "newRouteReopened"))
@@ -273,6 +274,11 @@ def test_remote_gateway_uri_keeps_owner_across_open_copy_restore_and_route_reuse
     # 浏览器请求与真实下游 socket 逐一对应，不能只凭编辑器标题判断归属。
     observations = {role: [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
                     for role, path in network.observation_paths.items()}
+    if scenario == "shared-working-copy":
+        for request_id in result["newWindowWorkingCopyRoute"]["requestIds"]:
+            assert any(item["request_id"] == request_id and item["response_request_id"] == request_id
+                       for item in observations["backend-b"])
+            assert not any(item["request_id"] == request_id for item in observations["backend-a"])
     for receipt in result["remoteBodyReceipts"]:
         request_id = receipt["requestId"]
         assert receipt["gatewayId"] == gateway_b and receipt["workspaceId"] == network.workspace_id

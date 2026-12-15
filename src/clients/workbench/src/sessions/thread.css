@@ -1,5 +1,49 @@
 .boxteam-thread{display:flex;flex-direction:column;box-sizing:border-box;color:var(--bt-text-body);background:var(--bt-page-background);overflow:hidden}
 
+.boxteam-thread > .boxteam-react-surface {
+	flex: 1;
+	min-height: 0;
+}
+
+.boxteam-thread-find {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	align-self: flex-end;
+	box-sizing: border-box;
+	width: max-content;
+	max-width: calc(100% - 8px);
+	margin-inline-end: 8px;
+	padding: 3px 5px;
+	border: 1px solid var(--vscode-editorWidget-border, transparent);
+	border-radius: 0 0 4px 4px;
+	background: var(--vscode-editorWidget-background);
+	color: var(--vscode-editorWidget-foreground);
+	box-shadow: 0 2px 6px var(--vscode-widget-shadow);
+}
+
+.boxteam-thread-find[hidden] {
+	display: none;
+}
+
+.boxteam-thread-find-field {
+	width: 176px;
+	min-width: 54px;
+	flex: 1 1 auto;
+}
+
+.boxteam-thread-find-status {
+	flex: 0 1 auto;
+	min-width: 0;
+	max-width: 175px;
+	overflow-wrap: anywhere;
+	font-size: 12px;
+}
+
+.boxteam-thread-find .monaco-action-bar .action-label {
+	padding: 3px;
+}
+
 .monaco-hover.boxteam-chat-request-hover {
 	--vscode-editorHoverWidget-statusBarBackground: var(--vscode-editorHoverWidget-background);
 }

@@ -45,7 +45,6 @@ from app.agents.sealed_assembly_dispatch import (
 from app.agents.skill_catalog import (
     PublishedSkillCatalog,
     build_workspace_skill_catalog,
-    resolve_bundled_skill_groups,
 )
 from app.agents.tool_invocation_context import ToolInvocationContextMiddleware
 from app.agents.tool_node_adapter import AgentToolNode
@@ -98,12 +97,15 @@ from app.protocol.gateway_http import GATEWAY_ID_HEADER
 from app.schemas.gateway.skill_sources import GatewaySkillPublicationRequest
 from app.schemas.internal_v2.common import JobStatus
 from app.schemas.internal_v2.job import JobControlRequest
-from app.schemas.internal_v2.session import SessionForkRequest
+from app.schemas.internal_v2.session import SessionCreateRequest, SessionForkRequest
 from app.schemas.internal_v2.session_navigation.operations import (
     NavigationMutationEnqueueRequest,
 )
 from app.services.business.session_navigation.operations_service import (
     local_navigation_scope,
+)
+from app.services.infrastructure.config_service.config_agents import (
+    SessionNamingSettings,
 )
 from app.services.infrastructure.mcp.extension_catalog import (
     MCP_OWNER_CATALOG_SOURCE_ID,
@@ -148,7 +150,6 @@ from app.services.orchestration.execution_step import retry as stream_retry
 from app.services.orchestration.execution_step import stream_bindings
 from app.services.orchestration.execution_step.model_call import StepModelCallAdapter
 from app.services.orchestration.message_stream.runtime import MessageStreamRuntime
-from app.services.orchestration.session_title_service import SessionTitleService
 from tests.harness.python.run_context import TestRunContext
 from tests.integration.backend.sessions.test_navigation_worker_lifespan import (
     _build_owned_container,
@@ -194,11 +195,6 @@ def runner_case(
     monkeypatch.setenv("WORKSPACE_ROOT", str(workspace))
     monkeypatch.setenv("BOXTEAM_HOME", str(context.boxteam_home))
     container = _build_owned_container(workspace, monkeypatch, request)
-    monkeypatch.setattr(
-        SessionTitleService,
-        "maybe_auto_title_before_first_message",
-        AsyncMock(),
-    )
     container.job_service._execution_cancel_timeout_seconds = 0.02
     container.job_service._job_startup_timeout_seconds = 10
     container.job_service._job_idle_timeout_seconds = 10
@@ -378,6 +374,77 @@ async def _complete_job(
         thread_id=thread_id,
         job_id=job.job_id,
     )
+
+
+@pytest.mark.parametrize(
+    ("mode", "rename"),
+    [("off", False), ("manual", False), ("manual", True), ("automatic", False)],
+)
+async def test_first_input_naming_keeps_model_independent_of_directory(
+    runtime_case: RuntimeCase, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    mode, rename: bool,
+) -> None:
+    case = runtime_case
+    container = case.runner.container
+    catalog = container.session_catalog_service
+    scope = local_navigation_scope(catalog.workspace_id)
+    settings = SessionNamingSettings(mode, "default", "生成标题", "latest_user_message")
+    monkeypatch.setattr(container.config_service, "get_session_naming_settings", lambda: settings)
+    session = await container.session_service.create(SessionCreateRequest())
+    session_id = session.session_id
+    thread_id = container.session_service.path_resolver.main_thread_id(session_id)
+    naming_entered = asyncio.Event()
+    allow_naming = asyncio.Event()
+    naming_returned = asyncio.Event()
+    enqueue = catalog.enqueue_auto_title
+    operation_id = None
+
+    async def delayed_enqueue(session_id, **kwargs):
+        nonlocal operation_id
+        operation_id = kwargs["operation_id"]
+        naming_entered.set()
+        await allow_naming.wait()
+        await enqueue(session_id, **kwargs)
+        naming_returned.set()
+
+    async def unavailable_naming_model(*_args, **kwargs):
+        assert kwargs["bounded_text"].fields[0].text == "真实准入输入"
+        naming_entered.set()
+        await allow_naming.wait()
+        naming_returned.set()
+        raise RuntimeError("测试命名派生受理失败")
+
+    monkeypatch.setattr(catalog, "enqueue_auto_title", delayed_enqueue)
+    monkeypatch.setattr(container.derived_execution_service, "submit", unavailable_naming_model)
+    await catalog.operations.start()
+    try:
+        async with asyncio.timeout(12):
+            await _complete_job(case, session_id, thread_id)
+            await naming_entered.wait()
+            assert len(case.model_requests) == 1
+            assert (await container.session_service.get(session_id)).title == session.title
+            if rename:
+                command = create_catalog_intent(catalog, "rename_node", target_node_id=session_id, name=session.title)
+                await catalog.operations.enqueue(NavigationMutationEnqueueRequest(intents=[command]), scope)
+                assert (await catalog.operations.await_terminal(command.client_operation_id, scope)).state == "committed"
+            allow_naming.set()
+            await naming_returned.wait()
+            if operation_id is not None:
+                receipt = await catalog.operations.await_terminal(operation_id, scope)
+                assert receipt.state == ("rejected" if rename else "committed")
+            result = await container.session_service.get(session_id)
+            if mode == "automatic":
+                assert operation_id is None
+                assert "测试命名派生受理失败" in caplog.text
+                assert result.title_source == "default"
+            elif rename:
+                assert result.title_source == "user" and result.title == session.title
+            else:
+                assert result.title_source == "auto" and result.title == "真实准入输入"
+    finally:
+        allow_naming.set()
+        await container.background_task_registry.stop()
+        await catalog.operations.stop()
 
 
 @pytest.mark.parametrize("start_outcome", ["completed", "failed", "cancelled"])
@@ -757,7 +824,6 @@ async def _lease(case: RuntimeCase, admission: ExecutionAdmission, **overrides):
         model_plan=case.runner.container.config_service.freeze_model_plan_binding(
             "default", case.runner.container.config_service.get_workspace_default_model_plan_id("default"),
         ),
-        include_team_tools=False,
     )
 
 
@@ -941,7 +1007,7 @@ async def test_real_child_runtime_internal_and_user_same_plan_share_generation(
         lease = await service._acquire_step_agent(
             admission=_admit(case.runner, session_id, child_id, origin),
             agent_id="default", execution_overrides={}, model_visibility_overrides={},
-            model_plan=config.freeze_model_plan_binding("default", plan_id), include_team_tools=False,
+            model_plan=config.freeze_model_plan_binding("default", plan_id),
         )
         generations.append(lease.generation)
         lease.release()
@@ -2428,30 +2494,16 @@ async def test_real_turn_close_failure_releases_lease_after_error_and_shutdown_e
 @pytest.mark.asyncio
 async def test_real_compiler_uses_mcp_publication_for_tools_and_resource_context(
     runtime_case: RuntimeCase,
-    monkeypatch: pytest.MonkeyPatch,
 ):
     case = runtime_case
-    service = case.runner.container.agent_execution_service
-    owner = service._dependency_provider.get_mcp_catalog_owner()
+    owner = case.runner.container.mcp_catalog_owner
     publication = owner.publication_snapshot()
-    assemble_agent = service._assemble_agent
-
-    def compile_same_publication(**kwargs):
-        assert kwargs["mcp_catalog_owner"] is owner
-        assert tuple(kwargs["mcp_tools"]) == tuple(publication.tools.values())
-        return assemble_agent(**kwargs)
-
-    monkeypatch.setattr(service, "_assemble_agent", compile_same_publication)
     session_id, thread_id = await _session(case.runner)
-    lease = await _lease(case, _admit(case.runner, session_id, thread_id, "user"))
-    try:
-        assert len(case.compiled) == 1
-        # MCP 版本属于资源上下文；固定执行图的 generation 不随目录发布变化。
-        catalog = case.resource_registries[0].snapshot(MCP_TOOL_CATALOG_RESOURCE_ID)
-        assert dict(catalog.source_lineage)[MCP_OWNER_CATALOG_SOURCE_ID] == publication.binding_ref.catalog_revision
-        assert catalog.generation == publication.binding_ref.generation
-    finally:
-        lease.release()
+    await _complete_job(case, session_id, thread_id)
+    assert len(case.compiled) == len(case.model_dispatches) == 1
+    catalog = case.resource_registries[0].snapshot(MCP_TOOL_CATALOG_RESOURCE_ID)
+    assert dict(catalog.source_lineage)[MCP_OWNER_CATALOG_SOURCE_ID] == publication.binding_ref.catalog_revision
+    assert catalog.generation == publication.binding_ref.generation
 
 
 @pytest.mark.asyncio
@@ -3025,7 +3077,7 @@ async def test_real_runner_skill_tool_consumes_frozen_provenance_after_live_refr
                     case.runner.workspace,
                     registry=case.resource_registries[0],
                     file_registry=file_registry,
-                    bundled_skill_groups=resolve_bundled_skill_groups(),
+                    bundled_skill_groups=case.runner.container.config_service.get_bundled_skill_groups(),
                 ))
                 assert live_catalogs[0].activation_bodies[skill_name] == new_body
             return chunks

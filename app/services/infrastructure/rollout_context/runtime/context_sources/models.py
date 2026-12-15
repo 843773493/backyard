@@ -63,6 +63,8 @@ class ContextSourceDescriptor:
     resource_uri: str | None = None
     root_placement: RootPlacement = "tail_only"
     policy_key: SourcePolicyKey | None = None
+    # owner 提供完整状态，新 epoch 仅保留当前有效版本。
+    replaces_retained_history: bool = False
 
     def __post_init__(self) -> None:
         for field_name in (
@@ -308,8 +310,6 @@ class ContextSourceSnapshot:
     tracked: bool
     expected_control_revision: int | None = None
     selection_sequence: int = 0
-    # 资源 owner 已提供完整状态；新 epoch 无须携带此来源的旧版本链。
-    replaces_retained_history: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.descriptor, ContextSourceDescriptor):

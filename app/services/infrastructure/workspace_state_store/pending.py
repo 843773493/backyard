@@ -5,6 +5,7 @@ WorkspaceStateStorePendingMixin 只承载本族方法，由 WorkspaceStateStore 
 
 from __future__ import annotations
 
+import json
 from contextlib import closing
 from dataclasses import replace
 from datetime import datetime
@@ -30,6 +31,22 @@ if TYPE_CHECKING:
 
 
 class WorkspaceStateStorePendingMixin:
+    def list_pending_plugin_entries(self, *, config_domain: str) -> list[tuple[str, list[object]]]:
+        """安装引用只读取待结算候选里的绑定，不反序列化参数或其它配置。"""
+        store = cast("WorkspaceStateStore", self)
+        with closing(store._database.connection()) as connection:
+            rows = connection.execute(
+                """
+                SELECT candidate_id, json_extract(payload_json, '$.plugins.runtime.entries') AS entries
+                FROM config_pending_candidate
+                WHERE config_domain = ? AND state NOT IN ('active', 'discarded', 'rejected')
+                  AND json_type(payload_json, '$.plugins.runtime.entries') IS NOT NULL
+                ORDER BY pending_revision
+                """,
+                (config_domain,),
+            ).fetchall()
+        return [(candidate_id, json.loads(entries)) for candidate_id, entries in rows]
+
     def list_pending_config_candidates(
         self, *, config_domain: str,
     ) -> tuple[ConfigPendingCandidateRecord, ...]:

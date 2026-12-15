@@ -35,7 +35,8 @@
 }
 
 .settings-category-context > div {
-  flex: 0 1 240px;
+  display: flex; align-items: center; gap: 6px;
+  flex: 1 1 260px; max-width: 320px;
   min-width: 0;
 }
 
@@ -110,3 +111,59 @@
 .settings-editor.boxteam-settings-show-search .settings-management-view {
   display: none;
 }
+
+.settings-editor.boxteam-settings { container: settings-pane / inline-size; }
+.settings-editor.boxteam-settings > .settings-header > .settings-header-controls {
+  margin-top: 2px; padding-block: 6px; gap: 14px; border-bottom: 1px solid var(--bt-settings-divider);
+}
+.settings-editor.boxteam-settings .settings-config-selection > span {
+  flex: none; color: var(--bt-text-muted); font-size: 12px;
+}
+.settings-editor.boxteam-settings .settings-config-selection .monaco-select-box {
+  flex: 1; height: 26px; border-radius: 3px;
+}
+.settings-editor.boxteam-settings .management-target-control .monaco-select-box {
+  background-color: var(--vscode-dropdown-background) !important;
+}
+.settings-editor.boxteam-settings :is(.settings-section-jump, .settings-workspace-prompt button) {
+  padding: 4px 9px; min-height: 26px; color: var(--bt-button-secondary-foreground);
+  background: var(--bt-button-secondary-background); border: 1px solid var(--bt-button-secondary-border);
+  border-radius: 3px; cursor: pointer; font: inherit;
+}
+.settings-editor.boxteam-settings :is(.settings-section-jump, .settings-workspace-prompt button):hover {
+  background: var(--bt-button-secondary-hover-background);
+}
+.settings-editor.boxteam-settings .settings-section-jump { white-space: nowrap; }
+.settings-editor.boxteam-settings .settings-workspace-prompt { line-height: 1.6; }
+.settings-workspace-prompt strong { display: block; font-size: 16px; color: var(--bt-text-body); }
+.settings-workspace-prompt > span { display: block; margin: 6px 0 12px; }
+.settings-workspace-prompt button { margin: 0 8px 6px 0; }
+.settings-editor.boxteam-settings .settings-toc-container .monaco-list-row[aria-level="1"] .settings-toc-entry {
+  font-weight: 600;
+}
+.settings-editor.boxteam-settings .settings-toc-container .monaco-list-row.selected {
+  box-shadow: inset 3px 0 var(--bt-focus-border);
+}
+.settings-editor.boxteam-settings .settings-toc-container .monaco-list-row[aria-level="2"] .settings-toc-entry {
+  font-size: 12px;
+}
+.settings-editor.boxteam-settings .settings-context-label summary { padding-block: 3px; font-size: 12px; }
+.settings-editor.boxteam-settings .settings-context-label details[open] {
+  border-bottom: 1px solid var(--bt-settings-divider); padding-bottom: 8px;
+}
+.settings-editor.boxteam-settings .settings-tree-container { container: settings-content / inline-size; }
+@container settings-pane (max-width: 650px) {
+  .settings-editor.boxteam-settings > .settings-header { padding-inline: 10px; }
+  .settings-editor.boxteam-settings > .settings-header > .settings-header-controls { gap: 6px; }
+  .settings-editor.boxteam-settings .settings-config-selection { flex-direction: column; align-items: stretch; gap: 2px; }
+  .settings-editor.boxteam-settings .settings-config-selection .monaco-select-box { flex: none; }
+  .settings-editor.boxteam-settings .settings-section-jump { align-self: flex-end; }
+}
+
+.settings-editor.boxteam-settings > .settings-body .settings-toc-container .monaco-list-row .settings-toc-entry {
+  display: flex; align-items: center; gap: 7px; line-height: 28px;
+}
+.settings-editor.boxteam-settings .settings-toc-entry .codicon { color: inherit; font-size: 15px; }
+.settings-editor.boxteam-settings .settings-toc-entry > span:last-child { text-overflow: ellipsis; overflow: hidden; }
+.settings-editor.boxteam-settings .settings-toc-container .monaco-list-row.selected .settings-toc-entry { font-weight: 600; }
+.settings-editor.boxteam-settings > .settings-body .settings-toc-wrapper { padding-inline-start: 10px; }

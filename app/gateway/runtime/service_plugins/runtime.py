@@ -63,6 +63,7 @@ from app.schemas.gateway.service_plugin import (
     PluginBinding,
     PluginInstanceStatus,
     PluginInstanceView,
+    PluginSlotStatusDTO,
     ServicePluginManifest,
 )
 from app.schemas.gateway.service_plugin_workspace import WorkspacePluginCreation
@@ -444,15 +445,23 @@ class GatewayPluginRuntime:
                 ))
         return result
 
+    def workspace_scopes(self) -> set[str]:
+        return {scope for _, _, scope in self.slots if scope is not None}
+
     async def apply_scope(self, entries: list[PluginBinding], *, revision: str, workspace_id: str | None,
-                          parameters: PluginParameters | None = None) -> None:
+                          parameters: PluginParameters | None = None) -> list[PluginSlotStatusDTO]:
         bindings = {self.key(binding): binding for binding in entries}
         if len(bindings) != len(entries) or any(binding.workspace_id != workspace_id for binding in entries):
             raise ValueError("插件绑定必须唯一且属于当前配置 owner 的范围")
+        results: list[PluginSlotStatusDTO] = []
         # 配置已经提交；启动失败只改实际回执，不回滚 enabled。
-        for key, slot in tuple(self.slots.items()):
-            if slot.binding.workspace_id == workspace_id and key not in bindings:
+        for key in tuple(self.slots):
+            if key[2] == workspace_id and key not in bindings:
                 async with self._locks.setdefault(key, asyncio.Lock()):
+                    # 等待锁期间，另一操作可能已经替换或移除该实例。
+                    slot = self.slots.get(key)
+                    if slot is None:
+                        continue
                     self.skill_sources.remove_plugin(key)
                     try:
                         await self._stop(key, slot)
@@ -460,13 +469,15 @@ class GatewayPluginRuntime:
                         slot.state, slot.error = "failed", failure_message(error)
                         report_failure(error, detail=f"配置已删除，插件原实例尚未完成停止: slot={key}", diagnostic_logger=logger)
                     else:
+                        slot.error = None
                         del self.slots[key]
                     finally:
                         self._publish()
+                    results.append(PluginSlotStatusDTO.model_validate(slot.describe() | {"revision": revision}))
         for binding in bindings.values():
             values = (parameters or {}).get(binding.package_id, {}).get(binding.plugin_id, {})
             try:
-                await self.apply_binding(binding, revision=revision, parameters=values)
+                status = await self.apply_binding(binding, revision=revision, parameters=values)
             except (OSError, LookupError, ValueError, RuntimeError, httpx.HTTPError) as error:
                 # 原来源期望已经提交；恢复失败只撤销本绑定，继续处理兄弟绑定。
                 key = self.key(binding)
@@ -480,6 +491,9 @@ class GatewayPluginRuntime:
                 self.slots[key] = slot
                 report_failure(error, detail=f"已提交插件绑定无法恢复: slot={key}", diagnostic_logger=logger)
                 self._publish()
+                status = slot.describe()
+            results.append(PluginSlotStatusDTO.model_validate(status))
+        return results
 
     async def apply_binding(self, binding: PluginBinding, *, revision: str, restart: bool = False,
                             parameters: dict[str, JsonValue],
@@ -1043,11 +1057,13 @@ class GatewayPluginRuntime:
                 del self.slots[key]
         self._publish()
 
-    async def close(self, *, preserve: bool = False) -> None:
+    async def close(self, *, preserve: Literal["none", "adopted", "all"] = "none") -> None:
         errors: list[Exception] = []
         for key, slot in self.slots.items():
             try:
-                if preserve:
+                if preserve == "all" or (
+                    preserve == "adopted" and isinstance(slot.process, AdoptedManagedProcess)
+                ):
                     await self._release_exit_waiter(slot)
                     if slot.process is not None:
                         slot.process.detach()
@@ -1063,7 +1079,7 @@ class GatewayPluginRuntime:
 @asynccontextmanager
 async def plugin_runtime_lifespan(*, home: Path, gateway_id: str,
     payload: Callable[[], dict[str, object]], revision: Callable[[], str],
-    preserve: Callable[[], bool], workspace_root: Callable[[str], Path],
+    preserve: Callable[[], Literal["none", "adopted", "all"]], workspace_root: Callable[[str], Path],
     skill_sources: GatewaySkillSourceOwner,
 ) -> AsyncIterator[GatewayPluginRuntime]:
     packages = PluginPackageStore(home / "plugins/packages")

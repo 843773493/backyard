@@ -13,6 +13,7 @@ export interface FrozenMessageSubmission {
   createdAt: string;
   state: "unconfirmed" | "rejected";
   error?: string;
+  failureAcknowledged?: true;
   request: MessageRunRequest;
 }
 
@@ -53,6 +54,13 @@ export async function rejectMessageSubmission(record: FrozenMessageSubmission, e
   ));
 }
 
+export async function acknowledgeMessageSubmissionFailure(record: FrozenMessageSubmission): Promise<void> {
+  await updateBrowserView<FrozenMessageSubmission[]>(messageSubmissionKey(record.owner), current => current?.map(item =>
+    item.request.operation_id === record.request.operation_id && item.state === "rejected"
+      ? { ...item, failureAcknowledged: true } : item,
+  ));
+}
+
 export async function releaseMessageSubmission(record: FrozenMessageSubmission): Promise<void> {
   await updateBrowserView<FrozenMessageSubmission[]>(messageSubmissionKey(record.owner), current => {
     const remaining = current?.filter(item => item.request.operation_id !== record.request.operation_id);
@@ -65,6 +73,7 @@ export async function resubmitRejectedMessage(record: FrozenMessageSubmission, c
   omitSkills = false): Promise<FrozenMessageSubmission> {
   if (record.state !== "rejected") throw new Error("结果未知的消息不能改写原输入");
   const next: FrozenMessageSubmission = { ...record, state: "unconfirmed", error: undefined,
+    failureAcknowledged: undefined,
     createdAt: new Date().toISOString(), request: { ...record.request,
       operation_id: `op_${crypto.randomUUID().replaceAll("-", "")}`,
       message: { ...record.request.message, content } } };

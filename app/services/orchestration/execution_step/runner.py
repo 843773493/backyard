@@ -229,22 +229,7 @@ class StepRunner:
         config_snapshot = self.ports.config_service.get_snapshot()
         with self.ports.config_service.use_snapshot(config_snapshot):
             resolved_agent_id = self.ports.config_service.resolve_agent_id(agent_id)
-            agent_runtime_config = self.ports.config_service.get_agent_behavior(
-                resolved_agent_id
-            )
-            require_delegated_report = agent_runtime_config.get(
-                "require_delegated_report",
-                False,
-            )
-            if not isinstance(require_delegated_report, bool):
-                raise TypeError(
-                    "Agent 运行时配置 require_delegated_report 必须是布尔值"
-                )
-            mode_getter = getattr(self.ports.config_service, "get_agent_run_mode", None)
-            run_mode = mode_getter() if callable(mode_getter) else None
-            include_team_tools = (
-                run_mode == "team" if isinstance(run_mode, str) else False
-            )
+            completion_obligation = self.ports.completion_obligation(resolved_agent_id, message_metadata or {})
         if self.ports.job_event_bus is None:
             raise RuntimeError("AgentExecutionService 未绑定 JobEventBus")
         bus = self.ports.job_event_bus
@@ -356,41 +341,6 @@ class StepRunner:
         if isinstance(execution_binding, TurnExecutionIdentity):
             resolved_message_metadata.pop(DISPLAY_CONTENT_METADATA_KEY, None)
         next_input_messages: list[HumanMessage] = []
-        message_source = resolved_message_metadata.get("source")
-        message_kind = resolved_message_metadata.get("kind")
-        requires_delegated_report = (
-            require_delegated_report and message_source == "session_subagent_delegation"
-        )
-        parent_session_id = resolved_message_metadata.get("parent_session_id")
-        if requires_delegated_report and not isinstance(parent_session_id, str):
-            raise RuntimeError(
-                "委派子会话首轮缺少 parent_session_id 元数据: "
-                f"session_id={session_id} job_id={job_id}"
-            )
-        delegated_report_allowed_kinds = (
-            frozenset({"question", "progress", "result"})
-            if message_source == "send_message_to_session"
-            and message_kind == "progress"
-            else frozenset({"question", "result"})
-        )
-        requires_session_question_reply = (
-            resolved_message_metadata.get("source") == "send_message_to_session"
-            and resolved_message_metadata.get("kind") == "question"
-            and resolved_message_metadata.get("reply_required") is True
-        )
-        from app.services.business.communication.addresses import GlobalThreadAddress
-
-        source_address = resolved_message_metadata.get("source_address")
-        question_source = GlobalThreadAddress(**source_address) if requires_session_question_reply and isinstance(source_address, dict) else None
-        question_communication_id = resolved_message_metadata.get("communication_id")
-        if requires_session_question_reply and (
-            question_source is None
-            or not isinstance(question_communication_id, str)
-        ):
-            raise RuntimeError(
-                "跨会话问题缺少可信回复路由元数据: "
-                f"session_id={session_id} job_id={job_id}"
-            )
 
         read_admission = getattr(checkpointer, "execution_admission_for_job", None)
         if not callable(read_admission):
@@ -665,7 +615,6 @@ class StepRunner:
                     execution_overrides=execution_overrides,
                     model_visibility_overrides=model_visibility_overrides,
                     model_plan=restore_environment_secret_references(plan_binding),
-                    include_team_tools=include_team_tools,
                     graph_binding=graph_binding,
                 )
             )
@@ -750,12 +699,7 @@ class StepRunner:
                 turn_scope=turn_scope,
                 progress_reporter=progress_reporter,
                 requested_custom_tool_names=requested_custom_tool_names,
-                requires_delegated_report=requires_delegated_report,
-                parent_session_id=parent_session_id,
-                delegated_report_allowed_kinds=delegated_report_allowed_kinds,
-                requires_session_question_reply=requires_session_question_reply,
-                question_source=question_source,
-                question_communication_id=question_communication_id,
+                completion_obligation=completion_obligation,
                 finalize=finalize_result,
                 resume_from_checkpoint=resume_checkpoint_id is not None,
                 approval_waiter=lambda snapshot: self.ports.tool_approvals.wait(

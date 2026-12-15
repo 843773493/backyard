@@ -44,6 +44,10 @@ class LLMRequestLogError(ValueError):
     def detail(self) -> dict[str, str]:
         return {"owner": "llm_request_log", "code": self.code, "reason": self.reason, "message": str(self)}
 
+    @property
+    def cursor_rejected(self) -> bool:
+        return self.code != "stale_request_log_reference"
+
 
 class LLMRequestLogSearchPosition(BaseModel):
     model_config = ConfigDict(extra="forbid")

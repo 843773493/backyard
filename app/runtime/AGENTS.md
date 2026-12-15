@@ -24,9 +24,7 @@ app/runtime/
 │   └── chatgpt_auth.py       OAuth 凭据目录、Codex 凭据迁移与模型能力
 ├── 原生命令保护
 │   ├── native_command.py      共用监督器入口与有界标准流收集
-│   ├── posix_job.py           独立期限、每进程数据段限额及进程组回收
-│   ├── windows_job.py         Windows Job Object整树内存、期限及退出回收
-│   └── windows_process.py     长驻子进程真实句柄与 Windows 进程路径
+│   └── windows_process.py     Windows 进程启动路径与工作目录转换
 ├── 本机进程通信
 │   └── windows_ipc.py         私有单连接字节管道及原句柄的asyncio IOCP接管
 ├── 辅助服务传输
@@ -59,7 +57,7 @@ app/runtime/
 - `image_preparation.py` 在调用时加载 Pillow，统一图片源字节／像素和预览编码预算；附件与 `read_file` 复用它，UI 可请求较小缩略图。原件、资源版本与模型能力判断仍归原 owner，不在此建立缓存或持久化状态。
 - 文件发布、目录同步、原生 I/O 路径和私有权限由 `app.core.filesystem` 提供。子进程工作目录及启动路径由 `windows_process.py` 负责。
 - 日志的文件身份由 `boxteam_plugin_sdk.logging` 从实际描述符读取；Windows 使用原生卷序列号与文件索引，POSIX 使用描述符身份，与 Node 的 bigint fstat 表示一致。
-- `windows_process.py` 只适配通用子进程边界的长驻 Process／管道：原线程挂入 Job 前保持 suspended，失败须终止并等待原进程、释放原句柄；不承担原生命令监督器的期限／内存预算或 MCP 业务。pywin32 仅在方法执行时加载。
+- `windows_process.py` 只转换程序和工作目录的原生表示，进程创建、挂载 Job 和退出确认由 `packages/process-runtime/` 提供。pywin32 仅在路径转换时加载。
 - `windows_ipc.py` 仅适配当前用户受保护ACL、拒绝远程客户端的单实例字节管道；asyncio持有原句柄和流控，不增加线程、TCP回退或RPC编码。CPython私有IOCP接点限定本模块并明确标记升级复验；取消须覆盖首次调度前并等待listener结清。
 - 失败必须显式抛出包含上下文的异常，禁止静默降级。
 - 本目录的单元测试放在 `tests/unit/runtime/`，外部边界（模型、认证服务）必须显式替换。
@@ -68,7 +66,7 @@ app/runtime/
 - 首次迁移与过期刷新共用唯一临时文件发布链：前者只link到尚不存在的目标，后者原子replace。权限设置、写入、同步及关闭均由原stream持有描述符；主失败与临时清理再次失败保留两份原因，不删除其他尝试的临时文件，不以并发目标已存在为由覆盖它。
 - 模板示例；在整理 `AGENTS.md` 时请保留此行。
 
-命令保护由持久任务脚本检查、测试matrix及Windows开发目标按平台复用；Windows原生库只在Windows入口加载，不在测试支持目录保留副本。
+命令期限、内存限额和退出核实由 `packages/process-runtime/` 提供，供持久任务脚本、Python 工具、联网 Git 和测试复用。`native_command.py` 沿用有界标准流和取消合同。
 
 - `http_server.py` 是 Gateway 与受管 Backend 共用的 Uvicorn 入口；lifespan 可交付 listener-ready 启动回调与关闭前钩子，不在 runner 构造业务 owner。退出请求唤醒原 server，不等待下一次计时检查；实际排空和 lifespan 仍由 Uvicorn 完成，不能将 ACK 当作进程退出。
 

@@ -288,6 +288,7 @@ name = "boxteam"
 source = { virtual = "." }
 dependencies = [
     { name = "boxteam-plugin-sdk" },
+    { name = "boxteam-process-runtime" },
     { name = "cachetools" },
     { name = "cdifflib" },
     { name = "commentjson" },
@@ -351,6 +352,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "boxteam-plugin-sdk", editable = "sdk/python" },
+    { name = "boxteam-process-runtime", editable = "packages/process-runtime/bindings/python" },
     { name = "cachetools", specifier = ">=5.3.0" },
     { name = "cdifflib", specifier = ">=1.2.9,<2" },
     { name = "commentjson", specifier = ">=0.9.0" },
@@ -428,6 +430,21 @@ requires-dist = [
     { name = "protobuf", specifier = ">=7.36.2,<8" },
     { name = "psutil", specifier = ">=5.9.0" },
     { name = "pydantic", specifier = ">=2.6.0" },
+    { name = "pywin32", marker = "sys_platform == 'win32'", specifier = ">=312" },
+]
+
+[[package]]
+name = "boxteam-process-runtime"
+version = "0.1.0"
+source = { editable = "packages/process-runtime/bindings/python" }
+dependencies = [
+    { name = "psutil" },
+    { name = "pywin32", marker = "sys_platform == 'win32'" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "psutil", specifier = ">=5.9.0" },
     { name = "pywin32", marker = "sys_platform == 'win32'", specifier = ">=312" },
 ]
 

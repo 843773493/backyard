@@ -124,7 +124,7 @@ function installRotatingCredentialBackend(options: {
 }
 
 const transcriptOwner = { sessionId: "ses_a", threadId: "thr_00000000400070008000000000000002",
-  workspaceId: gatewayWorkspaceKey({ gateway_id: "gateway-test", workspace_id: "00000000-0000-4000-8000-000000000001" }) };
+  workspaceRequestKey: gatewayWorkspaceKey({ gateway_id: "gateway-test", workspace_id: "00000000-0000-4000-8000-000000000001" }) };
 const transcriptOptions = (signal: AbortSignal) => ({
   signal, cursor: () => null, onHistoryVersion: () => {}, onEvent: () => {}, onSettled: () => {}, onDisconnected: () => {},
 });

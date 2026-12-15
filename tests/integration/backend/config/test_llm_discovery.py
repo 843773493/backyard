@@ -196,7 +196,7 @@ async def probe_case(request: pytest.FixtureRequest, catalog: Catalog, tmp_path:
     workspace = prepare_default_test_workspace(workspace_root=context.workspace_root,
         template_root=Path.cwd() / "tests/fixtures/workspaces/default_test_workspace")
     workspace_id = load_or_create_workspace_id(workspace)
-    payload = {"config_version": 6, "extends": "user:workspace_local", "settings": {"workspace": {
+    payload = {"config_version": 7, "extends": "user:workspace_local", "settings": {"workspace": {
         "llm": {"providers": {"team": {"config_ref": "#/profiles/team",
             "models": {"main": {"model": "configured-main", "config_ref": "context:provider/team"}},
         }}}}}, "profiles": {"team": {"extends": "context:workspace", "settings": {
@@ -248,7 +248,7 @@ async def test_new_provider_without_models_uses_real_directory_and_never_saves(p
     defaults = probe_case.payload["profiles"]["team"]["settings"]["model_options"].copy()
     defaults.update(api_mode={"protocol": protocol, "model_info": {}, "supports_reasoning": {}},
                     custom_llm_provider="anthropic" if protocol == "anthropic_messages" else "openai")
-    request["jsonc"] = json.dumps({"config_version": 6, "extends": "user:workspace_local",
+    request["jsonc"] = json.dumps({"config_version": 7, "extends": "user:workspace_local",
         "settings": {"workspace": {"llm": {"providers": {"new-provider": {
             "config_ref": "#/profiles/new-provider", "models": {},
         }}}}}, "profiles": {"new-provider": {"extends": "context:workspace", "settings": {
@@ -374,7 +374,7 @@ async def test_full_provider_catalog_is_read_only_and_preserves_connection_gaps(
 async def test_other_saved_source_changes_reject_stale_baseline_then_uses_pending_file(probe_case: ProbeCase, catalog: Catalog) -> None:
     request = probe_case.draft()
     # 用户级来源已保存但没有 reload／active；当前来源编辑计数保持 3。
-    probe_case.user_source.write_text(json.dumps({"config_version": 6, "extends": "builtin:workspace",
+    probe_case.user_source.write_text(json.dumps({"config_version": 7, "extends": "builtin:workspace",
         "settings": {"model_options": {"request_options": {
             "default_headers": {"X-Pending-Source": "saved-file"},
         }}}}), encoding="utf-8")
@@ -598,7 +598,7 @@ async def test_model_probe_preview_limit_keeps_real_terminal_and_never_saves_tem
 
 async def test_model_probe_rejects_stale_baseline_before_sse_headers(probe_case: ProbeCase, catalog: Catalog) -> None:
     request = {**probe_case.draft(), "model_id": "main"}
-    probe_case.user_source.write_text(json.dumps({"config_version": 6, "extends": "builtin:workspace",
+    probe_case.user_source.write_text(json.dumps({"config_version": 7, "extends": "builtin:workspace",
         "settings": {"model_options": {"request_options": {"parameters": {"temperature": 0.25}}}}}),
         encoding="utf-8")
     response = await probe_case.client.post("/api/v1/config/llm/test", json=request)

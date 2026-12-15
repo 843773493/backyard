@@ -8,8 +8,12 @@ from pathlib import Path
 import psutil
 import pytest
 from langchain_core.tools import ToolException
+from pydantic import ValidationError
 
+from app.agents.model_tool_schema import get_model_tool_schema
+from app.agents.tool_invocation_context import ToolInvocationContext
 from app.agents.tools import python_execution
+from app.core.execution_pause import ExecutionPause, bind_execution_pause
 
 
 @pytest.fixture
@@ -81,7 +85,18 @@ def test_python_executable_rejects_invalid_explicit_override(
 def python_tool(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("BOXTEAM_PYTHON_EXECUTABLE", sys.executable)
     monkeypatch.setattr(python_execution, "get_workspace_root", lambda: tmp_path)
-    return python_execution.create_python_execution_tool(None)
+    return python_execution.create_python_execution_tool(None, invocation_context=ToolInvocationContext())
+
+
+async def test_python_tool_rejects_timeout_above_published_limit(python_tool, tmp_path: Path) -> None:
+    schema = get_model_tool_schema(python_tool)
+    assert schema.model_json_schema()["properties"]["timeout_seconds"]["maximum"] == 600
+    assert schema.model_validate({"code": "pass", "timeout_seconds": 600}).timeout_seconds == 600
+    pause = ExecutionPause()
+    with bind_execution_pause(pause), pytest.raises(ValidationError, match="timeout_seconds"):
+        await python_tool.ainvoke({"code": "pass", "timeout_seconds": 1_000_000_000})
+    assert pause.latest_operation_deadline is None
+    assert not (tmp_path / ".boxteam").exists()
 
 
 async def test_cancellation_waits_for_processes_holding_output_pipes(python_tool, tmp_path: Path) -> None:
@@ -95,7 +110,10 @@ async def test_cancellation_waits_for_processes_holding_output_pipes(python_tool
         Path("processes.tmp").replace("processes.json")
         time.sleep(30)
     """
-    invocation = asyncio.create_task(python_tool.ainvoke({"code": program}))
+    pause = ExecutionPause()
+    earliest_deadline = pause.clock() + 30
+    with bind_execution_pause(pause):
+        invocation = asyncio.create_task(python_tool.ainvoke({"code": program}))
     try:
         async with asyncio.timeout(8):
             while not marker.is_file():
@@ -105,11 +123,14 @@ async def test_cancellation_waits_for_processes_holding_output_pipes(python_tool
                 await asyncio.sleep(0.02)
         script, = (tmp_path / ".boxteam/cache/python_exec").glob("*.py")
         pids = json.loads(marker.read_text())
+        deadline = pause.latest_operation_deadline
+        assert deadline is not None and deadline >= earliest_deadline
         invocation.cancel("原取消")
         await asyncio.sleep(0)
         invocation.cancel("重复取消")
         with pytest.raises(asyncio.CancelledError, match="原取消"):
             await invocation
+        assert pause.latest_operation_deadline is None
         for pid in pids:
             try:
                 status = psutil.Process(pid).status()

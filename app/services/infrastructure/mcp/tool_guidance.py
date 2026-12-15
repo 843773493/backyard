@@ -36,8 +36,7 @@ def extension_tool_guidance(
     if set(policies) != {definition.metadata.tool_id for definition in definitions}:
         raise ValueError("扩展导航需要同一次选择快照的完整有效策略")
     discoverable = sorted((definition for definition in definitions
-                           if policies[definition.metadata.tool_id].execution_enabled
-                           and not policies[definition.metadata.tool_id].model_visibility_locked),
+                           if policies[definition.metadata.tool_id].model_discoverable),
                           key=lambda definition: definition.metadata.tool_id)
     groups: dict[str, list[ToolDefinition]] = {}
     for definition in discoverable:

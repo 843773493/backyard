@@ -101,8 +101,9 @@ def test_every_sse_event_model_is_resolvable_and_generated() -> None:
         "NavigationSnapshotDTO", "WorkspaceResourceChangesDTO",
         "ThreadExecutionControlDTO", "PendingRequestListDTO",
         "ThreadSelectionDTO", "ThreadCompactionStatusDTO", "ExecutionSteerReceiptDTO",
+        "ThreadNoticeState", "TranscriptContextNoticesDTO",
         "McpServerListResponseDTO", "McpConnectionOperationListResponseDTO", "McpConnectionOperationResponseDTO",
-        "NodeDebugStateDTO", "NodeDebugThreadSummaryDTO", "NodeDebugConfigurationDTO",
+        "NodeDebugStateDTO", "NodeDebugThreadSummaryDTO", "NodeDebugConfigurationDTO", "NodeDebugConfigurationsSnapshotDTO",
         "ToolTestRunDTO", "ToolTestUnconfirmedDTO",
         "TranscriptPositionDTO", "TranscriptSettledDTO", "WorkspaceCopyProgress",
     }

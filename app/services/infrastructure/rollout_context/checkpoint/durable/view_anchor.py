@@ -11,6 +11,9 @@ from typing import TYPE_CHECKING, Literal
 
 from app.core.hashing import sha256_hex
 from app.domain.itemized.records import CanonicalItemRecord
+from app.services.infrastructure.rollout_context.execution.terminal_helpers import (
+    require_failed_turn_execution,
+)
 from app.services.infrastructure.rollout_context.storage.checkpoint_lineage import (
     REWIND_ROOT_HEADERS_JOIN_SQL,
     require_checkpoint_messages_view,
@@ -95,7 +98,7 @@ class RolloutViewAnchorMixin:
 
     def resolve_replay_target(
         self, snapshot: RolloutReadSnapshot, target_id: str, *, target_kind: Literal["message", "turn"],
-        require_latest_user: bool, require_assistant_reply: bool,
+        require_latest_user: bool, require_assistant_reply: bool, require_failed_execution: bool,
     ) -> tuple[RolloutReplayTarget, tuple[int, ...]] | None:
         """定点定位目标，只在重试或重新生成时核对后续消息。"""
         from app.services.infrastructure.rollout_context.storage.primitives import (
@@ -124,7 +127,8 @@ class RolloutViewAnchorMixin:
             target_index = "messages_turn_index"
             target_selector = "message.turn_id=? AND message.role='user' AND item.turn_scope='turn_root'"
         target = connection.execute(
-            "SELECT message.message_sequence, frozen.context_ordinal, message.turn_id, message.role, message.visibility "
+            "SELECT message.message_sequence, frozen.context_ordinal, message.turn_id, message.role, "
+            "message.visibility, item.turn_scope "
             f"FROM messages message INDEXED BY {target_index} "
             "CROSS JOIN item_catalog item ON item.jsonl_offset=message.jsonl_offset AND item.jsonl_length=message.jsonl_length "
             "CROSS JOIN context_membership_items frozen ON frozen.item_id=item.item_id "
@@ -150,7 +154,7 @@ class RolloutViewAnchorMixin:
         later_user = False
         has_reply = False
         possible_replies = ()
-        if require_latest_user or require_assistant_reply:
+        if require_latest_user or require_assistant_reply or require_failed_execution:
             members = (
                 "FROM context_view_item_blocks refs "
                 "CROSS JOIN context_membership_items member ON member.block_id=refs.block_id "
@@ -180,6 +184,12 @@ class RolloutViewAnchorMixin:
                 has_reply = any(visible for _, visible in replies)
                 if not has_reply:
                     possible_replies = tuple(sequence for sequence, _ in replies)
+        if require_failed_execution and not later_user:
+            if target[5] != "turn_root":
+                raise ValueError("失败重试只能以用户轮次的起始消息为目标")
+            require_failed_turn_execution(
+                connection, session_id=snapshot.session_id, thread_id=snapshot.thread_id, turn_id=anchor.turn_id,
+            )
         return RolloutReplayTarget(
             message_sequence=target[0], message_ordinal=target[1], anchor=anchor,
             message_version=strict_text(channel[1], field="checkpoint_channels.channel_version"),

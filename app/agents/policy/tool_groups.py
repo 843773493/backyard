@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from app.agents.builtin_tool_registry import TEAM_TOOL_FACTORIES
 from app.domain.tool_ids import DEBUGGING_TOOL_NAMES
 
 if TYPE_CHECKING:
@@ -33,6 +34,11 @@ AGENT_COLLABORATION_TOOL_GROUP = ToolGroupDefinition(
     group_name="默认工具 · Agent Collaboration",
     kind="collaboration",
 )
+TEAM_TOOL_GROUP = ToolGroupDefinition(
+    group_id="team",
+    group_name="扩展工具 · 团队协作",
+    kind="extension",
+)
 DEBUGGING_TOOL_GROUP = ToolGroupDefinition(
     group_id="debugging",
     group_name="扩展工具 · Source Debugging",
@@ -48,14 +54,6 @@ DIRECT_AGENT_COLLABORATION_TOOL_NAMES = frozenset(
         "withdraw_thread_message",
         "wait_for_session",
         "task",
-        "create_team",
-        "list_my_teams",
-        "get_team_board",
-        "create_team_member",
-        "assign_team_task",
-        "update_team_task",
-        "control_team_task",
-        "send_message_to_team",
     }
 )
 AGENT_COLLABORATION_EXTENSION_TOOL_NAMES = frozenset(
@@ -71,6 +69,8 @@ AGENT_COLLABORATION_TOOL_NAMES = (
 
 
 def catalog_group_for_tool(tool_name: str) -> ToolGroupDefinition:
+    if tool_name in TEAM_TOOL_FACTORIES:
+        return TEAM_TOOL_GROUP
     if tool_name in DEBUGGING_TOOL_NAMES:
         return DEBUGGING_TOOL_GROUP
     if tool_name in AGENT_COLLABORATION_TOOL_NAMES:

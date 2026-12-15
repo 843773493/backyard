@@ -288,7 +288,6 @@ def workspace_config_policy() -> ConfigPolicyRegistry:
             ConfigPolicyRule(
                 "/runtime/agent/run/timeout_seconds", "next_job", "next_job"
             ),
-            ConfigPolicyRule("/runtime/agent/run/mode", "next_session", "next_session"),
             ConfigPolicyRule("/runtime/gateway/connection/**", "next_job", "next_job"),
             ConfigPolicyRule(
                 "/runtime/compaction/catalog/trusted_sources",
@@ -305,6 +304,8 @@ def workspace_config_policy() -> ConfigPolicyRegistry:
             ConfigPolicyRule("/context/compaction", "next_job", "next_job"),
             ConfigPolicyRule("/context/compaction/**", "next_job", "next_job"),
             ConfigPolicyRule("/context/source_messages/grouping", "immediate_read", "current"),
+            ConfigPolicyRule("/session_history/loading/**", "immediate_read", "current"),
+            ConfigPolicyRule("/resources/skill_sources/bundled_groups", "next_job", "next_job"),
             ConfigPolicyRule("/resources/skill_sources/gateway_updates/**", "immediate_read", "current"),
             ConfigPolicyRule("/resources/skill_sources/sources", "immediate_read", "current"),
             ConfigPolicyRule("/resources/skill_sources/sources/**", "immediate_read", "current"),

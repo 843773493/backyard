@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from contextlib import nullcontext
 from dataclasses import asdict, dataclass
 
@@ -106,13 +106,14 @@ class SessionMessageOrchestrator:
         context_mode: RuntimeContextMode = "event",
         background: bool = False,
         task_trigger: TaskTrigger,
+        state_dispatch_metadata: Mapping[str, object] | None = None,
     ) -> MessageRunAccepted:
         if self._runtime_source_dispatcher is None:
             raise RuntimeError("runtime source dispatcher unavailable")
         return await self._runtime_source_dispatcher.submit(
             session_id, thread_id, message, source_id=source_id,
             idempotency_key=idempotency_key, queue_dispatch_policy=queue_dispatch_policy, context_mode=context_mode,
-            background=background, task_trigger=task_trigger,
+            background=background, task_trigger=task_trigger, state_dispatch_metadata=state_dispatch_metadata,
         )
 
     def reserve_user_execution_identity(self) -> TurnExecutionIdentity:
@@ -140,6 +141,7 @@ class SessionMessageOrchestrator:
                 ),
                 thread_id=thread_id,
             ),
+            thread_id=thread_id,
         )
 
     @staticmethod
@@ -178,6 +180,7 @@ class SessionMessageOrchestrator:
         return await self._job_service.run_session_preparation(
             session_id,
             dispatch,
+            thread_id=message.thread_id,
         )
 
     async def submit_user_message(
@@ -229,7 +232,7 @@ class SessionMessageOrchestrator:
                 await self._job_service.dispatch_composer_input(session_id, target)
 
         try:
-            receipt = await self._job_service.run_session_preparation(session_id, submit)
+            receipt = await self._job_service.run_session_preparation(session_id, submit, thread_id=target)
         except SessionArchiveConflictError as error:
             async with self._session_service.session_read_admission(session_id):
                 await self._session_service.resolve_thread(session_id, target)
@@ -257,33 +260,33 @@ class SessionMessageOrchestrator:
             "request": payload.model_dump(mode="json", by_alias=True),
         })
 
-        return await self._submit_steer(
+        return await self._submit_execution_steer(
             session_id, thread_id, execution_id, payload.operation_id, submission_hash, payload.message,
         )
 
     async def submit_collaboration_steer(
         self, session_id: str, thread_id: str, execution_id: str, *, operation_id: str,
         source_execution_id: str | None, message: PreparedInternalMessage,
-        assert_team_control: Callable[[], None] | None = None,
+        authorize: Callable[[], None] | None = None,
     ) -> ExecutionSteerReceiptDTO:
         submission_hash = sha256_jcs({
             "schema": "execution-steer-submission:v1", "operation": "collaboration_steer",
             "session_id": session_id, "thread_id": thread_id, "execution_id": execution_id,
             "source_execution_id": source_execution_id, "content": message.content, "metadata": message.metadata,
         })
-        return await self._submit_steer(
+        return await self._submit_execution_steer(
             session_id, thread_id, execution_id, operation_id, submission_hash, message,
-            source_invocation_id=source_execution_id or operation_id, assert_team_control=assert_team_control,
+            source_invocation_id=source_execution_id or operation_id, authorize=authorize,
         )
 
-    async def _submit_steer(
+    async def _submit_execution_steer(
         self, session_id: str, thread_id: str, execution_id: str, operation_id: str, submission_hash: str,
         input_message: MessageCreateRequest | PreparedInternalMessage, *, source_invocation_id: str | None = None,
-        assert_team_control: Callable[[], None] | None = None,
+        authorize: Callable[[], None] | None = None,
     ) -> ExecutionSteerReceiptDTO:
         async def read_receipt() -> ExecutionSteerReceipt | None:
             return await run_sync_shielded(
-                self._message_service.execution_steer, session_id, thread_id, execution_id,
+                self._message_service.get_execution_steer_receipt, session_id, thread_id, execution_id,
                 operation_id, submission_hash=submission_hash,
             )
 
@@ -318,8 +321,8 @@ class SessionMessageOrchestrator:
 
                     try:
                         async with self._session_service.session_write_admission(session_id, thread_id=thread_id):
-                            if assert_team_control is not None:
-                                assert_team_control()
+                            if authorize is not None:
+                                authorize()
                             receipt = await run_sync_shielded(
                                 self._message_service.accept_execution_steer, session_id, thread_id, message,
                                 execution_id=execution_id, operation_id=operation_id,
@@ -330,7 +333,7 @@ class SessionMessageOrchestrator:
                         await run_cleanup_shielded(notify_committed)
 
         try:
-            receipt = await self._job_service.run_session_preparation(session_id, submit)
+            receipt = await self._job_service.run_session_preparation(session_id, submit, thread_id=thread_id)
         except SessionArchiveConflictError:
             async with self._session_service.session_read_admission(session_id):
                 await self._session_service.resolve_thread(session_id, thread_id)
@@ -345,11 +348,11 @@ class SessionMessageOrchestrator:
             scope.model_steer_changed.set()
         self._job_service.notify_execution_input_changed(session_id, thread_id)
 
-    async def execution_steer(self, session_id: str, thread_id: str, execution_id: str,
+    async def get_execution_steer_receipt(self, session_id: str, thread_id: str, execution_id: str,
                                operation_id: str) -> ExecutionSteerReceiptDTO:
         async with self._session_service.session_read_admission(session_id):
             self._session_service.path_resolver.resolve_thread_node(session_id, thread_id)
-            receipt = await run_sync_shielded(self._message_service.execution_steer,
+            receipt = await run_sync_shielded(self._message_service.get_execution_steer_receipt,
                 session_id, thread_id, execution_id, operation_id)
             if receipt is None:
                 raise KeyError(f"steer 操作不存在: {operation_id}")

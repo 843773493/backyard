@@ -150,14 +150,6 @@ function Invoke-TargetAction([string[]]$Arguments) {
                 Assert-NativeCommand "uv sync"
                 bun install --frozen-lockfile
                 Assert-NativeCommand "bun install"
-                # 使用 ESM 单引号参数，避免 PowerShell 5.1 重写原生命令中的双引号。
-                node --input-type=module -e 'import(''node-pty'')'
-                if ($LASTEXITCODE -ne 0) {
-                    bun install --force --frozen-lockfile
-                    Assert-NativeCommand "bun install --force"
-                    node --input-type=module -e 'import(''node-pty'')'
-                }
-                if ($LASTEXITCODE -ne 0) { Fail-Target "node-pty Windows 原生模块不可用" }
                 bun install --cwd src/clients/web --frozen-lockfile
                 Assert-NativeCommand "Web bun install"
                 # TODO：Workbench 依赖安装仍需真实 Windows 目标验证。

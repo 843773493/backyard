@@ -1,5 +1,5 @@
 import { t } from '../../../../src/clients/shared/core/i18n/index.js';
-import { agentSharedGroups, clientSettingsSections, isAppearanceSection, settingsCategories, settingsCategory, settingsGroupLabel } from '../../../../src/clients/workbench/src/settings/categories.js';
+import { agentSharedGroups, clientSettingsSections, isAppearanceSection, settingsCategories, settingsCategory, settingsGroupLabel, settingsSections } from '../../../../src/clients/workbench/src/settings/categories.js';
 import { requireGatewayWorkspaceRequestTarget } from '../../../../src/clients/web/src/api/workspaceIdentity.js';
 import { HttpRequestError } from '../../../../src/clients/web/src/api/http.js';
 import { errorSummary } from '../../../../src/clients/web/src/utils/errorMessage.js';
@@ -122,6 +122,7 @@ class HeaderElement {
   listeners = new Map();
   attributes = new Map();
   text = '';
+  before() {}
   append(...children) { this.children.push(...children); }
   setAttribute(name, value) { this.attributes.set(name, value); }
   addEventListener(name, listener) { this.listeners.set(name, listener); }
@@ -130,7 +131,7 @@ class HeaderElement {
   get textContent() { return this.text + this.children.map(child => child.textContent).join(''); }
 }
 const { SettingsContextHeader } = evaluate(await source('src/settings/header.ts', true), ['SettingsContextHeader'], {
-  errorSummary,
+  errorSummary, TooltipButton: 'button', configurationStyles: '',
   Disposable, DisposableStore, ITargetSettingsContext, ICommandService: serviceIdentifier(), INotificationService: serviceIdentifier(),
   IContextViewService: serviceIdentifier(), IInstantiationService: serviceIdentifier(), IEditorService: serviceIdentifier(),
   IEditorGroupsService: serviceIdentifier(), IQuickInputService: serviceIdentifier(), ILogService: serviceIdentifier(),
@@ -354,6 +355,7 @@ scenario('来源共享提示仅消费 owner 的 fanout 回执，不根据层名�
 scenario('Backend 未就绪时设置来源入口显错且不读取或打开虚假空配置', async () => {
   const f = sourceSelectionFixture();
   try {
+    delete f.target.gateway_connection_id;
     f.setWorkspaceStatus('starting');
     await expect(f.capture()).rejects.toThrow('尚未就绪（starting）');
     expect(f.refreshes).toEqual(['entry-A']);
@@ -559,7 +561,7 @@ function makeSource(locationValue) {
   const gateway = !locationValue.workspace_id;
   const jsonc = gateway
     ? `// 保留来源注释\n{\n  "config_version": 6,\n  "extends": "base",\n  "settings": { "gateway": {}, "network": {} },\n  "profiles": { "base": { "settings": { "network": {} } } }\n}\n`
-    : `// 保留来源注释\n{\n  "config_version": 6,\n  "extends": "user:workspace_local",\n  "settings": { "workspace": { "network": {}, "llm": { "providers": {} }, "default_agent": "default", "agents": {}, "logging": {}, "a.b": { "c": "" }, "a": { "b.c": "" } } },\n  "profiles": {}\n}\n`;
+    : `// 保留来源注释\n{\n  "config_version": 7,\n  "extends": "user:workspace_local",\n  "settings": { "workspace": { "network": {}, "llm": { "providers": {} }, "default_agent": "default", "agents": {}, "logging": {}, "a.b": { "c": "" }, "a": { "b.c": "" } } },\n  "profiles": {}\n}\n`;
   const properties = {
     logging: { type: 'object', properties: { runtime: { type: 'object', properties: { level: { type: 'string', default: 'info' } } } } },
     'a.b': { type: 'object', properties: { c: { type: 'string' } } },
@@ -655,9 +657,10 @@ scenario('分类和目标独立选择，不支持的分类不自动改来源；G
   const remote = { gateway_id: 'gateway-remote', gateway_connection_id: 'ssh-remote', connection_kind: 'remote_gateway', name: '远端' };
   const alternate = { ...remote, gateway_connection_id: 'ssh-alternate', name: '远端备用连接' };
   const { SettingsCategoryNavigation } = evaluate(await source('src/settings/navigation.ts', true), ['targetKey', 'compactCategories', 'SettingsCategoryNavigation'], {
-    Disposable, MutableDisposable, toDisposable, CancellationTokenSource, isCancellationError, CancellationError, ITargetSettingsContext, agentSharedGroups, clientSettingsSections, settingsCategories, settingsCategory, settingsGroupLabel, settingsSourceScope,
+    Disposable, MutableDisposable, toDisposable, CancellationTokenSource, isCancellationError, CancellationError, ITargetSettingsContext, agentSharedGroups, clientSettingsSections, settingsCategories, settingsCategory, settingsGroupLabel, settingsSections, settingsSourceScope,
     ObjectTreeElementCollapseState: { PreserveOrExpanded: 2 },
     IInstantiationService: serviceIdentifier(), IContextViewService: serviceIdentifier(),
+    IQuickInputService: serviceIdentifier(), IHoverService: serviceIdentifier(),
     INotificationService: serviceIdentifier(), IEditorProgressService: serviceIdentifier(),
     SettingsTreeGroupElement: class { constructor(id, count, label) { Object.assign(this, { id, count, label, children: [] }); } dispose() {} },
     SelectBox: class { render() {} onDidSelect() { return { dispose() {} }; } setOptions(options, selected) { this.options = options; this.selected = selected; } select(index) { this.selected = index; } setEnabled() {} dispose() {} },
@@ -689,14 +692,14 @@ scenario('分类和目标独立选择，不支持的分类不自动改来源；G
     return new SettingsCategoryNavigation(new HeaderElement(), new HeaderElement(), async () => {}, () => { changed++; },
       async (location, document, token) => { token.throwIfCancellationRequested?.(); opens.push({ location }); context.target = location ? { location,
         document: { layer: location.source_scope === 'workspace' ? 'workspace' : 'user', layers: [{ layer: 'user', writable: true }, { layer: 'workspace', writable: true }] }, groups: [] } : undefined; },
-      context, {}, {}, { error: error => errors.push(error) }, { show: () => ({ done() {} }) });
+      context, {}, {}, { error: error => errors.push(error) }, {}, { setupDelayedHover: () => ({ dispose() {} }) }, { show: () => ({ done() {} }) });
   };
   const pane = createPane(undefined);
   try {
     const pending = pane.openCategory('providers');
     await Promise.resolve(); expect(captures).toHaveLength(0);
     finishReady(); await pending;
-    expect(captures[0]).toEqual({ target: local, scope: { workspace_id: 'local-workspace', source_key: undefined, source_scope: 'backend' } });
+    expect(captures[0]).toEqual({ target: local, scope: { workspace_id: 'local-workspace', source_key: undefined, source_scope: 'default' } });
     expect(pane.selected).toBe('providers');
     expect(opens).toHaveLength(1);
     // 模拟来源切换前后的真实分组：TOC 只保留导航结构，字段模型不跨来源存活。
@@ -825,7 +828,7 @@ scenario('普通设置不读取业务来源；来源层和保存详情折叠在�
       const visit = node => node && typeof node === 'object'
         ? [node, ...(Array.isArray(node.children) ? node.children.flatMap(visit) : [])] : [];
       const providerNode = visit(header.surface.tree).find(node => node.type === 'button'
-        && node.props.title === '#/profiles/provider.primary');
+        && node.props.tooltip === '#/profiles/provider.primary');
       expect(providerNode).toBeDefined();
       providerNode.props.onClick();
       await Promise.resolve();
@@ -1171,7 +1174,7 @@ scenario('来源 schema 只构造当前 Settings2EditorModel，JSONC 表单编�
     targetSettings.edit('a.b%2Ec', 'nested-property');
     const draft = f.model.textEditorModel.getValue(), parsed = parse(draft);
     expect(draft).toContain('// 保留来源注释');
-    expect(parsed).toMatchObject({ config_version: 6, extends: 'user:workspace_local', settings: { workspace: {
+    expect(parsed).toMatchObject({ config_version: 7, extends: 'user:workspace_local', settings: { workspace: {
       logging: { runtime: { level: 'debug' } }, 'a.b': { c: 'dot-property' }, a: { 'b.c': 'nested-property' },
       network: {}, llm: { providers: {} }, default_agent: 'default', agents: {},
     } }, profiles: {} });
@@ -1419,7 +1422,7 @@ scenario('各管理入口按Gateway与入口分别记住远端目标及工作区
     { gateway_id: 'gateway-B', workspace_id: 'remote-2', name: '远端二', status: 'ready' },
   ];
   const snapshot = { gatewayId: 'entry-A', workspaces, activeId: 'navigation-workspace' };
-  const flow = evaluate(parsed, ['selections', 'workspaceSelections', 'managementGateway', 'selectManagementTarget', 'managementWorkspace'], {
+  const flow = evaluate(parsed, ['selections', 'workspaceSelections', 'workspaceSelectionKey', 'managementGateway', 'selectManagementTarget', 'managementWorkspace'], {
     workspaceContext: { getSnapshot: () => snapshot },
     panelManagementChanged: { fire() {} },
     t: key => key === 'workbench.managementTarget.local' ? '本地' : key,

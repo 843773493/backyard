@@ -1,7 +1,6 @@
 """Agent execution 的 retry/reminder 规则。
 
-本模块只生成控制文本和检查工具通信事实，不持有 canonical item、checkpoint
-或 provider 状态；流程服务负责决定何时调用这些纯策略。
+本模块生成通用重试控制文本，不持有 canonical item、checkpoint 或 provider 状态。
 """
 
 from __future__ import annotations
@@ -12,13 +11,6 @@ from collections.abc import Mapping
 from app.abstractions.internal_message import PreparedInternalMessage
 from app.agents.tool_identity import TOOL_DISCOVERY_NAME
 from app.prompting import PromptSection, internal_message_factory
-from app.services.business.communication.addresses import GlobalThreadAddress
-from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
-    session_resource_uri,
-)
-from app.services.orchestration.event_stream.contracts import (
-    SuccessfulToolCall,
-)
 
 
 def cancelled_error_reason(error: asyncio.CancelledError) -> str | None:
@@ -38,64 +30,6 @@ def build_empty_response_retry_reminder(attempt: int) -> str:
         "如果需要调用工具，必须通过工具调用通道真实调用工具；"
         "如果已经有足够信息，请输出用户可见的最终回复。"
         "不要只复述计划、步骤或内部思考。"
-    )
-
-
-def build_delegated_report_retry_reminder(
-    *,
-    parent_session_id: str,
-    attempt: int,
-    allow_progress: bool = False,
-) -> str:
-    progress_instruction = (
-        "如果本轮收到的是下级进度，可以用 kind=progress 原样中继；"
-        if allow_progress
-        else ""
-    )
-    return (
-        "这是委派子会话的首轮任务。你输出了普通最终文本，但父 Agent 不会自动收到它。"
-        "必须调用 send_message_to_session 把问题、失败说明或最终结果发送给父会话。"
-        f"target_session_id={parent_session_id}。"
-        f"{progress_instruction}"
-        f"这是第 {attempt} 次通信恢复；不要只再次输出普通最终文本。"
-    )
-
-
-def has_valid_delegated_report(
-    successful_tool_calls: list[SuccessfulToolCall],
-    *,
-    parent_session_id: str,
-    allowed_kinds: frozenset[str] = frozenset({"question", "result"}),
-) -> bool:
-    return any(
-        call.tool_name == "send_message_to_session"
-        and call.tool_args.get("target_session_id") == parent_session_id
-        and call.tool_args.get("kind", "result") in allowed_kinds
-        for call in successful_tool_calls
-    )
-
-
-def has_valid_session_question_reply(
-    successful_tool_calls: list[SuccessfulToolCall],
-    *,
-    communication_id: str,
-) -> bool:
-    return any(
-        call.tool_name == "send_message_to_session"
-        # 成功的 reply 已由通信 ledger 证明完整反向地址；模型 target 不是身份事实。
-        and call.tool_args.get("kind", "result") == "reply"
-        and call.tool_args.get("reply_to_communication_id") == communication_id
-        for call in successful_tool_calls
-    )
-
-
-def session_question_reply_instruction(source: GlobalThreadAddress, communication_id: str) -> str:
-    target_uri = session_resource_uri(source.workspace_id, source.session_id, gateway_authority=source.gateway_id)
-    return (
-        "请用 send_message_to_session 回复该问题，普通最终文本不会送达提问方。"
-        f"设置 target_session_id={target_uri}、kind=reply、"
-        f"reply_to_communication_id={communication_id}，将回复正文放在 content。"
-        "收到投递成功的回执后再结束本轮。"
     )
 
 
@@ -133,12 +67,8 @@ def internal_retry_message(
 
 
 __all__ = [
-    "build_delegated_report_retry_reminder",
     "build_empty_response_retry_reminder",
     "build_missing_custom_tool_retry_reminder",
     "cancelled_error_reason",
-    "has_valid_delegated_report",
-    "has_valid_session_question_reply",
     "internal_retry_message",
-    "session_question_reply_instruction",
 ]

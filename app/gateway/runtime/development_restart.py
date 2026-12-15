@@ -70,7 +70,7 @@ def start_development_restart(
             cwd=command.working_directory,
             env={**os.environ, **(environment or {})},
             log_file=log_file,
-            detached=True,
+            external_restart=True,
         )
     if process.pid <= 0:
         raise RuntimeError("源码开发服务重启进程未返回有效 PID")

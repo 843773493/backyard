@@ -375,7 +375,7 @@ async def test_canonical_history_replays_private_blocks_only_to_same_model_over_
     reasoning = {"reasoning_items": {"summary": True, "encrypted_content": True}} if protocol == "responses" else {
         "thinking_blocks": {"thinking": True, "redacted_thinking": True},
     }
-    config = {"config_version": 6, "extends": "builtin:workspace", "settings": {"workspace": {
+    config = {"config_version": 7, "extends": "builtin:workspace", "settings": {"workspace": {
         "llm": {"providers": {"service": {"config_ref": "#/profiles/service", "models": {
             model_id: {"model": "test-model", "config_ref": "context:provider/service"}
             for model_id in ("main", "fallback")

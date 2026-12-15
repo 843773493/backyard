@@ -164,7 +164,7 @@ async def test_navigation_uses_original_star_channels_and_fixed_owner(communicat
     assert owner_missing.status_code == 404, owner_missing.text
     assert owner_missing.json()["detail"] == {
         "owner": "resource_file_operations", "code": "file_not_found",
-        "reason": "not_found", "message": "目标文件不存在",
+        "reason": "not_found", "message": "目标文件不存在", "workspace_status": 404,
     }
     assert owner_missing.headers["X-Request-ID"] == owner_missing.json()["request_id"]
     assert str(target.workspace) not in owner_missing.text
@@ -172,7 +172,6 @@ async def test_navigation_uses_original_star_channels_and_fixed_owner(communicat
     missing_codes = []
     for address, code in (
         (uri("files", "root", workspace_id=str(uuid4())), "target_not_resolvable"),
-        (uri("files", "root", ".boxteam", "workspace-identity.json"), "target_not_resolvable"),
         (uri("files", "root", authority="gateway_" + "d" * 32), "federation-unknown-peer"),
     ):
         response = await source.client.post("/api/v1/resources/navigation", json={"uri": address, "operation": "read"})
@@ -181,11 +180,47 @@ async def test_navigation_uses_original_star_channels_and_fixed_owner(communicat
         assert response.headers["X-Request-ID"] == response.json()["request_id"]
         assert str(target.workspace) not in response.text
         missing_codes.append(response.json()["detail"])
-    assert missing_codes[0] == missing_codes[1]
+    boxteam_file = uri("files", "root", ".boxteam", "workspace-identity.json")
+    assert json.loads((await navigate(source, boxteam_file, "read"))["content"])["workspace_id"] == target.workspace_id
     assert _tracking_counts(target.workspace / ".boxteam") == before
     assert not case.requests()
     assert {(peer, direction) for peer, direction in source.channels()} == {(hub.gateway_id, "inbound")}
     assert {(peer, direction) for peer, direction in target.channels()} == {(hub.gateway_id, "inbound")}
+
+    sibling = await target.client.post("/api/gateway/managed-workspaces", json={
+        "root_path": str(target.workspace.parent / "directory-executor"),
+    })
+    sibling_id = sibling.raise_for_status().json()["data"]["created_workspace_id"]
+    remote_headers = {
+        TARGET_GATEWAY_ID_HEADER: target.gateway_id, "X-BoxTeam-Gateway-Connection-Id": "rgw_c3_c",
+    }
+    # 远端登记由选定连接的管理入口更新，普通目录读取只消费当前投影。
+    inventory = (await hub.client.get("/api/gateway/managed-workspaces",
+        params={"gateway_connection_id": "rgw_c3_c"})).raise_for_status().json()["data"]["items"]
+    assert any(item["workspace_id"] == sibling_id and item["gateway_id"] == target.gateway_id for item in inventory)
+    fixed = f"/api/v1/workspaces/{sibling_id}/resources/navigation"
+    local_read = await target.client.post(fixed, json={"uri": native_root + "/native.txt", "operation": "read"})
+    remote_read = await hub.client.post(fixed, headers=remote_headers,
+        json={"uri": native_uri + "/native.txt", "operation": "read"})
+    assert local_read.status_code == remote_read.status_code == 200, (local_read.text, remote_read.text)
+    assert local_read.json()["data"]["node"]["uri"] == native_root + "/native.txt"
+    assert remote_read.json()["data"]["node"]["uri"] == native_uri + "/native.txt"
+    assert local_read.json()["data"]["content"] == remote_read.json()["data"]["content"] == "目标原生目录正文 Ω\n"
+    stopped = await target.client.post(f"/api/gateway/workspaces/{sibling_id}/runtime/stop")
+    assert stopped.status_code == 200, stopped.text
+    local_rejected = await target.client.post(fixed, json={"uri": native_root, "operation": "list"})
+    remote_rejected = await hub.client.post(fixed, headers=remote_headers,
+        json={"uri": native_uri, "operation": "list"})
+    assert local_rejected.status_code == 503, local_rejected.text
+    assert remote_rejected.status_code == 409, remote_rejected.text
+    assert remote_rejected.json()["detail"]["code"] == "target_not_resolvable"
+    assert (await navigate(target, native_root, "list"))["entries"] == [
+        {**entry, "uri": entry["uri"].replace(f"boxteam://{target.gateway_id}/", "boxteam://")}
+        for entry in native_listing["entries"]
+    ]
+    assert await navigate(hub, native_uri, "list") == native_listing
+    evidence.append({"executor": sibling_id, "local_read": local_read.json(), "relay_read": remote_read.json(),
+                     "stopped_local": local_rejected.json(), "stopped_relay": remote_rejected.json()})
     (artifacts / "navigation-federation.json").write_text(json.dumps({"requests": evidence, "rejected": missing_codes}, ensure_ascii=False, indent=2) + "\n")
 
 

@@ -1,4 +1,4 @@
-"""管理器退出和重启保留PTY 事实；测试自行回收其登记的进程组。"""
+"""管理器退出及重启后保留原终端记录，并核实原生进程已经退出。"""
 
 from __future__ import annotations
 
@@ -164,14 +164,11 @@ def _assert_preserved_transport(
     ):
         assert record[field] == original[field]
     assert record["transport_owner_revision"] == original["transport_owner_revision"]
-    assert record["reconciliation_status"] == "reconcile_required"
-    assert record["status"] not in {"terminated", "deleted"}
-    assert record["last_command_status"] == original["last_command_status"]
     return record
 
 
 @pytest.mark.skipif(os.name != "posix", reason="该用例核验 POSIX 持久进程组")
-def test_terminal_manager_sigterm_preserves_registered_owner_for_reconciliation(
+def test_terminal_manager_sigterm_stops_pty_and_preserves_registered_identity(
     e2e_workspace_root_path: str,
     e2e_service_ports: TestFilePorts,
     terminal_run_context: TestRunContext,
@@ -198,7 +195,8 @@ def test_terminal_manager_sigterm_preserves_registered_owner_for_reconciliation(
         assert plugin.process.wait(timeout=10) == 128 + signal.SIGTERM
         record = _assert_preserved_transport(root, original, workspace_id)
         assert record["release_reason"] == "terminal_manager_sigterm"
-        assert _registered_process_snapshot(original) is not None
+        assert record["status"] == "exited" and record["reconciliation_status"] == "verified"
+        assert _registered_process_snapshot(original) is None
     finally:
         stop_developer_tools_plugin(plugin)
         if original is not None:
@@ -240,7 +238,8 @@ def test_terminal_manager_restart_preserves_identity_without_claiming_pty_recove
         snapshot = wait_terminal_snapshot(plugin, terminal_id)
         record = _assert_preserved_transport(root, original, workspace_id)
         assert snapshot["terminal_id"] == terminal_id
-        assert snapshot["reconciliation_status"] == "reconcile_required"
+        assert snapshot["reconciliation_status"] == "unknown"
+        assert _registered_process_snapshot(original) is None
         assert snapshot["pty_worker_pid"] is None
         assert record["last_input"] == original["last_input"]
         assert record["sequence"] == original["sequence"]

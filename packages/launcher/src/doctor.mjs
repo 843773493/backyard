@@ -1,12 +1,13 @@
-import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 
 import { readLauncherLock } from "./instance-lock.mjs";
+import { captureRuntimeCommand } from "./runtime-command.mjs";
 
-export function buildDoctorReport({ runtime, boxteamHome }) {
-  const nodeVersion = execFileSync(runtime.nodeExecutable, ["--version"], {
-    encoding: "utf8",
-  }).trim();
+export async function buildDoctorReport({ runtime, boxteamHome }) {
+  const { stdout } = await captureRuntimeCommand(
+    [runtime.nodeExecutable, "--version"], { cwd: runtime.applicationRoot },
+  );
+  const nodeVersion = stdout.trim();
   if (!nodeVersion) {
     throw new Error(`Node --version 未返回版本: ${runtime.nodeExecutable}`);
   }

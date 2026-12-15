@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Callable, Iterator
-from contextlib import AsyncExitStack, contextmanager
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
@@ -108,20 +108,28 @@ class ExecutionQueueService:
                 "当前版本未登记旧 pending 输入转换，原件保持不变"
             )
 
-    def _owners(self, session_id: str) -> tuple[MutationIntentOwner, ...]:
-        owners = self._owner.execution_queue_owners(session_id=session_id)
-        for identity in dict.fromkeys(owner.session_id for owner in owners):
-            self._require_current_input(identity)
-        return owners
+    def _scope(self, session_id: str) -> tuple[int, tuple[MutationIntentOwner, ...]]:
+        self._require_current_input(session_id)
+        return self._owner.execution_queue_scope(session_id)
 
-    def _snapshots(self, session_id: str, *, include_composer_payloads: bool = False) -> tuple[tuple[MutationIntentOwner, ExecutionQueueSnapshot], ...]:
+    def _snapshots(
+        self, owners: tuple[MutationIntentOwner, ...], *, include_composer_payloads: bool = False,
+    ) -> tuple[tuple[MutationIntentOwner, ExecutionQueueSnapshot], ...]:
         snapshots = []
-        for owner in self._owners(session_id):
+        for owner in owners:
             with self._access(owner.session_id, owner.thread_id, "read_control"):
                 snapshots.append((owner, self._owner.execution_queue_snapshot(
                     owner.session_id, owner.thread_id, validate_inputs=True, include_composer_payloads=include_composer_payloads,
                 )))
         return tuple(snapshots)
+
+    def _read_scope(
+        self, session_id: str, thread_id: str | None = None, *, include_composer_payloads: bool = False,
+    ) -> tuple[int, tuple[tuple[MutationIntentOwner, ExecutionQueueSnapshot], ...]]:
+        base, owners = (self._scope(session_id) if thread_id is None
+                        else (0, (MutationIntentOwner(session_id, thread_id),)))
+        snapshots = self._snapshots(owners, include_composer_payloads=include_composer_payloads)
+        return base + sum(snapshot.revision for _, snapshot in snapshots), snapshots
 
     @staticmethod
     @contextmanager
@@ -165,12 +173,15 @@ class ExecutionQueueService:
                     if current.state != "active":
                         continue
                 # 删除必须等原 worker 关闭全部读取句柄；取消也不能提前归还 guard。
-                snapshots.extend(await run_sync_shielded(self._snapshots, candidate.node_id))
+                _, current = await run_sync_shielded(self._read_scope, candidate.node_id)
+                snapshots.extend(current)
         return tuple(snapshots)
 
     async def records(self, session_id: str | None = None) -> tuple[ExecutionQueueRecord, ...]:
-        snapshots = (await self._workspace_snapshots() if session_id is None
-                     else await asyncio.to_thread(self._snapshots, session_id))
+        if session_id is None:
+            snapshots = await self._workspace_snapshots()
+        else:
+            _, snapshots = await run_sync_shielded(self._read_scope, session_id)
         return tuple(record for _owner, snapshot in snapshots for record in snapshot.records)
 
     async def pending_sessions(self) -> tuple[str, ...]:
@@ -201,8 +212,12 @@ class ExecutionQueueService:
         ):
             raise QueueOrderConflictError("Composer 输入已不再等待")
 
-    async def pauses(self) -> tuple[ExecutionQueuePause, ...]:
-        return tuple(snapshot.pause for _owner, snapshot in await self._workspace_snapshots() if snapshot.pause is not None)
+    async def startup_state(self) -> tuple[tuple[ExecutionQueuePause, ...], tuple[ExecutionQueueRecord, ...]]:
+        """恢复只读取一次目录及各 Thread 的持久准入和暂停门。"""
+        snapshots = await self._workspace_snapshots()
+        pauses = tuple(snapshot.pause for _, snapshot in snapshots if snapshot.pause is not None)
+        records = tuple(record for _, snapshot in snapshots for record in snapshot.records)
+        return pauses, records
 
     async def pause_state(self, session_id: str, thread_id: str) -> ExecutionQueuePause | None:
         return await run_sync_shielded(self._owner.execution_queue_pause, session_id, thread_id)
@@ -221,8 +236,8 @@ class ExecutionQueueService:
         return await asyncio.to_thread(self._revision_sum, session_id)
 
     def _revision_sum(self, session_id: str) -> int:
-        revision = 0
-        for owner in self._owners(session_id):
+        revision, owners = self._scope(session_id)
+        for owner in owners:
             with self._access(owner.session_id, owner.thread_id, "read_revision"):
                 revision += self._owner.execution_queue_revision(owner.session_id, owner.thread_id)
         return revision
@@ -293,18 +308,31 @@ class ExecutionQueueService:
         return isinstance(entry, ComposerPendingRecord) or entry.phase == "queued"
 
     async def load(self, session_id: str) -> ExecutionQueueLoad:
-        snapshots = await run_sync_shielded(self._snapshots, session_id)
+        version, snapshots = await run_sync_shielded(self._read_scope, session_id)
         return ExecutionQueueLoad(
             tuple(entry for _owner, snapshot in snapshots for entry in snapshot.entries if self._pending(entry)),
-            sum(snapshot.revision for _owner, snapshot in snapshots),
+            version,
         )
+
+    @asynccontextmanager
+    async def deleting_thread_entries(
+        self, session_id: str, thread_id: str,
+    ) -> AsyncIterator[tuple[ExecutionQueueRecord | ComposerPendingRecord, ...]]:
+        # 删除已关闭新派发。旧执行仍持有原生锁时保留原件，允许同一删除重试。
+        async with self._holder.lock_for(session_id, thread_id) as holder:
+            if not holder.acquired:
+                raise RuntimeError(f"Thread 删除仍有执行 owner: session_id={session_id}, thread_id={thread_id}")
+            with self._access(session_id, thread_id, "delete_settlement"):
+                snapshot = await run_sync_shielded(
+                    self._owner.execution_queue_snapshot, session_id, thread_id, validate_inputs=True,
+                )
+            yield snapshot.entries
 
     async def load_summaries(self, session_id: str, *, limit: int, thread_id: str | None = None) -> PendingRequestSummaryListDTO:
         if not 1 <= limit <= 8:
             raise ValueError("待处理摘要 limit 必须在 1..8 范围内")
-        snapshots = await asyncio.to_thread(self._snapshots, session_id)
-        entries = tuple(entry for owner, snapshot in snapshots if thread_id is None or owner.thread_id == thread_id
-                        for entry in snapshot.entries)
+        version, snapshots = await run_sync_shielded(self._read_scope, session_id, thread_id)
+        entries = tuple(entry for _, snapshot in snapshots for entry in snapshot.entries)
         pending = [entry for entry in entries if self._pending(entry)]
         summaries = []
         for entry in pending[:limit]:
@@ -319,7 +347,7 @@ class ExecutionQueueService:
             ))
         return PendingRequestSummaryListDTO(
             session_id=session_id, thread_id=thread_id, active_job_id=self._active_job(entries), requests=summaries,
-            request_count=len(pending), snapshot_version=sum(snapshot.revision for _owner, snapshot in snapshots),
+            request_count=len(pending), snapshot_version=version,
             truncated=len(summaries) < len(pending),
         )
 
@@ -338,10 +366,10 @@ class ExecutionQueueService:
                        selected: ExecutionQueueSnapshot | None = None) -> PendingRequestListDTO:
         def read() -> tuple[tuple[ExecutionQueueRecord | ComposerPendingRecord, ...], int | None, int, frozenset[str]]:
             if thread_id is None:
-                snapshots = self._snapshots(session_id, include_composer_payloads=True)
+                version, snapshots = self._read_scope(session_id, include_composer_payloads=True)
                 return (
                     tuple(entry for _owner, snapshot in snapshots for entry in snapshot.entries),
-                    None, sum(snapshot.revision for _owner, snapshot in snapshots),
+                    None, version,
                     frozenset(owner.thread_id for owner, snapshot in snapshots if snapshot.pause is not None),
                 )
             target = selected

@@ -65,6 +65,7 @@ from app.agents.policy.tool_capability import (
     metadata_for_custom_tool,
     metadata_for_tool,
 )
+from app.agents.policy.tool_groups import TEAM_TOOL_GROUP
 from app.agents.skill_catalog import (
     PublishedSkillCatalog,
     build_workspace_skill_catalog,
@@ -243,7 +244,6 @@ def assemble_deep_agent(
     workspace_root: Path,
     resource_navigation: ResourceNavigation,
     text_mutations: WorkspaceTextMutationOwner,
-    include_team_tools: bool = False,
     model_plan: Mapping[str, object] | None = None,
     model_routing_enabled: bool = True,
     file_sender: WorkspaceServerFileSender | None = None,
@@ -280,8 +280,6 @@ def assemble_deep_agent(
         raise RuntimeError("assemble_deep_agent 需要显式传入 SessionMessageOrchestrator")
     if session_subagent_service is None:
         raise RuntimeError("assemble_deep_agent 需要显式传入 SessionSubagentService")
-    if include_team_tools and team_service is None:
-        raise RuntimeError("assemble_deep_agent 需要显式传入 TeamCoordinationService")
     if job_service is None:
         raise RuntimeError("assemble_deep_agent 需要显式传入 JobService")
     if session_context_query_service is None:
@@ -329,6 +327,7 @@ def assemble_deep_agent(
                 session_context_query_service=session_context_query_service,
                 workspace_session_context_client=workspace_session_context_client,
                 session_communication_service=session_communication_service,
+                team_service=team_service,
                 session_orchestrator=session_orchestrator,
                 config_service=config_service,
                 terminal_resource_owner=terminal_resource_owner,
@@ -346,6 +345,7 @@ def assemble_deep_agent(
         build_workspace_skill_catalog(
             workspace_root, registry=resource_registry,
             file_registry=workspace_file_resource_registry,
+            bundled_skill_groups=config_service.get_bundled_skill_groups(),
         )
         if skill_catalog is None and workspace_file_resource_registry is not None
         else skill_catalog
@@ -481,12 +481,10 @@ def assemble_deep_agent(
             user_question_service=user_question_service,
             user_facing=session_service.path_resolver.main_thread_id(session_id) == thread_id,
             session_subagent_service=session_subagent_service,
-            team_service=team_service,
             terminal_resource_owner=terminal_resource_owner,
             invocation_context=tool_invocation_context,
             session_communication_service=session_communication_service,
             include_test_tools=config_service.development_test_tools_enabled(),
-            include_team_tools=include_team_tools,
             agents=config_service.list_agents(),
             filesystem_permissions=permissions,
             text_mutations=text_mutations,
@@ -876,6 +874,7 @@ def assemble_deep_agent(
     tool_set_producer = RegisteredToolSetProducer(
         agent_id=agent_id, selection_reader=tool_selection_reader,
         policy_resolver=capability_resolver, tools=registered_tools, task_policy_revision=task_policy_revision,
+        team_tool_metadata=tuple(entry for entry in custom_metadata.values() if entry.group_id == TEAM_TOOL_GROUP.group_id),
         metadata={
             tool_definition_name(tool): metadata_for_tool(tool, origin="builtin")
             for tool in registered_tools

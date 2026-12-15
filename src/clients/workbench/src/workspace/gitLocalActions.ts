@@ -22,7 +22,6 @@ import { ISCMService, ISCMViewService, type ISCMRepository } from '../../upstrea
 import { OpenScmGroupAction } from '../../upstream/src/vs/workbench/contrib/multiDiffEditor/browser/scmMultiDiffSourceResolver.js';
 import { IEditorService } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 import { IViewsService } from '../../upstream/src/vs/workbench/services/views/common/viewsService.js';
-import { IHostService } from '../../upstream/src/vs/workbench/services/host/browser/host.js';
 import { FileOperationError, FileOperationResult, IFileService } from '../../upstream/src/vs/platform/files/common/files.js';
 import { ITextFileService } from '../../upstream/src/vs/workbench/services/textfile/common/textfiles.js';
 import { IWorkingCopyService } from '../../upstream/src/vs/workbench/services/workingCopy/common/workingCopyService.js';
@@ -445,13 +444,13 @@ export function registerLocalGitCommands(
 
   for (const command of ['git.openWorktree', 'git.openWorktreeInNewWindow']) {
     CommandsRegistry.registerCommand(command, async (accessor, context: unknown) => {
-      const view = accessor.get(ISCMViewService), host = accessor.get(IHostService);
+      const view = accessor.get(ISCMViewService);
       const repository = await pickRepository(accessor, context, true);
       if (!repository) return;
       const { provider } = repository;
       if (command === 'git.openWorktree') view.focus(repository);
-      else return openGitWindow(host, { ...provider.owner, repositoryId: provider.repositoryId,
-        root: workspaceFileSource(provider.rootUri).path }, provider.name);
+      else openGitWindow({ ...provider.owner, repositoryId: provider.repositoryId,
+        root: workspaceFileSource(provider.rootUri).path });
     });
   }
   for (const command of ['git.repositories.openWorktree', 'git.repositories.openWorktreeInNewWindow']) {
@@ -459,13 +458,13 @@ export function registerLocalGitCommands(
       const provider = withRepository(accessor, context)?.provider;
       const item = artifact?.worktree;
       if (!provider || !item) return;
-      const host = accessor.get(IHostService), browser = accessor.get(IWorkspaceBrowser);
+      const browser = accessor.get(IWorkspaceBrowser);
       const owner = gatewayWorkspaceKey(provider.owner);
       // 目录 URI 由目标提供。打开前仍以目标的当前工作树清单校验身份。
       const current = (await readWorktrees(provider)).find(tree => tree.repository_id === item.repository_id);
       if (!current) throw new Error(t('workbench.git.ownerMismatch'));
       if (command.endsWith('InNewWindow')) {
-        return openGitWindow(host, { ...provider.owner, repositoryId: current.repository_id, root: current.root_uri }, current.name);
+        return openGitWindow({ ...provider.owner, repositoryId: current.repository_id, root: current.root_uri });
       }
       await browser.openRepository(owner, resourceFileRootUri(current.root_uri)!, current.root_uri);
       revealRepository(owner, current.repository_id);

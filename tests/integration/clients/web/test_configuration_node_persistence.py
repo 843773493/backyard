@@ -51,7 +51,7 @@ async def test_configuration_nodes_survive_restart_without_changing_shared_origi
     source = Path(integration_workspace_config_path)
     external = source.with_name("node-shared.jsonc")
     external.write_text(json.dumps({
-        "config_version": 6, "settings": {}, "profiles": {
+        "config_version": 7, "settings": {}, "profiles": {
             "provider": {"extends": "builtin:workspace#/profiles/provider.primary", "settings": {
                 "model_options": {"endpoint": catalog.endpoint, "api_key": "", "custom_llm_provider": "openai",
                     "api_mode": {"protocol": "chat_completions", "supports_reasoning": {},

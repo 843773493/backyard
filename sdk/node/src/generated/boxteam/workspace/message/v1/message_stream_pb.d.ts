@@ -1189,6 +1189,11 @@ export declare type Activity = Message<"boxteam.workspace.message.v1.Activity"> 
    * @generated from field: google.protobuf.Timestamp completed_at = 21;
    */
   completedAt?: Timestamp | undefined;
+
+  /**
+   * @generated from field: optional bool settled_by_stream_failure = 22;
+   */
+  settledByStreamFailure?: boolean | undefined;
 };
 
 /**

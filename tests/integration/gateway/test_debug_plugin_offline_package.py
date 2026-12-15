@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from pathlib import Path
@@ -12,11 +13,20 @@ import commentjson
 import httpx
 import psutil
 import pytest
-from websockets.exceptions import ConnectionClosed
+from websockets.asyncio.client import connect as connect_async
+from websockets.exceptions import ConnectionClosed, InvalidStatus
 from websockets.sync.client import ClientConnection, connect
 
 from tests.harness.python.run_context import TestRunContext
-from tests.support.developer_tools import seed_developer_tools_package
+from tests.support.api_helpers import create_session
+from tests.support.communication.cases import FederatedCommunicationCase
+from tests.support.communication.cases import (
+    communication_triad as communication_triad,  # noqa: PLC0414 — 复用真实 Gateway 和 SSH
+)
+from tests.support.developer_tools import (
+    enable_developer_tools_plugins,
+    seed_developer_tools_package,
+)
 from tests.support.processes.gateway import (
     LOCAL_TOKEN_HEADERS,
     close_gateway_process,
@@ -46,6 +56,106 @@ def _dap_until(connection: ClientConnection, *, response_to: int | None = None, 
         if event and frame.get("event") == event:
             return frame
     pytest.fail(f"DAP 未交付 response_to={response_to} event={event}")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("communication_triad", [{"browser_plugin_nodes": ("c",)}], indirect=True)
+async def test_federated_dap_keeps_selected_route_and_lets_workspace_bind_run(
+    communication_triad: FederatedCommunicationCase, prepared_developer_tools_package: Path,
+) -> None:
+    entry, target = (communication_triad.nodes[key] for key in ("a", "c"))
+    await enable_developer_tools_plugins(
+        target.client, gateway_id=target.gateway_id, workspace_id=target.workspace_id,
+        plugin_ids=("debugging",), package_version=prepared_developer_tools_package.name,
+    )
+    script = "dap-owner-test.mjs"
+    (target.workspace / script).write_text("setInterval(() => {}, 1000);\n", encoding="utf-8")
+    session_id = await create_session(target.client, "远端 Thread 调试")
+    thread_id = _data(await target.client.get(f"/api/v1/sessions/{session_id}/main-thread"))["thread_id"]
+    thread_owner = {"session_id": session_id, "thread_id": thread_id}
+    thread = _data(await target.client.post("/api/v1/debug/node/start", json={
+        **thread_owner, "path": script, "working_directory": ".", "breakpoints": [{"path": script, "line": 1}],
+    }))
+    config = _data(await target.client.post("/api/v1/debug/node/workspace/configurations", json={
+        "name": "远端 Workspace 调试", "script_path": script, "working_directory": ".",
+        "breakpoints": [{"path": script, "line": 1}],
+    }))
+    workspace_owner = {"configuration_id": config["configuration_id"]}
+    workspace = _data(await target.client.post(
+        f"/api/v1/debug/node/workspace/configurations/{config['configuration_id']}/start",
+        params={"expected_revision": config["revision"]},
+    ))
+    connection_id = "rgw_c3_c"
+    origin = entry.client.base_url.copy_with(scheme="ws")
+    request_headers = {**LOCAL_TOKEN_HEADERS, "X-Request-ID": "req_remote_dap_owner"}
+
+    def attach(run_id: str, owner: dict[str, str], connection: str = connection_id):
+        params = urlencode({
+            "gateway_id": target.gateway_id, "workspace_id": target.workspace_id,
+            "gateway_connection_id": connection, **owner,
+        })
+        url = origin.join(f"/api/v1/debug/node/runs/{run_id}/dap?{params}")
+        return connect_async(str(url), additional_headers=request_headers, proxy=None, open_timeout=10, close_timeout=3)
+
+    for run, owner in ((thread, thread_owner), (workspace, workspace_owner)):
+        try:
+            async with attach(run["run_id"], owner) as socket:
+                await socket.send(json.dumps({"type": "request", "seq": 1, "command": "initialize"}))
+                response = json.loads(await asyncio.wait_for(socket.recv(), 5))
+                assert response["success"] and response["command"] == "initialize"
+        except InvalidStatus as error:
+            error.add_note(f"DAP 握手拒绝正文: {bytes(error.response.body).decode('utf-8')}")
+            raise
+    with pytest.raises(InvalidStatus) as denied:
+        async with attach(thread["run_id"], {**thread_owner, **workspace_owner}):
+            pytest.fail("Workspace 同时接受了两种归属")
+    assert denied.value.response.status_code == 403
+    assert json.loads(denied.value.response.body) == {
+        "detail": "debug owner identity incomplete", "request_id": request_headers["X-Request-ID"],
+    }
+    with pytest.raises(InvalidStatus) as wrong_route:
+        async with attach(thread["run_id"], thread_owner, connection="rgw_c3_b"):
+            pytest.fail("入口接受了未关联该工作区的连接")
+    assert wrong_route.value.response.status_code == 409
+
+    assert target.gateway_home is not None
+    policy_file = target.gateway_home / "config/gateway.jsonc"
+    original = policy_file.read_text(encoding="utf-8")
+    denied_policy = commentjson.loads(original)
+    target_settings = denied_policy.setdefault("settings", {}).setdefault("gateway", {})
+    target_settings.setdefault("permissions", {}).setdefault("federation", {})["rules"] = [
+        {"capability": "read", "effect": "deny", "origin_gateway_id": entry.gateway_id},
+    ]
+
+    async def apply_policy(document: str) -> None:
+        url = "/api/gateway/config/reload-status"
+        before = _data(await target.client.get(url))["active_revision"]
+        policy_file.write_text(document, encoding="utf-8")
+        async with asyncio.timeout(15):
+            while True:
+                state = _data(await target.client.get(url))
+                assert state["last_error"] is None, state
+                if state["active_revision"] != before:
+                    return
+                await asyncio.sleep(0.1)
+
+    await apply_policy(json.dumps(denied_policy))
+    try:
+        with pytest.raises(InvalidStatus) as forbidden:
+            async with attach(thread["run_id"], thread_owner):
+                pytest.fail("目标 Gateway 接受了已撤权连接的调试请求")
+        assert forbidden.value.response.status_code == 403
+        assert json.loads(forbidden.value.response.body)["detail"] == "目标 Gateway 未授权 read"
+    finally:
+        await apply_policy(original)
+
+    async with attach(thread["run_id"], thread_owner) as socket:
+        reconnected = await entry.client.post(f"/api/gateway/remote-gateways/{connection_id}/reconnect")
+        assert reconnected.status_code == 200, reconnected.text
+        with pytest.raises(ConnectionClosed):
+            await asyncio.wait_for(socket.recv(), 10)
+    still_running = _data(await target.client.get("/api/v1/debug/node", params=thread_owner))
+    assert still_running["run_id"] == thread["run_id"] and still_running["status"] == "paused"
 
 
 def test_debug_plugin_runs_from_prepared_offline_package(

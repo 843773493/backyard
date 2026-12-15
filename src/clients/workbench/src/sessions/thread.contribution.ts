@@ -1,5 +1,9 @@
 import { Action2, registerAction2 } from '../../upstream/src/vs/platform/actions/common/actions.js';
 import { ContextKeyExpr } from '../../upstream/src/vs/platform/contextkey/common/contextkey.js';
+import { KeyCode, KeyMod } from '../../upstream/src/vs/base/common/keyCodes.js';
+import { EditorContextKeys } from '../../upstream/src/vs/editor/common/editorContextKeys.js';
+import { KeybindingWeight } from '../../upstream/src/vs/platform/keybinding/common/keybindingsRegistry.js';
+import actionTitles from '../../../shared/core/i18n/actionTitles.en.json';
 import type { ServicesAccessor } from '../../upstream/src/vs/platform/instantiation/common/instantiation.js';
 import { IEditorService } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 import { t } from '../../../shared/core/i18n/index.js';
@@ -109,5 +113,25 @@ registerAction2(class extends Action2 {
   run(accessor: ServicesAccessor): void {
     const pane = accessor.get(IEditorService).activeEditorPane;
     if (pane instanceof ThreadPane) pane.openThreadQuickPick();
+  }
+});
+
+registerAction2(class extends Action2 {
+  constructor() {
+    super({
+      id: 'boxteam.thread.find', f1: true,
+      title: { value: t('thread.find.title'), original: actionTitles['thread.find.title'] },
+      precondition: ContextKeyExpr.equals('activeEditor', ThreadPane.ID),
+      keybinding: {
+        primary: KeyMod.CtrlCmd | KeyCode.KeyF,
+        weight: KeybindingWeight.WorkbenchContrib,
+        when: ContextKeyExpr.and(ContextKeyExpr.has('boxteamThreadFocus'),
+          EditorContextKeys.focus.toNegated(), ContextKeyExpr.not('terminalFocus')),
+      },
+    });
+  }
+  run(accessor: ServicesAccessor): void {
+    const pane = accessor.get(IEditorService).activeEditorPane;
+    if (pane instanceof ThreadPane) pane.openFind();
   }
 });

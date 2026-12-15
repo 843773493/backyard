@@ -8,6 +8,7 @@ from dataclasses import asdict
 
 from boxteam_plugin_sdk.request_context import get_current_request_id
 
+from app.abstractions.state_conflict import SessionArchiveConflictError
 from app.core.execution_identity import get_current_gateway_id
 from app.core.resource_uri import (
     parse_resource_uri,
@@ -61,7 +62,7 @@ class PersistentTaskService:
         if resource.gateway_authority is not None and resource.gateway_authority != gateway_id:
             raise ValueError("持久任务目标必须属于当前 Gateway")
         async with self._sessions.session_read_admission(session_id):
-            self._sessions.path_resolver.resolve_thread_node(session_id, thread_id)
+            await self._sessions.resolve_thread(session_id, thread_id)
         if resource.gateway_authority is None and gateway_id is not None:
             return thread_resource_uri(
                 resource.scope_id, session_id, thread_id, gateway_authority=gateway_id,
@@ -121,10 +122,10 @@ class PersistentTaskService:
     async def create(self, request: PersistentTaskCreateRequest) -> PersistentTaskDTO:
         self.runtime.assert_healthy()
         request = request.model_copy(update={"configuration": await self._validate_target(request.configuration)})
-        cursor = await self.runtime.execution_source_cursor(request.configuration)
         async with self._sessions.persistent_task_admission(
             self.runtime.configuration_threads(request.configuration, include_sources=False),
         ):
+            cursor = await self.runtime.execution_source_cursor(request.configuration)
             task = self._store.create(request, self.runtime.clock(), source_cursor=cursor)
         self.runtime.reconcile_execution_source(task.task_id)
         self.runtime.advancement_changed()
@@ -194,9 +195,9 @@ class PersistentTaskService:
         self.runtime.assert_healthy()
         configuration = await self._validate_target(request.configuration)
         async with self.runtime.locks.lock_for(task_id):
-            cursor = await self.runtime.execution_source_cursor(configuration)
             targets = self.runtime.configuration_threads(configuration, include_sources=False)
             async with self._sessions.persistent_task_admission(targets):
+                cursor = await self.runtime.execution_source_cursor(configuration)
                 self._store.update(task_id, expected_revision=request.expected_revision, configuration=configuration,
                                    now=self.runtime.clock(), source_cursor=cursor)
             self.runtime.reconcile_execution_source(task_id)
@@ -208,9 +209,9 @@ class PersistentTaskService:
         lifecycle = lifecycles[request.action]
         async with self.runtime.locks.lock_for(task_id):
             configuration = self._store.get_persistent_task(task_id).configuration
-            cursor = await self.runtime.execution_source_cursor(configuration) if lifecycle == "active" else None
             targets = self.runtime.configuration_threads(configuration, include_sources=False) if lifecycle == "active" else set()
             async with self._sessions.persistent_task_admission(targets):
+                cursor = await self.runtime.execution_source_cursor(configuration) if lifecycle == "active" else None
                 self._store.control(task_id, expected_revision=request.expected_revision, lifecycle=lifecycle,
                                     now=self.runtime.clock(), source_cursor=cursor)
             self.runtime.reconcile_execution_source(task_id)
@@ -254,13 +255,20 @@ class PersistentTaskService:
             return detail
         if delivery.source_id != f"persistent-task:{task_id}":
             raise RuntimeError("任务投递回执来源与当前任务不一致")
-        async with self._sessions.session_read_admission(work_target.session_id):
-            projection = await run_sync_shielded(
-                self._history.runtime_delivery_detail, work_target.session_id, work_target.thread_id,
-                operation_id=run.run_id, source_id=delivery.source_id, item_id=delivery.item_id,
-                source_revision=delivery.source_revision, state_context=configuration.context.mode == "state",
-                execution_id=delivery.execution_id, job_id=delivery.job_id,
-            )
+        try:
+            async with self._sessions.session_read_admission(work_target.session_id):
+                await self._sessions.resolve_thread(work_target.session_id, work_target.thread_id)
+                projection = await run_sync_shielded(
+                    self._history.runtime_delivery_detail, work_target.session_id, work_target.thread_id,
+                    operation_id=run.run_id, source_id=delivery.source_id, item_id=delivery.item_id,
+                    source_revision=delivery.source_revision, state_context=configuration.context.mode == "state",
+                    execution_id=delivery.execution_id, job_id=delivery.job_id,
+                )
+        except SessionArchiveConflictError as error:
+            if error.code != "thread_deleted":
+                raise
+            accounting = self._store.usage_state(task_id).accounted_jobs.get(delivery.job_id or "")
+            return detail.model_copy(update={"execution_outcome": accounting.outcome if accounting else None})
         return detail.model_copy(update={
             "action_content": projection.content, "execution_outcome": projection.execution_outcome,
             "consumption": TaskInputConsumptionDTO(**asdict(projection.consumption)) if projection.consumption is not None else None,

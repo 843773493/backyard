@@ -35,11 +35,11 @@ export function noticeTitle(notice: ThreadSystemNotice) {
     ? "thread.status.contextBlocked" : failureTitles[notice.kind]);
 }
 
-function NoticeErrorDetails({ text }: { text: string }) {
+function NoticeErrorDetails({ text, copyText }: { text: string; copyText: string }) {
   const [copyStatus, setCopyStatus] = useState("");
   const copy = async () => {
     try {
-      await copyTextToClipboard(text);
+      await copyTextToClipboard(copyText);
       setCopyStatus(t("chat.actions.copied"));
     } catch (error) {
       setCopyStatus(t("child.copyFailed", errorMessage(error)));
@@ -61,16 +61,19 @@ function NoticeMessage({ notice }: { notice: ThreadSystemNotice }) {
   if (notice.kind === "compaction" && notice.message) return <p>{notice.message}</p>;
   const summary = notice.message ? failureSummary(notice.message) : t("chat.status.noDetails");
   const reason = notice.message ? failureDetails(notice.message, notice.details) : undefined;
-  const details = notice.jobId ? `${reason ?? summary}\njob_id: ${notice.jobId}` : reason;
+  const jobReference = notice.jobId ? `job_id: ${notice.jobId}` : "";
+  const details = [reason, jobReference].filter(Boolean).join("\n");
+  const copyText = [reason ?? (notice.message ? summary : undefined), jobReference].filter(Boolean).join("\n");
   return <>
     <p {...menu}>{summary}</p>
-    {details ? <NoticeErrorDetails key={details} text={details} /> : null}
+    {details ? <NoticeErrorDetails key={copyText} text={details} copyText={copyText} /> : null}
   </>;
 }
 
-export function ThreadSystemNotices({ notices, onDismiss, onLocate, onPickModel, onInspectContext, onRefreshExecution, retryExecution }: {
+export function ThreadSystemNotices({ notices, onDismiss, historicalId, onLocate, onPickModel, onInspectContext, onRefreshExecution, retryExecution }: {
   notices: readonly ThreadSystemNotice[];
   onDismiss: (id: string) => void;
+  historicalId?: string;
   onLocate?: (location: TranscriptNodeKey) => void;
   onPickModel?: (anchor: HTMLButtonElement) => void;
   onInspectContext?: () => void;
@@ -93,8 +96,8 @@ export function ThreadSystemNotices({ notices, onDismiss, onLocate, onPickModel,
       return <li key={notice.id} className={`thread-system-notice${notice.kind === "feedback" ? "" : " needs-attention"}`}>
         <div className="thread-system-notice-heading">
           <strong>{noticeTitle(notice)}</strong>
-          <TooltipButton type="button" className="composer-status-icon" aria-label={dismissLabel} tooltip={dismissLabel}
-            onClick={() => onDismiss(notice.id)}><span className="codicon codicon-close" aria-hidden="true" /></TooltipButton>
+          {historicalId !== notice.id && <TooltipButton type="button" className="composer-status-icon" aria-label={dismissLabel} tooltip={dismissLabel}
+            onClick={() => onDismiss(notice.id)}><span className="codicon codicon-close" aria-hidden="true" /></TooltipButton>}
         </div>
         {notice.kind === "feedback" ? null : hasBudget
           ? <p>{t("thread.status.modelRequestBlocked")}</p> : <NoticeMessage notice={notice} />}

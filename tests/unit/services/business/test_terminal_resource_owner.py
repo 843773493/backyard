@@ -151,6 +151,14 @@ async def test_workspace_resource_outlives_source_session_and_supports_cross_ses
     resource = await terminal_owner.command(rid, action="promote", expected_revision=1)
     ref_b = ThreadRef(SESSION_B, THREAD_B)
     resource = await terminal_owner.command(rid, action="attach", expected_revision=2, thread=ref_b)
+    child = ThreadRef(SESSION_A, CHILD_THREAD_A)
+    resource = await terminal_owner.command(rid, action="attach", expected_revision=3, thread=child)
+    await terminal_owner.owner.cleanup_session(SESSION_A, thread_id=CHILD_THREAD_A)
+    current = await terminal_owner.owner.get_resource(rid)
+    assert current["status"] == "running"
+    assert current["thread_associations"] == [
+        {"session_id": SESSION_A, "thread_id": THREAD_A}, {"session_id": SESSION_B, "thread_id": THREAD_B},
+    ]
     await terminal_owner.owner.cleanup_session(SESSION_A)
     assert not terminal_owner.transport.deleted
     result = await terminal_owner.owner.get_resource(rid)

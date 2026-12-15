@@ -159,8 +159,8 @@ class RuntimeExecutionOwnerMixin:
     def withdraw_execution_steer(self, session_id: str, thread_id: str, operation_id: str) -> bool:
         return self._storage.executions.withdraw_execution_steer(session_id, thread_id, operation_id)
 
-    def execution_steer(self, session_id: str, thread_id: str, operation_id: str) -> ExecutionSteerReceipt | None:
-        return self._storage.executions.execution_steer(session_id, thread_id, operation_id)
+    def get_execution_steer_receipt(self, session_id: str, thread_id: str, operation_id: str) -> ExecutionSteerReceipt | None:
+        return self._storage.executions.get_execution_steer_receipt(session_id, thread_id, operation_id)
 
     def pending_execution_steers(self, session_id: str, thread_id: str,
                                  execution_id: str) -> tuple[ExecutionSteerReceipt, ...]:
@@ -260,8 +260,8 @@ class RuntimeExecutionOwnerMixin:
     def turn_initial_queue_input(self, session_id: str, thread_id: str, turn_id: str) -> ExecutionQueueInput:
         return self._storage.executions.turn_initial_queue_input(session_id, thread_id, turn_id)
 
-    def execution_queue_owners(self, *, session_id: str | None) -> tuple[MutationIntentOwner, ...]:
-        return self._storage.checkpoints.list_checkpoint_owners(session_id=session_id)
+    def execution_queue_scope(self, session_id: str) -> tuple[int, tuple[MutationIntentOwner, ...]]:
+        return self._storage.checkpoints.session_thread_scope(session_id)
 
     def execution_queue_snapshot(
         self, session_id: str, thread_id: str, *, validate_inputs: bool = False, include_composer_payloads: bool = False,

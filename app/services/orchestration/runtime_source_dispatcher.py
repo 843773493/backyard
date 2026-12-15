@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable, Mapping
 from contextlib import closing
 from dataclasses import asdict
 from typing import cast
@@ -233,6 +234,8 @@ class RuntimeSourceDispatcher:
         continuation_selection: ThreadSelection | None = None,
         task_trigger: TaskTrigger,
         interrupt_dependency: InterruptDependency | None = None,
+        state_dispatch_metadata: Mapping[str, object] | None = None,
+        authorize: Callable[[], None] | None = None,
     ) -> MessageRunAccepted:
         validate_internal_message(message.content, message.metadata)
         state_message = message if context_mode == "state" else None
@@ -242,10 +245,7 @@ class RuntimeSourceDispatcher:
                 sections=(PromptSection("control_context", {
                     "source_id": source_id,
                     "content_revision": sha256_jcs({"content": state_message.content, "metadata": state_message.metadata}),
-                }),), metadata={"source": "runtime_state", **{
-                    key: state_message.metadata[key] for key in ("task_id", "task_revision", "task_check_only")
-                    if key in state_message.metadata
-                }},
+                }),), metadata={"source": "runtime_state", **(state_dispatch_metadata or {})},
             )
         digest = runtime_source_operation_digest(session_id, thread_id, idempotency_key)
         intent = InternalExecutionIntent(
@@ -284,6 +284,8 @@ class RuntimeSourceDispatcher:
                 message_metadata = {**message.metadata, "boxteam_model_plan_id": model}
                 if original_wakeup is None:
                     # 模型选择可以等待；从这里到 source 与队列落盘均同步执行。
+                    if authorize is not None:
+                        authorize()
                     self._jobs.assert_session_control_open(session_id, thread_id)
                 lease = control.create_or_get_lease(
                     operation_kind="context_control",

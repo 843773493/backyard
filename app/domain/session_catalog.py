@@ -10,6 +10,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 SessionKind = Literal["normal", "context_fork"]
+NavigationDeleteSettlement = Literal["pending", "repair_required", "settled"]
 
 
 def fork_source_capture_relative_locator(snapshot_id: str) -> str:

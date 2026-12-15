@@ -1,15 +1,15 @@
-import { spawn } from "node:child_process";
 import { createServer } from "node:http";
+import { finished } from "node:stream/promises";
 import { StringDecoder } from "node:string_decoder";
 import { setTimeout as delay } from "node:timers/promises";
 import { WebSocket, WebSocketServer } from "ws";
 
 import { closeHttpServer } from "@boxteam/plugin-sdk/http";
-import { readProcessStat, terminateProcessTree } from "@boxteam/plugin-sdk/process-lifecycle";
 import { createJsonRequestReader } from "@boxteam/plugin-sdk/http";
 import { createPluginRuntimeManagement } from "@boxteam/plugin-sdk/runtime";
 import { createRuntimeLogger } from "@boxteam/plugin-sdk/logging";
 import { verifyRuntimeControlToken } from "@boxteam/plugin-sdk/control";
+import { loadPluginProcessRuntime } from "../../processRuntime.js";
 
 const logger = createRuntimeLogger("debug", "debug.backend");
 const INSPECTOR_METHODS = new Set([
@@ -179,16 +179,10 @@ async function readInspectorReady(child, run) {
         reject(new Error(line));
       }
     });
-    child.once("error", (error) => {
+    child.exited.then(({ code, signal, error }) => {
       if (!settled) {
         settled = true;
-        reject(error);
-      }
-    });
-    child.once("exit", (code, signal) => {
-      if (!settled) {
-        settled = true;
-        reject(new Error(`Node 调试进程在 Inspector 就绪前退出: code=${code}, signal=${signal}`));
+        reject(error ?? new Error(`Node 调试进程在 Inspector 就绪前退出: code=${code}, signal=${signal}`));
       }
     });
   });
@@ -225,30 +219,29 @@ function assertLaunchPayload(payload) {
 
 async function stopRun(run) {
   if (run.stopPromise) return run.stopPromise;
-  const child = run.child;
   run.stopPromise = (async () => {
-    if (!Number.isInteger(run.pid) || run.pid <= 0) {
-      run.exitCode = child?.exitCode ?? run.exitCode;
-      run.status = "exited";
-      return run.exitCode;
+    if (run.status === "starting" && !run.child) await run.start;
+    const child = run.child;
+    if (!child) return run.exitCode;
+    run.status = "stopping";
+    child.terminate();
+    const deadline = new AbortController();
+    try {
+      return await Promise.race([
+        run.done,
+        delay(2_000, undefined, { signal: deadline.signal }).then(async () => {
+          child.kill();
+          return await Promise.race([
+            run.done,
+            delay(12_000, undefined, { signal: deadline.signal }).then(() => {
+              throw new Error(`等待 Node 调试进程树退出超时: pid=${run.pid}`);
+            }),
+          ]);
+        }),
+      ]);
+    } finally {
+      deadline.abort();
     }
-    const result = await terminateProcessTree({
-      pid: run.pid,
-      processSessionId: run.processStat?.processSessionId ?? null,
-      processStartTime: run.processStat?.processStartTime ?? null,
-    });
-    if (result === "still_running") {
-      throw new Error(`等待 Node 调试进程树退出超时: pid=${run.pid}`);
-    }
-    if (child && child.exitCode === null && child.signalCode === null) {
-      await new Promise((resolve, reject) => {
-        child.once("exit", resolve);
-        child.once("error", reject);
-      });
-    }
-    run.exitCode = child?.exitCode ?? run.exitCode;
-    run.status = "exited";
-    return run.exitCode;
   })();
   try {
     return await run.stopPromise;
@@ -260,6 +253,7 @@ async function stopRun(run) {
 }
 
 async function main() {
+  const spawnOwnedProcess = await loadPluginProcessRuntime();
   const management = createPluginRuntimeManagement({
     service: "debug",
     logger,
@@ -316,6 +310,7 @@ async function main() {
         try {
           let result;
           if (request.operation === "launch") {
+            if (shuttingDown) fail("Debug 插件正在关闭", 409);
             if (runs.has(request.run_id)) fail(`Debug run_id 已存在: ${request.run_id}`, 409);
             const launch = assertLaunchPayload(request.payload);
             const run = {
@@ -324,13 +319,8 @@ async function main() {
               processInstanceId: launch.processInstanceId,
               socket,
               status: "starting",
-              child: spawn(launch.executable === "node" ? process.execPath : launch.executable, [`--inspect-brk=${launch.inspectorAddress}:${launch.inspectorPort}`, launch.scriptPath, ...launch.args], {
-                cwd: launch.cwd,
-                stdio: ["ignore", "pipe", "pipe"],
-                windowsHide: true,
-                ...(process.platform === "win32" ? {} : { detached: true }),
-              }),
-              processStat: null,
+              child: null,
+              pid: null,
               stopPromise: null,
               inspector: null,
               inspectorSocket: null,
@@ -338,31 +328,39 @@ async function main() {
               exitCode: null,
               outputDropped: 0,
             };
-            run.pid = run.child.pid ?? null;
             runs.set(request.run_id, run);
-            // stdout 和 stderr 共用有界行缓冲；超长行继续排空，只保留可展示前缀。
-            observeOutputLines(run.child.stdout, text => emit(run, "stdout", { text: `${text}\n` }));
-            run.child.once("exit", async (code, signal) => {
-              run.exitCode = code;
-              run.status = "stopping";
-              void run.inspectorSocket?.close();
-              // 根进程退出后仍可能留下后代；同一 owner 核实进程树后才发布终态。
-              await stopRun(run);
-              emit(run, "process.exited", { exit_code: code, signal, pid: run.pid });
-            });
-            run.child.once("close", () => {
-              // 终态查询只需身份及结果；stdio 已排空后释放进程、Inspector 和暂停快照。
-              run.child = null;
-              run.inspectorState = null;
-              run.inspectorSocket?.close();
-              run.inspectorSocket = null;
+            const executable = launch.executable === "node" ? process.execPath : launch.executable;
+            run.start = spawnOwnedProcess([executable,
+              `--inspect-brk=${launch.inspectorAddress}:${launch.inspectorPort}`, launch.scriptPath, ...launch.args,
+            ], { cwd: launch.cwd, stdin: "ignore" }).then(child => {
+              run.child = child;
+              run.pid = child.pid;
+              observeOutputLines(child.stdout, text => emit(run, "stdout", { text: `${text}\n` }));
+              const output = Promise.allSettled([finished(child.stdout), finished(child.stderr)]);
+              run.done = child.exited.then(async ({ code, signal, error, controlError }) => {
+                run.status = "stopping";
+                run.inspectorSocket?.close();
+                if (error) throw error;
+                await output;
+                run.exitCode = code;
+                run.child = null;
+                run.inspectorState = null;
+                run.inspectorSocket = null;
+                run.status = "exited";
+                emit(run, "process.exited", { exit_code: code, signal, pid: run.pid });
+                if (controlError) logger.error("Debug 原生进程控制通道异常", controlError);
+                return code;
+              });
+              void run.done.catch(error => logger.error("Debug 原生进程退出未确认", error));
+            }, error => {
+              run.status = "exited";
+              throw error;
             });
             try {
-              const [inspectorUrl, processStat] = await Promise.all([
-                readInspectorReady(run.child, run),
-                readProcessStat(run.pid),
-              ]);
-              run.processStat = processStat;
+              await run.start;
+              if (!run.child || run.status !== "starting" || shuttingDown) fail("Node 调试进程已停止启动", 409);
+              const inspectorUrl = await readInspectorReady(run.child, run);
+              if (run.status !== "starting" || shuttingDown) fail("Node 调试进程已停止启动", 409);
               run.inspectorUrl = inspectorUrl;
               run.inspectorSocket = new WebSocket(inspectorUrl, { handshakeTimeout: 10_000 });
               await new Promise((resolve, reject) => {
@@ -395,11 +393,12 @@ async function main() {
               run.inspectorSocket.on("close", () => {
                 if (run.status !== "exited") emit(run, "inspector.disconnected", {});
               });
+              if (run.status !== "starting" || shuttingDown) fail("Node 调试进程已停止启动", 409);
               run.status = "running";
               result = { run_id: run.runId, pid: run.pid,
                 process_instance_id: launch.processInstanceId, status: run.status };
             } catch (error) {
-              await stopRun(run);
+              if (run.child) await stopRun(run);
               // 保留同一 run 的终态，供 Backend 结清 claim 及丢回执后的只读查询。
               throw error;
             }

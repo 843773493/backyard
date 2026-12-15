@@ -6,7 +6,7 @@ from typing import Annotated, Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from app.domain.reasoning_effort import ReasoningEffort
-from app.domain.session_catalog import SessionKind
+from app.domain.session_catalog import NavigationDeleteSettlement, SessionKind
 from app.schemas.canonical_params import CanonicalThreadId
 
 from .agent import ModelPlanId
@@ -231,6 +231,28 @@ class ArchiveOperationDTO(BaseModel):
     error_detail: str | None = None
 
 
+class ThreadDeleteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    operation_id: str = Field(pattern=r"^op_[0-9a-f]{32}$")
+    expected_session_node_revision: int = Field(ge=1)
+    expected_thread_catalog_revision: int = Field(ge=1)
+
+
+class ThreadDeleteResultDTO(BaseModel):
+    session_id: str
+    thread_id: str
+    operation_id: str
+    state: Literal["rejected", "deleting", "completed", "parent_deletion"]
+    receipt_revision: int
+    committed_revision: int | None = None
+    parent_operation_id: str | None = None
+    parent_settlement: NavigationDeleteSettlement | None = None
+    parent_receipt_revision: int | None = None
+    error_code: str | None = None
+    error_detail: str | None = None
+
+
 class ThreadSelectionDTO(BaseModel):
     session_id: str
     thread_id: str
@@ -245,6 +267,7 @@ class ThreadSelectionDTO(BaseModel):
     archived_at: datetime | None = None
     session_archive_operation: ArchiveOperationDTO | None = None
     thread_archive_operation: ArchiveOperationDTO | None = None
+    thread_delete_operation: ThreadDeleteResultDTO | None = None
 
 
 class ThreadArchiveRequest(BaseModel):
@@ -553,6 +576,7 @@ class ThreadCompactionStatusDTO(BaseModel):
     status: Literal["idle", "waiting", "compressing", "scheduled", "generating", "ready", "failed"]
     task_id: str | None = None
     error: str | None = None
+    attempt: int | None = Field(default=None, ge=0)
 
 
 class SessionSkillUntrackRequest(BaseModel):

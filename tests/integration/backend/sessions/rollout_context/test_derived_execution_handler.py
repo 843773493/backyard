@@ -24,6 +24,7 @@ from app.core.execution_identity import (
     reset_current_gateway_id,
     set_current_gateway_id,
 )
+from app.core.history_loading import HistoryLoadingConfig
 from app.core.identifier import create_uuid_hex
 from app.core.job_context import (
     reset_current_agent_id,
@@ -108,7 +109,7 @@ def derived_history(production_context, derived_trace):
     sessions = SessionService(config_service=SessionServiceConfigStub(), trace_event_store=derived_trace,
         workspace_id=catalog.resolver.workspace_id, path_resolver=catalog.resolver, creation_service=None)
     return SessionTurnHistoryService(checkpointer=saver, session_service=sessions, job_service=None,
-        trace_event_store=derived_trace)
+        trace_event_store=derived_trace, history_loading=HistoryLoadingConfig)
 
 
 @pytest.mark.asyncio

@@ -174,6 +174,10 @@ def _jsonc_tree_text(tree: Tree) -> str:
     ) + closing
 
 
+def _reject_non_json_constant(value: str) -> None:
+    raise ValueError(f"{value} 不是 JSON 数值")
+
+
 def parse_stable_config_file(
     snapshot: StableConfigFile,
 ) -> dict[str, object] | None:
@@ -191,11 +195,15 @@ def parse_stable_config_file(
         ) from error
     try:
         try:
-            tree = jsonc_parser.parse(text)
-        except UnexpectedCharacters:
-            raise ValueError("Unable to parse text", text)
-        # 保留原 grammar 和标准 JSON 解码，数值、转义及归一化错误坐标不变。
-        parsed = json.loads(_jsonc_tree_text(tree))
+            # 普通 JSON 是 JSONC 的子集。配置写入通常生成这一格式。
+            parsed = json.loads(text, parse_constant=_reject_non_json_constant)
+        except ValueError:
+            try:
+                tree = jsonc_parser.parse(text)
+            except UnexpectedCharacters:
+                raise ValueError("Unable to parse text", text)
+            # 注释、尾逗号和语法诊断仍使用原 JSONC grammar。
+            parsed = json.loads(_jsonc_tree_text(tree))
     except Exception as error:
         # commentjson 的解析异常没有共同基类，且正文可能包含整份配置或 token。
         # 此边界只发布类型和结构化位置；原始原因完整保留，不在响应层截断或脱敏。

@@ -185,7 +185,7 @@ npm 与独立发行版的 Node 来源均为 `bundled`，通过 manifest 中的�
 
 - Developer Tools 和 Alpine Lake 登记在 `bundled_plugins`，发行模式使用预装配的 ZIP，源码开发使用预装配目录。Launcher 初始化时按清单交给配置安装器发布到 Home，插件启用和主题选择由各自配置决定。[发行归档](../../packaging/runtime/bundled-plugins.mjs) · [开发装配](../../scripts/launch/development/bundled-plugins.mjs) · [安装入口](../../configs/installer.py)
 - MCP stdio 的 ZIP 随后台运行时交付，通过插件安装入口安装。Gateway Channels 使用独立的 `bun run plugin:pack:gateway-channels`，须传入 `--out`、`--target-json`、`--bun` 和 `--node`。[发行归档](../../packaging/runtime/bundled-plugins.mjs) · [通道插件打包](../../scripts/plugins/pack-gateway-channels.mjs)
-- Node 插件装配时由 Bun 按锁准备依赖，禁用安装脚本，Developer Tools 单独为目标 Node ABI 构建 `node-pty`。Python 插件由 uv 准备包内依赖。Gateway 安装验证完整制品，运行使用目标 Node 或 Python。[插件源码指引](../../plugins/AGENTS.md) · [Gateway 包安装指引](../../app/gateway/plugins/AGENTS.md)
+- Node 插件装配时由 Bun 按锁准备依赖，禁用安装脚本，Developer Tools 使用应用运行时按目标 OS 和架构交付的原生进程监督器创建 PTY。Python 插件由 uv 准备包内依赖。Gateway 安装验证完整制品，运行使用目标 Node 或 Python。[插件源码指引](../../plugins/AGENTS.md) · [Gateway 包安装指引](../../app/gateway/plugins/AGENTS.md)
 
 ## 正式 Web UI
 

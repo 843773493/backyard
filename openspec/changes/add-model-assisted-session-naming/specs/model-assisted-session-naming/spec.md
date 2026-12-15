@@ -6,7 +6,7 @@
 
 ### Requirement: 会话命名使用有明确来源的独立模型方案
 
-系统 SHALL 在后端默认与工作区设置中提供 `llm.tasks.session_naming`，沿既有配置继承，支持 `mode`（`off`、`manual`、`automatic`）、`model_plan_id`、可选 `instruction`；V2 提供 `input_scope`（`latest_user_message`、`recent_context`）。缺省为 `off`，默认输入范围为 `latest_user_message`。`manual` 仅允许主动生成；`automatic` 同时允许普通会话与两个快捷 Fork 的自动命名，以及主动生成。工作区可显式关闭后端默认，也可逐字段覆盖；删除本层值恢复继承，没有任意层指令覆盖时使用当前产品内置指令。产品升级 MUST NOT 将旧默认指令落盘或扩大原有输入范围。
+系统 SHALL 在后端默认与工作区设置中提供 `llm.tasks.session_naming`，沿既有配置继承，支持 `mode`（`off`、`manual`、`automatic`）、`model_plan_id`、可选 `instruction`。V2 提供 `input_scope`（`latest_user_message`、`recent_context`）。缺省为 `off`，默认输入范围为 `latest_user_message`。模型命名的 `manual` 模式仅允许主动生成，`automatic` 同时允许普通会话与两个快捷 Fork 的自动命名以及主动生成。工作区可显式关闭后端默认，也可逐字段覆盖。删除本层值恢复继承，没有任意层指令覆盖时使用当前产品内置指令。产品升级 MUST NOT 将旧默认指令落盘或扩大原有输入范围。
 
 启用时 MUST 引用所在设置作用域最终目录中的有效模型方案 ID，不得隐式采用对话、Agent 默认或来源工作区的方案。后端默认不能引用仅个别工作区可见的 ID；工作区最终继承结果同样须有效。设置页 SHALL 在原模型方案界面用方案选择器和语义控件展示有效设置和来源，一次保存可同时选择方案和启用；指令无覆盖时可查看内置值。界面说明所选方案的 Provider 会收到规定的文本，选 `recent_context` 时额外发送摘要和最终回复，不声称脱敏。首次受理固定方案、指令、范围及来源；关闭只禁止新请求，不重写已受理请求，当前授权检查仍由原 owner 执行。
 
@@ -25,6 +25,13 @@
 系统 SHALL 在启用自动且目标尚未由用户命名时，对符合新建资格的普通会话，在主 Thread 首条具有真实用户正文的请求正式获原执行准入后异步尝试。仅排队、拒绝／未准入即取消、草稿、无正文附件、自动续跑及其他内部请求 MUST NOT 消耗机会。首条有效准入即耗用机会，不以命名任务是否已登记或当前视图能否看见该消息为准。旧会话未获得新建资格；关闭时错过的机会、失败、重连、换配置及 rewind 均不补跑。不得让原主执行等待命名受理或结果。
 
 两个 Transcript 快捷动作按 `checkpoint-context-branching` 的「Transcript 快捷 Fork 明确选择命名且不改变发布合同」执行。不因之后首条新消息转成普通新会话触发。高级 Fork（即使不填名称）及其他 Fork 不自动命名；原调用方省略命名意图不得被视为选择快捷命名。会话树上的 Session 可另行主动生成；本变更不为普通子 Thread 新增手动命名入口。
+
+`off` 和 `manual` 下，普通新会话的本地截字 SHALL 消费首次有效用户准入事实，按已有截字与目录采用规则异步提交。主 Job MUST 在目录提交尚未完成时仍可启动。已有名称、目标版本变化和归档按原目录合同处理。`automatic` 下自动模型命名失败时 SHALL 保留原名。
+
+#### Scenario: 本地命名目录暂未完成
+
+- **WHEN** `off` 或 `manual` 下，普通新会话首条有效用户正文已获准入，本地截字命名的目录操作暂时未结算
+- **THEN** 主 Thread 可以开始模型执行，命名结果由原目录提交独立发布。用户先改名时保留手动名称
 
 #### Scenario: 先发送图片再发送文字
 

@@ -13,6 +13,7 @@ from google.protobuf import json_format
 from pydantic import ValidationError
 
 from app.abstractions.job_service import JobServiceProtocol
+from app.abstractions.state_conflict import ClientStateConflictError
 from app.api.deps import (
     get_job_service,
     get_message_stream_store,
@@ -20,8 +21,13 @@ from app.api.deps import (
     get_session_turn_history_service,
     verify_local_token,
 )
-from app.api.errors import not_found_http_error
+from app.api.errors import (
+    not_found_http_error,
+    state_conflict_error,
+    state_conflict_http_error,
+)
 from app.core.exceptions import NotFoundError
+from app.core.session_lifecycle_gate import SessionDeletionPendingError
 from app.protocol.codecs.message_stream import (
     message_stream_to_json,
     message_stream_to_proto,
@@ -47,7 +53,9 @@ from app.services.infrastructure.message_stream_store import (
     MessageStreamCursorAheadError,
     MessageStreamCursorGoneError,
     MessageStreamError,
+    MessageStreamExpiredError,
     MessageStreamNotFoundError,
+    MessageStreamRead,
     MessageStreamStore,
 )
 
@@ -57,18 +65,48 @@ MessageStreamEventRecord = Mapping[str, object]
 _SNAPSHOT_ENVELOPE_FIELDS = ("session_id", "thread_id", "turn_id", "turn_stream_id")
 
 
+async def _message_stream_read_scope() -> AsyncIterator[MessageStreamRead]:
+    read = MessageStreamRead()
+    with read.scope:
+        yield read
+
+
+MessageStreamReadScope = Annotated[MessageStreamRead, Depends(_message_stream_read_scope)]
+
+
+async def _admit_read(
+    session_id: str, thread_id: str | None, service: SessionService, store: MessageStreamStore, read: MessageStreamRead,
+) -> str:
+    try:
+        if thread_id is None:
+            thread_id = await service.resolve_main_thread(session_id)
+        await store.admit_public_read(session_id, thread_id, read, admission=service.session_read_admission(session_id))
+        return thread_id
+    except (KeyError, NotFoundError) as error:
+        raise not_found_http_error(error) from error
+    except ClientStateConflictError as error:
+        raise state_conflict_error(error) from error
+    except SessionDeletionPendingError as error:
+        raise state_conflict_http_error(error) from error
+
+
 async def _message_stream_thread(
     session_id: CanonicalSessionId,
     service: Annotated[SessionService, Depends(get_session_service)],
+    store: Annotated[MessageStreamStore, Depends(get_message_stream_store)],
+    read: MessageStreamReadScope,
     thread_id: Annotated[CanonicalThreadId | None, Query()] = None,
 ) -> str:
-    """Session-only 产品入口先解析权威 main，再进入严格的流读取链。"""
-    try:
-        if thread_id is None:
-            return await service.resolve_main_thread(session_id)
-        return await service.resolve_thread(session_id, thread_id)
-    except (KeyError, NotFoundError) as error:
-        raise not_found_http_error(error) from error
+    return await _admit_read(session_id, thread_id, service, store, read)
+
+
+_EXPIRED_RESPONSE = {410: {"description": "消息流原始过程已过期（message_stream_expired）"}}
+
+
+def _expired_response(error: MessageStreamExpiredError) -> HTTPException:
+    return HTTPException(410, detail={
+        "code": "message_stream_expired", "message": str(error), "turn_stream_id": error.turn_stream_id,
+    })
 
 
 def _parse_after_seq(after_seq: int | None, last_event_id: str | None) -> int:
@@ -214,22 +252,20 @@ async def thread_transcript_events(
     service: Annotated[SessionService, Depends(get_session_service)],
     history: Annotated[SessionTurnHistoryService, Depends(get_session_turn_history_service)],
     store: Annotated[MessageStreamStore, Depends(get_message_stream_store)],
+    read_scope: MessageStreamReadScope,
     turn_stream_id: Annotated[str | None, Query(max_length=64)] = None,
     after_seq: Annotated[int, Query(ge=0)] = 0,
 ) -> StreamingResponse:
-    try:
-        await service.resolve_thread(session_id, thread_id)
-    except (KeyError, NotFoundError) as error:
-        raise not_found_http_error(error) from error
+    await _admit_read(session_id, thread_id, service, store, read_scope)
     if after_seq and not turn_stream_id:
         raise HTTPException(400, detail="Thread 正文续点需要 turn_stream_id")
 
     return StreamingResponse(
-        _stream_message_events(store.thread_records(
+        _stream_message_events(read_scope.observe(store.thread_records(
             session_id=session_id, thread_id=thread_id, turn_stream_id=turn_stream_id, after_seq=after_seq,
             read_history_version=partial(history.transcript_version, session_id, thread_id),
             read_context_notices=partial(history.transcript_context_notices, session_id, thread_id),
-        ), request=request),
+        )), request=request),
         media_type="application/x-ndjson",
         headers=EVENT_NO_CACHE_HEADERS,
     )
@@ -239,11 +275,13 @@ async def thread_transcript_events(
     "/{session_id}/turns/{turn_id}/message-stream",
     response_class=StreamingResponse,
     summary="订阅 Turn 消息流",
+    responses=_EXPIRED_RESPONSE,
 )
 async def stream_message_events(
     session_id: CanonicalSessionId,
     turn_id: str,
     request: Request,
+    read_scope: MessageStreamReadScope,
     turn_stream_id: str | None = Query(default=None),
     execution_id: str | None = Query(default=None),
     after_seq: int | None = Query(default=None, ge=0),
@@ -260,7 +298,7 @@ async def stream_message_events(
             session_id=session_id,
             turn_id=turn_id,
             thread_id=thread_id,
-            turn_stream_id=turn_stream_id, execution_id=execution_id,
+            turn_stream_id=turn_stream_id, execution_id=execution_id, read_scope=read_scope.scope,
         )
     except (KeyError, NotFoundError) as error:
         # 会话不存在由 catalog 解析器抛 KeyError，不能落成无上下文 500。
@@ -275,6 +313,8 @@ async def stream_message_events(
                     "code": "message_stream_not_ready", "message": "已受理执行的消息流尚未建立",
                 }) from error
         raise HTTPException(404, detail=str(error)) from error
+    except MessageStreamExpiredError as error:
+        raise _expired_response(error) from error
     except (MessageStreamError, FileNotFoundError) as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
 
@@ -299,11 +339,11 @@ async def stream_message_events(
 
     return StreamingResponse(
         _stream_message_events(
-            store.stream_records(
+            read_scope.observe(store.stream_records(
                 session_id=session_id,
                 turn_stream_id=writer.turn_stream_id,
                 after_seq=cursor,
-            ),
+            )),
             request=request,
             heartbeat_interval_seconds=EVENT_HEARTBEAT_INTERVAL_SECONDS,
         ),
@@ -321,10 +361,12 @@ async def stream_message_events(
     response_model=APIResponse[MessageStreamSnapshotDTO],
     response_model_exclude_none=True,
     summary="获取 Turn 消息流快照",
+    responses=_EXPIRED_RESPONSE,
 )
 async def get_message_stream_snapshot(
     session_id: CanonicalSessionId,
     turn_id: str,
+    read_scope: MessageStreamReadScope,
     turn_stream_id: str | None = Query(default=None),
     execution_id: str | None = Query(default=None),
     _: str = Depends(verify_local_token),
@@ -337,13 +379,15 @@ async def get_message_stream_snapshot(
             session_id=session_id,
             turn_id=turn_id,
             thread_id=thread_id,
-            turn_stream_id=turn_stream_id, execution_id=execution_id,
+            turn_stream_id=turn_stream_id, execution_id=execution_id, read_scope=read_scope.scope,
         )
         snapshot = await store.get_state(writer.turn_stream_id)
     except (KeyError, NotFoundError) as error:
         # 会话不存在由 catalog 解析器抛 KeyError，不能落成无上下文 500。
         raise not_found_http_error(error) from error
-    except (MessageStreamNotFoundError, MessageStreamError, FileNotFoundError) as error:
+    except MessageStreamExpiredError as error:
+        raise _expired_response(error) from error
+    except (MessageStreamError, FileNotFoundError) as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
     return APIResponse(
         data=await asyncio.to_thread(
@@ -361,11 +405,14 @@ async def get_message_stream_snapshot(
     "/{session_id}/turns/{turn_id}/message-stream/events",
     response_model=APIResponse[list[MessageStreamEventRecord]],
     summary="获取 Turn 消息流事件",
+    responses={410: {"description": "消息流原始过程已过期（message_stream_expired）或事件游标已裁剪（message_stream_cursor_gone）"}},
 )
 async def list_message_stream_events(
     session_id: CanonicalSessionId,
     turn_id: str,
+    read_scope: MessageStreamReadScope,
     turn_stream_id: str | None = Query(default=None),
+    execution_id: str | None = Query(default=None),
     after_seq: int = Query(default=0, ge=0),
     limit: int = Query(default=1000, ge=1, le=5000),
     _: str = Depends(verify_local_token),
@@ -379,6 +426,8 @@ async def list_message_stream_events(
             turn_id=turn_id,
             thread_id=thread_id,
             turn_stream_id=turn_stream_id,
+            execution_id=execution_id,
+            read_scope=read_scope.scope,
         )
         events = await store.list_events(
             session_id=session_id,
@@ -386,6 +435,8 @@ async def list_message_stream_events(
             after_seq=after_seq,
             limit=limit,
         )
+    except MessageStreamExpiredError as error:
+        raise _expired_response(error) from error
     except MessageStreamCursorGoneError as error:
         raise HTTPException(
             status_code=410,
@@ -410,7 +461,7 @@ async def list_message_stream_events(
     except (KeyError, NotFoundError) as error:
         # 会话不存在由 catalog 解析器抛 KeyError，不能落成无上下文 500。
         raise not_found_http_error(error) from error
-    except (MessageStreamNotFoundError, MessageStreamError, FileNotFoundError) as error:
+    except (MessageStreamError, FileNotFoundError) as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
     return APIResponse(
         data=await asyncio.to_thread(lambda: [_public_event_json(event) for event in events]),

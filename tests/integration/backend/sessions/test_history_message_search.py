@@ -166,6 +166,56 @@ async def test_message_search_limits_and_stale_references_are_explicit(
     assert stale.json()["detail"]["code"] == "stale_turn_cursor"
 
 
+async def test_thread_find_walks_both_directions_with_scoped_cursors(
+    history_client: httpx.AsyncClient, search_history, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _session_id, base, _main, child, _cold, contents, accepted = search_history
+    endpoint = f"{base}/{child}/history/search"
+
+    async def find(query="定位词", *, direction="before", scopes=("user",), anchor=None, cursor=None):
+        navigation = {"direction": direction, "scopes": list(scopes)}
+        if anchor is not None:
+            navigation["anchor"] = anchor
+        response = await history_client.post(endpoint, json={
+            "query": query, "limit": 1, "navigation": navigation, **({"cursor": cursor} if cursor else {}),
+        })
+        assert response.status_code == 200, response.text
+        return response.json()["data"]
+
+    def anchor_at(hit, edge):
+        reference = hit["reference"]
+        return {"item_id": reference["item_id"], "codepoint": reference[f"{edge}_codepoint"]}
+
+    newest, = (await find())["items"]
+    assert newest["message_id"] == accepted[child, 1]["message_id"]
+    last, = (await find(anchor=anchor_at(newest, "start")))["items"]
+    assert last["message_id"] == accepted[child, 0]["message_id"]
+    assert last["reference"]["start_codepoint"] == contents[child][0].rindex("定位词")
+    first, = (await find(anchor=anchor_at(last, "start")))["items"]
+    assert first["reference"]["start_codepoint"] == contents[child][0].index("定位词")
+    assert (await find(direction="after", anchor=anchor_at(first, "end")))["items"] == [last]
+    assert (await find(anchor=anchor_at(first, "start")))["complete"]
+    assert (await find(anchor={"turn_id": last["turn_id"]}))["items"] == [last]
+
+    final, = (await find("真实编译图回复", scopes=("final",)))["items"]
+    assert final["role"] == "assistant"
+    assert (await find("真实编译图回复", scopes=("assistant",)))["items"] == []
+    assert (await find("真实编译图回复", scopes=("user",)))["items"] == []
+
+    with monkeypatch.context() as patch:
+        patch.setattr(message_search, "MAX_SEARCH_ITEMS", 1)
+        partial = await find("不存在")
+        assert partial["limited_reason"] == "scan_limit"
+        assert partial["scanned_items"] == 1 and partial["items"] == []
+        finished = await find("不存在", cursor=partial["cursor"])
+        assert finished["complete"] and finished["scanned_items"] == 1
+        rejected = await history_client.post(endpoint, json={
+            "query": "不存在", "cursor": partial["cursor"],
+            "navigation": {"direction": "after", "scopes": ["user"]},
+        })
+        assert rejected.status_code == 400, rejected.text
+
+
 async def test_item_inspection_uses_exact_owner_and_reads_only_selected_body(
     runtime_case: RuntimeCase, history_client: httpx.AsyncClient, search_history, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

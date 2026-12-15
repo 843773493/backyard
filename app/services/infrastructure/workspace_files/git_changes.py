@@ -6,6 +6,7 @@ import re
 import shutil
 import stat
 import subprocess
+import time
 from dataclasses import dataclass, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
@@ -13,6 +14,11 @@ from typing import overload
 from uuid import uuid4
 
 from boxteam_plugin_sdk.failures import redact_failure_text
+from boxteam_process_runtime import (
+    ProcessExitUnconfirmedError,
+    process_supervisor_path,
+    spawn_owned_process,
+)
 
 from app.core.exceptions import ForbiddenError
 from app.core.filesystem import native_io_path
@@ -976,27 +982,35 @@ def _git(root: Path, *args: str, config: tuple[str, ...] = (), allowed: tuple[in
     env = git_environment(write=write)
     if plumbing is not None:
         env.update(plumbing)
+    timeout = 60 if write else 8
+    deadline = time.monotonic() + timeout
     with TemporaryFile() as output:
         try:
-            result = subprocess.run(argv, cwd=root, env=env, input=stdin,
-                                    stdin=subprocess.DEVNULL if stdin is None else None,
-                                    stdout=output, stderr=subprocess.PIPE, timeout=60 if write else 8, check=False)
-        except subprocess.TimeoutExpired as error:
+            process = spawn_owned_process(
+                process_supervisor_path(Path.cwd()), argv, cwd=root, env=env,
+                stdin=subprocess.DEVNULL if stdin is None else subprocess.PIPE,
+                stdout=output, stderr=subprocess.PIPE, startup_timeout=min(timeout, 10),
+            )
+            code, _, diagnostic = process.capture(timeout=max(0, deadline - time.monotonic()), stdin=stdin)
+        except (subprocess.TimeoutExpired, TimeoutError, ProcessExitUnconfirmedError) as error:
             if write:
-                raise GitCommandOutcomeUnknown("Git 写入超时，结果未知；刷新后核对真实仓库，不自动重试") from error
+                reason = "退出未确认" if isinstance(error, ProcessExitUnconfirmedError) else "超时"
+                raise GitCommandOutcomeUnknown(f"Git 写入{reason}，结果未知；刷新后核对真实仓库，不自动重试") from error
+            if isinstance(error, ProcessExitUnconfirmedError):
+                raise
             raise RuntimeError(f"Git 读取超时：{args[0]}") from error
-        if result.returncode and result.returncode not in allowed:
+        if code and code not in allowed:
             if write:
                 output.seek(0)
-                diagnostic = result.stderr.strip() or output.read(4096).strip()
-                message = redact_failure_text(diagnostic.decode("utf-8", errors="replace"))[:4096]
-                raise GitCommandFailed(f"Git 操作失败（退出码 {result.returncode}）" + (f"：{message}" if message else ""))
-            raise _git_error(args[0], result.returncode, result.stderr)
+                reason = diagnostic.strip() or output.read(4096).strip()
+                message = redact_failure_text(reason.decode("utf-8", errors="replace"))[:4096]
+                raise GitCommandFailed(f"Git 操作失败（退出码 {code}）" + (f"：{message}" if message else ""))
+            raise _git_error(args[0], code, diagnostic)
         output.seek(0)
         data = output.read(limit + 1)
     if len(data) > limit:
         raise RuntimeError(f"Git 结果超出读取预算，未发布部分结果：{args[0]}")
-    return result.returncode, data, result.stderr
+    return code, data, diagnostic
 
 
 def git_environment(*, write: bool) -> dict[str, str]:

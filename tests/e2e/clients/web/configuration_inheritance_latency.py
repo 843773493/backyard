@@ -83,7 +83,7 @@ async def main() -> None:
     provider_ids = builtin_ids + [f"latency-{index:02d}" for index in range(20 - len(builtin_ids))]
     model_ids = ["default", *(f"model-{index:02d}" for index in range(1, 10))]
     shared = workspace / ".boxteam/latency_shared.jsonc"
-    write_json(shared, {"config_version": 6, "settings": {}, "profiles": {
+    write_json(shared, {"config_version": 7, "settings": {}, "profiles": {
         "provider": {"extends": "context:workspace", "settings": {
             "model_options": {"endpoint": "https://latency.invalid/v1", "api_key": "", "custom_llm_provider": "openai",
                 "api_mode": {"protocol": "chat_completions", "supports_reasoning": {}}},
@@ -96,7 +96,7 @@ async def main() -> None:
             "model": f"latency-upstream-{model_index:02d}", "config_ref": "./latency_shared.jsonc#/profiles/model",
         } for model_index, model_id in enumerate(model_ids)}} for index, provider_id in enumerate(provider_ids)}
     source = workspace / ".boxteam/workspace.jsonc"
-    write_json(source, {"config_version": 6, "extends": "user:workspace_local", "settings": {"workspace": {
+    write_json(source, {"config_version": 7, "extends": "user:workspace_local", "settings": {"workspace": {
         "llm": {"providers": providers, "model_plans": {"default": {"fallbacks": []}}},
         "runtime": {"gateway": {"connection": {"url": base_url}}},
     }}})

@@ -10,12 +10,12 @@ import pytest
 from app.core.mounted_workspaces import MountedWorkspace
 from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceTarget
 from app.gateway.runtime import local_workspace
-from app.gateway.runtime.controller import GatewayWorkspaceRuntimeController
 from app.gateway.runtime.managed_backend import (
     ManagedBackendContract,
     ManagedBackendMember,
 )
 from app.gateway.runtime.workspace import WorkspaceRuntime
+from app.schemas.internal_v2.config import ConfigPendingHealthProofRequest
 
 GATEWAY_ID = "gateway_00000000000040008000000000000001"
 
@@ -33,7 +33,7 @@ def invalid_backend_identity(request: pytest.FixtureRequest) -> str:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("entry", ["wait", "config-wait", "proxy"])
+@pytest.mark.parametrize("entry", ["wait", "proxy"])
 async def test_invalid_bound_identity_is_rejected_without_io_or_public_input(
     invalid_backend_identity: str, entry: str, tmp_path: Path,
     registry: GatewayWorkspaceRegistry,
@@ -47,8 +47,6 @@ async def test_invalid_bound_identity_is_rejected_without_io_or_public_input(
     with pytest.raises(expected_type) as caught:
         if entry == "wait":
             await local_workspace.wait_for_workspace_health(URL, invalid_backend_identity)
-        elif entry == "config-wait":
-            await local_workspace.wait_for_workspace_config_proof(URL, None, workspace_id=invalid_backend_identity, expected_proof={})
         elif entry == "proxy":
             registry.target_request_headers(WorkspaceTarget(gateway_id=GATEWAY_ID,
                 workspace_id=invalid_backend_identity, name="目标", root_path=str(tmp_path),
@@ -93,7 +91,7 @@ def registry(tmp_path: Path) -> GatewayWorkspaceRegistry:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("entry", ["wait", "config-wait", "pending", "list"])
+@pytest.mark.parametrize("entry", ["wait", "list"])
 async def test_invalid_health_identity_is_rejected_before_followup_publication(
     health_http: list[httpx.Request], registry: GatewayWorkspaceRegistry,
     invalid_identity: object, entry: str, tmp_path: Path, caplog: pytest.LogCaptureFixture,
@@ -118,17 +116,7 @@ async def test_invalid_health_identity_is_rejected_before_followup_publication(
         assert "private-health-marker" not in item.model_dump_json()
     else:
         with pytest.raises(RuntimeError) as failure:
-            if entry == "wait":
-                await local_workspace.wait_for_workspace_health(URL, UUID)
-            elif entry == "config-wait":
-                await local_workspace.wait_for_workspace_config_proof(
-                    URL, None, workspace_id=UUID, expected_proof={},
-                )
-            elif entry == "pending":
-                controller = GatewayWorkspaceRuntimeController(registry=registry, project_root=tmp_path, log_dir=tmp_path)
-                await controller._resolve_pending_restart(target, candidate_ref="pending", request_id="health-test")
-            else:
-                pytest.fail(f"未支持的入口: {entry}")
+            await local_workspace.wait_for_workspace_health(URL, UUID)
         message = str(failure.value)
         assert "backend UUID 不匹配" in message and f"expected={UUID}" in message
         assert "actual=" not in message and "private-health-marker" not in message
@@ -158,30 +146,28 @@ def test_group_proof_reports_field_without_copying_bad_values(
 
 
 @pytest.fixture
-def startup_contract() -> dict[str, object]:
-    return {"fencing_token": "token-test", "candidate_id": "candidate-test", "pending_revision": 7,
-            "candidate_digest": "candidate-digest", "effective_digest": "effective-digest",
-            "target_generation": "generation-test", "secret_binding_digest": "binding-digest"}
+def expected_proof() -> ConfigPendingHealthProofRequest:
+    return ConfigPendingHealthProofRequest(
+        config_domain="workspace", loaded_source="pending", candidate_id="candidate-test", loaded_commit_revision=7,
+        candidate_digest="candidate-digest", effective_digest="effective-digest", secret_binding_digest="binding-digest",
+        generation_id="generation-test", fencing_token_digest="fence-digest",
+    )
 
 
 def test_group_config_proof_reports_field_without_copying_bad_values(
-    backend_contract: ManagedBackendContract, tmp_path: Path, startup_contract: dict[str, object], caplog: pytest.LogCaptureFixture,
+    tmp_path: Path, expected_proof: ConfigPendingHealthProofRequest, caplog: pytest.LogCaptureFixture,
 ) -> None:
-    proof = local_workspace.workspace_config_proof_expectation(startup_contract)
+    proof = expected_proof.model_dump()
     proof["candidate_id"] = str(tmp_path / "private-health-marker")
-    payload = {"backend_id": UUID, "workspace_id": UUID, "backend_generation": "generation-test", "mount_manifest_digest": "manifest-test", "status": "ok", "process_id": 123, "config_proof": proof}
     with pytest.raises(RuntimeError) as failure:
-        local_workspace._validate_group_health(
-            payload, backend_contract, MountedWorkspace(UUID, tmp_path), backend_id=UUID, manifest_digest="manifest-test", startup_contract=startup_contract,
-        )
+        local_workspace._validate_config_proof(proof, expected_proof)
     assert str(failure.value) == "Workspace config proof 不匹配: candidate_id"
     assert "private-health-marker" in caplog.text
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("entry", ["wait", "config-wait"])
 async def test_failed_http_body_remains_in_logs_only(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture, entry: str,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture,
 ) -> None:
     client = httpx.AsyncClient
     body = str(tmp_path / "private-health-marker")
@@ -190,11 +176,6 @@ async def test_failed_http_body_remains_in_logs_only(
     ))
     monkeypatch.setattr(local_workspace, "GATEWAY_PROCESS_READY_TIMEOUT_SECONDS", 0.02)
     with pytest.raises(TimeoutError) as failure:
-        if entry == "wait":
-            await local_workspace.wait_for_workspace_health(URL, UUID, poll_interval_seconds=0.03)
-        elif entry == "config-wait":
-            await local_workspace.wait_for_workspace_config_proof(
-                URL, None, workspace_id=UUID, expected_proof={}, poll_interval_seconds=0.03,
-            )
+        await local_workspace.wait_for_workspace_health(URL, UUID, poll_interval_seconds=0.03)
     assert "503" in str(failure.value)
     assert body not in str(failure.value) and body in caplog.text

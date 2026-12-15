@@ -80,7 +80,7 @@ async def provider_case(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Asyn
     providers = {f"edit-{name}": {"config_ref": f"#/profiles/{name}",
         "models": {"main": {"model": f"{name}-model", "config_ref": f"context:provider/edit-{name}"}}}
         for name in options}
-    payload = {"config_version": 6, "extends": "builtin:workspace", "settings": {"workspace": {
+    payload = {"config_version": 7, "extends": "builtin:workspace", "settings": {"workspace": {
         "llm": {"providers": providers, "model_plans": {
             "edit-main": {"name": "编辑测试", "primary": PRIMARY, "fallbacks": [FALLBACK]},
         }}, "default_agent": "default",
@@ -207,7 +207,7 @@ async def test_agent_source_crud_and_remove_override_reveal_lower_definition(
     assert [(model["provider_id"], model["model_id"]) for model in runtime["models"]] == [("edit-primary", "main"), ("edit-fallback", "main")]
 
     workspace_url = "/api/v1/config/sources/workspace_root_mutable_override"
-    override = {"config_version": 6, "extends": "user:workspace_local", "settings": {"workspace": {"agents": {"deep_agent": {
+    override = {"config_version": 7, "extends": "user:workspace_local", "settings": {"workspace": {"agents": {"deep_agent": {
         "name": "本工作区显示名", "instructions": {"system_prompt": "本工作区提示词"},
     }}}}}
     saved = await case.save(override, "agent-override", url=workspace_url)
@@ -392,7 +392,7 @@ async def test_selected_model_preflight_reports_values_and_both_origins_without_
     await case.save(payload, "inspection-lower-source")
     workspace_url = "/api/v1/config/sources/workspace_root_mutable_override"
     document = await case.document(url=workspace_url)
-    draft = {"config_version": 6, "extends": "user:workspace_local", "settings": {"workspace": {
+    draft = {"config_version": 7, "extends": "user:workspace_local", "settings": {"workspace": {
         "llm": {"providers": {"edit-primary": {"config_ref": "#/profiles/draft-provider",
             "models": {"main": {"config_ref": "#/profiles/draft-model"}},
         }}}}}, "profiles": {
@@ -537,7 +537,7 @@ async def test_descendant_cannot_hide_invalid_member_parameters_in_shared_source
 
     external = case.source.with_name("provider-options.jsonc")
     external.write_text(json.dumps({
-        "config_version": 6, "extends": "builtin:workspace", "settings": {},
+        "config_version": 7, "extends": "builtin:workspace", "settings": {},
         "profiles": {"shared-responses": {"extends": "user:workspace#/profiles/primary", "settings": {
             "model_options": {"api_mode": {"protocol": "responses", "model_info": {}, "supports_reasoning": {}}},
         }}},
@@ -569,7 +569,7 @@ async def test_active_model_origins_survive_source_changes_and_service_restart(
     document = await case.document(url=workspace_url)
     original_revision = document["active_revision"]
     temperature = 0.75 if pending else 0.25
-    draft = {"config_version": 6, "extends": "user:workspace_local", "settings": {"workspace": {
+    draft = {"config_version": 7, "extends": "user:workspace_local", "settings": {"workspace": {
         "llm": {"providers": {"edit-primary": {"config_ref": "#/profiles/workspace-primary"}}}}},
         "profiles": {"workspace-primary": {"extends": "user:workspace#/profiles/primary", "settings": {
             "model_options": {"request_options": {"parameters": {"temperature": temperature}}},
@@ -802,7 +802,7 @@ async def test_pending_restart_source_rechecks_current_defaults_before_effect(
     assert saved.json()["data"]["edit"]["state"] == "pending_restart"
     store = case.service._workspace_state_store
     pending = store.get_pending_config_candidate(config_domain="workspace", idempotency_key=request["idempotency_key"])
-    proof = case.service._pending_restart.build_pending_restart_health_proof(candidate_ref=pending.candidate_ref, pending=pending)
+    proof = case.service._pending_restart.build_pending_restart_health_proof(pending)
     case.service.set_workspace_default_model_plan("default", "edit-main")
     snapshot = case.service.get_snapshot()
     if resume == "startup":

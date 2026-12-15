@@ -20,16 +20,16 @@ import { errorMessage } from "../../utils/errorMessage";
 export type SessionResourceRefreshResult = "loaded" | "failed" | "stale";
 
 /** 可见资源面板只观察 owner 提交，清单通过原读取链刷新。 */
-export function useSessionResourceObservation({ apiPort, active, workspaceId, sessionId, refresh, onStatusChange }: {
+export function useSessionResourceObservation({ apiPort, active, workspaceRequestKey, sessionId, refresh, onStatusChange }: {
   apiPort: number;
   active: boolean;
-  workspaceId: string | null;
+  workspaceRequestKey: string | null;
   sessionId: string | null;
   refresh: (sessionId: string, options?: RefreshOptions) => Promise<SessionResourceRefreshResult>;
   onStatusChange: (message: string) => void;
 }): void {
   useEffect(() => {
-    if (!active || !sessionId || !workspaceId) return;
+    if (!active || !sessionId || !workspaceRequestKey) return;
     const controller = new AbortController();
     let reading = false, dirty = false;
     const changed = async () => {
@@ -43,27 +43,27 @@ export function useSessionResourceObservation({ apiPort, active, workspaceId, se
         } while (dirty && !controller.signal.aborted);
       } finally { reading = false; }
     };
-    void observeSessionResources(apiPort, workspaceId, sessionId, controller.signal, () => void changed()).catch(error => {
+    void observeSessionResources(apiPort, workspaceRequestKey, sessionId, controller.signal, () => void changed()).catch(error => {
       if (!controller.signal.aborted) onStatusChange(errorMessage(error));
     });
     return () => controller.abort();
-  }, [apiPort, active, workspaceId, sessionId, refresh, onStatusChange]);
+  }, [apiPort, active, workspaceRequestKey, sessionId, refresh, onStatusChange]);
 }
 
 
 export function useSessionResourceLoader({
   apiPort,
   currentSession,
-  workspaceId,
+  workspaceRequestKey,
   setState,
 }: {
   apiPort: number;
   currentSession: Session | null;
-  workspaceId: string | null;
+  workspaceRequestKey: string | null;
   setState: SetAppState;
 }) {
   const requestIdRef = useRef(0);
-  const ownerRef = useRef({ apiPort, workspaceId, sessionId: currentSession?.session_id });
+  const ownerRef = useRef({ apiPort, workspaceRequestKey, sessionId: currentSession?.session_id });
   const inFlightRefreshRef = useRef<{
     key: string;
     promise: Promise<SessionResourceRefreshResult>;
@@ -71,10 +71,10 @@ export function useSessionResourceLoader({
 
   if (
     ownerRef.current.apiPort !== apiPort
-    || ownerRef.current.workspaceId !== workspaceId
+    || ownerRef.current.workspaceRequestKey !== workspaceRequestKey
     || ownerRef.current.sessionId !== currentSession?.session_id
   ) {
-    ownerRef.current = { apiPort, workspaceId, sessionId: currentSession?.session_id };
+    ownerRef.current = { apiPort, workspaceRequestKey, sessionId: currentSession?.session_id };
     requestIdRef.current += 1;
     inFlightRefreshRef.current = null;
   }
@@ -88,8 +88,8 @@ export function useSessionResourceLoader({
   const readSessionResources = useCallback(
     async (sessionId: string, options: RefreshOptions, failureStatus: string | null) => {
       const owner = ownerRef.current;
-      if (owner.sessionId !== sessionId || owner.apiPort !== apiPort || owner.workspaceId !== workspaceId) return "stale" as const;
-      const requestKey = `${workspaceId ?? ""}:${sessionId}`;
+      if (owner.sessionId !== sessionId || owner.apiPort !== apiPort || owner.workspaceRequestKey !== workspaceRequestKey) return "stale" as const;
+      const requestKey = `${workspaceRequestKey ?? ""}:${sessionId}`;
       const existing = inFlightRefreshRef.current;
       // 控制失败必须新读 owner，不能复用动作之前已经在途的旧结果。
       if (failureStatus === null && !options.force && existing?.key === requestKey) {
@@ -111,7 +111,7 @@ export function useSessionResourceLoader({
         });
 
         try {
-          const resources = await getSessionResources(apiPort, sessionId, workspaceId);
+          const resources = await getSessionResources(apiPort, sessionId, workspaceRequestKey);
           if (ownerRef.current !== owner || requestId !== requestIdRef.current) return "stale";
           setState((prev) => {
             if (
@@ -169,7 +169,7 @@ export function useSessionResourceLoader({
         }
       }
     },
-    [apiPort, workspaceId, setState],
+    [apiPort, workspaceRequestKey, setState],
   );
 
   const refreshSessionResources = useCallback(
@@ -189,7 +189,7 @@ export function useSessionResourceLoader({
 
       const sessionId = currentSession.session_id;
       const owner = ownerRef.current;
-      if (owner.sessionId !== sessionId || owner.apiPort !== apiPort || owner.workspaceId !== workspaceId) {
+      if (owner.sessionId !== sessionId || owner.apiPort !== apiPort || owner.workspaceRequestKey !== workspaceRequestKey) {
         throw new Error("当前会话资源请求已失效");
       }
       const actionLabel = actionLabelForKind(kind, action);
@@ -206,7 +206,7 @@ export function useSessionResourceLoader({
           kind,
           resourceId,
           action,
-          workspaceId,
+          workspaceRequestKey,
         );
       } catch (error) {
         const message = errorMessage(error);
@@ -250,7 +250,7 @@ export function useSessionResourceLoader({
       // 被作废的清单可能还承载其它资源的提交通知，沿原入口补一次当前快照。
       if (interruptedRead) await readSessionResources(sessionId, { silent: true }, null);
     },
-    [apiPort, currentSession, workspaceId, setState, readSessionResources],
+    [apiPort, currentSession, workspaceRequestKey, setState, readSessionResources],
   );
 
   return {

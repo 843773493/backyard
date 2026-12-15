@@ -338,9 +338,9 @@ def test_preview_diagnostics_keep_uri_and_original_error_in_logs(
     if error_kind == "native":
         assert "errno=13" in detail and "winerror=5" in detail
     assert "private" not in str(built)
-    (log,) = [record for record in caplog.records if record.exc_info and record.exc_info[1] is error]
-    assert log.exc_info and log.exc_info[1] is error and private in str(log.exc_info[1])
-    assert log.exc_text and private in log.exc_text
+    (log,) = [record for record in caplog.records if f"file_id={uri}, stage={media}_preview" in record.getMessage()]
+    assert log.exc_info is None
+    assert type(error).__name__ in log.getMessage() and private in log.getMessage()
     if failed_log:
         assert detail.endswith(", diagnostic_sink_error=NotADirectoryError")
         assert diagnostic_sink.errors and all(item.errno == errno.ENOTDIR for item in diagnostic_sink.errors)

@@ -174,6 +174,7 @@ async function main() {
           rows: payload.rows,
           command: payload.command,
           args: payload.args,
+          independent: payload.independent,
         });
         sendJson(response, 200, { data: terminal });
         return;
@@ -185,7 +186,9 @@ async function main() {
         const action = terminalMatch[2] || "";
 
         if (request.method === "GET" && !action) {
-          sendJson(response, 200, { data: manager.get(terminalId).snapshot() });
+          const terminal = manager.get(terminalId);
+          if (terminal.independent) await terminal.refreshIndependent();
+          sendJson(response, 200, { data: terminal.snapshot() });
           return;
         }
 
@@ -311,6 +314,7 @@ async function main() {
         ...(error.creationReceipt ? { creation_receipt: error.creationReceipt } : {}),
         ...(error.code === "terminal_workspace_execution_limit_exceeded" ? { code: error.code, limit: error.limit } : {}),
         ...(error.code === "terminal_input_not_accepted" ? { code: error.code } : {}),
+        ...(error.code?.startsWith("terminal_independent_") ? { code: error.code } : {}),
       });
     }
   });

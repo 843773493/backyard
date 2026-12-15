@@ -148,6 +148,9 @@ class _Store:
 
 
 class _Jobs:
+    def pending_thread_settlements(self):
+        return {}
+
     def advancement_paused(self, session_id, thread_id):
         return (session_id, thread_id) in self.paused_threads
 
@@ -774,7 +777,7 @@ async def test_terminal_work_uses_the_observed_job_after_registry_removal(goal_r
 
     monkeypatch.setattr(job_service, "get", removed)
     async with asyncio.timeout(1):
-        while goal_runtime._application_work or goal_runtime._inflight:
+        while goal_runtime._job_observations or goal_runtime._application_work or goal_runtime._inflight:
             await asyncio.sleep(0)
     goal_runtime.assert_healthy()
     current = await goal_service.get("sess_1")

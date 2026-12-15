@@ -11,6 +11,38 @@ from app.schemas.internal_v2.session_navigation.thread_search import (
 )
 from app.schemas.internal_v2.trace_search import TraceMatchDTO
 
+MessageSearchScope = Literal["user", "final", "assistant"]
+
+
+class TurnMessageSearchAnchor(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    item_id: str | None = Field(default=None, min_length=1, max_length=256)
+    turn_id: str | None = Field(default=None, min_length=1, max_length=256)
+    codepoint: int | None = Field(default=None, ge=0)
+
+    @model_validator(mode="after")
+    def validate_anchor(self) -> "TurnMessageSearchAnchor":
+        if (self.item_id is None) == (self.turn_id is None):
+            raise ValueError("正文搜索起点须指定一个 Item 或 Turn")
+        if self.codepoint is not None and self.item_id is None:
+            raise ValueError("正文搜索字符位置须绑定 Item")
+        return self
+
+
+class TurnMessageSearchNavigation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    direction: Literal["before", "after"]
+    scopes: list[MessageSearchScope] = Field(min_length=1, max_length=3)
+    anchor: TurnMessageSearchAnchor | None = None
+
+    @model_validator(mode="after")
+    def validate_scopes(self) -> "TurnMessageSearchNavigation":
+        if len(set(self.scopes)) != len(self.scopes):
+            raise ValueError("正文搜索范围重复")
+        return self
+
 
 class TurnMessageSearchRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -19,6 +51,16 @@ class TurnMessageSearchRequest(BaseModel):
     limit: int = Field(default=50, ge=1, le=100)
     cursor: str | None = Field(default=None, min_length=1, max_length=16384)
     category: Literal["message", "tool_result"] = "message"
+    navigation: TurnMessageSearchNavigation | None = None
+
+    @model_validator(mode="after")
+    def validate_navigation(self) -> "TurnMessageSearchRequest":
+        if self.navigation is not None:
+            if self.category != "message":
+                raise ValueError("Thread 定位查找只支持对话正文")
+            if self.cursor is not None and self.navigation.anchor is not None:
+                raise ValueError("续查游标和正文搜索起点不能同时指定")
+        return self
 
 
 class TurnMessageReferenceDTO(BaseModel):

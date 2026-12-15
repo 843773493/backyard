@@ -20,6 +20,7 @@ from app.container import AppContainer
 from app.core.identifier import create_prefixed_id
 from app.core.trace_middleware import TraceMiddleware
 from app.gateway.registry import GatewayWorkspaceRegistry
+from app.gateway.runtime.service_plugins.runtime import GatewayPluginRuntime, PluginServiceEndpoint
 from app.gateway.server import service_plugin_proxy
 from app.schemas.gateway.service_plugin import PluginDebuggerContribution
 from app.schemas.internal_v2.node_debug import (
@@ -102,30 +103,40 @@ async def debug_gateway(
     slot = SimpleNamespace(
         revision=binding.declaration_revision,
         declaration=SimpleNamespace(contributes=SimpleNamespace(debuggers=[debugger])),
-    )
-    package = SimpleNamespace(
-        digest=binding.package_digest, manifest=SimpleNamespace(extension_contract_version=1),
+        receipt=SimpleNamespace(extension_contract_version=1),
     )
     ports = integration_ports_for_file(Path(request.node.path))
     gateway_port, plugin_port = ports.port("gateway"), ports.port("debug-plugin")
     retired = asyncio.Event()
 
-    def service(target, *, service_id, instance_id, websocket):
+    def ready_slot(target, instance_id):
         assert (target.package_id, target.plugin_id, target.workspace_id) == key
         assert target.package_version == binding.package_version
-        assert (service_id, instance_id, websocket) == (binding.service_id, binding.instance_id, True)
+        assert instance_id == binding.instance_id
         if not probe.available:
             raise LookupError("原调试插件暂不可连接")
-        return f"http://127.0.0.1:{plugin_port}/services/dap", "test-token", retired, binding.package_digest
+        return slot
+
+    def service_endpoint(selected_slot, service_id, *, websocket):
+        assert selected_slot is slot and (service_id, websocket) == (binding.service_id, True)
+        return PluginServiceEndpoint(
+            url=f"{slot.base_url}/services/dap", token="test-token", stopped=retired,
+            instance_id=binding.instance_id, package_digest=binding.package_digest,
+        )
+
+    slot.base_url = f"http://127.0.0.1:{plugin_port}"
+    runtime = Mock(spec=GatewayPluginRuntime, gateway_id=binding.gateway_id)
+    runtime._ready_slot.side_effect = ready_slot
+    runtime._service_endpoint.side_effect = service_endpoint
+    runtime.debug_control_endpoint.side_effect = lambda target, instance: GatewayPluginRuntime.debug_control_endpoint(
+        runtime, target, instance,
+    )
 
     app = FastAPI()
     app.add_middleware(TraceMiddleware)
     service_plugin_proxy.register_service_plugin_proxy(app, {})
     app.state.registry = registry
-    app.state.service_plugins = SimpleNamespace(
-        key=lambda _: key, slots={key: slot}, service=service,
-        packages=SimpleNamespace(get=lambda *_: package),
-    )
+    app.state.service_plugins = runtime
     monkeypatch.setattr(container.node_debug_service, "_gateway_connection", GatewayTransportConnection(
         gateway_url=f"http://127.0.0.1:{gateway_port}", timeout_seconds=3,
     ))

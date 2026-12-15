@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 from app.core.shielded_cleanup import run_sync_shielded
 from app.schemas.internal_v2.user_question import (
     UserQuestionPageDTO,
@@ -53,16 +55,21 @@ class UserQuestionService:
             await self.assert_main_agent(session_id, thread_id)
             result = await run_sync_shielded(self.store.create, session_id, thread_id,
                 question_id=question_id, markdown=markdown, model_call_id=model_call_id, turn_id=turn_id)
-            channel = self.events.find_channel(channel_name("user.questions", f"{session_id}:{thread_id}"))
-            if channel is not None:
-                channel.publish(True)
+            self._publish(session_id, thread_id, True)
             return result
 
     async def delete(self, session_id: str, thread_id: str, question_id: str | None = None) -> UserQuestionSummaryDTO:
-        async with self.sessions.session_write_admission(session_id):
+        async with self.sessions.session_write_admission(session_id, thread_id=thread_id):
             await self.sessions.resolve_thread(session_id, thread_id)
-            summary = await run_sync_shielded(self.store.delete, session_id, thread_id, question_id)
-            channel = self.events.find_channel(channel_name("user.questions", f"{session_id}:{thread_id}"))
-            if channel is not None:
-                channel.publish(True)
+            try:
+                summary = await run_sync_shielded(self.store.delete, session_id, thread_id, question_id)
+            except asyncio.CancelledError:
+                self._publish(session_id, thread_id, True)
+                raise
+            self._publish(session_id, thread_id, summary)
             return summary
+
+    def _publish(self, session_id: str, thread_id: str, event: UserQuestionSummaryDTO | bool) -> None:
+        channel = self.events.find_channel(channel_name("user.questions", f"{session_id}:{thread_id}"))
+        if channel is not None:
+            channel.publish(event)

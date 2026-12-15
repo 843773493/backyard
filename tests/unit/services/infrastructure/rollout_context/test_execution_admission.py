@@ -600,7 +600,10 @@ def test_execution_output_excludes_typed_shadows_after_restart(
 @pytest.mark.parametrize("invalid_calls", [[], [{
     "id": "invalid", "name": "read", "args": "{private-arguments", "error": "invalid JSON", "type": "invalid_tool_call",
 }]])
-def test_execution_output_reads_selected_members_without_reconstructing_incomplete_group(saver, invalid_calls) -> None:
+@pytest.mark.parametrize("with_tool_call", [False, True])
+def test_execution_output_reads_selected_members_without_reconstructing_incomplete_group(
+    saver, invalid_calls, with_tool_call,
+) -> None:
     thread_id = saver._storage.storage.main_thread_id(SESSION_ID)
     intent = InternalExecutionIntent(message_id="output-group-input", execution_id="output-group-execution",
                                      admission_idempotency_key="output-group")
@@ -608,22 +611,42 @@ def test_execution_output_reads_selected_members_without_reconstructing_incomple
         SESSION_ID, thread_id=thread_id, job_id="output-group-job", intent=intent,
         message=_internal_notice(intent.message_id),
     )
-    message = AIMessage(id="output-group-message", content=[
-        {"type": "thinking", "thinking": "不得进入输出的私有思考", "signature": "private-signature"},
-        {"type": "text", "text": "第一段"}, {"type": "text", "text": "第二段"},
-    ], invalid_tool_calls=invalid_calls, response_metadata={"model_call_id": "output-group-model"})
+    model_call_id = "output-group-model"
+    message = AIMessage(
+        id="output-group-message",
+        content=[
+            {"type": "thinking", "thinking": "不得进入输出的私有思考", "signature": "private-signature"},
+            {"type": "text", "text": "第一段"}, {"type": "text", "text": "第二段"},
+        ],
+        tool_calls=[{"id": "read-file", "name": "read", "args": {"path": "notes.md"}}] if with_tool_call else [],
+        invalid_tool_calls=invalid_calls,
+        response_metadata={
+            "model_call_id": model_call_id,
+            "content_part_refs": [{"id": "first-text", "index": 1, "type": "text"}],
+        },
+    )
+    stream = CanonicalItemRecord.create(
+        item_sequence=1, item_id="stream-output-group-first-text", semantic_kind="assistant_output",
+        payload_kind="text", status="completed", payload="第一段", wire_role="assistant",
+        producer_ref={"producer_kind": "provider", "producer_id": model_call_id,
+                      "invocation_id": admission.execution_id},
+        projection_identity=ItemProjectionIdentity(
+            model_call_id=model_call_id, block_id=f"{model_call_id}:block:first-text", block_index=1,
+        ),
+    )
     items = saver._storage.storage._codec().items_for_message(
-        message, item_sequence=1, message_id=message.id, turn_id=None,
+        message, item_sequence=2, message_id=message.id, turn_id=None,
         execution_id=admission.execution_id, timestamp="2026-11-23T00:00:00Z",
     )
     with (
         session_thread_owner_scope(MutationIntentOwner(SESSION_ID, thread_id), langgraph_thread_id=thread_id),
         execution_admission_scope(admission, langgraph_thread_id=thread_id),
     ):
-        saver.append_items(SESSION_ID, items, thread_id=thread_id)
+        saver.append_items(SESSION_ID, (stream, *items), thread_id=thread_id)
+    last_output = next(item for item in reversed(items) if item.semantic_kind == "assistant_output")
     expected = ("第一段\n第二段", InternalDisplayProvenance(
         source_session_id=SESSION_ID, source_thread_id=thread_id,
-        source_execution_id=admission.execution_id, source_item_id=items[-1].item_id,
+        source_execution_id=admission.execution_id, source_item_id=last_output.item_id,
     ))
     assert saver.execution_output(SESSION_ID, thread_id, admission.execution_id) == expected
     with RolloutCheckpointSaver(saver._storage.storage.sessions_dir) as cold:
@@ -831,6 +854,37 @@ def test_job_admission_lookup_keeps_session_owner_and_nullable_turn(
             thread_id=admission.thread_id,
             job_id=admission.job_id,
         ) == admission
+
+
+@pytest.mark.parametrize("correction_has_failure", [False, True])
+@pytest.mark.parametrize("turnless", [False, True])
+def test_timeout_correction_preserves_same_execution_failure(
+    saver: RolloutCheckpointSaver, notice_turn_factory: Callable[[str], ExecutionAdmission],
+    correction_has_failure: bool, turnless: bool,
+) -> None:
+    if turnless:
+        thread_id = saver._storage.storage.main_thread_id(SESSION_ID)
+        intent = InternalExecutionIntent("timeout-input", "timeout-execution", "timeout-admission")
+        admission = saver.admit_internal_execution(
+            SESSION_ID, thread_id=thread_id, job_id="timeout-job",
+            intent=intent, message=_internal_notice(intent.message_id),
+        )
+    else:
+        admission = notice_turn_factory("timeout-correction")
+    failure = {"code": "job_timeout", "message": "Job 长时间没有真实进展"}
+    saver.mark_execution_lost(
+        SESSION_ID, thread_id=admission.thread_id, turn_id=admission.turn_id,
+        execution_id=admission.execution_id, reason="job_timeout", failure=failure,
+    )
+    detailed = {"code": "job_timeout", "message": "Job 连续 600 秒没有真实进展，已停止"}
+    assert saver.mark_job_terminal_status(
+        session_id=SESSION_ID, thread_id=admission.thread_id, job_id=admission.job_id,
+        status="timed_out", failure=detailed if correction_has_failure else None,
+    )
+    with RolloutCheckpointSaver(saver._storage.storage.sessions_dir) as cold:
+        result = cold.execution_terminal_result(admission)
+        assert result is not None and result.outcome == "interrupted"
+        assert result.failure == (detailed if correction_has_failure else failure)
 
 
 def test_turnless_failure_is_kept_in_original_terminal_commit(saver: RolloutCheckpointSaver) -> None:

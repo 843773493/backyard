@@ -27,7 +27,6 @@ from app.gateway.federation.policy import (
 )
 from app.gateway.federation.rpc import FederationRpcService
 from app.gateway.federation.workspace_port import (
-    WorkspaceCatalogPort,
     WorkspaceSessionMainPort,
 )
 from app.gateway.registry import GatewayWorkspaceRegistry
@@ -79,8 +78,6 @@ def _refresh_federation_workspace_ports(
 ) -> None:
     """把本地工作区 backend_url 注入联邦只读端口；远端子工作区不参与。"""
 
-    if not isinstance(service.catalog, WorkspaceCatalogPort):
-        return
     if not isinstance(service.session_main, WorkspaceSessionMainPort):
         return
     local_workspaces: list[tuple[str, str]] = []
@@ -94,7 +91,6 @@ def _refresh_federation_workspace_ports(
             (target.workspace_id, backend_url)
         )
     projected = tuple(local_workspaces)
-    service.catalog.project_workspaces(projected)
     service.session_main.project_workspaces(projected)
 
 

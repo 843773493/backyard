@@ -11,6 +11,7 @@ src/
 ├── logging/                Launcher 输出和服务日志
 ├── cli.mjs                 命令分发与 runtime 消费
 ├── config-bootstrap.mjs    用户级配置初始化
+├── runtime-command.mjs     通过本机运行时捕获有限命令输出
 ├── detached-process.mjs    detached 子进程创建与终止
 ├── doctor.mjs              安装和运行时诊断
 ├── federation-token.mjs    配对凭证签发命令
@@ -45,7 +46,7 @@ gateway/
 
 `config-bootstrap.test.mjs`和`federation-token.test.mjs`的路径输入分别位于各自`out/tests/packages/launcher/src/<测试名>/workspace/`下，包含中文和空格。输入和预期均按宿主路径规则构造；spawn为替身，只验证命令接线与返回值，不创建这些目录、不初始化用户配置或签发真实令牌。
 
-两个Python命令入口将子进程创建失败与命令非零退出分开：`spawnSync`返回的`error`作为包装异常的`cause`原样保留，供调用方定位错误码、路径和底层堆栈；原有文案及stderr处理保持。对应测试注入ENOENT、EACCES和ETIMEDOUT，断言异常身份和完整文案，不执行Python、不证明原生平台的权限或超时行为，也不为这些命令新增超时预算。
+配置初始化、配对凭证签发和 Node 版本诊断使用 Launcher 运行代的公共监督器，等待实际退出和有限标准流读完。npm 切换恢复预检使用原代配置源码。两个 Python 命令保留启动失败的原始异常，以及非零退出的退出码和 stderr。
 
 `configuration/runtime-discovery.test.mjs`用宿主路径规则构造虚拟路径、注入resolver，验证显式manifest优先级和Linux/Windows目标包选择；`configuration/runtime-manifest.test.mjs`用内存manifest和虚拟路径核字段校验、相对路径解析与Node来源。两者不创建目录、不加载发行包或读写运行时资源。
 

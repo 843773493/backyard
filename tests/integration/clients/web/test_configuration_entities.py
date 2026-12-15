@@ -18,6 +18,7 @@ from tests.harness.python.web_workbench import (
 )
 from tests.support.mcp.plugin_lifecycle import McpPluginCase
 from tests.support.paths import chromium_temporary_environment
+from tests.support.plugin_package import install_plugin_async
 
 
 @pytest.fixture(autouse=True)
@@ -76,3 +77,15 @@ async def test_configuration_entities_use_original_source_model(mcp_plugin_case:
 @pytest.mark.parametrize("mcp_plugin_case", ["user:workspace_local"], indirect=True, ids=["explicit-user-chain"])
 async def test_configuration_entities_create_codex_provider(mcp_plugin_case: McpPluginCase) -> None:
     await _run_browser(mcp_plugin_case, "configuration_entities_codex.mjs")
+
+
+@pytest.mark.parametrize("mcp_plugin_case", ["user:workspace_local"], indirect=True, ids=["management"])
+async def test_workbench_management_layout(mcp_plugin_case: McpPluginCase) -> None:
+    case = mcp_plugin_case
+    if os.getenv("BOXTEAM_ENTITIES_CONTRAST") == "1":
+        archive = case.context.artifacts_dir / "alpine-lake.zip"
+        await asyncio.to_thread(subprocess.run, ["bun", "scripts/plugins/pack-alpine-lake.mjs", "--output", str(archive)],
+            cwd=case.context.project_root, check=True, timeout=60)
+        await install_plugin_async(lambda path, data: case.client.post(path, json=data),
+            gateway_id=case.gateway_id, path=str(archive))
+    await _run_browser(case, "management_layout.mjs")

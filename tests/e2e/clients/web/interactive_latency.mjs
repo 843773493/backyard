@@ -108,7 +108,8 @@ try {
     await expect(dialog).toBeVisible();
     const reloadStarted = performance.now();
     await Promise.all([page.waitForEvent('domcontentloaded'), dialog.getByRole('button', { name: /重新加载|重载|Reload/ }).click()]);
-    await expect(page.getByRole('button', { name: 'Refresh resource tree', exact: true })).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByRole('region', { name: 'Workspace and session explorer', exact: true }))
+      .toBeVisible({ timeout: 30_000 });
     result.languageReloadMs = performance.now() - reloadStarted;
   } else await page.keyboard.press('Escape');
   await expect(page.locator('html')).toHaveAttribute('lang', locale === 'en' ? 'en' : 'zh-Hans');

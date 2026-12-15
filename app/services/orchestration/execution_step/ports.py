@@ -7,7 +7,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
-from app.services.orchestration.event_stream.contracts import AgentEventSource
+from app.services.orchestration.event_stream.contracts import (
+    AgentEventSource,
+    SuccessfulToolCall,
+)
 from app.services.orchestration.thread_residency import ThreadRuntimeLease
 
 if TYPE_CHECKING:
@@ -51,9 +54,18 @@ class StepAgentFactory(Protocol):
         execution_overrides: Mapping[str, bool],
         model_visibility_overrides: Mapping[str, bool],
         model_plan: Mapping[str, object],
-        include_team_tools: bool,
         graph_binding: GraphBinding,
     ) -> ThreadRuntimeLease[StepAgentRuntime]: ...
+
+
+@dataclass(frozen=True, slots=True)
+class CompletionObligation:
+    kind: str
+    accepts: Callable[[SuccessfulToolCall], bool]
+    reminder: Callable[[int], str]
+    retry_status: str
+    failure: str
+    metadata: Mapping[str, object]
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,6 +86,7 @@ class StepExecutionPorts:
     control_inbox_state_path: Callable[[str, str], Path]
     checkpointer_provider: Callable[[], RolloutCheckpointSaver]
     tool_approvals: ToolApprovalService
+    completion_obligation: Callable[[str, Mapping[str, object]], CompletionObligation | None]
     external_resource_leases: ExternalResourceLeaseLedger | None = None
     model_timeout_seconds: float | None = None
     gateway_channel_client: GatewayChannelClient | None = None

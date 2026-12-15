@@ -41,7 +41,7 @@
     "sdk:node:build": "node sdk/node/build.mjs",
     "sdk:node:watch": "node sdk/node/build.mjs --watch",
     "sdk:node:check": "node sdk/node/build.mjs --check",
-    "postinstall": "node sdk/node/build.mjs && node scripts/build-ripgrep.mjs && node scripts/build-browser-window-client.mjs"
+    "postinstall": "node sdk/node/build.mjs && node scripts/build-ripgrep.mjs && node scripts/build-browser-window-client.mjs && bun scripts/build-process-runtime.mjs"
   },
   "devDependencies": {
     "@axe-core/playwright": "4.14.1",
@@ -64,8 +64,6 @@
     "http-proxy-3": "1.23.3",
     "json-schema-to-typescript": "^15.0.4",
     "jsonc-parser": "^3.3.1",
-    "node-gyp": "10.3.1",
-    "node-pty": "^1.1.0",
     "open": "11.0.4",
     "openapi-typescript": "^7.13.0",
     "playwright": "^1.61.1",

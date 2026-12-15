@@ -11,9 +11,9 @@ const fixtureApplicationRoot = path.join(fixtureRoot, "application");
 const fixtureBoxteamHome = path.join(fixtureRoot, "boxteams");
 
 describe("federation token", () => {
-  test("使用内置 Python 签发令牌", () => {
+  test("使用内置 Python 签发令牌", async () => {
     const calls = [];
-    const output = issueFederationToken({
+    const output = await issueFederationToken({
       runtime: {
         pythonExecutable: fixturePythonExecutable,
         applicationRoot: fixtureApplicationRoot,
@@ -28,9 +28,9 @@ describe("federation token", () => {
         "gateway_remote",
         "--json",
       ],
-      spawnSyncImpl(command, args, options) {
+      async captureCommand([command, ...args], options) {
         calls.push({ command, args, options });
-        return { status: 0, stdout: '{"token":"secret"}\n', stderr: "" };
+        return { stdout: '{"token":"secret"}\n', stderr: "" };
       },
     });
 
@@ -41,38 +41,36 @@ describe("federation token", () => {
     expect(output).toBe('{"token":"secret"}');
   });
 
-  test("签发失败不会静默继续", () => {
-    expect(() =>
-      issueFederationToken({
-        runtime: {
-          pythonExecutable: fixturePythonExecutable,
-          applicationRoot: fixtureApplicationRoot,
-        },
-        environment: {},
-        args: [],
-        spawnSyncImpl() {
-          return { status: 2, stdout: "", stderr: "missing arguments" };
-        },
-      }),
-    ).toThrow("missing arguments");
+  test("签发失败不会静默继续", async () => {
+    await expect(issueFederationToken({
+      runtime: {
+        pythonExecutable: fixturePythonExecutable,
+        applicationRoot: fixtureApplicationRoot,
+      },
+      environment: {},
+      args: [],
+      async captureCommand() {
+        throw Object.assign(new Error("命令失败"), { code: 2, stderr: "missing arguments" });
+      },
+    })).rejects.toThrow("missing arguments");
   });
 
   for (const code of ["ENOENT", "EACCES", "ETIMEDOUT"]) {
-    test(`内置 Python 启动失败保留${code}原始原因`, () => {
+    test(`内置 Python 启动失败保留${code}原始原因`, async () => {
       const failure = Object.assign(new Error(`spawn ${code}`), {
-        code, path: fixturePythonExecutable, syscall: "spawnSync",
+        code, path: fixturePythonExecutable, syscall: "spawn",
       });
       let observed;
       try {
-        issueFederationToken({
+        await issueFederationToken({
           runtime: {
             pythonExecutable: fixturePythonExecutable,
             applicationRoot: fixtureApplicationRoot,
           },
           environment: { BOXTEAM_HOME: fixtureBoxteamHome },
           args: [],
-          spawnSyncImpl() {
-            return { error: failure, status: null, stdout: "", stderr: "" };
+          async captureCommand() {
+            throw failure;
           },
         });
       } catch (error) {

@@ -355,7 +355,7 @@ def compile_prefix_context(
         # 来源当前仍处于回退目标的版本时，完整保留其已选基准与后续增量。
         # 这样旧增量在回退点之前的原帧仍可参与逐字节前缀复用。
         owner_sources = {identity for identity, source in source_by_id.items()
-                         if source.replaces_retained_history or identity == MCP_GUIDANCE_SOURCE_ID}
+                         if source.descriptor.replaces_retained_history}
         for identity, history in index_source_frames(rewind_binding.prefix.state.frames, owner_sources).items():
             source_refs = frozenset((ref.ref_id, ref.source_revision) for _, ref in history)
             if (history[-1][1].source_revision == source_by_id[identity].revision and source_refs <= rewind_source_refs
@@ -441,7 +441,7 @@ def compile_prefix_context(
         root_revisions = {source.source_identity: source.revision for source in (() if root is None else root.sources)}
         materialized = set(root_revisions) & set(source_by_id)
         materialized.update(source.descriptor.source_id for _, source, _, _, _ in tail_values
-                            if source.replaces_retained_history or source.descriptor.source_id == MCP_GUIDANCE_SOURCE_ID)
+                            if source.descriptor.replaces_retained_history)
         retained_frames = retained_source_assembly.seal_binding.prefix.state.frames
         # 旧 root 只物化自身版本，晚于该版本的历史 delta 仍构成有效状态；
         # owner 本次提供的完整版本才覆盖此前全部更新，不能按 source ID 一刀切。

@@ -198,7 +198,7 @@ async def test_restart_recovers_upload_pin_at_real_durable_boundary(ingest_case,
     assert case.store._catalog.list_non_terminal_ingest_records(owner_session_id=SESSION) == ()
     if boundary.startswith("steer-"):
         thread_id = case.store._path_resolver.main_thread_id(SESSION)
-        receipt = case.saver.execution_steer(SESSION, thread_id, "steer-attachment-crash")
+        receipt = case.saver.get_execution_steer_receipt(SESSION, thread_id, "steer-attachment-crash")
         assert receipt.status == "pending"
         assert before.recovery_ref.rsplit(":", 1)[1] == receipt.message_id
     for record in records:
@@ -361,7 +361,7 @@ async def test_settlement_error_preserves_durable_published_subject(ingest_case,
         assert control.get_lease(pin.lease_id).state == "completed"
     assert case.store.read(SESSION, case.store.reference(ref[0])).data == BODY
     if consumer == "steer":
-        receipt = case.saver.execution_steer(SESSION, message.thread_id, "steer-attachment")
+        receipt = case.saver.get_execution_steer_receipt(SESSION, message.thread_id, "steer-attachment")
         assert receipt.message_id == message.message_id and receipt.status == "pending"
 
 

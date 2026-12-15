@@ -2,9 +2,8 @@
 
 承载 ``collaboration_ledger``/``collaboration_members`` 两张表的唯一实现：
 member 登记幂等准入（create-or-get）、ledger revision 单调推进与读取、member
-投影读取。member 与 creation record 由创建 owner 在同一事务内登记；publish
-事务内的 registering→published 转正与 abort 内的定点取消由
-``thread_creation_publish`` 族在同一事务内完成，本模块提供事务内登记原语与读取面。
+投影读取。成员登记与转正由本模块写入，成员事件和取消由同库 fanout owner 结算。
+Thread 创建与成员变更共享原 Session 事务。
 
 错误分类沿用宿主约定：``TypeError`` 输入类型错误、``ValueError`` 输入形态
 非法、``KeyError`` 目标行不存在、``RuntimeError`` 语义冲突。
@@ -14,10 +13,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from typing import TypedDict, cast
+from functools import partial
+from typing import TYPE_CHECKING, TypedDict, cast
 
 from app.core.identifier import validate_session_id, validate_thread_id
 from app.core.session_control_primitives import validate_thread_creation_key
@@ -25,6 +26,12 @@ from app.core.session_control_store.sql import (
     SELECT_COLLABORATION_LEDGER_REVISION,
 )
 from app.core.sqlite_state import load_sql
+
+if TYPE_CHECKING:
+    from app.core.session_control_store.contracts import ThreadSelection
+    from app.core.session_control_store.thread_creation_record import (
+        ThreadCreationRecord,
+    )
 
 # collaboration ledger（8.5-B，R25）：owner session 内 delegation/member
 # 的权威协作账本。revision 随 member 登记、发布、取消与 board 变更单调推进；
@@ -114,6 +121,10 @@ def prepare_collaboration_member(
     if not connection.in_transaction:
         raise RuntimeError("collaboration member 必须随 creation 在同一事务准备")
     if connection.execute(
+        "SELECT 1 FROM thread_catalog WHERE thread_id=?", (member.coordinator_thread_id,),
+    ).fetchone() is None:
+        raise RuntimeError("delegated parent thread 不在 owner catalog")
+    if connection.execute(
         "SELECT 1 FROM collaboration_members WHERE delegation_id=? OR creation_idempotency_key=?",
         (delegation_id, creation_idempotency_key),
     ).fetchone() is not None:
@@ -191,7 +202,7 @@ def validate_collaboration_member(
         raise RuntimeError("collaboration member 与 creation publication 状态不一致")
     ledger = connection.execute(SELECT_COLLABORATION_LEDGER_REVISION).fetchone()
     if ledger is None or int(ledger[0]) < int(row["registered_revision"]):
-        raise RuntimeError("collaboration member 的 ledger revision 已回退或缺失")
+        raise RuntimeError("collaboration ledger revision 已回退或缺失")
     if connection.execute(
         "SELECT 1 FROM thread_catalog WHERE thread_id=?", (member.coordinator_thread_id,),
     ).fetchone() is None:
@@ -227,7 +238,200 @@ class CollaborationMember:
 class CollaborationMixin:
     """collaboration ledger 与 member 账本方法族（装配进 SessionControlStore）。"""
 
-    # ------------------------------------------------------------------
+    def create_or_get_thread_creation_record(
+        self,
+        *,
+        idempotency_key: str,
+        initial_state: str,
+        preimage_hash: str,
+        graph_binding: str,
+        capability_profile: str,
+        created_at: datetime | None = None,
+        thread_id: str | None = None,
+        delegation_id: str | None = None,
+        task_seed: str | None = None,
+        task_reference: str | None = None,
+        owner_session_id: str | None = None,
+        collaboration_member: CollaborationMemberInput | None = None,
+        purpose: str = "task",
+        request_intent_json: str | None = None,
+        fork_delivery_request_id: str | None = None,
+        selection: ThreadSelection | None = None,
+        source_thread_id: str | None = None,
+    ) -> ThreadCreationRecord:
+        """同一事务冻结 Thread 和委派成员，重复请求核对原登记身份。"""
+        with self._write_transaction() as connection:
+            record, inserted = self._prepare_thread_creation_transaction(
+                idempotency_key=idempotency_key, initial_state=initial_state,
+                preimage_hash=preimage_hash, graph_binding=graph_binding,
+                capability_profile=capability_profile, created_at=created_at,
+                thread_id=thread_id, delegation_id=delegation_id, task_seed=task_seed,
+                task_reference=task_reference, purpose=purpose, request_intent_json=request_intent_json,
+                fork_delivery_request_id=fork_delivery_request_id, selection=selection,
+                source_thread_id=source_thread_id,
+            )
+            if (delegation_id is None) != (collaboration_member is None):
+                raise ValueError("delegated creation 必须同时提供 delegation 与 member")
+            if collaboration_member is None:
+                return record
+            if not isinstance(collaboration_member, CollaborationMemberInput):
+                raise TypeError("collaboration_member 必须是 CollaborationMemberInput")
+            if task_seed is None or task_reference is None or owner_session_id is None:
+                raise ValueError("delegated creation 必须冻结 owner、task seed/reference")
+            validate_session_id(owner_session_id)
+            validate_thread_id(collaboration_member.coordinator_thread_id)
+            for value in (collaboration_member.coordinator_session_id,
+                          collaboration_member.coordinator_thread_id,
+                          collaboration_member.role, collaboration_member.subagent_type,
+                          collaboration_member.title):
+                if not isinstance(value, str) or not value:
+                    raise ValueError("collaboration member 冻结字段不能为空")
+            reference = json.loads(task_reference)
+            if (reference.get("parent_session_id"), reference.get("parent_thread_id"),
+                reference.get("delegation_id"), collaboration_member.coordinator_session_id) != (
+                    owner_session_id, collaboration_member.coordinator_thread_id,
+                    delegation_id, owner_session_id):
+                raise RuntimeError("collaboration member 与 owner/task reference 不一致")
+            if not inserted:
+                if (record.initial_state, record.graph_binding, record.capability_profile,
+                    record.task_seed, record.task_reference) != (
+                        initial_state, graph_binding, capability_profile, task_seed, task_reference):
+                    raise RuntimeError("delegated creation 同 key 的冻结请求 preimage 冲突")
+                member = self.get_collaboration_member(delegation_id)
+                if record.state == "aborted" or (
+                    member.coordinator_session_id, member.coordinator_thread_id,
+                    member.role, member.subagent_type, member.title, member.task_seed,
+                ) != (
+                    collaboration_member.coordinator_session_id, collaboration_member.coordinator_thread_id,
+                    collaboration_member.role, collaboration_member.subagent_type,
+                    collaboration_member.title, task_seed,
+                ):
+                    raise RuntimeError("collaboration member 幂等 preimage 冲突或已取消")
+                return record
+            revision, membership_hash = prepare_collaboration_member(
+                connection, creation_idempotency_key=idempotency_key,
+                creation_preimage_hash=preimage_hash, delegation_id=delegation_id,
+                child_thread_id=record.child_thread_id, task_seed=task_seed,
+                task_reference=task_reference, member=collaboration_member,
+            )
+            connection.execute(
+                "UPDATE thread_creation_records SET collaboration_precondition_revision=?, "
+                "membership_preimage_hash=? WHERE thread_creation_idempotency_key=?",
+                (revision, membership_hash, idempotency_key),
+            )
+            self._freeze_collaboration_member_change_transaction(
+                connection, delegation_id, "member.registered", bump_revision=False,
+            )
+            return replace(record, collaboration_precondition_revision=revision, membership_preimage_hash=membership_hash)
+
+    def publish_thread_creation_record(
+        self, idempotency_key: str, *, session_id: str,
+    ) -> ThreadCreationRecord:
+        """同一事务发布 Thread；委派同时转正成员并冻结投递。"""
+        validate_thread_creation_key(idempotency_key)
+        with self._write_transaction(notify=False) as connection:
+            row = self._fetch_thread_creation_record(connection, idempotency_key)
+            if row is None:
+                raise KeyError(f"thread creation record 不存在: key={idempotency_key!r}")
+            delegated = row["delegation_id"] is not None or row["collaboration_precondition_revision"] is not None
+            before_publish = (
+                partial(self._publish_prepared_collaboration_member, connection, row, session_id=session_id)
+                if delegated else None
+            )
+            published = self._publish_thread_creation_transaction(
+                connection, row, session_id=session_id, before_publish=before_publish,
+            )
+            if delegated:
+                self._freeze_collaboration_member_change_transaction(
+                    connection, str(row["delegation_id"]), "member.published",
+                )
+        self.notify_thread_directory_change(self.database_path)
+        return published
+
+    def abort_thread_creation_record(
+        self,
+        idempotency_key: str,
+        reason: str,
+    ) -> ThreadCreationRecord:
+        """终结 ThreadCreationRecord：preparing → aborted（记 reason）。
+
+        ``published`` 不可撤销（RuntimeError，8.5-A：CAS 失败不发布、
+        已发布不回退）；已 aborted 幂等返回既有 record（不覆盖原
+        abort_reason）。
+        """
+        validate_thread_creation_key(idempotency_key)
+        if not isinstance(reason, str):
+            raise TypeError(f"abort reason 必须是字符串: {reason!r}")
+        if not reason:
+            raise ValueError("abort reason 不能为空")
+        integrity_error: RuntimeError | None = None
+        integrity_cause: KeyError | RuntimeError | None = None
+        with self._write_transaction() as connection:
+            row = self._fetch_thread_creation_record(connection, idempotency_key)
+            if row is None:
+                raise KeyError(
+                    f"thread creation record 不存在: key={idempotency_key!r}"
+                )
+            state = str(row["state"])
+            if state == "published":
+                raise RuntimeError(
+                    f"thread creation record 已发布，不可撤销: key={idempotency_key!r}"
+                )
+            if state == "aborted":
+                if row["delegation_id"] is not None:
+                    self.get_collaboration_member(str(row["delegation_id"]))
+                return self._thread_creation_record_from_row(row)
+            member_snapshot = None
+            if row["delegation_id"] is not None:
+                member_snapshot = self.registered_collaboration_member_snapshot(row)
+                try:
+                    self.get_collaboration_member(str(row["delegation_id"]))
+                except (KeyError, RuntimeError) as error:
+                    # 损坏不阻止终结原 operation；提交后仍显式报告，绝不重基。
+                    integrity_cause = error
+                    integrity_error = RuntimeError(
+                        "thread creation abort 已终结原 operation，但 membership 完整性失败: "
+                        f"key={idempotency_key!r}, delegation={row['delegation_id']!r}, "
+                        f"thread_id={row['child_thread_id']}, stage=abort_membership, error={type(error).__name__}"
+                    )
+                    logging.getLogger(__name__).error("%s；完整诊断见异常链", integrity_error, exc_info=error)
+            aborted = self._abort_thread_creation_transaction(
+                connection, row, reason if integrity_error is None else f"{reason}; {integrity_error}",
+            )
+            if member_snapshot is not None:
+                self.cancel_prepared_collaboration_member(connection, member_snapshot=member_snapshot)
+        if integrity_error is not None:
+            raise integrity_error from integrity_cause
+        return aborted
+
+    def mark_thread_creation_published(self, idempotency_key: str) -> ThreadCreationRecord:
+        """响应前核对已发布的 Thread，以及适用的原委派登记。"""
+        record = self._require_published_thread_creation(idempotency_key)
+        if record.delegation_id is not None:
+            self.get_collaboration_member(record.delegation_id)
+        return record
+
+    def _publish_prepared_collaboration_member(
+        self, connection: sqlite3.Connection, creation: sqlite3.Row, *, session_id: str,
+    ) -> None:
+        """在 Thread 创建事务中将冻结成员转正，随后由原 fanout 记录投递。"""
+        delegation_id = creation["delegation_id"]
+        revision = creation["collaboration_precondition_revision"]
+        if revision is None:
+            raise RuntimeError(
+                "delegated thread creation record 缺少 collaboration precondition revision: "
+                f"key={creation['thread_creation_idempotency_key']!r}"
+            )
+        try:
+            member = self.get_collaboration_member(str(delegation_id))
+        except KeyError as error:
+            raise RuntimeError("thread creation publish 的 collaboration member 缺失") from error
+        if member.coordinator_session_id != session_id:
+            raise RuntimeError("collaboration member 与 publish owner Session 不一致")
+        connection.execute(
+            "UPDATE collaboration_members SET state = 'published', updated_at = ? WHERE delegation_id = ?",
+            (datetime.now(UTC).isoformat(), delegation_id),
+        )
 
     def list_collaboration_member_summaries(
         self, *, coordinator_session_id: str | None = None, active_threads_only: bool = False,
@@ -365,12 +569,7 @@ class CollaborationMixin:
             "SELECT 1 FROM thread_catalog WHERE thread_id=? AND kind='child'", (thread_id,),
         ).fetchone() is None:
             raise KeyError(f"当前 Session 未发布此子 Thread: {thread_id}")
-        current = connection.execute(
-            "SELECT q.team_id, i.state AS admission_state FROM collaboration_team_memberships q "
-            "LEFT JOIN thread_execution_intents i ON i.thread_id=q.child_thread_id AND q.delegation_id IS NOT NULL "
-            "WHERE q.child_thread_id=?",
-            (thread_id,),
-        ).fetchone()
+        current = self.team_membership_admission(thread_id, connection=connection)
         revision = self.get_collaboration_ledger_revision() + 1
         if event["type"] == "member.joined":
             if current is not None:
@@ -382,7 +581,25 @@ class CollaborationMixin:
             return None
         if current is None or current["team_id"] != board["team_id"]:
             raise ValueError(f"Thread 当前没有此团队的资格: {thread_id}")
-        if current["admission_state"] == "pending":
+        self.check_team_departure(connection, board, thread_id, current["admission_state"])
+        connection.execute("DELETE FROM collaboration_team_memberships WHERE child_thread_id=?", (thread_id,))
+        return thread_id
+
+    def team_membership_admission(
+        self, thread_id: str, *, connection: sqlite3.Connection,
+    ) -> sqlite3.Row | None:
+        return connection.execute(
+            "SELECT q.team_id, i.state AS admission_state FROM collaboration_team_memberships q "
+            "LEFT JOIN thread_execution_intents i ON i.thread_id=q.child_thread_id AND q.delegation_id IS NOT NULL "
+            "WHERE q.child_thread_id=?",
+            (thread_id,),
+        ).fetchone()
+
+    @staticmethod
+    def check_team_departure(
+        connection: sqlite3.Connection, board: dict[str, object], thread_id: str, admission_state: str | None,
+    ) -> None:
+        if admission_state == "pending":
             raise ValueError(f"Thread 仍有未结团队初始派发: {thread_id}")
         tasks = cast(list[dict[str, object]], board["tasks"])
         blockers = [str(task["task_id"]) for task in tasks if task["assignee_thread_id"] == thread_id and (
@@ -401,5 +618,3 @@ class CollaborationMixin:
         ) if row[0] not in cancelled), None)
         if pending is not None:
             raise ValueError(f"Thread 仍有未结团队派发: {pending}")
-        connection.execute("DELETE FROM collaboration_team_memberships WHERE child_thread_id=?", (thread_id,))
-        return thread_id

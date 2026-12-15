@@ -22,6 +22,7 @@ from app.api.agents import router as agents_router
 from app.api.artifacts import router as artifacts_router
 from app.api.browser_preview import router as browser_preview_router
 from app.api.compaction_policy import router as compaction_policy_router
+from app.api.config import managed_restart_router
 from app.api.config import router as config_router
 from app.api.context import router as context_router
 from app.api.deps import (
@@ -43,13 +44,15 @@ from app.api.search import router as search_router
 from app.api.service_plugins import router as service_plugins_router
 from app.api.session_activity import router as session_activity_router
 from app.api.session_navigation import (
-    router as session_navigation_router,
+    catalog_discovery_router,
+    workspace_copy_router,
 )
 from app.api.session_navigation import (
-    workspace_copy_router,
+    router as session_navigation_router,
 )
 from app.api.session_turns import router as session_turns_router
 from app.api.sessions import router as sessions_router
+from app.api.thread_notices import router as thread_notices_router
 from app.api.tools import router as tools_router
 from app.api.update_status import router as update_status_router
 from app.api.user_questions import router as user_questions_router
@@ -234,6 +237,7 @@ async def health(request: Request):
 
 workspace_routers = (
     user_questions_router,
+    thread_notices_router,
     workspace_health_router,
     workspace_router,
     workspace_file_transfers_router,
@@ -272,6 +276,14 @@ app.include_router(
 )
 app.include_router(
     workspace_copy_router, prefix="/api/internal/workspaces/{workspace_id}",
+    dependencies=[Depends(workspace_container_scope)],
+)
+app.include_router(
+    catalog_discovery_router, prefix="/api/internal/workspaces/{workspace_id}",
+    dependencies=[Depends(workspace_container_scope)],
+)
+app.include_router(
+    managed_restart_router, prefix="/api/internal/workspaces/{workspace_id}",
     dependencies=[Depends(workspace_container_scope)],
 )
 for router in workspace_routers:

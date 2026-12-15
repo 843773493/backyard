@@ -167,8 +167,8 @@ try {
   await expect(panel.getByRole('button', { name: '复制诊断摘要', exact: true })).toBeEnabled();
   await expect(workspaceOnly).not.toBeChecked();
   await expect(workspaceScope).toHaveCount(0);
-  const observation = panel.locator('details').filter({ has: page.locator('summary', { hasText: '遥测与运行统计' }) });
-  await observation.locator('summary').click();
+  const observation = panel.getByRole('region', { name: '遥测与运行统计' });
+  await panel.getByRole('button', { name: '遥测与运行统计' }).click();
   await expect(observation).toContainText('遥测：已启用');
   await expect(observation).toContainText('运行统计：已启用');
   await expect(observation).toContainText('HTTP 请求：');
@@ -188,8 +188,8 @@ try {
   assert(!('control_directory' in summary) && !('log_directory' in summary));
   result.summarySafe = true;
   result.summary = summary;
-  const storage = panel.locator('details').filter({ has: page.locator('summary', { hasText: '存储位置与保留' }) });
-  await storage.locator('summary').click();
+  const storage = panel.getByRole('region', { name: '存储位置与保留' });
+  await panel.getByRole('button', { name: '存储位置与保留' }).click();
   await expect(storage).toContainText(fixture.gatewayControl);
   await expect(storage).toContainText(fixture.gatewayLogs);
   await expect(storage).toContainText('目标机器');
@@ -227,7 +227,7 @@ try {
   await expect(workspaceScope).toBeVisible();
   await panel.getByRole('button', { name: '复制诊断摘要', exact: true }).click();
   assert.equal(JSON.parse(await page.evaluate(() => navigator.clipboard.readText())).selected_workspace_id, fixture.workspaceId);
-  await storage.locator('summary').click();
+  await panel.getByRole('button', { name: '存储位置与保留' }).click();
   await panel.getByRole('button', { name: '打开 Gateway 日志保留设置', exact: true }).click();
   await expect(control.locator('.settings-management-view')).toBeHidden();
   const header = page.locator('.settings-context-label:visible');

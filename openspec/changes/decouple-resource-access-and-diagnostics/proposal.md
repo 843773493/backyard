@@ -13,6 +13,8 @@
 - 将原生工作副本的读写和监听绑定到打开时的路由。文件区、搜索、Thread、调试和 SCM 在发起打开时提供目标。
 - 由 Gateway registry 核定 SSH 发布结果和隧道代际，让登记、重连、批量配置和联邦 channel 消费该结果。
 - 搜索、资源目录和会话目录同步从原路由入口获得同一代地址、认证和引用，按原查询合同处理失效。
+- 联邦转发保留 Workspace 已公开的业务错误、状态和可用详情，沿原授权与披露规则返回。
+- 联邦通信等待使用显式传输期限和类型化的授权期限，等待预算及业务结果由原 Workspace 决定。
 - 会话附件预览使用 Session 读取准入，附件 owner 负责文件占用和草稿认领判断。
 - Gateway、Workspace 和共享配置来源分别提供有界的离线诊断投影，CLI 组装并报告实际路径与格式状态。
 - 将实际 OAuth 账号绑定到模型调用的来源、封存和发送。同账号刷新继续复用原认证流程，账号变化按原模型来源规则处理。
@@ -31,7 +33,7 @@
 ### Modified Capabilities
 
 - `workspace-files-and-source-control` 约定原生编辑器读写、监听及 Diff 的连接归属。
-- `remote-gateway-federation` 约定发布后的明确结果及 Gateway 查询的在途路由。
+- `remote-gateway-federation` 约定发布后的明确结果、Gateway 查询的在途路由、目标业务错误的转发和通信等待的期限边界。
 - `managed-attachment-directories` 约定会话附件预览准入和草稿删除的并发行为。
 - `sqlite-config-storage` 约定离线诊断的支持格式和只读投影，以及配置安装和 Gateway 控制文件的发布边界。
 - `provider-model-configuration` 约定封存、传输和响应实际采用的 OAuth 身份一致，以及模型流取消后的清理。

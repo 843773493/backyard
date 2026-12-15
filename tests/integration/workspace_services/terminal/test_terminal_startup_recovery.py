@@ -34,9 +34,8 @@ async def test_late_creation_without_stop_proof_can_reconcile_original_identity(
 ) -> None:
     service = terminal_service
     terminal_id = f"term_{uuid4().hex}"
-    for marker in ["late-native-identity", "drop-stop-proof"]:
-        (service.control / marker).touch()
-    (service.control / "mode").write_text("late-native-identity")
+    (service.control / "drop-stop-proof").touch()
+    (service.control / "mode").write_text("stop-receipt")
     headers = service.process.headers
     state_file = service.root / ".boxteam/terminal-manager/terminals.sqlite"
     async with httpx.AsyncClient(base_url=service.url, headers=headers, timeout=15, trust_env=False) as client:
@@ -73,7 +72,7 @@ async def test_late_creation_without_stop_proof_can_reconcile_original_identity(
         assert current.status_code == 200, current.text
         unknown = current.json()["data"]
         assert unknown["status"] == "created" and unknown["reconciliation_status"] == "unknown"
-        assert unknown["pty_worker_pid"] is None
+        assert unknown["pty_worker_pid"] == (None if cold else observed["supervisor"]["pid"])
         for field in ("os_pid", "process_group_id", "process_session_id", "process_start_time",
                       "created_at", "transport_owner_revision"):
             assert unknown[field] == original[field]
@@ -93,7 +92,7 @@ async def test_late_creation_without_stop_proof_can_reconcile_original_identity(
                           "created_at", "transport_owner_revision"):
                 assert final[field] == original[field]
             record, = read_terminal_state(state_file)["terminals"]
-            assert all(final[key] == value for key, value in record.items())
+            assert all(final[key] == value for key, value in record.items() if key != "buffer_dimensions")
         assert (service.control / "workload.json").read_bytes() == original_workload
         assert all(not is_executing(identity) for identity in observed.values())
         receipts, = (service.control / "stop-receipts.jsonl").read_text().splitlines()

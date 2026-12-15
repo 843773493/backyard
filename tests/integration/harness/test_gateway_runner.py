@@ -33,16 +33,27 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from fastapi import FastAPI, Request
-from app.api.runtime_control import router
-from app.core.trace_middleware import TraceMiddleware
-
 artifacts = Path(ARTIFACTS_PATH)
 mode = FAILURE_MODE
 
 def record(event):
     with (artifacts / "events.log").open("a", encoding="utf-8") as stream:
         stream.write(event + "\\n")
+
+if mode == "stop_during_import":
+    from threading import enumerate as active_threads
+    record("import-enter")
+    sys.stdin.read()
+    # 确保观察线程已提交 EOF 回调，事件循环仍在同步导入。
+    for thread in active_threads():
+        if thread.name == "managed-http-stdin":
+            thread.join(2)
+            assert not thread.is_alive()
+    record("import-finish")
+
+from fastapi import FastAPI, Request
+from app.api.runtime_control import router
+from app.core.trace_middleware import TraceMiddleware
 
 class Owner:
     async def quiesce(self):
@@ -359,3 +370,16 @@ def test_fixture_eof_close_reports_original_runner_failure(runner_process: Runne
         terminate_process(runner.process, stdin_eof=True, timeout_seconds=5)
     assert runner.process.returncode == 1
     assert "original-quiesce-failure" in runner.stderr()
+
+
+@pytest.mark.parametrize("runner_process", [("stop_during_import", "eof")], indirect=True)
+def test_fixture_eof_during_import_skips_lifespan(runner_process: RunnerProcess) -> None:
+    runner = runner_process
+    runner.wait_for_event("import-enter")
+    assert runner.process.stdin is not None
+    runner.process.stdin.close()
+    assert runner.process.wait(timeout=15) == 0, runner.stderr()
+    assert runner.events() == ["import-enter", "import-finish"]
+    port = urlsplit(runner.url).port
+    assert port is not None
+    ensure_local_port_available(port, service_name="导入期间关闭的 Gateway runner")

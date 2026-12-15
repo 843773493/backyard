@@ -357,6 +357,10 @@ async def test_paused_execution_survives_process_loss_and_continues_before_pendi
                                        json={"action": "pause", "expected_execution_id": original})
         assert paused.status_code == 200, paused.text
         queued = await _send(case, session, "之后处理的输入")
+        stream_url = f"/api/v1/sessions/{session}/turns/{first['turn_id']}/message-stream/snapshot"
+        stream_query = {"thread_id": first["thread_id"]}
+        original_stream = (await case.client.get(stream_url, params=stream_query)).raise_for_status().json()["data"]
+        assert original_stream["stream_status"] == "open"
         if graceful:
             for endpoint in ("/api/v1/runtime/drain", "/api/v1/runtime/drain/force"):
                 shutdown = await case.client.post(endpoint)
@@ -366,6 +370,17 @@ async def test_paused_execution_survives_process_loss_and_continues_before_pendi
         assert recovered.status_code == 200, recovered.text
         state = recovered.json()["data"]
         assert (state["state"], state["execution_id"], state["job_id"], state["can_resume"]) == ("paused", original, None, True)
+        recovered_stream_response = (await case.client.get(stream_url, params=stream_query)).raise_for_status()
+        recovered_stream = recovered_stream_response.json()["data"]
+        assert recovered_stream["turn_stream_id"] == original_stream["turn_stream_id"]
+        if graceful:
+            assert recovered_stream["stream_status"] in {"failed", "interrupted"}
+        else:
+            assert recovered_stream["stream_status"] == "failed"
+            assert recovered_stream["terminal_outcome"] == "execution_lost"
+            assert recovered_stream["terminal_commit_id"] > 0
+            assert recovered_stream["failure"]["code"] == "execution_lost"
+            assert recovered_stream["failure"]["message"]
         pending = await case.client.get(f"/api/v1/sessions/{session}/pending-requests")
         assert [(row["message_id"], row["job_id"]) for row in pending.json()["data"]["requests"]] == [
             (queued["message_id"], None),
@@ -404,7 +419,11 @@ async def test_paused_execution_survives_process_loss_and_continues_before_pendi
         await case.hard_restart()
         idle = (await case.client.get("/api/v1/jobs/control", params=query)).json()["data"]
         assert idle["state"] == "idle" and not idle["can_resume"]
-        case.record("durable-pause", {"recovered": state, "executions": executions, "idle_after_second_restart": idle})
+        case.record("durable-pause", {
+            "recovered": state, "executions": executions, "idle_after_second_restart": idle,
+            "stream_before": original_stream, "stream_after": recovered_stream,
+            "stream_request_id": recovered_stream_response.headers["X-Request-ID"],
+        })
     finally:
         control.release(first_call, "model.response_ready")
         control.release(continued_call, "model.response_ready")

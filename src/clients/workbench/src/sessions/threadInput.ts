@@ -2,13 +2,15 @@ import { EditorInput } from '../../upstream/src/vs/workbench/common/editor/edito
 import { t } from '../../../shared/core/i18n/index.js';
 import { URI } from '../../upstream/src/vs/base/common/uri.js';
 import { Emitter } from '../../upstream/src/vs/base/common/event.js';
+import { MutableDisposable, toDisposable } from '../../upstream/src/vs/base/common/lifecycle.js';
 import { Codicon } from '../../upstream/src/vs/base/common/codicons.js';
 import { IEditorSerializer, IUntypedEditorInput, isResourceEditorInput, Verbosity } from '../../upstream/src/vs/workbench/common/editor.js';
 import { IInstantiationService } from '../../upstream/src/vs/platform/instantiation/common/instantiation.js';
 import { gateway, type ThreadOwner } from '../workspace/agentApi.js';
 import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
-import { gatewayWorkspaceKey, requireGatewayWorkspaceRequestTarget } from '../../../web/src/api/workspaceIdentity.js';
+import { gatewayWorkspaceKey, requireGatewayWorkspaceRequestTarget, workspaceRequestKey } from '../../../web/src/api/workspaceIdentity.js';
+import { ModelPlanDirectory } from '../../../web/src/state/modelPlanState.js';
 import { compareSessionMetadata } from '../../../web/src/state/session/sessions.js';
 import type { IResourceEditorInput } from '../../upstream/src/vs/platform/editor/common/editor.js';
 import type { GatewayWorkspace, Session, WebUiLayoutSettings } from '../../../web/src/types/backend.js';
@@ -59,6 +61,7 @@ export class ThreadInput extends EditorInput {
 
   selectConnection(connectionId: string): void {
     if (this.owner.gatewayConnectionId === connectionId) return;
+    this.modelPlanObservation.clear();
     this.owner.gatewayConnectionId = connectionId;
     ThreadInput.routeChanges.fire(this);
   }
@@ -73,6 +76,7 @@ export class ThreadInput extends EditorInput {
   fileTreeExpandedPaths: string[] = [];
   private resolving?: Promise<ResolvedThreadOwner>;
   private readonly sessionUpdates = this._register(new Emitter<Session>());
+  private readonly modelPlanObservation = this._register(new MutableDisposable());
   readonly onDidRefreshSession = this.sessionUpdates.event;
   private refreshedSession?: Session;
   private presentationGateway?: string;
@@ -82,7 +86,10 @@ export class ThreadInput extends EditorInput {
     this._register(threadAttention.onDidChange(key => {
       if (key === this.resource.toString()) this._onDidChangeLabel.fire();
     }));
-    this._register({ dispose: onGatewayTokenInvalidated(0, () => { this.presentationGateway = undefined; }) });
+    this._register({ dispose: onGatewayTokenInvalidated(0, () => {
+      this.presentationGateway = undefined;
+      this.modelPlanObservation.clear();
+    }) });
     this._register({ dispose: workspaceContext.subscribe(() => {
       if (this.presentationGateway !== workspaceContext.getSnapshot().gatewayId) this.presentationGateway = undefined;
       this._onDidChangeLabel.fire();
@@ -139,6 +146,12 @@ export class ThreadInput extends EditorInput {
       ? `${this.getName()}, ${t('thread.attention.newReply')}` : this.getName();
   }
   get latestSession(): Session | undefined { return this.refreshedSession; }
+  observeModelPlans(): void {
+    if (this.modelPlanObservation.value) return;
+    // 标签保留共享方案目录，切换编辑器时 React 卸载不会丢掉这份订阅。
+    const directory = ModelPlanDirectory.forWorkspace(0, workspaceRequestKey(this.owner));
+    this.modelPlanObservation.value = toDisposable(directory.subscribe(() => {}));
+  }
   rememberPresentation(session: Session, gatewayId: string): void {
     this.refreshSession(session);
     this.presentationGateway = gatewayId;

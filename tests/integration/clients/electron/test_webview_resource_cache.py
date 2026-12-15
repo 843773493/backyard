@@ -7,12 +7,12 @@ import base64
 import json
 import os
 import shutil
-import sys
 from itertools import groupby
 from pathlib import Path
 
 import httpx
 import pytest
+from boxteam_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
 from tests.support.model_stream.config import ModelStreamReplay
@@ -54,7 +54,7 @@ async def test_packaged_electron_image_and_webview_restart_cache(
     result_path = artifacts / "webview-cache.json"
     node = shutil.which("node")
     assert node is not None, "Playwright 原生 Electron inspector 驱动需要 Node"
-    command = [sys.executable, str(context.project_root / "app/runtime/posix_job.py"),
+    command = [*bounded_command_args(context.project_root),
         "--memory-limit-kb", "4194304", "--timeout-seconds", "240", "--", "xvfb-run", "-a",
         node, "tests/integration/clients/electron/webview_resource_cache.mjs"]
     with chromium_temporary_environment(runtime / "native-tmp") as temporary:

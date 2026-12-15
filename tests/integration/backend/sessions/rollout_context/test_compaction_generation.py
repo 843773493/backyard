@@ -503,7 +503,7 @@ async def test_failed_summary_cleanup_after_input_gc_preserves_retry_and_deletio
     service = SessionStopService(sessions=sessions,
         jobs=SimpleNamespace(run_session_control_operation=run_control, stop_session_jobs=AsyncMock()),
         interrupt=SimpleNamespace(), resources=SessionResourceProviderRegistry((provider,)),
-        debug=SimpleNamespace(drain_session=AsyncMock()), policy=policies.__getitem__,
+        policy=policies.__getitem__,
         drain_collaboration=AsyncMock(), pause_goal=AsyncMock(), close_runtime=AsyncMock(), holders=(),
         advancement_changed=lambda: None, pause_persistent_tasks=AsyncMock(), resume_execution=AsyncMock())
     try:

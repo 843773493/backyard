@@ -61,15 +61,16 @@ def test_resolve_backend_workspace_id_consumes_canonical_single_line_cli_output(
     expected_id = "00000000-0000-4000-8000-000000000001"
     calls: list[tuple[list[str], dict[str, object]]] = []
 
-    def fake_run(command: list[str], **kwargs: object) -> SimpleNamespace:
+    def fake_spawn(executable: Path, command: list[str], **kwargs: object) -> SimpleNamespace:
+        assert executable.parent == tmp_path.resolve() / "out/native/process-runtime"
         calls.append((command, kwargs))
-        return SimpleNamespace(returncode=0, stdout=f"{expected_id}\n", stderr="")
+        return SimpleNamespace(capture=lambda **_: (0, f"{expected_id}\n".encode(), b""))
 
     monkeypatch.setattr(
         "app.gateway.runtime.workspace_process.resolve_python_executable",
         lambda: Path("/project/.venv/bin/python"),
     )
-    monkeypatch.setattr("app.gateway.runtime.workspace_process.subprocess.run", fake_run)
+    monkeypatch.setattr("app.gateway.runtime.workspace_process.spawn_owned_process", fake_spawn)
 
     assert resolve_backend_workspace_id(tmp_path, tmp_path) == expected_id
     assert calls[0][0] == [
@@ -130,11 +131,9 @@ def test_resolve_backend_workspace_id_rejects_invalid_cli_output(
         lambda: Path("/project/.venv/bin/python"),
     )
     monkeypatch.setattr(
-        "app.gateway.runtime.workspace_process.subprocess.run",
+        "app.gateway.runtime.workspace_process.spawn_owned_process",
         lambda *_args, **_kwargs: SimpleNamespace(
-            returncode=returncode,
-            stdout=stdout,
-            stderr=stderr,
+            capture=lambda **_: (returncode, stdout.encode(), stderr.encode()),
         ),
     )
 
@@ -184,7 +183,8 @@ def test_identity_cli_process_failure_retains_type_and_private_log(
     def fail(*_args: object, **_kwargs: object) -> None:
         raise original
 
-    monkeypatch.setattr("app.gateway.runtime.workspace_process.subprocess.run", fail)
+    spawn = fail if failure == "spawn" else lambda *_args, **_kwargs: SimpleNamespace(capture=fail)
+    monkeypatch.setattr("app.gateway.runtime.workspace_process.spawn_owned_process", spawn)
     with pytest.raises(type(original)) as caught:
         resolve_backend_workspace_id(tmp_path, tmp_path)
     assert caught.value.__cause__ is original

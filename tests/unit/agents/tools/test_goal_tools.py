@@ -78,7 +78,7 @@ def main_task_tool(monkeypatch: pytest.MonkeyPatch):
         return store.goal.goal_id, store.goal.control_revision
 
     # 此处只验证工具绑定和权威状态提交；真实请求的封存归属由集成用例核对。
-    monkeypatch.setattr("app.agents.tools.persistent_tasks.goal_seen_by_model", goal_visible_in_request)
+    monkeypatch.setattr("app.agents.tools.persistent_tasks.require_goal_revision_for_model_call", goal_visible_in_request)
     tool = create_manage_task_tool(
         service=SimpleNamespace(runtime=SimpleNamespace(goals=goal_service)),
         invocation_context=invocation,

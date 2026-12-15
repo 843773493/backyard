@@ -205,7 +205,6 @@ def test_workspace_skills_prompt_keeps_custom_tools_out_of_skill_list(
     source_seal_case,
 ):
     monkeypatch.setenv("BOXTEAM_HOME", str(tmp_path / "boxteam-home"))
-    monkeypatch.delenv("BOXTEAM_DEFAULT_SKILL_GROUPS", raising=False)
     skill_dir = tmp_path / ".boxteam" / "skills" / "test-tool-2"
     skill_dir.mkdir(parents=True)
     (skill_dir / "SKILL.md").write_text(

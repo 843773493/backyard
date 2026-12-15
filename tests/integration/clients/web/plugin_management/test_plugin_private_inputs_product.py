@@ -7,13 +7,13 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 from zipfile import ZipFile
 
 import commentjson
 import httpx
 import pytest
+from boxteam_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
@@ -148,8 +148,7 @@ async def test_plugin_private_inputs_gateway_and_workspace_product_flow(
             "BOXTEAM_PLUGIN_PRIVATE_INPUT_FIXTURE": json.dumps(fixture),
             "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
         }
-        supervisor = Path.cwd() / "app/runtime" / ("windows_job.py" if sys.platform == "win32" else "posix_job.py")
-        command = [sys.executable, str(supervisor), "--memory-limit-kb", "4194304", "--timeout-seconds", "240",
+        command = [*bounded_command_args(Path.cwd()), "--memory-limit-kb", "4194304", "--timeout-seconds", "240",
             "--", "bun", str(Path(__file__).with_name("plugin_private_inputs_product.mjs"))]
         with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
             run = await asyncio.to_thread(subprocess.run, command, cwd=Path.cwd(), env=environment | temporary,

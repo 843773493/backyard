@@ -140,6 +140,7 @@ class FederatedSearchBranchDTO(BaseModel):
     code: str | None = None
     message: str | None = None
     retryable: bool = False
+    requery: bool | None = None
     cursor: str | None = None
     allocated_results: int = Field(ge=0)
     returned_results: int = Field(default=0, ge=0)

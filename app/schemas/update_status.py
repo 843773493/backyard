@@ -1,4 +1,4 @@
-"""升级/维护状态 DTO：Gateway 与 Workspace 内部端点共用同一形状。"""
+"""升级单元、状态读取失败及维护动作回执。"""
 
 from __future__ import annotations
 
@@ -20,17 +20,38 @@ class MaintenanceUnitDTO(BaseModel):
     workspace_name: str | None = None
     current: str | None = None
     target: str | None = None
-    state: Literal["current", "pending", "running", "paused", "error", "unavailable"]
+    state: Literal["current", "pending", "running", "paused", "error"]
     error: str | None = None
     blocked_by: list[str] = []
+    can_retry: bool = False
 
 
-class MaintenanceStatusDTO(BaseModel):
+class WorkspaceUpdateStatusDTO(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    workspace_id: str
+    units: list[MaintenanceUnitDTO]
+
+
+class MaintenanceSourceFailureDTO(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    workspace_id: str
+    workspace_name: str
+    error: str
+
+
+class MaintenancePauseResultDTO(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     units: list[MaintenanceUnitDTO]
     # 自动维护是否被用户暂停；只作用于新的后台维护回合。
     paused: bool = False
+    pause_action: Literal["pause", "resume"] | None = None
+
+
+class MaintenanceStatusDTO(MaintenancePauseResultDTO):
+    source_failures: list[MaintenanceSourceFailureDTO]
 
 
 class MaintenancePauseRequest(BaseModel):

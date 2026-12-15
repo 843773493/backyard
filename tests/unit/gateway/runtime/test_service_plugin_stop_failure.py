@@ -12,6 +12,7 @@ import httpx
 import pytest
 from pydantic import JsonValue
 
+from app.core.filesystem import atomic_write_private
 from app.gateway.plugins.packages import PluginPackageStore
 from app.gateway.runtime.process_lifecycle import ManagedProcess
 from app.gateway.runtime.service_plugins.runtime import (
@@ -86,8 +87,10 @@ async def blocked_plugin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     finally:
         for process in processes:
             process.close.side_effect = None
-        await owner.close()
-        await skills.close()
+        try:
+            await owner.close()
+        finally:
+            await skills.close()
 
 
 async def test_status_reads_use_exit_notification_without_polling_process(
@@ -259,6 +262,40 @@ async def test_failed_stop_keeps_actual_version_and_does_not_retry_unchanged_des
         assert owner.references("stop.probe", "1.0.0") == []
 
 
+async def test_scope_removal_closes_instance_installed_while_waiting_for_binding_lock(
+    blocked_plugin: tuple[GatewayPluginRuntime, list[Mock], PluginBinding],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner, processes, original = blocked_plugin
+    processes[0].close.side_effect = None
+    entered_stop = asyncio.Event()
+    finish_stop = asyncio.Event()
+    stop = owner._stop
+
+    async def wait_before_stopping(key, slot: PluginSlot) -> None:
+        entered_stop.set()
+        await finish_stop.wait()
+        await stop(key, slot)
+
+    monkeypatch.setattr(owner, "_stop", wait_before_stopping)
+    desired = original.model_copy(update={"package_version": "2.0.0"})
+    async with asyncio.TaskGroup() as tasks:
+        replacing = tasks.create_task(owner.apply_binding(desired, revision="replace", parameters={}))
+        await entered_stop.wait()
+        removing = tasks.create_task(owner.apply_scope([], revision="remove", workspace_id=None))
+        await asyncio.sleep(0)
+        assert not removing.done()
+        finish_stop.set()
+
+    assert replacing.result()["state"] == "ready"
+    removed, = removing.result()
+    assert removed.state == "stopped" and removed.binding == desired and removed.revision == "remove"
+    assert len(processes) == 2
+    for process in processes:
+        process.close.assert_called_once()
+    assert not owner.slots
+
+
 async def test_adopted_instance_reconciles_current_contribution_once(
     blocked_plugin: tuple[GatewayPluginRuntime, list[Mock], PluginBinding],
     monkeypatch: pytest.MonkeyPatch,
@@ -268,6 +305,7 @@ async def test_adopted_instance_reconciles_current_contribution_once(
     hooks = Mock()
     hooks.needs_adoption_reconcile.side_effect = [True, False]
     hooks.reconcile = AsyncMock()
+    hooks.deactivate = AsyncMock()
     owner.contribution_hooks = hooks
     persist = Mock()
     monkeypatch.setattr(owner, "_persist_record", persist)
@@ -359,9 +397,9 @@ async def test_committed_binding_failure_retires_old_access_without_blocking_oth
     previous = owner.slots[owner.key(original)]
     if failure == "missing-plugin":
         processes[0].close.side_effect = None
-    await owner.apply_scope([desired], revision="committed", workspace_id=None,
+    results = await owner.apply_scope([desired], revision="committed", workspace_id=None,
         parameters={desired.package_id: {desired.plugin_id: parameters}})
-    failed = PluginSlotStatusDTO.model_validate(owner.slots[owner.key(desired)].describe())
+    failed, = [result for result in results if result.binding == desired]
     assert failed.binding == desired and failed.revision == "committed" and failed.state == "failed"
     assert failed.error and "绑定不可用" in failed.error
     assert previous.stopped.is_set()
@@ -381,8 +419,9 @@ async def test_committed_binding_failure_retires_old_access_without_blocking_oth
 
 
 @pytest.mark.parametrize("scope", [None, "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"])
+@pytest.mark.parametrize("enabled", [False, True])
 async def test_missing_saved_package_keeps_failed_slot_and_recovers_remaining_scope(
-    blocked_plugin: tuple[GatewayPluginRuntime, list[Mock], PluginBinding], scope: str | None, tmp_path: Path,
+    blocked_plugin: tuple[GatewayPluginRuntime, list[Mock], PluginBinding], scope: str | None, enabled: bool, tmp_path: Path,
 ) -> None:
     owner, processes, original = blocked_plugin
     processes[0].close.side_effect = None
@@ -397,14 +436,15 @@ async def test_missing_saved_package_keeps_failed_slot_and_recovers_remaining_sc
     owner.packages.install_directory(source)
     missing = original.model_copy(update={"package_id": "missing.probe", "workspace_id": scope})
     healthy = PluginBinding(package_id="healthy.probe", plugin_id="settings", package_version="1.0.0",
-        enabled=False, workspace_id=scope)
-    await owner.apply_scope([missing, healthy], revision="cold-recovery", workspace_id=scope)
-    failed = PluginSlotStatusDTO.model_validate(owner.slots[owner.key(missing)].describe())
+        enabled=enabled, workspace_id=scope)
+    results = await owner.apply_scope([missing, healthy], revision="cold-recovery", workspace_id=scope)
+    failed, = [result for result in results if result.binding == missing]
     assert failed.binding == missing and failed.state == "failed" and failed.instance is None
     assert failed.error and "missing.probe@1.0.0" in failed.error
     assert failed.instance_scope == ("workspace" if scope else "gateway")
     assert failed.declarative is False, "缺失声明不能伪称纯声明插件"
-    assert owner.slots[owner.key(healthy)].describe()["state"] == "stopped"
+    valid, = [result for result in results if result.binding == healthy]
+    assert valid.state == "stopped" and valid.declarative and valid.error is None
     if scope is None:
         await owner.apply({"plugins": {"runtime": {"entries": [healthy.model_dump(mode="json")]},
             "workspace_defaults": {"entries": [missing.model_dump(mode="json")]}}}, revision="unrelated-template")
@@ -427,7 +467,7 @@ async def test_adoption_checks_process_identity_before_loading_saved_package(
         base_url="http://127.0.0.1:12346", token="private")
     path = owner._record(owner.key(binding))
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(record.model_dump_json(), encoding="utf-8")
+    atomic_write_private(path, record.model_dump_json().encode("utf-8"))
     process = Mock()
     process.is_alive.return_value = process_state != "exited"
     monkeypatch.setattr("app.gateway.runtime.service_plugins.runtime.AdoptedManagedProcess", Mock(return_value=process))

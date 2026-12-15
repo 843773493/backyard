@@ -18,7 +18,7 @@ Quick Access 的 `contracts-search-publication`、`unit-search-federation` 和 `
 
 `integration-web-language-models` 经真实 Gateway 与正式 Workbench，在 A/B 同名 JSON 上调用原 Web 扩展的符号服务，核真实编辑、放弃修改和重开后的模型更新及身份隔离。固定300秒／4GiB及原集成独占闸门；启动模型回放零调用，不代替远端语言宿主或全部缓存验收。
 
-`integration-web-configuration-cache` 顺序验证正式 Workbench 的原 Profile／A-B 资源配置，以及独占资产副本中的精确 IDB 写入屏障。固定480秒／4GiB并沿原集成独占闸门；不修改共享构建，不代替 Electron 或全部缓存验收。
+`integration-web-configuration-cache` 顺序验证正式 Workbench 的默认和具名 Profile、A/B 资源配置隔离及空窗口 IndexedDB 配置恢复。固定480秒／4GiB并沿原集成独占闸门；不修改共享构建，不代替 Electron 或全部缓存验收。
 
 `integration-identity-source-child-fork` 经真实 Gateway 与原 fork owner 验证新 Session main／原 Session child 的来源身份、附件冷读及续跑，固定480秒／4GiB并使用原 fork 看门狗。沿原集成独占门，不代表 Web、Windows 或全部身份迁移验收。
 
@@ -147,7 +147,7 @@ Quick Access 的 `contracts-search-publication`、`unit-search-federation` 和 `
 - `integration-skill-catalog-publication`经真实文件watcher、目录owner、catalog派生及SQLite封存装具验证来源失败/日志次错后的继续发布与同名覆盖历史绑定，固定60秒/4GiB；Gateway来源是显式替身，不代产品执行、HTTP、独立Backend重启或Web验收。
 - `integration-terminal-operation-receipts`显式选择原7场景，保留90秒/4GiB；`integration-terminal-lease-notifications`单独选择真实PTY完成后的通知／日志故障2场景，固定60秒/4GiB。两批复用同一正式工作区和场景实现，必须串行运行；不以扩大截止或减少断言处理总量增长，超时仍如实记为TIMEOUT。
 - `integration-workspace-file-navigation-errors`经真实文件owner、SQLite与ASGI路由验证原生访问及控制面回复错误、上传碰撞、文本预检和operation／日志双重故障；核原结算、未知效果、FIFO与worker重启，固定100秒/4GiB，不代表独立Backend、Gateway/Web或Windows实机。
-- `integration-test-gate` 经两个隔离Git worktree中的真实pytest进程验证集成/E2E在服务装具前排队、清理后交接、强杀释放和xdist串行；固定90秒/4GiB，不启动用户开发服务。普通pytest集成/E2E也自动加载相同闸门；排队占用原suite外部期限，不能把超时算通过。
+- `integration-test-gate` 经隔离 Git worktree 中的真实 pytest 进程验证三个并发名额、第四个进程在服务装具前排队、清理后交接、强杀释放及同 checkout 的文件隔离，固定 90 秒／4GiB。普通 pytest 集成/E2E 自动加载同一闸门，排队计入套件外部期限。
 - `integration-service-json-errors` 经真实辅助服务 HTTP 验证 JSON 解析失败的诊断边界及同入口正常请求，固定90秒；Linux按每进程4GiB数据段保护，不代表整树总内存预算，也不代表 Python owner、Gateway／Web 或 Backend 重启验收。
 
 - `integration-browser-governor-diagnostics`通过真实Node/HTTP及受控Linux内核读取验证治理健康状态与原始日志边界，固定60秒/4GiB；不代表Chromium、Gateway/Web或其他平台实机。
@@ -234,7 +234,7 @@ Quick Access 的 `contracts-search-publication`、`unit-search-federation` 和 `
 - `integration-resource-activation-rejection`经真实Session／消息ASGI与model_stream生成封存历史，核非法资源激活输入的冷读拒绝、完整诊断、已提交原件不变及原会话续跑，固定60秒/4GiB及集成闸门；与原聚合suite各选自身用例，不重复执行，不代表Gateway／真实HTTP、独立Backend重启、Windows或执行失败持久化出口验收。
 - `integration-resource-uri-read`只选择A04资源目录、搜索和模型read场景，经三个真实Gateway、Backend及localhost SSH核对冻结目标、冷目标零物化和无路径投影，固定180秒/4GiB；复用model_stream，不包含延期的send/wait协作场景，不代替真实Provider或Web验收。
 - `integration-context-source-wire`核来源封装经过同步/异步真实HTTP、跨协议fallback、ToolSet切换及冷fork/后继fork时的正文、引用与hash，固定240秒/4GiB并复用正式fork watchdog；外部模型使用现有协议资产，不代表真实Provider或Web验收。
-- POSIX套件在独立进程组中运行，根进程退出后仍回收组内后代；覆盖正常、失败、超时和中断路径。Windows suite 通过 `app/runtime/windows_job.py` 在独立 Job Object 中启动，挂起根进程直到完成绑定，覆盖整个进程树的内存上限，并在根进程退出或监督器关闭时回收后代；Windows开发目标测试也复用这套实现。
+- POSIX套件在独立进程组中运行，根进程退出后仍回收组内后代；覆盖正常、失败、超时和中断路径。Windows 套件和 Windows 开发目标共用 `packages/process-runtime/`，创建时原子加入 Job Object，限制整个进程树的内存并在退出时确认回收。
 - 首次SIGINT/SIGTERM请求终止套件，保留30秒升级宽限；再次中断立即强杀，原套件强杀期限不重置。POSIX按信号终止进程组；Windows用 `taskkill /T` 终止监督器进程树，并在升级阶段加 `/F`。等待监督器退出后才返回，中断仍为130，超时仍为3及原TIMEOUT回执。
 
 - `integration-extension-definition-recovery` 通过真实 Runner 发现、压缩和 fork，使用正式 fork watchdog；不代表外部 Provider 或 Web 验收。

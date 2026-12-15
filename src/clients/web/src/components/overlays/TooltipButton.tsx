@@ -1,10 +1,11 @@
 import { forwardRef, useEffect, useId, useImperativeHandle, useRef, useState, type ComponentPropsWithoutRef, type HTMLAttributes, type ReactNode } from "react";
-import AnchoredOverlay from "./AnchoredOverlay";
+import AnchoredOverlay, { type AnchoredOverlayProps } from "./AnchoredOverlay";
 
 interface HoverOverlayOptions {
   /** 仅文本提示进入 aria-describedby；结构化卡片的事实以正文为准，不重复播报。 */
   ariaText?: string;
   className?: string;
+  placement?: AnchoredOverlayProps["placement"];
 }
 
 function useAnchoredHover<T extends HTMLElement>(
@@ -79,7 +80,7 @@ function useAnchoredHover<T extends HTMLElement>(
       onClick: event => { close(); target.onClick?.(event); },
   };
   const overlay = open && hasContent ?
-    <AnchoredOverlay anchorRef={anchor} open placement="bottom"
+    <AnchoredOverlay anchorRef={anchor} open placement={options.placement ?? "bottom"}
       offset={0} dismissible={false} onClose={close}>
       <div className={options.className ? `product-tooltip ${options.className}` : "product-tooltip"} role="tooltip" id={id}
         onPointerEnter={() => { hovering.current = true; clearTimeout(timer.current); }}
@@ -90,8 +91,8 @@ function useAnchoredHover<T extends HTMLElement>(
   return { anchor, trigger, overlay };
 }
 
-function useTooltip<T extends HTMLElement>(tooltip: string | undefined, target: HTMLAttributes<T>) {
-  return useAnchoredHover<T>(tooltip, target, { ariaText: tooltip });
+function useTooltip<T extends HTMLElement>(tooltip: string | undefined, target: HTMLAttributes<T>, placement?: AnchoredOverlayProps["placement"]) {
+  return useAnchoredHover<T>(tooltip, target, { ariaText: tooltip, placement });
 }
 
 /** 结构化悬浮卡：悬停即显示完整内容，键盘用户经原控件展开同一事实。 */
@@ -104,9 +105,12 @@ export function useHoverCard<T extends HTMLElement>(
 }
 
 /** 保留原生按钮和归焦能力，提示由当前主题的浮层容器渲染。 */
-const TooltipButton = forwardRef<HTMLButtonElement, Omit<ComponentPropsWithoutRef<"button">, "title"> & { tooltip?: string }>(
-  function TooltipButton({ tooltip, ...button }, ref) {
-    const { anchor, trigger, overlay } = useTooltip<HTMLButtonElement>(tooltip, button);
+const TooltipButton = forwardRef<HTMLButtonElement, Omit<ComponentPropsWithoutRef<"button">, "title"> & {
+  tooltip?: string;
+  tooltipPlacement?: AnchoredOverlayProps["placement"];
+}>(
+  function TooltipButton({ tooltip, tooltipPlacement, ...button }, ref) {
+    const { anchor, trigger, overlay } = useTooltip<HTMLButtonElement>(tooltip, button, tooltipPlacement);
     useImperativeHandle(ref, () => anchor.current!, []);
     return <><button {...button} {...trigger} ref={anchor} />{overlay}</>;
   },

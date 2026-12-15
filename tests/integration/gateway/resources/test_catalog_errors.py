@@ -17,6 +17,7 @@ import pytest
 from fastapi import FastAPI, Header, Request
 from fastapi.responses import JSONResponse
 
+from app.protocol.federation import WORKSPACE_ERROR_DISCLOSURE_HEADER
 from app.schemas.internal_v2.communication import ContextQueryRequest
 from app.schemas.search_federation import GatewayContextSearchRequest
 from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
@@ -83,6 +84,10 @@ def create_catalog_diagnostic_failure_app() -> FastAPI:
 def stub_context_read(request: Request, query: dict[str, object]) -> JSONResponse:
     control = json.loads(Path(os.environ["BOXTEAM_TEST_CATALOG_CONTROL"]).read_text())
     request_id = request.headers["X-Request-ID"]
+    if control["mode"] == "read_error":
+        return JSONResponse({"request_id": request_id, "detail": control["detail"]},
+                            status_code=control["status"], headers={"X-Request-ID": request_id,
+                                WORKSPACE_ERROR_DISCLOSURE_HEADER: control["disclosure"]})
     reference = {
         "display_uri": control.get("display_uri"), "resource_kind": "mcp_catalog", "owner_scope": "workspace",
         "facet": "catalog", "revision": "sha256:jcs:v1:" + "a" * 64, "availability": "available",
@@ -190,7 +195,7 @@ def stub_resources(request: Request) -> JSONResponse:
 @pytest.fixture
 def catalog_upstream(
     request: pytest.FixtureRequest, integration_workspace_root_path: str,
-) -> Iterator[tuple[TestRunContext, Path, str, int, int]]:
+) -> Iterator[tuple[TestRunContext, Path, str, int, int, subprocess.Popen[str]]]:
     context = TestRunContext.from_test_file(Path(__file__)).prepare()
     workspace = Path(integration_workspace_root_path)
     owner = workspace_backend_id_for_root(workspace)
@@ -210,15 +215,15 @@ def catalog_upstream(
         )
         lifetime.callback(terminate_process, process)
         wait_for_http_ok(f"http://127.0.0.1:{ports.port(0)}/api/v1/health", process)
-        yield context, control, owner, ports.port(0), ports.port(1)
+        yield context, control, owner, ports.port(0), ports.port(1), process
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("sink_fails", [False, True], ids=["log-ok", "log-failed"])
 async def test_resource_catalog_errors_keep_healthy_scope_and_recover(
-    catalog_upstream: tuple[TestRunContext, Path, str, int, int], sink_fails: bool,
+    catalog_upstream: tuple[TestRunContext, Path, str, int, int, subprocess.Popen[str]], sink_fails: bool,
 ) -> None:
-    context, control, failed_owner, upstream_port, gateway_port = catalog_upstream
+    context, control, failed_owner, upstream_port, gateway_port, _ = catalog_upstream
     reset_gateway_persistent_state(workspace_root=context.workspace_root)
     sibling = context.workspace_root / f"catalog-sibling-{'log-failed' if sink_fails else 'log-ok'}"
     sibling.mkdir()
@@ -327,9 +332,9 @@ async def test_resource_catalog_errors_keep_healthy_scope_and_recover(
 
 @pytest.mark.asyncio
 async def test_context_search_validation_errors_keep_healthy_results_and_recover(
-    catalog_upstream: tuple[TestRunContext, Path, str, int, int],
+    catalog_upstream: tuple[TestRunContext, Path, str, int, int, subprocess.Popen[str]],
 ) -> None:
-    context, control, failed_owner, upstream_port, gateway_port = catalog_upstream
+    context, control, failed_owner, upstream_port, gateway_port, _ = catalog_upstream
     reset_gateway_persistent_state(workspace_root=context.workspace_root)
     sibling = context.workspace_root / "search-sibling"
     sibling.mkdir()
@@ -414,9 +419,9 @@ async def test_context_search_validation_errors_keep_healthy_results_and_recover
 
 @pytest.mark.asyncio
 async def test_context_read_rejects_invalid_addresses_and_preserves_null_and_dangling_uri(
-    catalog_upstream: tuple[TestRunContext, Path, str, int, int],
+    catalog_upstream: tuple[TestRunContext, Path, str, int, int, subprocess.Popen[str]],
 ) -> None:
-    context, control, owner, upstream_port, gateway_port = catalog_upstream
+    context, control, owner, upstream_port, gateway_port, upstream = catalog_upstream
     reset_gateway_persistent_state(workspace_root=context.workspace_root)
     evidence = []
     with ExitStack() as lifetime:
@@ -440,6 +445,24 @@ async def test_context_read_rejects_invalid_addresses_and_preserves_null_and_dan
             })
             payload = {"operation": "read", "resource_target": query.resource_target.to_payload(), "body": query.model_dump(mode="json")}
             state = json.loads(control.read_text())
+            for status, disclosure, owner_detail, code in (
+                (418, "public", {"owner": "future_reader", "code": "future_rejection", "reason": "future_reason",
+                                 "message": "读取失败 /tmp/build.log", "recovery": {"revision": "r3"}},
+                 "federation-target-owner-rejected"),
+                (403, "hidden", {"message": "private-target-marker"}, "target_not_resolvable"),
+                (404, "hidden", {"message": "private-target-marker"}, "target_not_resolvable"),
+            ):
+                request_id = f"context-error-{status}"
+                state.update(mode="read_error", status=status, disclosure=disclosure, detail=owner_detail)
+                control.write_text(json.dumps(state))
+                rejected = await client.post("/api/gateway/federation/relay", json=payload, headers={"X-Request-ID": request_id})
+                assert rejected.status_code == 409, rejected.text
+                body = rejected.json()
+                assert body["request_id"] == rejected.headers["X-Request-ID"] == request_id
+                assert body["detail"]["code"] == code
+                assert body["detail"]["detail"] == ({**owner_detail, "workspace_status": status} if disclosure == "public" else {})
+                assert "private-target-marker" not in rejected.text
+                evidence.append(body)
             faults = [(field, path) for field in ("read_uri", "item_uri", "display_uri") for path in (
                 "/private/context-marker/source.json", r"C:\private\context-marker\source.json",
                 r"\\server\context-marker\source.json", "", "file:///private/context-marker/source.json",
@@ -473,6 +496,16 @@ async def test_context_read_rejects_invalid_addresses_and_preserves_null_and_dan
                 evidence.append(recovered.json())
             observed = [json.loads(line) for line in Path(state["requests_path"]).read_text().splitlines()]
             assert {row["request_id"] for row in observed}.issuperset(f"context-address-{index}" for index in range(len(faults)))
+            assert {"context-error-418", "context-error-403", "context-error-404"} <= {row["request_id"] for row in observed}
+            await asyncio.to_thread(terminate_process, upstream)
+            request_id = "context-upstream-disconnected"
+            lost = await client.post("/api/gateway/federation/relay", json=payload, headers={"X-Request-ID": request_id})
+            assert lost.status_code == 409, lost.text
+            lost_body = lost.json()
+            assert lost_body["request_id"] == lost.headers["X-Request-ID"] == request_id
+            assert lost_body["detail"]["code"] == "federation-session-main-unavailable"
+            assert lost_body["detail"]["detail"] == {}
+            evidence.append(lost_body)
         logs = (context.artifacts_dir / "gateway.stderr.log").read_text()
         assert "context-marker" in logs and "ValidationError" in logs
         (context.artifacts_dir / "context-addresses.json").write_text(json.dumps(evidence, ensure_ascii=False, indent=2) + "\n")

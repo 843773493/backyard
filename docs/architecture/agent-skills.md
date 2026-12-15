@@ -8,7 +8,7 @@
 
 ## 运行时加载链路
 
-Gateway 将 [`settings.gateway.runtime.workspace.default_skill_groups`](../../configs/gateway_inline.jsonc) 传给受管 Workspace 的 `BOXTEAM_DEFAULT_SKILL_GROUPS`，由 Workspace 选择并注册对应的发行包内置资源。插件 Skill 和 Gateway 用户 Skill 从认证 Gateway 发布的来源快照读取，内容留在其原来源。工作区目录由 Workspace 后端观察。[目录装配](../../app/agents/skill_catalog.py)
+Workspace 从有效配置的 [`settings.workspace.resources.skill_sources.bundled_groups`](../../configs/workspace_inline.jsonc) 选择并注册对应的发行包内置资源。更新应用于下一项 Job，已开始的 Job 保留冻结配置。插件 Skill 和 Gateway 用户 Skill 从认证 Gateway 发布的来源快照读取，内容留在其原来源。工作区目录由 Workspace 后端观察。[目录装配](../../app/agents/skill_catalog.py)
 
 同名 Skill 按 `workspace > gateway > network > inline` 选择。工作区内 `.boxteam/skills/` 高于 `.codex/skills/`。同层同优先级的重名会报告冲突；目录条目保留原资源 URI 和来源身份。[优先级与冲突处理](../../app/services/business/resource_derivations/skills.py)
 

@@ -9,6 +9,7 @@ import sqlite3
 from collections.abc import Sequence
 from contextlib import contextmanager
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
@@ -2757,13 +2758,15 @@ async def test_post_commit_tool_observer_failure_keeps_result_and_converges_exec
 @pytest.mark.parametrize("outcome", ["failed", "completed_empty", "cancelled", "interrupted"])
 async def test_committed_result_survives_startup_before_stream_closure(
     tmp_path: Path, session_bundle_factory, outcome: str, execution_scope,
-    frozen_provider_activation, frozen_provider_wire,
+    frozen_provider_activation, frozen_provider_wire, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """真实启动恢复只镜像已提交终态，不创建 Job、重放执行或追加失联 Trace。"""
     from unittest.mock import AsyncMock
 
+    from app.schemas.event import JobCompletedEvent, JobCompletedPayload
     from app.schemas.internal_v2.turn import TurnHistoryLoadRequest
     from app.services.infrastructure.session_trace.store import TraceEventStore
+    from app.services.infrastructure.session_trace.trace_database import TraceDatabase
     from app.services.orchestration.execution_queue import ExecutionQueueService
     from app.services.orchestration.workspace_runtime_lifecycle import (
         WorkspaceRuntimeLifecycleService,
@@ -2794,16 +2797,62 @@ async def test_committed_result_survives_startup_before_stream_closure(
     restarted = RolloutCheckpointSaver(sessions_dir)
     cold = MessageStreamStore(path_resolver=resolver)
     trace = TraceEventStore(sessions_dir=sessions_dir)
+    history_size = 2048 if outcome == "failed" else 0
+    if history_size:
+        history = TraceDatabase(resolver.resolve_session_node(SESSION_ID) / "logs" / "traces" / "trace.sqlite")
+        try:
+            for index in range(history_size):
+                history.append(JobCompletedEvent(
+                    event_id=f"evt_history_{index}", job_id=f"job_history_{index}", agent_id="default",
+                    timestamp=datetime.now(UTC),
+                    payload=JobCompletedPayload(session_id=SESSION_ID, result="历史诊断" * 128),
+                ))
+        finally:
+            history.close()
     jobs = SimpleNamespace(restore_paused_threads=lambda _pauses: None, restore_active_job=AsyncMock())
     inspector = AsyncMock(side_effect=AssertionError("已提交终态不得读取或恢复 checkpoint"))
+    queue = ExecutionQueueService(sessions_dir=sessions_dir, owner=restarted,
+        input_reader=lambda _reference: pytest.fail("已提交执行不得重读输入"))
     runtime = WorkspaceRuntimeLifecycleService(
         workspace_id="00000000-0000-4000-8000-000000000001", job_service=jobs,
         background_task_registry=SimpleNamespace(), trace_event_store=trace, message_stream_store=cold,
         terminal_status_writer=restarted, pending_tool_checkpoint_id=inspector,
-        execution_queue_service=ExecutionQueueService(sessions_dir=sessions_dir, owner=restarted,
-            input_reader=lambda _reference: pytest.fail("已提交执行不得重读输入")),
+        execution_queue_service=queue,
     )
-    assert await runtime.reconcile_stale_executions() == 1
+    body_reads = 0
+    queue_reads = []
+    connect = TraceDatabase._connect
+    read_queue = queue._snapshots
+
+    def authorize(action, table, column, _database, _trigger):
+        nonlocal body_reads
+        if action == sqlite3.SQLITE_READ and table == "trace_events" and column == "raw":
+            body_reads += 1
+        return sqlite3.SQLITE_OK
+
+    def observe_connection(database, *, write):
+        connection = connect(database, write=write)
+        if connection is not None:
+            connection.set_authorizer(authorize)
+        return connection
+
+    def observe_queue(*args, **kwargs):
+        snapshots = read_queue(*args, **kwargs)
+        queue_reads.append((len(snapshots), sum(len(snapshot.records) for _, snapshot in snapshots)))
+        return snapshots
+
+    with monkeypatch.context() as observe:
+        observe.setattr(TraceDatabase, "_connect", observe_connection)
+        observe.setattr(queue, "_snapshots", observe_queue)
+        trace.validate_storage_formats()
+        assert await runtime.reconcile_stale_executions() == 1
+    assert body_reads == 0
+    assert queue_reads == [(1, 0)]
+    print("STARTUP_READS=" + json.dumps({
+        "outcome": outcome, "trace_history_events": history_size, "trace_body_queries": body_reads,
+        "queue_snapshots": queue_reads[0][0], "active_queue_records": queue_reads[0][1],
+        "terminal_commit_id": commit_id,
+    }))
     await cold.open_existing(session_id=SESSION_ID, thread_id=thread, turn_id="turn-user-1")
     state = await cold.get_state(writer.turn_stream_id)
     assert state["terminal_commit_id"] == commit_id
@@ -2811,7 +2860,7 @@ async def test_committed_result_survives_startup_before_stream_closure(
     assert state["stream_status"] == ("completed" if outcome == "completed_empty" else "failed" if outcome == "failed" else "interrupted")
     if failure is not None:
         assert {key: state["failure"][key] for key in failure} == failure
-    assert trace.read_events(SESSION_ID) == []
+    assert len(trace.read_events(SESSION_ID)) == history_size
     jobs.restore_active_job.assert_not_awaited()
     inspector.assert_not_awaited()
     before = await cold.list_events(session_id=SESSION_ID, turn_stream_id=writer.turn_stream_id)

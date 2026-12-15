@@ -5,10 +5,10 @@ from __future__ import annotations
 import asyncio
 import os
 import shutil
-import sys
 from pathlib import Path
 
 import pytest
+from boxteam_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
 from tests.support.paths import chromium_temporary_environment
@@ -48,8 +48,7 @@ async def test_packaged_electron_canonical_dirty_backup_and_conflict(
         workspace_root=workspaces[0], default_backend_url=None, port=electron_service_ports.port(20),
         boxteam_home=runtime / "server-home", artifacts_dir=artifacts / "gateway",
         extra_env={"LITELLM_LOCAL_MODEL_COST_MAP": "true"})
-    supervisor = context.project_root / "app/runtime/posix_job.py"
-    command = [sys.executable, str(supervisor), "--memory-limit-kb", "4194304", "--timeout-seconds", "300", "--",
+    command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "300", "--",
                "xvfb-run", "-a", node, "tests/integration/clients/electron/file_canonical.mjs"]
     try:
         with chromium_temporary_environment(runtime / "native-tmp") as temporary:

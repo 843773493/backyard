@@ -13,6 +13,7 @@ import { ReactSurface } from '../react/surface.js';
 import { ICommandService } from '../../upstream/src/vs/platform/commands/common/commands.js';
 import { ILogService } from '../../upstream/src/vs/platform/log/common/log.js';
 import { errorSummary } from '../../../web/src/utils/errorMessage.js';
+import TooltipButton from '../../../web/src/components/overlays/TooltipButton.js';
 import configurationStyles from '../../../web/src/components/settings/configurationEntities.css?text';
 
 /** 原设置树之外只补充业务来源与保存状态；窗口设置不渲染此区域。 */
@@ -35,10 +36,8 @@ export class SettingsContextHeader extends Disposable {
       const content = document.createElement('div');
       this.element.append(content);
       const status = document.createElement('details'); content.append(status);
-      status.title = `${source.location.gateway_id} · ${source.location.workspace_id ?? 'Gateway'} · ${source.location.source_key}`;
       const summary = document.createElement('summary');
-      summary.title = t('workbench.settings.configurationStatus');
-      summary.setAttribute('aria-label', summary.title);
+      summary.setAttribute('aria-label', t('workbench.settings.configurationStatus'));
       summary.style.cssText = 'display:flex;align-items:center;gap:4px;cursor:pointer;list-style:none;color:var(--bt-text-muted)';
       const chevron = document.createElement('span'); chevron.className = 'codicon codicon-chevron-right';
       const label = document.createElement('span'); label.textContent = t('workbench.settings.configurationStatus');
@@ -104,7 +103,7 @@ export class SettingsContextHeader extends Disposable {
     }
     const tree = (parentId: string | undefined): ReturnType<typeof createElement> => createElement('ul', {},
       ...(children.get(parentId) ?? []).map(node => createElement('li', { key: node.node_id },
-        createElement('button', { type: 'button', disabled: !node.source_uri, title: node.reference,
+        createElement(TooltipButton, { type: 'button', disabled: !node.source_uri, tooltip: node.reference,
           'aria-current': node.source_key === source.location.source_key ? 'true' : undefined,
           onClick: () => this.run(() => this.commands.executeCommand('boxteam.settings.openSource', {
             location: { ...source.location, source_key: node.source_key }, definitionPath: node.definition_path,

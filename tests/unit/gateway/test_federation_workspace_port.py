@@ -21,10 +21,8 @@ from app.core.execution_identity import (
     reset_current_gateway_id,
     set_current_gateway_id,
 )
-from app.domain.communication_observation import observation_error_code
 from app.gateway.federation import workspace_port
 from app.gateway.federation.workspace_port import (
-    WorkspaceCatalogPort,
     WorkspaceSessionMainPort,
 )
 from app.protocol.federation import (
@@ -33,6 +31,7 @@ from app.protocol.federation import (
     FEDERATION_SESSION_MAIN_UNAVAILABLE,
     FEDERATION_TARGET_NOT_RESOLVABLE,
     FEDERATION_TARGET_OWNER_REJECTED,
+    WORKSPACE_ERROR_DISCLOSURE_HEADER,
     FederationError,
 )
 from app.services.business.communication.addresses import GlobalThreadAddress
@@ -61,7 +60,6 @@ REQUEST_ID = "req_workspace_http_port"
 @dataclass
 class _HTTPContext:
     port: WorkspaceSessionMainPort
-    catalog: WorkspaceCatalogPort
     data: object = field(
         default_factory=lambda: {
             "request_id": REQUEST_ID,
@@ -72,6 +70,7 @@ class _HTTPContext:
     header_request_id: str = REQUEST_ID
     status: int = 200
     raw: bytes | None = None
+    error_disclosure: str | None = None
 
 
 @pytest.fixture
@@ -79,6 +78,8 @@ async def http_context(monkeypatch: pytest.MonkeyPatch):
     def response(request: httpx.Request) -> httpx.Response:
         context.requests.append(request)
         headers = {"X-Request-ID": context.header_request_id}
+        if context.error_disclosure is not None:
+            headers[WORKSPACE_ERROR_DISCLOSURE_HEADER] = context.error_disclosure
         if context.raw is not None:
             return httpx.Response(context.status, content=context.raw, headers=headers)
         return httpx.Response(context.status, json=context.data, headers=headers)
@@ -86,11 +87,9 @@ async def http_context(monkeypatch: pytest.MonkeyPatch):
     transport = httpx.MockTransport(response)
     client = httpx.AsyncClient(transport=transport, trust_env=False)
     port = WorkspaceSessionMainPort(http_client=client)
-    catalog = WorkspaceCatalogPort(http_client=client)
     routes = ((WORKSPACE_ID, "http://workspace.test"),)
     port.project_workspaces(routes)
-    catalog.project_workspaces(routes)
-    context = _HTTPContext(port, catalog)
+    context = _HTTPContext(port)
     monkeypatch.setattr(
         "app.gateway.federation.workspace_port.load_proxy_gateway_id",
         lambda: "gateway_3097a8378d6e2c98a52a687e4a004769",
@@ -113,12 +112,13 @@ async def test_message_archive_refusal_survives_gateway_error_envelope(http_cont
     refusal = {"code": "archive_in_progress", "session_id": TARGET_SESSION, "thread_id": TARGET_THREAD,
                "reason": "会话正在停止并归档"}
     http_context.status = 409
+    http_context.error_disclosure = "public"
     http_context.data = {"request_id": REQUEST_ID, "detail": refusal}
     with pytest.raises(FederationError) as forwarded:
         await http_context.port.execute(operation="send", target=body["target"], body=body,
                                         origin=source["gateway_id"], timeout=5)
     assert forwarded.value.code == FEDERATION_TARGET_OWNER_REJECTED
-    assert forwarded.value.detail == refusal
+    assert forwarded.value.detail == {**refusal, "workspace_status": 409}
 
     async def relay(_client, _path, *, json):
         assert json["body"] == body
@@ -328,23 +328,43 @@ async def test_business_relay_rejects_identity_drift_before_http(
     assert http_context.requests == []
 
 
-async def test_cold_catalog_returns_backend_identity(
-    http_context: _HTTPContext,
+@pytest.mark.parametrize("main_thread_id", [TARGET_THREAD, None])
+async def test_discovery_requests_only_explicit_workspace(
+    http_context: _HTTPContext, main_thread_id: str | None,
 ) -> None:
-    http_context.data = {
-        "request_id": REQUEST_ID,
-        "data": {"items": [{"session_id": TARGET_SESSION}]},
-    }
-    assert await http_context.catalog.local_session_workspaces(TARGET_SESSION) == (
-        WORKSPACE_ID,
+    http_context.port.project_workspaces((
+        ("11111111-1111-4111-8111-111111111111", "http://unrelated.test"),
+        (WORKSPACE_ID, "http://workspace.test"),
+    ))
+    http_context.data = {"request_id": REQUEST_ID, "data": {
+        "workspace_id": WORKSPACE_ID, "session_id": TARGET_SESSION, "main_thread_id": main_thread_id,
+    }}
+    matches = await http_context.port.discover_local_sessions(
+        gateway_id="gateway_origin", session_id=TARGET_SESSION, workspace_id=WORKSPACE_ID,
     )
-    assert http_context.requests[0].headers["X-BoxTeam-Workspace-Id"] == WORKSPACE_ID
+    assert matches == ({WORKSPACE_ID: TARGET_THREAD} if main_thread_id else {})
+    request, = http_context.requests
+    assert request.url.host == "workspace.test"
+    assert request.url.path == f"/api/internal/workspaces/{WORKSPACE_ID}/session-catalog/discovery/{TARGET_SESSION}"
+    assert request.headers["X-BoxTeam-Workspace-Id"] == WORKSPACE_ID
 
 
-async def test_cold_catalog_rejects_non_json(http_context: _HTTPContext) -> None:
-    http_context.raw = b"not JSON"
-    with pytest.raises(FederationError, match="不是 JSON") as error:
-        await http_context.catalog.local_session_workspaces(TARGET_SESSION)
+@pytest.mark.parametrize("change", [
+    {"workspace_id": "11111111-1111-4111-8111-111111111111"},
+    {"session_id": SOURCE_SESSION},
+    {"main_thread_id": "not-a-thread-id"},
+])
+async def test_discovery_invalid_candidate_cannot_count_as_a_miss(
+    http_context: _HTTPContext, change: dict[str, str],
+) -> None:
+    http_context.data = {"request_id": REQUEST_ID, "data": {
+        "workspace_id": WORKSPACE_ID, "session_id": TARGET_SESSION, "main_thread_id": None,
+        **change,
+    }}
+    with pytest.raises(FederationError) as error:
+        await http_context.port.discover_local_sessions(
+            gateway_id="gateway_origin", session_id=TARGET_SESSION, workspace_id=None,
+        )
     assert error.value.code == FEDERATION_SESSION_MAIN_UNAVAILABLE
 
 
@@ -359,74 +379,6 @@ def context_read_body() -> dict[str, object]:
         "source_gateway_id": "gateway_source", "resource_target": target,
         "read": {key: target[key] for key in ("resource_identity", "uri", "scope")} | {"view": "information"},
     }
-
-
-@pytest.mark.parametrize(
-    ("status", "detail", "expected_code", "expected_owner_code", "expected_owner"),
-    [
-        (404, "missing", FEDERATION_TARGET_NOT_RESOLVABLE, None, None),
-        (403, "unshared", FEDERATION_TARGET_NOT_RESOLVABLE, None, None),
-        (400, {"code": "unsupported_view"}, FEDERATION_TARGET_OWNER_REJECTED, "unsupported_view", "resource_uri_resolver"),
-        (400, {"code": "scope_mismatch"}, FEDERATION_TARGET_OWNER_REJECTED, "scope_mismatch", "resource_uri_resolver"),
-        (409, {"code": "snapshot_changed"}, FEDERATION_TARGET_OWNER_REJECTED, "snapshot_changed", "context_revision"),
-        (400, {"code": "made-up-code", "message": "/private/path"}, FEDERATION_SESSION_MAIN_UNAVAILABLE, None, None),
-    ],
-)
-async def test_context_query_preserves_owner_reject_codes_without_locator_disclosure(
-    http_context: _HTTPContext, context_read_body: dict[str, object],
-    status: int, detail: object, expected_code: str,
-    expected_owner_code: str | None, expected_owner: str | None,
-) -> None:
-    http_context.status = status
-    http_context.data = {"request_id": REQUEST_ID, "detail": detail}
-    with pytest.raises(FederationError) as error:
-        await http_context.port.execute(
-            operation="read", target=context_read_body["resource_target"], body=context_read_body,
-            origin="gateway_source", timeout=5,
-        )
-    assert error.value.code == expected_code
-    assert "/private/path" not in str(error.value)
-    assert error.value.detail.get("code") == expected_owner_code
-    assert error.value.detail.get("owner") == expected_owner
-    assert len(http_context.requests) == 1
-    assert http_context.requests[0].url.path == "/api/v1/context/read"
-
-
-async def test_observation_rejection_keeps_owner_code_for_existing_consumer(
-    http_context: _HTTPContext, read_body: dict[str, object],
-) -> None:
-    http_context.status = 409
-    http_context.data = {
-        "request_id": REQUEST_ID,
-        "detail": {
-            "code": "read-snapshot-invalid",
-            "message": "/private/path",
-            "detail": {"locator": "/private/path"},
-        },
-    }
-
-    with pytest.raises(FederationError) as error:
-        await http_context.port.execute(
-            operation="read",
-            target=read_body["target"],
-            body=read_body,
-            origin="gateway_source",
-            timeout=5,
-        )
-
-    assert error.value.code == FEDERATION_TARGET_OWNER_REJECTED
-    assert error.value.detail == {
-        "owner": "communication_observation",
-        "code": "read-snapshot-invalid",
-    }
-    assert observation_error_code({"detail": error.value.to_wire()}) == (
-        "read-snapshot-invalid"
-    )
-    assert "/private/path" not in str(error.value)
-    assert "/private/path" not in repr(error.value.to_wire())
-    assert http_context.requests[0].url.path == (
-        f"/api/v1/sessions/{TARGET_SESSION}/communication-observations"
-    )
 
 
 async def test_context_target_rejects_unregistered_workspace_before_http(
@@ -496,8 +448,6 @@ def mutation_response(mutation_body):
     return {
         "receipt": {"status": "success", "effect": "completed", "target": uri, "retryable": False, "explanation": "",
                     "files": [{"path": uri, "state": "published"}]},
-        "snapshots": [{"uri": uri, "before_exists": False, "before_content": "",
-                       "after_exists": True, "after_content": "/ordinary/file-content"}],
     }
 
 
@@ -505,7 +455,7 @@ def mutation_response(mutation_body):
     "/private/target.txt", r"C:\private\target.txt", r"\\host\share\target.txt",
     "relative/target.txt", "file:///private/target.txt", "boxteam://invalid",
 ])
-@pytest.mark.parametrize("location", [("receipt", "target"), ("receipt", "files", 0, "path"), ("snapshots", 0, "uri")])
+@pytest.mark.parametrize("location", [("receipt", "target"), ("receipt", "files", 0, "path")])
 async def test_text_mutation_rejects_invalid_output_addresses_at_target_port(
     http_context, mutation_body, mutation_response, location, address, caplog,
 ):
@@ -527,7 +477,7 @@ async def test_text_mutation_rejects_invalid_output_addresses_at_target_port(
     assert outgoing.url.path == "/api/v1/resources/text-mutations"
     assert outgoing.headers["X-Request-ID"] == REQUEST_ID
 
-    # 同入口恢复后原样传递已封存 URI 和正文，不读取文件、不改写编码。
+    # 同入口恢复后原样传递权威回执，文件正文留在目标端。
     node[location[-1]] = mutation_body["mutation_target"]["uri"]
     actual = await http_context.port.execute(operation="file_write", target=mutation_body["mutation_target"],
         body=mutation_body, origin="gateway_source", timeout=5)

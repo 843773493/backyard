@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 from app.domain.itemized.execution_admission import ExecutionTerminalResult
-from app.services.orchestration.thread_initial_execution_service import (
-    ThreadInitialExecutionService,
-)
+from app.services.orchestration.delegated_result_delivery import DelegatedResultDelivery
 
 
 class _SaverProbe:
@@ -23,9 +21,9 @@ class _SaverProbe:
         return self.terminal
 
 
-def _service(saver: _SaverProbe) -> ThreadInitialExecutionService:
-    return ThreadInitialExecutionService(
-        factory=object(), sessions=object(), saver=saver, jobs=object(), dispatcher=object(),
+def _service(saver: _SaverProbe) -> DelegatedResultDelivery:
+    return DelegatedResultDelivery(
+        factory=object(), saver=saver, dispatcher=object(),
     )
 
 

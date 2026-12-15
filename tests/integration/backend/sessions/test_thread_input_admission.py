@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from contextlib import asynccontextmanager
 
 import pytest
 
@@ -37,30 +38,32 @@ async def test_message_waits_until_rewind_and_replacement_are_admitted(
     ])
     idle_checked = asyncio.Event()
     release = asyncio.Event()
-    message_prepared = asyncio.Event()
+    message_arrived = asyncio.Event()
+    jobs = case.container.job_service
     replay_service = case.container.session_turn_replay_service
-    original_check = replay_service._assert_thread_idle
-    original_create = case.container.message_service.create
+    replay_when_idle = replay_service._replay_when_idle
+    original_admission = jobs.thread_input_admission
+    send = None
 
-    async def check(owner):
-        await original_check(owner)
+    async def pause_replay(*args):
         idle_checked.set()
         await release.wait()
+        return await replay_when_idle(*args)
 
-    async def create(*args, **kwargs):
-        message = await original_create(*args, **kwargs)
-        if message.content == "并发后继输入":
-            message_prepared.set()
-        return message
+    @asynccontextmanager
+    async def admission(*args, **kwargs):
+        if asyncio.current_task() is send:
+            message_arrived.set()
+        async with original_admission(*args, **kwargs):
+            yield
 
-    monkeypatch.setattr(replay_service, "_assert_thread_idle", check)
-    monkeypatch.setattr(case.container.message_service, "create", create)
+    monkeypatch.setattr(replay_service, "_replay_when_idle", pause_replay)
+    monkeypatch.setattr(jobs, "thread_input_admission", admission)
     replay = asyncio.create_task(_replay(case, session, str(initial["message_id"])))
-    send = None
     try:
         await asyncio.wait_for(idle_checked.wait(), 10)
         send = asyncio.create_task(_send(case, session, "并发后继输入"))
-        await asyncio.wait_for(message_prepared.wait(), 10)
+        await asyncio.wait_for(message_arrived.wait(), 10)
         done, _ = await asyncio.wait({send}, timeout=0.3)
         assert not done, "回退持有准入时，新输入不得提交 acceptance 或登记 Job"
         assert case.call_count(session, str(initial["thread_id"])) == 1
@@ -74,6 +77,17 @@ async def test_message_waits_until_rewind_and_replacement_are_admitted(
     successor = results[1]
     assert isinstance(successor, dict), successor
     await _job(case, accepted["job_id"])
+    submission_path = (
+        f"/api/v1/sessions/{session}/threads/{successor['thread_id']}"
+        f"/message-submissions/{successor['operation_id']}"
+    )
+    async with asyncio.timeout(20):
+        while successor["job_id"] is None:
+            response = await case.client.get(submission_path)
+            assert response.status_code == 200, response.text
+            successor = response.json()["data"]["accepted"]
+            assert successor["operation_id"] == results[1]["operation_id"]
+            await asyncio.sleep(0.05)
     await _job(case, str(successor["job_id"]))
     replay_wire = json.dumps(case.request(replay_call)["messages"], ensure_ascii=False)
     successor_wire = json.dumps(case.request(successor_call)["messages"], ensure_ascii=False)
@@ -84,32 +98,36 @@ async def test_message_waits_until_rewind_and_replacement_are_admitted(
     case.write_actual("replay-first", {"initial": initial, "replayed": accepted, "successor": successor})
 
 
-async def test_replay_waits_for_acceptance_to_job_registration_then_rejects_busy_thread(
+async def test_replay_waits_for_composer_receipt_then_rejects_pending_input(
     source_case: RuntimeSourceCase, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     case = source_case
-    session = await create_session(case.client, "消息 acceptance 与 Job 登记的临界区")
+    session = await create_session(case.client, "Composer 收件与队首晋升的临界区")
     await case.plan(session, [{"content": "保留的原回答"}])
     initial = await _send(case, session, "保留的原输入")
     await _job(case, str(initial["job_id"]))
     call, = await case.plan(session, [{"content": "并发输入完成"}])
-    case.control.arm(call, "model.response_ready")
-    accepted = asyncio.Event()
-    release = asyncio.Event()
+    receiving = asyncio.Event()
+    release_receive = asyncio.Event()
+    release_dispatch = asyncio.Event()
     replay_arrived = asyncio.Event()
-    idle_checked = asyncio.Event()
     jobs = case.container.job_service
     replay_service = case.container.session_turn_replay_service
-    original_start = jobs.start_job
+    original_create = case.container.message_service.create
+    original_dispatch = jobs.dispatch_composer_input
     original_resolve = case.container.session_service.resolve_main_thread
-    original_check = replay_service._assert_thread_idle
     replay = None
 
-    async def start(session_id, message, **kwargs):
-        if message == "先接受的并发输入":
-            accepted.set()
-            await release.wait()
-        return await original_start(session_id, message, **kwargs)
+    async def create(*args, **kwargs):
+        message = await original_create(*args, **kwargs)
+        if message.content == "先接受的并发输入":
+            receiving.set()
+            await release_receive.wait()
+        return message
+
+    async def dispatch(session_id, thread_id):
+        await release_dispatch.wait()
+        await original_dispatch(session_id, thread_id)
 
     async def resolve(session_id):
         result = await original_resolve(session_id)
@@ -117,30 +135,31 @@ async def test_replay_waits_for_acceptance_to_job_registration_then_rejects_busy
             replay_arrived.set()
         return result
 
-    async def check(owner):
-        idle_checked.set()
-        await original_check(owner)
+    async def unexpected_replay(*_args):
+        pytest.fail("活跃线程不得开始回退")
 
-    monkeypatch.setattr(jobs, "start_job", start)
+    monkeypatch.setattr(case.container.message_service, "create", create)
+    monkeypatch.setattr(jobs, "dispatch_composer_input", dispatch)
     monkeypatch.setattr(case.container.session_service, "resolve_main_thread", resolve)
-    monkeypatch.setattr(replay_service, "_assert_thread_idle", check)
+    monkeypatch.setattr(replay_service, "_replay_when_idle", unexpected_replay)
     send = asyncio.create_task(_send(case, session, "先接受的并发输入"))
     try:
-        await asyncio.wait_for(accepted.wait(), 10)
+        await asyncio.wait_for(receiving.wait(), 10)
         replay = asyncio.create_task(_replay(case, session, str(initial["message_id"])))
         await asyncio.wait_for(replay_arrived.wait(), 10)
         done, _ = await asyncio.wait({replay}, timeout=0.3)
-        assert not done and not idle_checked.is_set(), "acceptance 未完成 Job 登记时，回退不能检查或修改上下文"
-        release.set()
+        assert not done, "Composer 持有接收准入时，回退必须等待收件结算"
+        release_receive.set()
         response = await asyncio.wait_for(replay, 10)
         assert response.status_code == 409, response.text
-        assert "主线程仍有运行中任务" in response.text
+        assert "已接收的排队输入" in response.text
+        assert case.call_count(session, str(initial["thread_id"])) == 1
+        release_dispatch.set()
         successor = await send
-        assert str(successor["job_id"]) in response.text
-        await asyncio.to_thread(case.control.acknowledged, call, "model.response_ready")
+        assert str(successor["operation_id"]) in response.text
     finally:
-        release.set()
-        case.control.release(call, "model.response_ready")
+        release_receive.set()
+        release_dispatch.set()
         await asyncio.gather(send, *([replay] if replay is not None else []), return_exceptions=True)
     await _job(case, str(successor["job_id"]))
     wire = json.dumps(case.request(call)["messages"], ensure_ascii=False)
@@ -155,9 +174,11 @@ async def test_main_manual_compaction_allows_child_input_while_main_input_waits(
 ) -> None:
     case = source_case
     session = await create_session(case.client, "main 摘要期间 child 仍可发送消息")
-    await case.plan(session, [{"content": "双方共享的原回答"}])
+    await case.plan(session, [{"content": "双方共享的原回答"}, {"content": "最新输入的回答"}])
     initial = await _send(case, session, "双方共享的原输入")
     await _job(case, str(initial["job_id"]))
+    recent = await _send(case, session, "最近输入保留在摘要之外")
+    await _job(case, str(recent["job_id"]))
     main = str(initial["thread_id"])
     response = await case.client.get(f"/api/v1/sessions/{session}/fork-source-point")
     assert response.status_code == 200, response.text
@@ -176,10 +197,11 @@ async def test_main_manual_compaction_allows_child_input_while_main_input_waits(
     ], thread_id=main)
     loading = asyncio.Event()
     release = asyncio.Event()
-    main_prepared = asyncio.Event()
+    main_arrived = asyncio.Event()
     adapter = case.container.context_compaction_service._checkpoint_adapter
     original_load = adapter.load_snapshot
-    original_create = case.container.message_service.create
+    jobs = case.container.job_service
+    original_admission = jobs.thread_input_admission
 
     async def load_snapshot(owner):
         checkpoint = await original_load(owner)
@@ -187,14 +209,15 @@ async def test_main_manual_compaction_allows_child_input_while_main_input_waits(
         await release.wait()
         return checkpoint
 
-    async def create(*args, **kwargs):
-        message = await original_create(*args, **kwargs)
-        if message.content == "main 等待摘要的输入":
-            main_prepared.set()
-        return message
+    @asynccontextmanager
+    async def admission(*args, **kwargs):
+        if asyncio.current_task() is send:
+            main_arrived.set()
+        async with original_admission(*args, **kwargs):
+            yield
 
     monkeypatch.setattr(adapter, "load_snapshot", load_snapshot)
-    monkeypatch.setattr(case.container.message_service, "create", create)
+    monkeypatch.setattr(jobs, "thread_input_admission", admission)
     compact = asyncio.create_task(case.client.post(f"/api/v1/sessions/{session}/compact"))
     send = None
     try:
@@ -209,17 +232,17 @@ async def test_main_manual_compaction_allows_child_input_while_main_input_waits(
         child_accepted = child_response.json()["data"]
         await _job(case, child_accepted["job_id"])
         send = asyncio.create_task(_send(case, session, "main 等待摘要的输入"))
-        await asyncio.wait_for(main_prepared.wait(), 10)
+        await asyncio.wait_for(main_arrived.wait(), 10)
         done, _ = await asyncio.wait({send}, timeout=0.3)
         assert not done and not compact.done()
-        assert case.call_count(session, main) == 1
+        assert case.call_count(session, main) == 2
     finally:
         release.set()
         results = await asyncio.gather(compact, *([send] if send is not None else []), return_exceptions=True)
     compact_response = results[0]
     assert not isinstance(compact_response, BaseException), compact_response
     assert compact_response.status_code == 200, compact_response.text
-    assert compact_response.json()["data"]["status"] == "scheduled"
+    assert compact_response.json()["data"]["status"] == "scheduled", compact_response.text
     successor = results[1]
     assert isinstance(successor, dict), successor
     await _job(case, str(successor["job_id"]))
@@ -228,8 +251,10 @@ async def test_main_manual_compaction_allows_child_input_while_main_input_waits(
     assert "child 无需等待 main 摘要" in child_wire and "main 等待摘要的输入" not in child_wire
     assert "main 等待摘要的输入" in main_wire and "child 无需等待 main 摘要" not in main_wire
     summary_wire = json.dumps(case.request(summary_call)["messages"], ensure_ascii=False)
-    assert "Return plain text only" in summary_wire and "child 无需等待 main 摘要" not in summary_wire
-    assert case.call_count(session, main) == 3 and case.call_count(session, child) == 1
+    assert "Summarize only the explicitly provided frozen historical material." in summary_wire
+    assert "child 无需等待 main 摘要" not in summary_wire
+    assert "双方共享的原输入" in summary_wire and "最近输入保留在摘要之外" not in summary_wire
+    assert case.call_count(session, main) == 4 and case.call_count(session, child) == 1
     case.write_actual("manual-compaction", {
         "initial": initial, "child": child_accepted, "main": successor,
         "compaction": compact_response.json(),

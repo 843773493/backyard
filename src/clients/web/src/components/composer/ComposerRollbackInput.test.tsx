@@ -1,5 +1,5 @@
 import React, { useMemo, useRef } from "react";
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { ComposerContext, type ComposerContextType } from "../../hooks/app/appContext";
 import {
@@ -12,28 +12,20 @@ import type { AppState } from "../../types/frontend";
 import type { Agent } from "../../types/backend";
 import Composer from "./Composer";
 import { installComposerTestGlobals } from "./composerTestFixtures";
+import * as executionApi from "../../api/jobs";
 
 const WORKSPACE_UUID = "00000000-0000-0000-0000-000000000001";
 const WORKSPACE_ID = JSON.stringify(["gateway-test", WORKSPACE_UUID]);
 const SESSION_ID = "session";
+const THREAD_ID = "thr_00000000700070008000000000000001";
 const SCOPE_KEY = `["gateway-test","${WORKSPACE_UUID}"]::${SESSION_ID}`;
 
 const agent = (): Agent => ({
   agent_id: "default",
   name: "default",
-  model: "primary",
+  default_model_plan_id: "default",
   tools: [],
   capabilities: [],
-  models: [
-    {
-      model_ref: { provider_id: "provider_a", model_id: "default" },
-      model: "model-a",
-      custom_llm_provider: "openai",
-      available: true,
-      workspace_default: false,
-      configuration_error: null,
-    },
-  ],
   workspace_default: false,
 }) as unknown as Agent;
 
@@ -43,12 +35,15 @@ function appState(sessionId: string = SESSION_ID): AppState {
     activeGatewayWorkspaceId: WORKSPACE_ID,
     currentSession: {
       session_id: sessionId,
+      thread_id: THREAD_ID,
       workspace_id: WORKSPACE_UUID,
       title: "回填不覆盖",
       created_at: "2026-01-01T00:00:00Z",
       updated_at: "2026-01-01T00:00:00Z",
     },
     currentSessionWorkspaceId: WORKSPACE_ID,
+    threadSelection: { session_id: sessionId, thread_id: THREAD_ID, revision: 1,
+      agent_id: "default", model_plan_id: "default" },
     contentView: "default",
     uiSettings: {
       layout: {},
@@ -129,7 +124,12 @@ function mountComposer(actions: Actions, sessionId: string = SESSION_ID): ReactT
 let restoreComposerGlobals = () => {};
 
 function installComposerEnvironment(): void {
-  restoreComposerGlobals = installComposerTestGlobals();
+  const restoreGlobals = installComposerTestGlobals();
+  const observe = spyOn(executionApi, "observeThreadExecution").mockResolvedValue(undefined);
+  restoreComposerGlobals = () => {
+    observe.mockRestore();
+    restoreGlobals();
+  };
 }
 
 afterEach(() => {

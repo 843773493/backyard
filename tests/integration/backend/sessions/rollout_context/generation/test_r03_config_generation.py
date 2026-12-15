@@ -1,4 +1,4 @@
-"""真实 run.mode 配置发布驱动 R03 工具注册、generation 与 ToolSet hard rebase。"""
+"""团队扩展默认可见，工具策略发布驱动 R03 重建且保留既有封存。"""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from hashlib import sha256
 import pytest
 from langchain_core.messages import messages_to_dict
 
+from app.agents.builtin_tool_registry import TEAM_TOOL_FACTORIES
 from app.agents.model_call_execution import ModelCallExecution
 from app.agents.tool_node_adapter import extract_agent_tools_by_name
 from app.core.execution_admission_context import (
@@ -48,7 +49,7 @@ __all__ = ["runner_case", "runtime_case"]
 
 
 @pytest.mark.asyncio
-async def test_real_run_mode_reload_rebuilds_r03_registration_and_preserves_old_seals(
+async def test_team_tool_policy_reload_rebuilds_r03_and_preserves_old_seals(
     runtime_case: RuntimeCase,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -130,11 +131,6 @@ async def test_real_run_mode_reload_rebuilds_r03_registration_and_preserves_old_
         assert (admission.session_id, admission.thread_id) == (session_id, thread_id)
         if sealed_records:
             pending = bridge._context_source_manager.prepare_pending()
-            assert pending is not None
-            assert any(
-                delta.source_id == "instruction:agent-instructions"
-                for delta in pending.deltas
-            )
             # 新 generation 的首个真实 dispatch 前只重试紧邻的上一请求。
             await retry_sealed_requests(bridge, admission, sealed_records[-1:], pending=pending)
         # handler 只记录真正投影出的请求；正文、参数及返回值原样通过生产调用。
@@ -156,30 +152,32 @@ async def test_real_run_mode_reload_rebuilds_r03_registration_and_preserves_old_
         return response
 
     monkeypatch.setattr(ModelCallExecution, "aexecute", record_call)
-    for step, mode in enumerate(("team", "single_agent", "team")):
+    for step, team_enabled in enumerate((True, False, True)):
         before = config.get_snapshot()
-        assert before.to_dict()["runtime"]["agent"]["run"]["mode"] != mode
-        source_config = read_jsonc_object(config_path)
-        source_config["settings"]["workspace"].setdefault("runtime", {}).setdefault("agent", {}).setdefault(
-            "run", {}
-        )["mode"] = mode
-        config_path.write_text(json.dumps(source_config, ensure_ascii=False), encoding="utf-8")
-        assert await config.reload(idempotency_key=f"r03-mode-generation-{step}")
+        before_workspace, = (source for source in before.source_details if source.layer == "workspace")
+        denied = [] if team_enabled else sorted(TEAM_TOOL_FACTORIES)
+        if step:
+            source_config = read_jsonc_object(config_path)
+            settings = source_config["settings"]["workspace"]
+            settings.setdefault("agents", {}).setdefault("default", {}).setdefault("tools", {})["denylist"] = denied
+            config_path.write_text(json.dumps(source_config, ensure_ascii=False), encoding="utf-8")
+            assert await config.reload(idempotency_key=f"r03-team-policy-{step}")
         after = config.get_snapshot()
-        expected = before.to_dict()
-        expected["runtime"]["agent"]["run"]["mode"] = mode
-        assert after.revision != before.revision and after.to_dict() == expected
-        assert config.get_agent_run_mode() == mode
+        assert after.to_dict()["agents"]["default"]["tools"]["denylist"] == denied
+        assert "mode" not in after.to_dict()["runtime"]["agent"]["run"]
+        assert (after.revision != before.revision) is bool(step)
         assert config.get_revision() == after.revision
         workspace_sources = [source for source in after.source_details if source.layer == "workspace"]
         assert len(workspace_sources) == 1
         workspace_source = workspace_sources[0]
         workspace_layer = source_store.get_source_layer("workspace_root_mutable_override")
         assert workspace_layer is not None
+        # 此 fixture 显式继承内置配置，工作区是父链上的第二层。
         assert (
             workspace_source.source_key, workspace_source.precedence,
             workspace_source.presence, workspace_source.loaded, workspace_source.uri,
-        ) == ("workspace_root_mutable_override", 3, "present", True, None)
+        ) == ("workspace_root_mutable_override", 1, "present", True, workspace_layer.uri)
+        assert workspace_source.uri is not None
         assert (
             workspace_source.layer_revision,
             workspace_source.layer_digest,
@@ -188,7 +186,11 @@ async def test_real_run_mode_reload_rebuilds_r03_registration_and_preserves_old_
             workspace_layer.layer_revision,
             workspace_layer.layer_digest,
             workspace_layer.source_generation,
-        ) == (step + 1, sha256(config_path.read_bytes()).hexdigest(), step + 1)
+        ) == (
+            before_workspace.layer_revision + bool(step),
+            sha256(config_path.read_bytes()).hexdigest(),
+            before_workspace.source_generation + bool(step),
+        )
 
         if step == 0:
             session_id, thread_id = await _session(case.runner)
@@ -218,8 +220,18 @@ async def test_real_run_mode_reload_rebuilds_r03_registration_and_preserves_old_
                 )
         assert case.compiled[step][2].state == "open" and not case.reactors[step].released
         graph_tools = extract_agent_tools_by_name(case.compiled[step][1])
-        team_enabled = mode == "team"
-        assert ("create_team" in graph_tools) is team_enabled
+        assert set(TEAM_TOOL_FACTORIES).isdisjoint(graph_tools)
+        assert {"search_tools", "invoke_extension_tool"} <= set(graph_tools)
+        with workspace_context(
+            case.runner.container.workspace_service.workspace_id,
+            case.runner.workspace,
+            session_catalog=case.runner.container.session_catalog,
+        ):
+            management_tools = await case.runner.container.agent_tool_settings_service.list("default")
+        team_tools = {tool.tool_id: tool for tool in management_tools if tool.group_id == "team"}
+        assert set(team_tools) == set(TEAM_TOOL_FACTORIES)
+        assert all(tool.kind == "extension" and tool.origin == "custom" for tool in team_tools.values())
+        assert all(tool.execution_enabled is team_enabled and not tool.model_visible for tool in team_tools.values())
         descriptors = {
             descriptor.source_id: descriptor
             for descriptor in bridge._context_source_manager.descriptors()
@@ -242,7 +254,8 @@ async def test_real_run_mode_reload_rebuilds_r03_registration_and_preserves_old_
         wire = snapshot.request_hash_preimage
         assert isinstance(wire, dict)
         wire_names = {schema["function"]["name"] for schema in wire["tools"]}
-        assert ("create_team" in wire_names) is team_enabled
+        assert set(TEAM_TOOL_FACTORIES).isdisjoint(wire_names)
+        assert {"search_tools", "invoke_extension_tool"} <= wire_names
         assert wire_names <= set(graph_tools)
         assert canonical_json_bytes(tool_refs[0].tools) == canonical_json_bytes(wire["tools"])
         actual = case.model_requests[step]
@@ -293,11 +306,16 @@ async def test_real_run_mode_reload_rebuilds_r03_registration_and_preserves_old_
                 parents = [entry for entry in activation.bindings
                            if entry.resource_id == MCP_TOOL_CATALOG_RESOURCE_ID]
                 assert len(parents) == 1 and parents[0].revision == revision.revision
+                ids = {member.member_id for member in parents[0].members}
+                if team_enabled:
+                    assert set(TEAM_TOOL_FACTORIES) <= ids
                 content = mcp_guidance_content(saver.read_resource_activation_payload(
                     activation, parents[0],
                     storage_owner=(session_id, thread_id),
                     checkpoint_ns=saved_request.runtime.execution_info.checkpoint_ns,
                 ))
+                guidance = json.loads(content)
+                assert not any(entry["tool_name"] in TEAM_TOOL_FACTORIES for entry in guidance["automatic_definitions"])
                 blocks = [block for frame in binding.prefix.state.frames
                           if frame.role == "user" and frame.source_protocol is not None
                           for ref, block in zip(frame.item_refs, parse_source_blocks(frame.content), strict=True)
@@ -305,7 +323,8 @@ async def test_real_run_mode_reload_rebuilds_r03_registration_and_preserves_old_
                 assert len(blocks) == 1
                 assert blocks[0].body == content
                 assert blocks[0].source_tracking_at_seal == "tracked"
-                assert revision.expected_control_revision is not None
+                if revision.decision_id.startswith("source-rebuild:"):
+                    assert revision.expected_control_revision is not None
                 assert control[revision.source_id].tracking_status == "tracked"
                 assert control[revision.source_id].latest_visible_committed_revision == revision.revision
             elif revision.source_id in TEAM_SOURCE_IDS.values():

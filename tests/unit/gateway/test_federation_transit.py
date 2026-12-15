@@ -41,7 +41,9 @@ from app.protocol.federation import (
     FEDERATION_CHANNEL_CLOSED,
     FEDERATION_DEADLINE_EXCEEDED,
     FEDERATION_GRANT_KIND_MISMATCH,
+    FEDERATION_GRANT_LIFETIME_INSUFFICIENT,
     FEDERATION_TARGET_NOT_RESOLVABLE,
+    FEDERATION_TARGET_OWNER_REJECTED,
     FEDERATION_UNKNOWN_PEER,
     FederationError,
 )
@@ -111,20 +113,20 @@ def relay_body() -> dict[str, object]:
     }
 
 
-class _Catalog:
-    def __init__(self, mapping: dict[str, tuple[str, ...]]) -> None:
-        self.mapping = mapping
-        self.queries: list[str] = []
-
-    async def local_session_workspaces(self, session_id: str) -> tuple[str, ...]:
-        self.queries.append(session_id)
-        return self.mapping.get(session_id, ())
-
-
 class _SessionMain:
     def __init__(self, mapping: dict[tuple[str, str, str], str]) -> None:
         self.mapping = mapping
         self.operations: list[dict[str, object]] = []
+        self.queries: list[str] = []
+
+    async def discover_local_sessions(
+        self, *, gateway_id: str, session_id: str, workspace_id: str | None,
+    ) -> dict[str, str]:
+        self.queries.append(session_id)
+        return {
+            workspace: main for (gateway, workspace, session), main in self.mapping.items()
+            if gateway == gateway_id and session == session_id and workspace_id in {None, workspace}
+        }
 
     async def resolve_main_thread(
         self, *, gateway_id: str, workspace_id: str, session_id: str
@@ -181,7 +183,6 @@ async def _start(
     *,
     gateway_id: str,
     tmp_path: Path,
-    catalog: _Catalog,
     session_main: _SessionMain,
     role: str,
     spokes: tuple[FederationSpoke, ...] = (),
@@ -199,7 +200,6 @@ async def _start(
         policy_store=FederationPolicyStore(),
         control_store=control,
         signing_key=load_or_create_signing_key(root),
-        catalog=catalog,
         session_main=session_main,
         credential_store=credential_store,
         spoke_directory=_SpokeDirectory(spokes) if role == "hub" else None,
@@ -244,7 +244,6 @@ async def _federation(tmp_path: Path, *, c_catalog: dict[str, tuple[str, ...]]):
         _start(
             gateway_id="gateway_c",
             tmp_path=tmp_path,
-            catalog=_Catalog(c_catalog),
             session_main=_SessionMain(
                 {
                     ("gateway_c", workspace, session): MAIN_C
@@ -257,14 +256,12 @@ async def _federation(tmp_path: Path, *, c_catalog: dict[str, tuple[str, ...]]):
         _start(
             gateway_id="gateway_b",
             tmp_path=tmp_path,
-            catalog=_Catalog({}),
             session_main=_SessionMain({}),
             role="spoke",
         ) as gateway_b,
         _start(
             gateway_id="gateway_hub",
             tmp_path=tmp_path,
-            catalog=_Catalog({}),
             session_main=_SessionMain({}),
             role="hub",
             spokes=(
@@ -434,12 +431,12 @@ async def test_discovery_transit_denial_blocks_spoke_queries_and_reallow_keeps_c
         with pytest.raises(FederationError) as failure:
             await source.service.resolve_session_target(session_id=TARGET_SESSION)
         assert failure.value.code == FEDERATION_AUTHORIZATION_REVOKED
-        assert target.service.catalog.queries == []
+        assert target.service.session_main.queries == []
         assert target.service.session_main.operations == []
         hub.service.policy_store.publish({"rules": []})
         resolved = await source.service.resolve_session_target(session_id=TARGET_SESSION)
         assert resolved["gateway_id"] == target.gateway_id
-        assert target.service.catalog.queries == [TARGET_SESSION]
+        assert target.service.session_main.queries == [TARGET_SESSION]
         assert hub.service.channel_to(source.gateway_id) is source_channel
         assert hub.service.channel_to(target.gateway_id) is target_channel
 
@@ -451,7 +448,7 @@ async def test_hub_origin_discovery_does_not_require_transit(tmp_path: Path) -> 
         hub.service.policy_store.publish({"rules": [{"capability": "transit", "effect": "deny"}]})
         resolved = await hub.service.resolve_session_target(session_id=TARGET_SESSION, gateway_id=target.gateway_id)
         assert resolved["gateway_id"] == target.gateway_id
-        assert target.service.catalog.queries == [TARGET_SESSION]
+        assert target.service.session_main.queries == [TARGET_SESSION]
         assert target.service.session_main.operations == []
 
 
@@ -462,18 +459,18 @@ async def test_discovery_rechecks_hub_transit_during_fanout(
 ) -> None:
     """在真实 channel 的 catalog 等待边界撤权，下一派发或回程不得披露候选。"""
     async with _federation(tmp_path, c_catalog={TARGET_SESSION: (WORKSPACE_ID,)}) as (hub, source, target):
-        catalog = hub.service.catalog if phase == "before_dispatch" else target.service.catalog
-        original = catalog.local_session_workspaces
+        catalog = hub.service.session_main if phase == "before_dispatch" else target.service.session_main
+        original = catalog.discover_local_sessions
         entered = asyncio.Event()
         release = asyncio.Event()
 
-        async def paused_query(session_id: str) -> tuple[str, ...]:
-            result = await original(session_id)
+        async def paused_query(**candidate) -> dict[str, str]:
+            result = await original(**candidate)
             entered.set()
             await release.wait()
             return result
 
-        monkeypatch.setattr(catalog, "local_session_workspaces", paused_query)
+        monkeypatch.setattr(catalog, "discover_local_sessions", paused_query)
         task = asyncio.create_task(source.service.resolve_session_target(session_id=TARGET_SESSION, deadline_at=time.time() + 10))
         try:
             await asyncio.wait_for(entered.wait(), timeout=3)
@@ -483,12 +480,12 @@ async def test_discovery_rechecks_hub_transit_during_fanout(
                 await task
             assert failure.value.code == FEDERATION_AUTHORIZATION_REVOKED
             expected_queries = [] if phase == "before_dispatch" else [TARGET_SESSION]
-            assert target.service.catalog.queries == expected_queries
+            assert target.service.session_main.queries == expected_queries
             assert target.service.session_main.operations == []
             hub.service.policy_store.publish({"rules": []})
             resolved = await source.service.resolve_session_target(session_id=TARGET_SESSION)
             assert resolved["gateway_id"] == target.gateway_id
-            assert target.service.catalog.queries == [*expected_queries, TARGET_SESSION]
+            assert target.service.session_main.queries == [*expected_queries, TARGET_SESSION]
         finally:
             release.set()
             if not task.done():
@@ -678,6 +675,7 @@ class _PausedSessionMain(_SessionMain):
         self.phase = phase
         self.entered = asyncio.Event()
         self.release = asyncio.Event()
+        self.reject = False
 
     async def resolve_main_thread(self, **kwargs) -> str:
         result = await super().resolve_main_thread(**kwargs)
@@ -691,6 +689,8 @@ class _PausedSessionMain(_SessionMain):
         self.operations.append(kwargs)
         self.entered.set()
         await self.release.wait()
+        if self.reject:
+            raise FederationError(FEDERATION_TARGET_OWNER_REJECTED, "目标业务拒绝")
         return {"accepted": True, "operation": kwargs["operation"]}
 
 
@@ -724,14 +724,18 @@ def operation_body(relay_body: dict[str, object], operation: str) -> dict[str, o
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("operation", ["send", "read", "wait", "reply"])
+@pytest.mark.parametrize(("operation", "owner_rejects"), [
+    ("send", False), ("read", False), ("wait", False), ("reply", False), ("wait", True),
+])
 @pytest.mark.parametrize("revoked_at", ["origin", "hub", "target"])
 @pytest.mark.parametrize("paused_main", ["execute"], indirect=True)
 async def test_in_flight_operation_rechecks_policy_before_disclosure(
     tmp_path: Path, paused_main: _PausedSessionMain, operation: str, operation_body: dict[str, object], revoked_at: str,
+    owner_rejects: bool,
 ) -> None:
     async with _federation(tmp_path, c_catalog={"ses_019b9dffc29a779e8564d196f78bb0a6": ("22222222-2222-4222-8222-222222222222",)}) as (hub, gateway_b, gateway_c):
         gateway_c.service.session_main = paused_main
+        paused_main.reject = owner_rejects
         task = asyncio.create_task(gateway_b.service.relay_operation(
             target=GrantTarget("gateway_c", "22222222-2222-4222-8222-222222222222", "ses_019b9dffc29a779e8564d196f78bb0a6"),
             operation=operation, body=operation_body, deadline_at=time.time() + 10,
@@ -750,6 +754,29 @@ async def test_in_flight_operation_rechecks_policy_before_disclosure(
             paused_main.release.set()
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["wait"])
+async def test_transit_wait_rejects_signed_grant_that_expires_before_wait_finishes(
+    tmp_path: Path, operation: str, operation_body: dict[str, object], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original_sign = FederationRpcService._sign_grant
+
+    def sign_shorter_grant(self, **arguments):
+        return original_sign(self, **{**arguments, "lifetime": 3.0})
+
+    monkeypatch.setattr(FederationRpcService, "_sign_grant", sign_shorter_grant)
+    async with _federation(tmp_path, c_catalog={
+        "ses_019b9dffc29a779e8564d196f78bb0a6": ("22222222-2222-4222-8222-222222222222",),
+    }) as (_hub, source, target):
+        with pytest.raises(FederationError) as rejected:
+            await source.service.relay_operation(
+                target=GrantTarget("gateway_c", "22222222-2222-4222-8222-222222222222", "ses_019b9dffc29a779e8564d196f78bb0a6"),
+                operation=operation, body=operation_body, deadline_at=time.time() + 15,
+            )
+        assert rejected.value.code == FEDERATION_GRANT_LIFETIME_INSUFFICIENT
+        assert target.service.session_main.operations == []
 
 
 @pytest.mark.asyncio
@@ -822,7 +849,7 @@ async def test_qualified_discovery_and_context_rejects_share_original_star_chann
     ):
         def forbid_local_catalog(*_args, **_kwargs):
             raise AssertionError("qualified remote Session 不得查询本机 cold catalog")
-        monkeypatch.setattr(source.service.catalog, "local_session_workspaces", forbid_local_catalog)
+        monkeypatch.setattr(source.service.session_main, "discover_local_sessions", forbid_local_catalog)
         resolved = await source.service.resolve_session_target(
             session_id=TARGET_SESSION, workspace_id=WORKSPACE_ID, gateway_id="gateway_c",
         )

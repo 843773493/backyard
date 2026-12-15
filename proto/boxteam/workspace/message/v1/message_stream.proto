@@ -324,6 +324,7 @@ message Activity {
   optional int64 completed_seq = 19;
   google.protobuf.Timestamp started_at = 20;
   google.protobuf.Timestamp completed_at = 21;
+  optional bool settled_by_stream_failure = 22;
 }
 
 message ResourceRef {

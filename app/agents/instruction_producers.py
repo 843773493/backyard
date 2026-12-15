@@ -185,6 +185,7 @@ def build_toolset_policy_keys(
     enabled_tool_names: Sequence[str],
     *,
     persistent_tasks: bool = False,
+    team_tools_discoverable: bool = False,
 ) -> tuple[SourcePolicyKey, ...]:
     """从最终可见工具名解析条件化 policy key。
 
@@ -193,7 +194,7 @@ def build_toolset_policy_keys(
     """
     names = {name for name in enabled_tool_names if isinstance(name, str) and name}
     keys: list[SourcePolicyKey] = []
-    if "create_team" in names:
+    if team_tools_discoverable:
         keys.append("team_coordination")
     if "write_todos" in names:
         keys.append("todo_list")
@@ -201,6 +202,8 @@ def build_toolset_policy_keys(
         keys.append("compact_conversation")
     if names & {"read_file", "write_file", "edit_file", "glob", "grep"}:
         keys.append("filesystem_rules")
+    if "skill_load" in names:
+        keys.append("skill_catalog")
     if persistent_tasks and "manage_task" in names:
         keys.append("persistent_tasks")
     return tuple(keys)

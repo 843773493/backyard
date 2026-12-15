@@ -15,7 +15,7 @@ from fastapi import (
     WebSocket,
     WebSocketDisconnect,
 )
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import ValidationError
 
 from app.api.deps import get_node_debug_service, verify_local_token
@@ -131,7 +131,14 @@ async def node_debug_dap(
         dap = await service.open_dap(gateway_id=gateway_id, workspace_id=workspace_id,
                                      session_id=session_id, thread_id=thread_id, run_id=run_id,
                                      configuration_id=configuration_id)
-    except (NodeDebugDAPUnavailable, LookupError, ValueError, RuntimeError) as error:
+    except NodeDebugDAPUnavailable as error:
+        request_id = get_request_id(websocket)
+        await websocket.send_denial_response(JSONResponse(
+            status_code=403, content={"detail": str(error), "request_id": request_id},
+            headers={"X-Request-ID": request_id},
+        ))
+        return
+    except (LookupError, ValueError, RuntimeError) as error:
         await websocket.close(code=1008, reason=str(error))
         return
     # 握手交接点由 owner 投影当前快照，而不是在新连接重放历史控制帧。

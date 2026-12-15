@@ -42,7 +42,7 @@ export function useContentViewLoader({
   } = useSessionResourceLoader({
     apiPort,
     currentSession,
-    workspaceId: currentSessionGatewayWorkspaceId,
+    workspaceRequestKey: currentSessionGatewayWorkspaceId,
     setState,
   });
 

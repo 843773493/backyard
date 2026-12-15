@@ -29,7 +29,7 @@ def team_guidance_content(payload: object) -> str:
 def team_facet_payload(
     ledger: dict[str, object], *, thread_id: str, facet: str
 ) -> dict[str, str]:
-    """唯一投影同时供 loader 与 Saver 校验原持久 observation 使用。"""
+    """按精确 Thread 计算原账本版本的可见正文。"""
     if facet not in TEAM_FACETS:
         raise ValueError(f"未知团队 facet: {facet}")
     members_by_team_id: dict[str, list[dict[str, object]]] = {}

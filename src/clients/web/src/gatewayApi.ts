@@ -2,7 +2,7 @@ import { gatewayWorkspaceKey, workspaceOwnerFromKey, type GatewayRequestTarget, 
 import { consumeRealtimeSubscription } from './api/stream/realtime';
 import { defineRealtimeEvent } from "../../../shared/realtime.js";
 import type { GatewayDiagnosticLog } from './types/backend';
-import type { GatewayMaintenanceStatus } from './types/maintenance';
+import type { GatewayMaintenancePauseResult, GatewayMaintenanceStatus, GatewayMaintenanceUnit } from './types/maintenance';
 import { validateGatewayDiagnosticLogDTO, validateGatewayInstanceResourcesDTO, validateGatewayManagementDirectoryDTO } from '../../../shared/sseRuntimeValidators.js';
 import { formatNumber, t } from "../../shared/core/i18n/index.js";
 import type { GatewayDiagnosticLogHistoryRequest, GatewayDiagnosticLogLocateRequest, GatewayDiagnosticLogLocationDTO, GatewayDiagnosticLogQueryRequest, GatewayDiagnosticLogQueryResultDTO, GatewayDiagnosticLogWindowDTO, GatewayManagementDirectoryDTO, UpdateRemoteGatewayRequest, RemoteGatewayTestRequest, RemoteGatewayTestResultDTO, SshConnectionOptionDTO } from "./types/protocol_generated/boxteam/gateway/v2/public";
@@ -207,7 +207,7 @@ export async function setGatewayMaintenancePaused(
   port: number,
   paused: boolean,
   options: { target?: GatewayRequestTarget; signal?: AbortSignal } = {},
-): Promise<GatewayMaintenanceStatus> {
+): Promise<GatewayMaintenancePauseResult> {
   return await postMaintenanceAction(port, "/api/gateway/maintenance/pause", { paused }, options);
 }
 
@@ -215,19 +215,19 @@ export async function retryGatewayMaintenanceUnit(
   port: number,
   ownerId: string,
   options: { target?: GatewayRequestTarget; signal?: AbortSignal } = {},
-): Promise<GatewayMaintenanceStatus> {
+): Promise<GatewayMaintenanceUnit> {
   return await postMaintenanceAction(port, "/api/gateway/maintenance/retry", { owner_id: ownerId }, options);
 }
 
-async function postMaintenanceAction(
+async function postMaintenanceAction<Result>(
   port: number,
   path: string,
   body: Record<string, unknown>,
   options: { target?: GatewayRequestTarget; signal?: AbortSignal },
-): Promise<GatewayMaintenanceStatus> {
+): Promise<Result> {
   const target = options.target;
   return unwrapApiData(
-    await requestJson<APIResponse<GatewayMaintenanceStatus>>(port, path, {
+    await requestJson<APIResponse<Result>>(port, path, {
       method: "POST",
       body: JSON.stringify(body),
       headers: target ? {

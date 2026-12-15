@@ -37,7 +37,7 @@ tests/
 
 - 默认先在共享根 worktree 验证本次完整改动，必要时同步到固定 dev，前两者不适合才使用实验 worktree；用户指定目录时显式绑定。并发修改相关源码后核对结果对应的实际输入，不能将旧结果归给新工作树。
 - worktree 选择不改变业务工作区隔离或下述集成闸门；不得为并行绕过锁或抢占另一任务的服务。迁移测试使用经核实的 release 旧契约输入与隔离副本，不能以临时开发 Home 推导生产兼容需求，也不访问真实用户 Home。
-- 根 `conftest.py` 自动加载集成/E2E session 闸门；同一 Git 仓库的 worktree 共用主工作树 `out/tests/harness/python/integration_gate/runtime/session.lock`，一次只运行一个 pytest 集成/E2E进程，xdist worker 也各自占名额。无 `.git` 的源码归档使用显式项目根。名额在 session 装具清理后释放；等待最多600秒，矩阵外部期限仍包括排队时间。锁文件是稳定控制位置，不能删除或按测试产物清理。单测、非pytest命令、不同clone和旧源码不会自动受此闸门限制，外部超时与内存保护仍须保留。
+- 根 `conftest.py` 自动加载集成/E2E session 闸门。同一 Git 仓库的 worktree 在主工作树 `out/tests/harness/python/integration_gate/runtime/` 共用 3 个名额，`session.lock` 为第一个名额。无 `.git` 的源码归档使用显式项目根。同一 checkout 内每个集成/E2E 测试文件的固定工作区和 Home 由对应的 `runtime/pytest-session.lock` 保护。收集范围重叠的进程先按顺序取得文件锁，再取得名额，含 xdist worker。锁在 session 装具清理后释放，等待总计最多 600 秒，矩阵外部期限仍包括排队。锁文件属于稳定控制位置。单测、非 pytest 命令和不同 clone 不受此闸门控制，外部超时与内存保护仍须保留。
 - Integration 验证生产组件之间的协作、协议和故障边界；可以使用真实依赖或明确的外部替身，不以有无模型回放决定归属。
 - 新增 E2E 来自用户主动说明的完整业务流程；在用例说明中写明入口、关键步骤和可观察的最终结果即可，不另建审批或来源登记系统。客户端流程经过实际客户端、Gateway 和 Workspace；后端系统流程按声明的公开入口验收，不冒充客户端覆盖。
 - E2E 可使用真实模型、上游录制重放或手工 SSE；共用现有 transport、fixture 和驱动，不复制场景主体或另起模型服务。同一文件切换模型参数不改变目录及 pytest 层级标记，产物注明实际模式、响应资产来源及被替换边界；实时录制仍属于真实调用，重放和手工 SSE 不证明真实 Provider 可用。

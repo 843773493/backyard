@@ -58,13 +58,23 @@ ${product === "desktop" ? "  --reuse-components-from <目录>    Windows 桌面�
   const origin = values["windows-channel-url"];
   const channel = values["windows-channel-name"];
   const keyFile = values["windows-channel-public-key"];
-  if (origin || channel || keyFile) {
+  if (origin !== undefined || channel !== undefined || keyFile !== undefined) {
     if (product !== "desktop" || target !== "windows-x64" || !origin || !keyFile ||
         !/^[a-z][a-z0-9-]*$/.test(channel ?? "")) {
       throw new Error("Windows 桌面更新渠道必须同时指定 URL、名称及 Ed25519 公钥");
     }
-    const publicKey = createPublicKey(readFileSync(path.resolve(keyFile)));
-    if (publicKey.asymmetricKeyType !== "ed25519") throw new Error("Windows 更新渠道公钥必须为 Ed25519");
+    const keyBytes = readFileSync(path.resolve(keyFile));
+    const pem = /^-----BEGIN PUBLIC KEY-----\r?\n([A-Za-z0-9+/=\r\n]+)\r?\n-----END PUBLIC KEY-----$/.exec(keyBytes.toString("ascii").trim());
+    // createPublicKey 的默认 PEM 解析也接受私钥并导出公钥；此入口只接受 SPKI。
+    let publicKey;
+    try {
+      publicKey = createPublicKey({
+        key: pem ? Buffer.from(pem[1], "base64") : keyBytes, format: "der", type: "spki",
+      });
+    } catch (error) {
+      throw new Error("Windows 更新渠道需要 Ed25519 SPKI 公钥", { cause: error });
+    }
+    if (publicKey.asymmetricKeyType !== "ed25519") throw new Error("Windows 更新渠道需要 Ed25519 SPKI 公钥");
     windowsTrust = JSON.stringify({ protocol: COMPONENT_PROTOCOL, channel, base_url: componentOrigin(origin).href,
       public_key: publicKey.export({ type: "spki", format: "pem" }) });
   }

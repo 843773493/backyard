@@ -59,7 +59,24 @@ async function placeFixed(destination, expected, stage) {
 }
 
 export async function buildComponentRelease({ root, output, target, version, commit, reuseFrom }) {
-  const manifest = { protocol: COMPONENT_PROTOCOL, target, ...componentTargets[target], version, commit, components: [] };
+  const runtimeRoot = target === "windows-x64" ? path.join(root, "runtime") : root;
+  const { node_runtime: { version: nodeVersion, abi: nodeAbi } } = JSON.parse(
+    await readFile(path.join(runtimeRoot, "THIRD_PARTY_LICENSES.json"), "utf8"),
+  );
+  const { chromium_executable: chromiumExecutable } = JSON.parse(
+    await readFile(path.join(runtimeRoot, "runtime-manifest.json"), "utf8"),
+  );
+  // 目录名由锁定 Playwright 为实际目标选择，已包含平台特定的修订覆盖。
+  const chromiumRevision = /^chromium[\\/]chromium-([1-9]\d*)[\\/]/.exec(chromiumExecutable)?.[1];
+  if (!chromiumRevision) throw new Error(`打包的 Chromium 缺少 Playwright 修订号: ${chromiumExecutable}`);
+  const manifest = {
+    protocol: COMPONENT_PROTOCOL, target, ...componentTargets[target], version, commit,
+    runtime_assets: {
+      node: { version: nodeVersion, abi: nodeAbi },
+      chromium: { revision: chromiumRevision },
+    },
+    components: [],
+  };
   // 只读取显式指定的可信本机构建产物，不另存缓存清单或继承旧版发行身份。
   let previous;
   if (reuseFrom) {

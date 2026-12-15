@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
@@ -42,6 +42,7 @@ childProcess.spawnSync = (command, args, options) => {
     const standalone = args.indexOf('--standalone-stage');
     calls.push({ script, command, args, cwd: options.cwd, root: options.env.BOXTEAM_PROJECT_ROOT,
       commit: options.env.BOXTEAM_RELEASE_COMMIT, date: options.env.BOXTEAM_RELEASE_DATE,
+      windowsTrust: options.env.BOXTEAM_WINDOWS_UPDATE_TRUST,
       standaloneStagePresent: standalone !== -1 && existsSync(args[standalone + 1]),
       staleRelease: existsSync(path.join(${JSON.stringify(output)}, 'release.json')),
       stagePresent: existsSync(path.join(args[2], script.startsWith('packaging/electron/') ? 'runtime/stage' : 'stage')) });
@@ -129,6 +130,29 @@ test("Windows 后台构建失败后不组装桌面也不保留旧成功清单", 
   expect(existsSync(path.join(output, "release.json"))).toBe(false);
   expect(calls[0].standaloneStagePresent).toBe(true);
   expect(existsSync(calls[0].args[4])).toBe(false);
+});
+
+test("Windows 桌面打包仅接受 Ed25519 SPKI，私钥在构建前拒绝", () => {
+  const probe = fixture("desktop-update-trust");
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const pem = publicKey.export({ type: "spki", format: "pem" });
+  const keyPath = path.join(probe.workspace, "key.pem");
+  const options = { product: "desktop", platform: "win32", args: [
+    "--development", "--windows-channel-url", "http://127.0.0.1:13449/", "--windows-channel-name", "test",
+    "--windows-channel-public-key", keyPath,
+  ] };
+  writeFileSync(keyPath, privateKey.export({ type: "pkcs8", format: "pem" }));
+  const keyRejected = runEntry(probe, options);
+  expect(keyRejected.result.stderr).toContain("需要 Ed25519 SPKI 公钥");
+  expect(keyRejected.calls).toEqual([]);
+
+  const accepted = fixture("desktop-update-trust-accepted");
+  writeFileSync(keyPath, pem);
+  const build = runEntry(accepted, options);
+  expect(build.result.status).toBe(0);
+  expect(JSON.parse(build.calls.at(-1).windowsTrust)).toEqual({
+    protocol: 1, channel: "test", base_url: "http://127.0.0.1:13449/", public_key: pem,
+  });
 });
 
 for (const product of ["runtime", "desktop"]) test(`${product}帮助不要求Git来源、不创建产物`, () => {

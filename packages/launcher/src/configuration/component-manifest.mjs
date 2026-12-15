@@ -73,6 +73,14 @@ export function readComponentManifest(manifest, target, version) {
       !Array.isArray(manifest.components) || !manifest.components.length) {
     throw new Error(`组件清单不适用: ${target}@${version}`);
   }
+  const assets = manifest.runtime_assets;
+  if (assets !== undefined && (
+    typeof assets?.node?.version !== "string" || !versionPattern.test(assets.node.version) ||
+    typeof assets.node.abi !== "string" || !/^[1-9]\d*$/.test(assets.node.abi) ||
+    typeof assets.chromium?.revision !== "string" || !/^[1-9]\d*$/.test(assets.chromium.revision)
+  )) {
+    throw new Error(`组件清单运行时版本无效: ${target}@${version}`);
+  }
   const ids = new Set();
   const paths = [];
   for (const component of manifest.components) {

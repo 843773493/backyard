@@ -97,20 +97,13 @@ async def test_periodic_prune_wait_keeps_original_task_and_dependencies(
 
     monkeypatch.setattr(inspect.getmodule(main.BackendLifespan), "timeout", capture_deadline)
     lifetime = main.lifespan(main.app)
-    _main_lifespan_state = await lifetime.__aenter__()
-    await _main_lifespan_state["after_http_startup"]()
-    selected = mounted_case.containers[-1]
-    activity = selected.workspace_activity_service
+    state = await lifetime.__aenter__()
     backend = main.app.state.workspace_lifespan
-    workspace = next(item for item in backend.workspaces if item.container is selected)
-    periodic = next(task for task, label in workspace._maintenance_scope._tasks.items()
-                    if label == "maintenance:workspace-activity-prune")
     loop = asyncio.get_running_loop()
     pool = occupied = writer = closing = retry = None
     worker_submitted = Event()
     entered, release = Event(), Event()
     calls: list[int] = []
-    original_prune = activity.store.prune_activity
 
     def prune(*, retention_days: int) -> int:
         calls.append(get_ident())
@@ -123,6 +116,13 @@ async def test_periodic_prune_wait_keeps_original_task_and_dependencies(
             raise RuntimeError("测试未释放活动裁剪线程池")
 
     try:
+        await state["after_http_startup"]()
+        selected = mounted_case.containers[-1]
+        activity = selected.workspace_activity_service
+        workspace = backend.workspaces[selected.workspace_id]
+        periodic = next(task for task, label in workspace._maintenance_scope._tasks.items()
+                        if label == "maintenance:workspace-activity-prune")
+        original_prune = activity.store.prune_activity
         with workspace_context(selected.workspace_id, selected.workspace_root, session_catalog=selected.session_catalog):
             session = await selected.session_service.create(SessionCreateRequest(title="活动裁剪等待"))
         locator = selected.session_catalog.resolver.resolve_session_node(session.session_id)
@@ -359,10 +359,7 @@ async def test_startup_failure_after_periodic_setup_drains_real_sqlite_worker(
     state = await lifetime.__aenter__()
     backend = main.app.state.workspace_lifespan
     target_workspace_id = tuple(mounted_case.roots)[-1]
-    workspace = next(
-        item for item in backend.workspaces
-        if item.container.workspace_id == target_workspace_id
-    )
+    workspace = backend.workspaces[target_workspace_id]
     selected = workspace.container
     activity = selected.workspace_activity_service
     original_prune_activity = activity.store.prune_activity

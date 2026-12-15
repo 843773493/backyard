@@ -17,6 +17,7 @@ const runtime = process.env.BOXTEAM_BROWSER_RUNTIME_PATH;
 assert.ok(runtime);
 const releaseChromiumTemporaryDirectory = await configureChromiumTemporaryDirectory(runtime);
 const pageErrors = [], exchanges = [], failedRequests = [], pending = [];
+const promptHomeErrors = [];
 let context, page;
 try {
   context = await chromium.launchPersistentContext(join(runtime, `profile-${fixture.session_id}`), {
@@ -27,6 +28,12 @@ try {
   page = await context.newPage();
   page.setDefaultTimeout(15_000);
   page.on("pageerror", (error) => pageErrors.push(String(error)));
+  page.on("console", message => {
+    const text = message.text();
+    if (message.type() === "error" && text.includes("No file system handle registered") && text.includes("file:///.")) {
+      promptHomeErrors.push(text);
+    }
+  });
   const isFileRequest = request => /\/api\/v1\/(?:workspace\/files|sessions\/[^/]+\/file-tree)/.test(request.url());
   // 文件树切走后会取消在途读取；不能把只收到响应头的取消请求当成完整 JSON。
   page.on("requestfailed", request => {
@@ -221,6 +228,7 @@ try {
       && item.body.data?.path?.includes("不存在")));
     assert.ok(failedRequests.every(item => item.failure?.errorText === "net::ERR_ABORTED"), JSON.stringify(failedRequests));
     assert.deepEqual(pageErrors, []);
+    assert.deepEqual(promptHomeErrors, []);
     await writeFile(output, JSON.stringify({ references: opened, page_errors: pageErrors, exchanges, failed_requests: failedRequests }, null, 2) + "\n");
   } else {
   let shortcut;

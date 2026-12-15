@@ -50,6 +50,7 @@ export const transformedSourcePaths = [...new Set([
   ...productSurfaceSourcePaths,
   ...localHistorySourcePaths,
   'src/vs/workbench/contrib/chat/browser/chat.shared.contribution.ts',
+  'src/vs/workbench/contrib/chat/common/promptSyntax/utils/promptFilesLocator.ts',
   'src/vs/workbench/contrib/preferences/browser/keyboardLayoutPicker.ts',
   'src/vs/workbench/contrib/chat/common/plugins/agentPluginServiceImpl.ts',
   'src/vs/workbench/contrib/chat/browser/chat.view.contribution.ts',
@@ -450,6 +451,25 @@ export class WebLanguagePacksService extends LanguagePackBaseService {
       if (start < 0 || end < start) throw new Error('缺少键盘布局状态栏贡献边界');
       contents = contents.slice(0, start) + contents.slice(end);
       contents = pruneUnusedImportsAndConstants(path, contents);
+    }
+    if (path === join(upstream, 'src/vs/workbench/contrib/chat/common/promptSyntax/utils/promptFilesLocator.ts')) {
+      // BrowserPathService 在空窗口以 file:/// 占位。Profile 提示词仍走原 userDataFolder。
+      contents = replaceOnce(contents, '\tprivate readonly userDataFolder: IResolvedPromptSourceFolder;', `	private readonly userDataFolder: IResolvedPromptSourceFolder;
+
+	private async promptUserHome(): Promise<URI | undefined> {
+		const home = await this.pathService.userHome();
+		return isEqual(home, URI.file('/')) ? undefined : home;
+	}`);
+      contents = replaceOnce(contents, 'const userHome = await this.pathService.userHome();\n\t\t\tif (token.isCancellationRequested)',
+        'const userHome = await this.promptUserHome();\n\t\t\tif (token.isCancellationRequested)');
+      contents = replaceOnce(contents, 'if (watchClaudeFolders) {\n\t\t\t\taddWatch(joinPath(userHome,',
+        'if (userHome && watchClaudeFolders) {\n\t\t\t\taddWatch(joinPath(userHome,');
+      contents = replaceOnce(contents, 'if (watchCopilotFolders) {\n\t\t\t\taddWatch(joinPath(userHome,',
+        'if (userHome && watchCopilotFolders) {\n\t\t\t\taddWatch(joinPath(userHome,');
+      contents = replaceOnce(contents, 'const userHome = await this.pathService.userHome();\n\t\tconst rootFolders',
+        'const userHome = await this.promptUserHome();\n\t\tconst rootFolders');
+      contents = replaceOnce(contents, 'if (isTildePath(configuredLocation)) {\n\t\t\t\t\tconst uri',
+        'if (isTildePath(configuredLocation)) {\n\t\t\t\t\tif (!userHome) {\n\t\t\t\t\t\tcontinue;\n\t\t\t\t\t}\n\t\t\t\t\tconst uri');
     }
     if (path === join(upstream, 'src/vs/workbench/contrib/chat/browser/chat.shared.contribution.ts')) {
       // 本产品的 Agent 状态来自工作区，不能展示独立 Copilot 账号的状态。

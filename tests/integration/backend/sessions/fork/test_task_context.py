@@ -157,6 +157,13 @@ def _seed_trace(seed):
         reset_current_gateway_id(gateway)
 
 
+def _completed_delegated_result(case: RuntimeSourceCase, session_id: str, thread_id: str, source_id: str) -> bool:
+    return case.sql(session_id, thread_id,
+        "SELECT execution.outcome FROM runtime_execution_wakeups AS wakeup JOIN executions AS execution USING(execution_id) "
+        "WHERE wakeup.thread_id=? AND wakeup.source_id=?", (thread_id, source_id),
+    ) == [("completed",)]
+
+
 @pytest.mark.parametrize("mode", ["empty", "last_completed_turn_fork", "view_prefix_fork", "view_prefix_before"])
 async def test_model_task_first_request_uses_selected_history(
     source_case: RuntimeSourceCase, deadlines: ForkDeadlineRegistry, mode: str,
@@ -216,8 +223,8 @@ async def test_model_task_first_request_uses_selected_history(
         record = owner.control_store.get_thread_creation_record(intent.creation_idempotency_key)
         member = owner.control_store.get_collaboration_member(record.delegation_id)
     await _job(case, intent.job_id)
-    await _wait_until(lambda: case.sql(session_id, parent_thread,
-        "SELECT COUNT(*) FROM executions WHERE execution_origin='internal' AND outcome='completed'")[0][0] == 1)
+    source_id = f"subagent:{record.delegation_id}:result"
+    await _wait_until(lambda: _completed_delegated_result(case, session_id, parent_thread, source_id))
     wire = _wire_text(case.request(child_call)["messages"])
     assert "task-private-seed-unique" in wire
     assert ("task-history-question-unique" in wire) == (mode != "empty")
@@ -519,8 +526,8 @@ async def test_child_task_uses_exact_caller_history_and_reports_to_caller(
         record = owner.control_store.get_thread_creation_record(intent.creation_idempotency_key)
         member = owner.control_store.get_collaboration_member(record.delegation_id)
     await _job(case, intent.job_id)
-    await _wait_until(lambda: case.sql(session_id, parent,
-        "SELECT COUNT(*) FROM executions WHERE execution_origin='internal' AND outcome='completed'")[0][0] == 1)
+    source_id = f"subagent:{record.delegation_id}:result"
+    await _wait_until(lambda: _completed_delegated_result(case, session_id, parent, source_id))
     wire = _wire_text(case.request(child_call)["messages"])
     for marker in ("caller-only-history-question", "caller-only-history-answer", "nested-task-private-seed"):
         assert marker in wire
@@ -529,7 +536,8 @@ async def test_child_task_uses_exact_caller_history_and_reports_to_caller(
     assert member.coordinator_thread_id == parent
     assert json.loads(record.request_intent_json)["source_thread_id"] == parent
     for thread_id in (main, sibling):
-        assert not case.sql(session_id, thread_id, "SELECT execution_id FROM executions WHERE execution_origin='internal'")
+        assert not case.sql(session_id, thread_id,
+            "SELECT 1 FROM runtime_execution_wakeups WHERE thread_id=? AND source_id=?", (thread_id, source_id))
 
 
 @pytest.mark.parametrize("phase", ["materialized_error", "publish_error", "delete_live", "delete_abandoned"])

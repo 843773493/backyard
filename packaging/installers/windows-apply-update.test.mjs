@@ -2,13 +2,14 @@ import { expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { build } from "esbuild";
 
 const python = path.resolve(".venv/bin/python");
 const output = path.resolve("out/tests/packaging/installers/windows-apply-update");
 
 test.skipIf(process.platform === "win32" || !existsSync(python))(
   "在线更新预检允许受支持的升级，停写后复核并拒绝未知来源",
-  () => {
+  async () => {
     const runId = randomUUID();
     const workspace = path.join(output, "workspace", runId);
     const artifacts = path.join(output, "artifacts", runId);
@@ -22,6 +23,7 @@ test.skipIf(process.platform === "win32" || !existsSync(python))(
     const application = path.join(incoming, "application");
     const active = path.join(updates, "active.json");
     const source = path.join(boxteamHome, "source.json");
+    const worker = path.join(workspace, "update-worker.mjs");
     const from = "{" + randomUUID() + "}";
     function write(file, body, mode) {
       mkdirSync(path.dirname(file), { recursive: true });
@@ -43,6 +45,7 @@ test.skipIf(process.platform === "win32" || !existsSync(python))(
       'raise RuntimeError("误用了旧依赖")\n');
     write(path.join(incoming, "python", "Lib", "site-packages", "preview_owner.py"),
       'component = "candidate"\n');
+    write(path.join(incoming, "runtime-manifest.json"), 'candidate-runtime');
     write(path.join(installed, "python", "python.exe"), '#!/bin/sh\nexit 98\n', 0o700);
     write(path.join(incoming, "python", "python.exe"), '#!/bin/sh\nexec "$BOXTEAM_TEST_PYTHON" "$@"\n', 0o700);
     write(path.join(application, "configs", "cli.py"), `
@@ -54,15 +57,20 @@ from preview_owner import component
 
 def main():
     assert component == "candidate"
-    assert sys.argv[1:] == ["initialize", "--preview", "--project-root", str(Path.cwd())]
+    assert sys.argv[1:] == ["migrate", "--preview", "--project-root", str(Path.cwd())]
+    manifest = Path(os.environ["BOXTEAM_RUNTIME_MANIFEST"])
+    assert manifest == Path.cwd().parent / "runtime-manifest.json" and manifest.read_text() == "candidate-runtime"
     source = json.loads((Path(os.environ["BOXTEAM_HOME"]) / "source.json").read_text())
     if source == "unknown":
         raise ValueError("来源版本未知，保留原件")
     print(json.dumps({"read_only": True, "upgrade_required": source == "old"}))
 `);
+    await build({ entryPoints: ["packaging/installers/windows-apply-update.mjs"], outfile: worker,
+      bundle: true, platform: "node", format: "esm", target: "node22",
+      banner: { js: "import { createRequire as createNativeRequire } from 'node:module'; const require = createNativeRequire(import.meta.url);" } });
 
     function run(label, phase) {
-      const cmd = [process.execPath, "packaging/installers/windows-apply-update.mjs", "--worker", phase, root, runRoot];
+      const cmd = [process.execPath, worker, "--worker", phase, root, runRoot];
       const result = Bun.spawnSync(cmd, { env: { ...process.env, BOXTEAM_TEST_PYTHON: python }, timeout: 15_000 });
       const stdout = result.stdout.toString();
       const stderr = result.stderr.toString();

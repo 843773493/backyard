@@ -103,6 +103,14 @@ int wmain(int argc, wchar_t **argv) {
     if (GetEnvironmentVariableW(L"BOXTEAM_TEST_DESKTOP_REJECT",NULL,0)) return 21;
     return GetEnvironmentVariableW(L"BOXTEAM_TEST_DESKTOP",desktop,MAX_PATH) && DeleteFileW(desktop) ? 0 : 9;
   }
+  if (argc == 5 && wcscmp(argv[3],L"--preview-upgrade") == 0) {
+    WCHAR failure[16];
+    if (GetEnvironmentVariableW(L"BOXTEAM_TEST_UPGRADE_PREFLIGHT_FAILURE",failure,16)) {
+      fputs("source_fanout workspace:user_local:5:fixture (applying)",stderr);
+      return 1;
+    }
+    return 0;
+  }
   wchar_t failure[16];
   if (GetEnvironmentVariableW(L"BOXTEAM_TEST_STOP_FAILURE",failure,16)) return 7;
   return 0;
@@ -232,6 +240,15 @@ await compileWindowsInstaller({ projectRoot: process.cwd(), packageRoot, output,
     expect(readFileSync(path.join(installed, 'runtime/version.txt'), 'utf8')).toBe('1.2.4');
     expect(run(wine, [first, '/S']).status).not.toBe(0);
     expect(version()).toBe('1.2.4');
+    const blockedPreviewLog = path.join(artifacts, `${sequence}.install.log`);
+    const runningDesktop = path.join(workspace, 'desktop-during-preflight');
+    writeFileSync(runningDesktop, '');
+    expect(run(wine, [third, '/S'], { ...environment, BOXTEAM_TEST_DESKTOP: windowsPath(runningDesktop),
+      BOXTEAM_TEST_UPGRADE_PREFLIGHT_FAILURE: '1' }).status).not.toBe(0);
+    expect(existsSync(runningDesktop)).toBe(true);
+    expect(readFileSync(blockedPreviewLog, 'utf8')).toContain('source_fanout workspace:user_local:5:fixture (applying)');
+    expect(version()).toBe('1.2.4');
+    expect(existsSync(path.join(installed, '.boxteam-incoming'))).toBe(false);
     for (const variable of ['BOXTEAM_TEST_STOP_FAILURE', 'BOXTEAM_TEST_RM_FAILURE']) {
       expect(run(wine, [third, '/S'], { ...environment, [variable]: '1' }).status).not.toBe(0);
       expect(version()).toBe('1.2.4');

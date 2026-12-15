@@ -1,7 +1,8 @@
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { access, lstat, mkdir, realpath, unlink, writeFile } from 'node:fs/promises';
 import { once } from 'node:events';
+import { appendFileSync, existsSync } from 'node:fs';
 import { createConnection, createServer } from 'node:net';
 import { homedir } from 'node:os';
 import path from 'node:path';
@@ -29,6 +30,29 @@ function desktopQuitChannel(id) {
   return `\\\\.\\pipe\\BoxTeam-desktop-quit-${id}`;
 }
 
+export function previewWindowsStartupUpgrade(root, boxteamHome) {
+  const incoming = path.join(root, '.boxteam-incoming', 'runtime');
+  const stagedOrRetained = (...parts) => {
+    const staged = path.join(incoming, ...parts);
+    return existsSync(staged) ? staged : path.join(root, 'runtime', ...parts);
+  };
+  const application = path.join(incoming, 'application');
+  // 解释器和依赖可复用原组件，配置预检始终读取候选程序。
+  const preview = execFileSync(stagedOrRetained('python', 'python.exe'),
+    ['-I', '-S', '-B', '-X', 'utf8', '-c',
+      'import sys, site; site.addsitedir(sys.argv.pop()); sys.path.insert(0, sys.argv.pop()); from configs.cli import main; main()',
+      'migrate', '--preview', '--project-root', application, application,
+      stagedOrRetained('python', 'Lib', 'site-packages')],
+    { cwd: application, env: { ...process.env, BOXTEAM_HOME: boxteamHome,
+      BOXTEAM_RUNTIME_MANIFEST: path.join(incoming, 'runtime-manifest.json') }, encoding: 'utf8',
+      windowsHide: true, timeout: 120_000, stdio: ['ignore', 'pipe', 'pipe'] });
+  const report = JSON.parse(preview);
+  if (report.read_only !== true || typeof report.upgrade_required !== 'boolean') {
+    throw new Error('目标数据预检缺少明确的只读结果');
+  }
+  return report.upgrade_required;
+}
+
 /** @param {{id: string, desktopQuitReceipt?: boolean} | null} transaction @param {DesktopQuitStatus} status */
 export async function reportWindowsDesktopQuit(transaction, status) {
   if (!transaction?.desktopQuitReceipt) return;
@@ -52,6 +76,7 @@ async function closeInstalledDesktop(root, boxteamHome) {
   }
   const active = path.join(updateRoot, 'active.json');
   const id = randomUUID();
+  const channel = desktopQuitChannel(id);
   const wait = new AbortController();
   const sockets = new Set();
   let accepted = false;
@@ -73,7 +98,7 @@ async function closeInstalledDesktop(root, boxteamHome) {
     });
   });
   const listening = once(receipts, 'listening');
-  receipts.listen(desktopQuitChannel(id));
+  receipts.listen(channel);
   await listening;
   receipts.on('error', error => wait.abort(error));
   try {
@@ -95,11 +120,19 @@ async function closeInstalledDesktop(root, boxteamHome) {
         foreach ($process in $running) { $null = $process.Handle }
         Add-Type -TypeDefinition @'
         using System;
+        using System.IO;
+        using System.IO.Pipes;
         using System.Runtime.InteropServices;
+        using System.Security.AccessControl;
         using System.Security.Principal;
         using Microsoft.Win32.SafeHandles;
 
         public static class BoxTeamDesktopToken {
+          public sealed class Owner {
+            public SecurityIdentifier User;
+            public bool Elevated;
+          }
+
           [DllImport("advapi32.dll")]
           static extern bool OpenProcessToken(IntPtr process, uint access, out SafeAccessTokenHandle token);
 
@@ -107,25 +140,42 @@ async function closeInstalledDesktop(root, boxteamHome) {
           static extern bool GetTokenInformation(SafeAccessTokenHandle token, int kind,
             out int value, int size, out int returned);
 
-          public static bool IsElevatedUser(IntPtr process, SecurityIdentifier user) {
+          public static Owner GetOwner(IntPtr process) {
             const uint TOKEN_QUERY = 8;
             const int TokenElevation = 20;
             SafeAccessTokenHandle token;
-            if (!OpenProcessToken(process, TOKEN_QUERY, out token)) return false;
+            if (!OpenProcessToken(process, TOKEN_QUERY, out token)) return null;
             using (token) {
               int elevated, returned;
-              if (!GetTokenInformation(token, TokenElevation, out elevated, sizeof(int), out returned) ||
-                  elevated == 0) return false;
+              if (!GetTokenInformation(token, TokenElevation, out elevated, sizeof(int), out returned)) return null;
               using (var identity = new WindowsIdentity(token.DangerousGetHandle())) {
-                return user.Equals(identity.User);
+                return new Owner { User = identity.User, Elevated = elevated != 0 };
               }
+            }
+          }
+
+          public static void AllowReceipts(string channel, Owner[] owners) {
+            var aclRights = PipeAccessRights.ReadWrite | PipeAccessRights.ChangePermissions;
+            using (var pipe = new NamedPipeClientStream(".", Path.GetFileName(channel), aclRights, PipeOptions.None,
+                TokenImpersonationLevel.Identification, HandleInheritability.None)) {
+              pipe.Connect(1000);
+              var acl = pipe.GetAccessControl();
+              var rights = PipeAccessRights.ReadWrite | PipeAccessRights.CreateNewInstance;
+              foreach (var owner in owners) {
+                acl.AddAccessRule(new PipeAccessRule(owner.User, rights, AccessControlType.Allow));
+              }
+              pipe.SetAccessControl(acl);
             }
           }
         }
 '@
+        $owners = @($running | ForEach-Object { [BoxTeamDesktopToken]::GetOwner($_.Handle) } | Where-Object { $_ })
+        if (!$owners) { throw '无法确定正在运行的 BoxTeam 桌面用户。' }
+        # 提权进程创建的默认管道拒绝普通桌面写入；只向已识别的桌面用户授予连接权限。
+        [BoxTeamDesktopToken]::AllowReceipts($env:BOXTEAM_INSTALL_QUIT_PIPE, $owners)
         $user = [Security.Principal.WindowsIdentity]::GetCurrent().User
         $quit = "--update-quit=$env:BOXTEAM_INSTALL_QUIT"
-        if ($running | Where-Object { [BoxTeamDesktopToken]::IsElevatedUser($_.Handle, $user) } | Select-Object -First 1) {
+        if ($owners | Where-Object { $_.Elevated -and $_.User.Equals($user) } | Select-Object -First 1) {
           # Windows 会阻止普通 Explorer 向提权实例发送 Electron 的单实例通知。
           # 已提权且同属当前用户时，用同等级令牌启动仅发送退出请求的次实例。
           Start-Process -FilePath $desktop -ArgumentList '--installed-tray', $quit
@@ -144,6 +194,7 @@ async function closeInstalledDesktop(root, boxteamHome) {
         env: { ...process.env, BOXTEAM_NO_PAUSE: '1',
         BOXTEAM_INSTALL_LAUNCHER: path.join(root, 'BoxTeam.exe'),
         BOXTEAM_INSTALL_DESKTOP: path.join(root, 'runtime', 'desktop', 'boxteam.exe'), BOXTEAM_INSTALL_QUIT: id,
+        BOXTEAM_INSTALL_QUIT_PIPE: channel,
       } }).catch(error => {
         if (wait.signal.aborted) throw wait.signal.reason;
         const detail = error.stderr?.trim();
@@ -201,10 +252,13 @@ export async function stopInstalledWindowsLauncher({ installationRoot, environme
   await owner.stopLauncher({ boxteamHome, expectedToken: lock.value.token, allowForce: false });
 }
 
-if (!process.versions.electron && process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
-  const [, , installationRoot, mode] = process.argv;
-  if (!installationRoot || (mode !== undefined && mode !== '--close-desktop') || process.argv.length > 4) {
-    throw new Error('用法：windows-lifecycle.mjs <已安装程序目录> [--close-desktop]');
+// 在线更新也会把该模块打进 worker，只有独立维护脚本才执行下面的入口。
+if (!process.versions.electron && process.argv[1] && path.basename(process.argv[1]) === 'windows-lifecycle.mjs' &&
+    import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  const [, , installationRoot, mode, installLog] = process.argv;
+  if (!installationRoot || (mode !== undefined && !['--close-desktop', '--preview-upgrade'].includes(mode)) ||
+      (mode === '--preview-upgrade' ? !installLog : installLog !== undefined) || process.argv.length > 5) {
+    throw new Error('用法：windows-lifecycle.mjs <已安装程序目录> [--close-desktop|--preview-upgrade <安装日志>]');
   }
   // 默认 Home 跟随实际用户目录。Windows 的目录短名或联接不能成为另一个 Electron 实例身份。
   const boxteamHome = path.resolve(process.env.BOXTEAM_HOME?.trim() || path.join(await realpath(homedir()), '.boxteams'));
@@ -213,6 +267,14 @@ if (!process.versions.electron && process.argv[1] && import.meta.url === pathToF
       console.error(error instanceof Error ? error.message : String(error));
       process.exitCode = error instanceof DesktopQuitError ? error.exitCode : 1;
     });
+  } else if (mode === '--preview-upgrade') {
+    try {
+      previewWindowsStartupUpgrade(path.resolve(installationRoot), boxteamHome);
+    } catch (error) {
+      // nsExec 的返回文本受代码页和 NSIS 字符串长度限制；直接写入同一份 UTF-16 安装日志。
+      appendFileSync(installLog, (error.stderr?.trim() || error.message) + '\r\n', 'utf16le');
+      process.exitCode = 1;
+    }
   } else {
     await stopInstalledWindowsLauncher({ installationRoot, boxteamHome });
   }

@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync } from "node:fs";
 import { copyFile, lstat, mkdir, readFile, readdir, realpath, rename, rm, statfs, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -10,6 +9,7 @@ import {
 } from "../../packages/launcher/src/configuration/windows-component-plan.mjs";
 import { extractComponent, verifyComponentArchive } from "../../packages/launcher/src/configuration/component-files.mjs";
 import { setTimeout as delay } from "node:timers/promises";
+import { previewWindowsStartupUpgrade } from "./windows-lifecycle.mjs";
 
 const stateName = ".boxteam-updates";
 const registry = "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\BoxTeam";
@@ -116,28 +116,6 @@ async function prepareWindowsUpdate(descriptorPath) {
   }
 }
 
-function previewStartupUpgrade(root, boxteamHome) {
-  const incoming = path.join(root, ".boxteam-incoming", "runtime");
-  const stagedOrRetained = (...parts) => {
-    const staged = path.join(incoming, ...parts);
-    return existsSync(staged) ? staged : path.join(root, "runtime", ...parts);
-  };
-  const application = path.join(incoming, "application");
-  // 解释器和依赖是独立组件，预检要加载目标版本实际会使用的组合。
-  const preview = execFileSync(stagedOrRetained("python", "python.exe"),
-    ["-I", "-S", "-B", "-X", "utf8", "-c",
-      "import sys, site; site.addsitedir(sys.argv.pop()); sys.path.insert(0, sys.argv.pop()); from configs.cli import main; main()",
-      "initialize", "--preview", "--project-root", application, application,
-      stagedOrRetained("python", "Lib", "site-packages")],
-    { cwd: application, env: { ...process.env, BOXTEAM_HOME: boxteamHome }, encoding: "utf8",
-      windowsHide: true, timeout: 120_000 });
-  const report = JSON.parse(preview);
-  if (report.read_only !== true || typeof report.upgrade_required !== "boolean") {
-    throw new Error("目标数据预检缺少明确的只读结果");
-  }
-  return report.upgrade_required;
-}
-
 async function worker(phase, root, runRoot) {
   const plan = JSON.parse(await readFile(path.join(runRoot, "receipt-plan.json"), "utf8"));
   const active = path.join(root, stateName, "active.json");
@@ -149,7 +127,7 @@ async function worker(phase, root, runRoot) {
           (plan.sequence === installation.accepted.sequence && plan.indexDigest !== installation.accepted.digest)))) {
       throw new Error("当前安装或信任渠道在准备后已变化");
     }
-    previewStartupUpgrade(root, plan.boxteamHome);
+    previewWindowsStartupUpgrade(root, plan.boxteamHome);
     const lockPath = path.join(plan.boxteamHome, "state", "launcher.lock");
     const oldLauncher = JSON.parse(await readFile(lockPath, "utf8"));
     if (oldLauncher.version !== plan.sourceVersion ||
@@ -178,7 +156,7 @@ async function worker(phase, root, runRoot) {
     if (owned.id !== plan.id) throw new Error("安装事务归属变化");
     if (phase === "before-trial") {
       // 停旧期间可以结算原操作。只用停写后的结论判定是否能自动回退程序。
-      process.stdout.write(previewStartupUpgrade(root, plan.boxteamHome) ? "migration" : "compatible");
+      process.stdout.write(previewWindowsStartupUpgrade(root, plan.boxteamHome) ? "migration" : "compatible");
       return;
     }
     await rename(active, path.join(runRoot, "finished"));

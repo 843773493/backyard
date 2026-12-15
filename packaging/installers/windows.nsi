@@ -115,6 +115,21 @@ FunctionEnd
   ${EndIf}
 !macroend
 
+!ifndef ONLINE_UPDATE
+Function PreviewInstalledUpgrade
+  nsExec::ExecToStack /TIMEOUT=130000 '"$LifecycleNode" "$LifecycleScript" "$INSTDIR" --preview-upgrade "$TEMP\BoxTeam-install.log"'
+  Pop $4
+  Pop $1
+  ${If} $4 != 0
+    ${If} $1 != ""
+      Push "$1"
+      Call LogMessage
+    ${EndIf}
+    !insertmacro Fail "" "配置和数据升级预检未通过（$4）。请查看安装日志中的来源和处理提示。原程序尚未替换。"
+  ${EndIf}
+FunctionEnd
+!endif
+
 Function .onInit
   Push "开始安装 ${VERSION}：$INSTDIR"
   Call LogMessage
@@ -540,7 +555,9 @@ Section "BoxTeam" MainSection
       ${EndIf}
       StrCpy $UpdateDataMigration "$1"
     !else
+      Call PreviewInstalledUpgrade
       Call CloseInstalledApplications
+      Call PreviewInstalledUpgrade
     !endif
   ${EndIf}
   ClearErrors

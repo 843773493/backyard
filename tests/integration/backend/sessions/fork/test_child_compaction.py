@@ -14,7 +14,6 @@ from app.core.path_utils import get_session_path_resolver
 from app.domain.itemized.hashing import sha256_jcs
 from app.domain.itemized.identity.item_projection import ItemProjectionIdentity
 from app.domain.itemized.identity.tool_call_identity import provider_tool_call_id
-from app.schemas.internal_v2.message import MessageRunAccepted
 from app.schemas.internal_v2.turn import ToolExecutionSummaryDTO, TurnHistoryPageDTO
 from app.services.infrastructure.rollout_context.assembly.detail_identity import (
     detail_ref_from_key,
@@ -30,11 +29,11 @@ from tests.integration.backend.sessions.attachments.test_thread_isolation import
 from tests.integration.backend.sessions.fork.test_thread_rewind import (
     complete,
     fork_child,
+    submit,
 )
 from tests.support.api_helpers import (
     create_session,
     patch_main_thread_selection,
-    with_message_run_operation_id,
 )
 from tests.support.communication.cases import (
     CommunicationCase,
@@ -136,13 +135,7 @@ async def test_child_compaction_tool_preserves_main_and_restores_own_archive(
     control = case.replay.control
     phase = "test.tool_result.committed"
     control.arm(compact_tool, phase)
-    sent = await case.client.post(f"/api/v1/sessions/{session}/threads/{child}/messages", json=with_message_run_operation_id({
-        "message": {"content": "child-only-compaction-question"},
-        "run": {"mode": "single_agent", "agent_id": "default"},
-    }))
-    assert sent.status_code == 200, sent.text
-    compacted = MessageRunAccepted.model_validate(sent.json()["data"])
-    assert compacted.thread_id == compacted.dispatch.thread_id == child
+    compacted = await submit(case, session, child, "child-only-compaction-question")
     try:
         await asyncio.to_thread(control.acknowledged, compact_tool, phase, 30)
         compact_result = case.tool_result(session, compact_tool)
@@ -286,12 +279,7 @@ async def test_child_compaction_tool_preserves_main_and_restores_own_archive(
         _tool("read_compaction_history", {"line_offset": 1, "limit": 2000}, "child-reread-archive"),
         {"content": "child-cold-successor-answer"},
     ], thread_id=child)
-    response = await case.client.post(f"/api/v1/sessions/{session}/threads/{child}/messages", json=with_message_run_operation_id({
-        "message": {"content": "child-cold-successor-question"},
-        "run": {"mode": "single_agent", "agent_id": "default"},
-    }))
-    assert response.status_code == 200, response.text
-    successor = MessageRunAccepted.model_validate(response.json()["data"])
+    successor = await submit(case, session, child, "child-cold-successor-question")
     await _completed(case.client, successor.job_id)
     restored_archive = case.tool_result(session, reread_call + ":tool-call:child-reread-archive")
     assert restored_archive["content"] == archive_payload["content"]

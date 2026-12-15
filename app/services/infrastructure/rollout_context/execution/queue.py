@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Collection, Mapping
+from collections.abc import Collection
 from dataclasses import asdict
 from typing import TYPE_CHECKING, cast
 
@@ -31,6 +31,7 @@ from app.domain.itemized.execution_queue import (
 )
 from app.domain.itemized.hashing import sha256_jcs
 from app.domain.model_plan import ExecutionModelPlanBinding
+from app.domain.persistent_task_storage import normalize_task_trigger
 from app.services.infrastructure.rollout_context.execution.steering import (
     _has_queued_user_input,
 )
@@ -94,9 +95,13 @@ class RolloutExecutionQueueMixin:
                     "WHERE execution_queue.checkpoint_ns='' AND execution_queue.phase='queued' "
                     f"ORDER BY {_QUEUE_ORDER} LIMIT ?", (limit + 1,),
                 ).fetchall()
-                current = None if active is None else dict(zip(
-                    ("job_id", "execution_id", "phase", "turn_id", "source", "source_id"), active, strict=True,
-                ))
+                current = None
+                if active is not None:
+                    job_id, execution_id, phase, turn_id, trigger, source_id = active
+                    current = {
+                        "job_id": job_id, "execution_id": execution_id, "phase": phase, "turn_id": turn_id,
+                        "source": normalize_task_trigger(trigger), "source_id": source_id,
+                    }
                 head_wait = "dispatch_gate"
                 if rows and active is None and pause is None:
                     _job, _execution, _turn, policy, _trigger, idle, commit, _source, _message_id, raw_dependency = rows[0]
@@ -112,7 +117,8 @@ class RolloutExecutionQueueMixin:
                         ):
                             head_wait = "execution_interrupt"
                 queue = [
-                    {"job_id": job, "execution_id": execution, "turn_id": turn, "source": trigger, "source_id": source_id,
+                    {"job_id": job, "execution_id": execution, "turn_id": turn,
+                     "source": normalize_task_trigger(trigger), "source_id": source_id,
                      **({"message_id": message_id} if message_id is not None else {}),
                      "queue_dispatch_policy": policy,
                      "waiting_for": "paused" if pause is not None else "active_execution" if active is not None else
@@ -339,7 +345,11 @@ class RolloutExecutionQueueMixin:
         self._validate_execution_queue_input(connection, admission, queue_input)
         if admission.job_id != job_id:
             raise RuntimeError("执行队列与 admission Job identity 不一致")
-        return ExecutionQueueRecord(cursor, queue_input, row[4], row[5], row[6], row[7], row[8], row[9], bool(row[12]), row[10], row[11], row[13], row[14], row[11] == 0 and bool(row[15]), composer_operation_id=row[16])
+        return ExecutionQueueRecord(
+            cursor, queue_input, row[4], row[5], row[6], row[7], row[8], row[9], bool(row[12]),
+            row[10], row[11], row[13], normalize_task_trigger(row[14]), row[11] == 0 and bool(row[15]),
+            composer_operation_id=row[16],
+        )
 
     def execution_queue_revision(self, session_id: str, thread_id: str) -> int:
         """版本通知只读原事务递增的计数，不物化或校验未消费的队列输入。"""

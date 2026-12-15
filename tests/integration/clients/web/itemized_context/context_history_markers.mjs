@@ -464,21 +464,25 @@ try {
     expected_revision: task.revision, idempotency_key: 'marker-task-check', check_only: false,
   });
   await testControl({ action: 'acknowledged', operation_id: planned[3], phase: 'model.response_ready' });
+  const runPath = `${tasks}/${task.task_id}/runs/${run.run_id}`;
+  await expect.poll(async () => (await api(runPath, { headers })).run.phase).toBe('delivered');
+  const active = (await api(runPath, { headers })).run.delivery;
+  expect(active.state).toBe('accepted');
+  expect(active.item_id).toBeTruthy();
   const liveTaskPage = await history({ direction: 'tail', turns: 1 });
-  const taskMarkers = markers(liveTaskPage).filter(part => part.context_kind === 'task_input');
+  const taskMarkersIn = historyPage => markers(historyPage).filter(part => part.source.item_id === active.item_id);
+  const taskMarkers = taskMarkersIn(liveTaskPage);
   expect(taskMarkers).toHaveLength(1);
   const [taskMarker] = taskMarkers;
+  expect(taskMarker.context_kind).toBe('persistent_task');
+  expect(taskMarker.context_content_ref).toEqual({ kind: 'item', item_id: taskMarker.source.item_id });
   const taskTurn = surface().locator(`[data-turn-id="${taskMarker.turn_id}"]`);
   expect(JSON.stringify(liveTaskPage)).not.toContain(taskText);
   expect(taskMarker.context_before_item_id).toBe(taskMarker.source.item_id);
   await expect(markerElement(taskMarker)).toBeVisible();
   await expect(taskTurn.locator('.chat-user-row')).toHaveCount(0);
+  await expect(taskTurn.getByText('持久任务触发', { exact: true })).toBeVisible();
   expect(result.reads).toHaveLength(readsBeforeTask);
-  const runPath = `${tasks}/${task.task_id}/runs/${run.run_id}`;
-  await expect.poll(async () => (await api(runPath, { headers })).run.phase).toBe('delivered');
-  const detail = await api(runPath, { headers });
-  const active = detail.run.delivery;
-  expect(active.state).toBe('accepted');
   await post(`/api/v1/jobs/control?session_id=${session.session_id}&thread_id=${session.thread_id}`, {
     action: 'interrupt', expected_execution_id: active.execution_id,
   });
@@ -486,13 +490,13 @@ try {
   await release(planned[3]);
   const checkTaskPage = async () => {
     const tail = await history({ direction: 'tail', turns: 1 });
-    expect(markers(tail).filter(part => part.context_kind === 'task_input')).toEqual(taskMarkers);
+    expect(taskMarkersIn(tail)).toEqual(taskMarkers);
     expect(tail.items[0].user_messages).toEqual([]);
     expect(tail.items[0].response_items.some(part => part.content?.includes('任务输出在派发后被打断'))).toBe(false);
     expect(tail.before_cursor).toBeTruthy();
     const older = await history({ direction: 'before', cursor: tail.before_cursor, turns: 1 });
     expect(older.items.map(turn => turn.turn_id)).toEqual([second.turn_id]);
-    expect(markers(older).filter(part => part.context_kind === 'task_input')).toEqual([]);
+    expect(taskMarkersIn(older)).toEqual([]);
     await expect(markerElement(taskMarker)).toHaveCount(1);
     await expect(markerElement(taskMarker)).toBeVisible();
     await expect(taskTurn.locator('.chat-user-row')).toHaveCount(0);

@@ -15,6 +15,6 @@ STORED_TASK_TRIGGER: Final = "automation"
 TASK_APPLICATION_TYPE: Final = "persistent_task"
 
 
-def normalize_task_trigger(trigger: object) -> object:
+def normalize_task_trigger(trigger: str | None) -> str | None:
     """把历史 task_trigger 存储值投影为持久任务语义。"""
     return TASK_APPLICATION_TYPE if trigger == STORED_TASK_TRIGGER else trigger

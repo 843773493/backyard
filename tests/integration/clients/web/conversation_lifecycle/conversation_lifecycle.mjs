@@ -2180,10 +2180,15 @@ async function assertDiscoveryRejection(owner, sent, result, targetSessionId, to
   return { message, body, backendLog: owner.backendLog, diagnostic: entries[0] };
 }
 
+function sessionDeletionPendingMessage(body) {
+  const detail = body?.detail;
+  return detail?.code === "session_deletion_pending" && typeof detail.message === "string"
+    && detail.message.startsWith("session_deletion_pending:") ? detail.message : null;
+}
+
 function assertSessionDeletionPending(body, sessionId) {
-  assert.equal(typeof body.detail, "string");
-  assert.equal(body.detail.split(":", 1)[0], "session_deletion_pending");
-  assert.ok(body.detail.includes(sessionId), "删除拒绝必须携带本次 API 的精确 Session owner");
+  assert.ok(sessionDeletionPendingMessage(body)?.includes(sessionId),
+    "删除拒绝必须携带本次 API 的精确 Session owner 和状态码");
 }
 
 function finalResponse(label, text) {
@@ -11491,12 +11496,12 @@ function classifyConsoleErrors(input = {}) {
           && URL.canParse(error.url) && new URL(response.url).origin === new URL(error.url).origin
           && error.receivedAt >= response.receivedAt && error.receivedAt - response.receivedAt <= 5_000
           && (missingSession ? response.sessionId === missingSession[1]
-            : response.workspaceHeader === reconciliation[1] && response.body?.detail === reconciliation[2]
+            : response.workspaceHeader === reconciliation[1] && sessionDeletionPendingMessage(response.body) === reconciliation[2]
               && response.requestId === reconciliation[3])));
     const deletionFacts = candidates.map((refusal) => {
       let nodeId = refusal.nodeId ?? refusal.sessionId;
       let jobOwnerRequestId;
-      const detail = refusal.body?.detail;
+      const detail = status === 409 ? sessionDeletionPendingMessage(refusal.body) : refusal.body?.detail;
       const catalogNodeRead = ["breadcrumb", "catalog_children"].includes(refusal.kind);
       const expectedRead = ["bootstrap", "pending", "breadcrumb", "catalog_children", "main_thread", "session", "file_tree_settings", "goal", "resources", "attachment_content", "job"].includes(refusal.kind) && refusal.method === "GET"
         || refusal.kind === "history" && refusal.method === "POST";
@@ -12116,7 +12121,9 @@ function runDeletionReadClassifierSelfTest() {
   const text = "Failed to load resource: the server responded with a status of 409 (Conflict)";
   const refusal = { url, pageId: 7, documentId: 8, kind: "session", method: "GET", status: 409,
     sessionId, workspaceHeader: "workspace-a", targetGatewayHeader: "gateway-a", requestId: "request-refused", receivedAt: 100,
-    body: { request_id: "request-refused", detail: `session_deletion_pending: session_id='${sessionId}', state='deleting'` } };
+    body: { request_id: "request-refused", detail: {
+      code: "session_deletion_pending", message: `session_deletion_pending: session_id='${sessionId}', state='deleting'`,
+    } } };
   const proof = { pageId: 7, documentId: 8, origin: new URL(url).origin, workspaceHeader: "workspace-a",
     targetGatewayHeader: "gateway-a", terminalRequestId: "request-terminal",
     journal: { state: "completed" }, remaining: [], verifiedAt: 200, sessionIds: [sessionId],
@@ -12209,7 +12216,7 @@ function runDeletionReadClassifierSelfTest() {
   assert.deepEqual(classify(missing, [proof], [missingNotification, { ...missingNotification, index: 1 }])
     .unhandledConsoleErrors, [missingNotification.text]);
   const reconciliationNotification = { ...missingNotification,
-    text: `对账会话目录操作失败 (workspace-a): 请求失败 409 Conflict: ${refusal.body.detail} [request_id=${refusal.requestId}]` };
+    text: `对账会话目录操作失败 (workspace-a): 请求失败 409 Conflict: ${refusal.body.detail.message} [request_id=${refusal.requestId}]` };
   assert.deepEqual(classify(refusal, [proof], [reconciliationNotification]).unhandledConsoleErrors, []);
   assert.deepEqual(classify(refusal, [], [reconciliationNotification]).unhandledConsoleErrors, [reconciliationNotification.text]);
   for (const text of [reconciliationNotification.text.replace(refusal.requestId, "wrong-request"),

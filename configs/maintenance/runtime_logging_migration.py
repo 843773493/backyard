@@ -526,8 +526,12 @@ def preview_runtime_logging_migration(
         if item.payload is not None and "config_version" in item.payload:
             versions.append(item.payload["config_version"])
         for version in versions:
-            if type(version) is not int or not 1 <= version <= item.target_version:
-                raise ValueError(f"配置版本不在日志迁移支持范围: {item.identity}")
+            if type(version) is not int:
+                raise ValueError(f"配置 config_version 必须是整数，保留原件: {item.identity}")
+            if not 1 <= version <= item.target_version:
+                raise ValueError(
+                    f"配置版本不在日志迁移支持范围（实际 v{version}，目标 v{item.target_version}），保留原件: {item.identity}"
+                )
         for field, value in item.settings(contract).items():
             observed[field].append((item.identity, value))
     has_legacy = any(item.domain == "workspace" and "logger" in (item.payload or {}) for item in inputs)

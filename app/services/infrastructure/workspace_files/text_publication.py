@@ -44,28 +44,35 @@ class FilePreimage:
 
 def read_file_preimage(path: Path, *, reference: str, max_bytes: int | None = None) -> FilePreimage:
     physical = native_io_path(path)
-    with file_access(reference, "read"):
-        before = physical.lstat()
-    if stat.S_ISLNK(before.st_mode):
-        raise ValueError(f"不允许编辑符号链接: {reference}")
-    if stat.S_ISDIR(before.st_mode):
-        error = IsADirectoryError(f"目标不是文件: {reference}")
-        raise mark_public_failure(error, str(error))
-    if not stat.S_ISREG(before.st_mode):
-        raise ValueError(f"目标不是普通文件: {reference}")
-    if max_bytes is not None and before.st_size > max_bytes:
-        raise ValueError(f"文件过大，暂不预览: {reference} ({before.st_size} bytes)")
-    with file_access(reference, "read"):
-        with physical.open("rb") as stream:
-            content = stream.read() if max_bytes is None else stream.read(max_bytes + 1)
-        after = physical.lstat()
-    if (before.st_dev, before.st_ino, before.st_mode, before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (
-        after.st_dev, after.st_ino, after.st_mode, after.st_size, after.st_mtime_ns, after.st_ctime_ns,
-    ):
-        raise WorkspaceFileConflictError(f"文件在读取期间发生变化，请重新载入: {reference}")
-    if max_bytes is not None and len(content) > max_bytes:
-        raise ValueError(f"文件过大，暂不预览: {reference} ({len(content)} bytes)")
-    return FilePreimage(content, after)
+    for _ in range(2):
+        with file_access(reference, "read"):
+            before = physical.lstat()
+        if stat.S_ISLNK(before.st_mode):
+            raise ValueError(f"不允许编辑符号链接: {reference}")
+        if stat.S_ISDIR(before.st_mode):
+            error = IsADirectoryError(f"目标不是文件: {reference}")
+            raise mark_public_failure(error, str(error))
+        if not stat.S_ISREG(before.st_mode):
+            raise ValueError(f"目标不是普通文件: {reference}")
+        if max_bytes is not None and before.st_size > max_bytes:
+            raise ValueError(f"文件过大，暂不预览: {reference} ({before.st_size} bytes)")
+        with file_access(reference, "read"):
+            with physical.open("rb") as stream:
+                content = stream.read() if max_bytes is None else stream.read(max_bytes + 1)
+            after = physical.lstat()
+        if not os.path.samestat(before, after) or (before.st_mode, before.st_size, before.st_mtime_ns) != (
+            after.st_mode, after.st_size, after.st_mtime_ns,
+        ):
+            break
+        # 上传发布后会清理暂存硬链接。同一文件的链接数变化时重新取得稳定快照。
+        if before.st_nlink != after.st_nlink:
+            continue
+        if before.st_ctime_ns != after.st_ctime_ns:
+            break
+        if max_bytes is not None and len(content) > max_bytes:
+            raise ValueError(f"文件过大，暂不预览: {reference} ({len(content)} bytes)")
+        return FilePreimage(content, after)
+    raise WorkspaceFileConflictError(f"文件在读取期间发生变化，请重新载入: {reference}")
 
 
 def require_file_preimage(path: Path, *, before: FilePreimage, reference: str) -> None:

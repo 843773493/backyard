@@ -115,6 +115,36 @@ async def test_update_file_content_saves_atomically_and_preserves_mode(
 
 
 @pytest.mark.asyncio
+async def test_read_published_upload_during_staging_cleanup(
+    workspace_service: WorkspaceService,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    target = tmp_path / "upload.txt"
+    target.write_bytes(b"published upload")
+    staged = tmp_path / "private-part"
+    os.link(target, staged)
+    physical = text_publication.native_io_path(target)
+    lstat = Path.lstat
+    removed = False
+
+    def cleanup_after_observation(path: Path):
+        nonlocal removed
+        metadata = lstat(path)
+        if path == physical and not removed:
+            staged.unlink()
+            removed = True
+        return metadata
+
+    monkeypatch.setattr(Path, "lstat", cleanup_after_observation)
+
+    opened = await workspace_service.get_file_content(path=target.name)
+
+    assert removed
+    assert opened.content == "published upload"
+
+
+@pytest.mark.asyncio
 async def test_update_file_content_rejects_stale_revision(
     workspace_service: WorkspaceService,
     tmp_path: Path,

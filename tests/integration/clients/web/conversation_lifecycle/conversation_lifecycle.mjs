@@ -4134,7 +4134,11 @@ async function runLifecycleExecutionDeletion(surface) {
         for (const target of ["", `/threads/${owner.threadId}`]) {
           const response = await ownerApiResponse(owner, `/api/v1/sessions/${owner.sessionId}${target}/messages`, {
             method: "POST", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ message: { content: "删除先行后不得创建新的 execution 或 runtime。" }, run: { agent_id: "default" } }),
+            body: JSON.stringify({
+              operation_id: crypto.randomUUID(),
+              message: { content: "删除先行后不得创建新的 execution 或 runtime。" },
+              run: { agent_id: "default" },
+            }),
           });
           assert.equal(response.status, 409, JSON.stringify(response));
           assertSessionDeletionPending(response.body, owner.sessionId);

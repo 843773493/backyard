@@ -63,7 +63,7 @@ from app.schemas.internal_v2.message_stream import (
 from app.schemas.internal_v2.thread_notices import ThreadActivityNoticePage
 from app.schemas.internal_v2.turn import TranscriptContextNoticesDTO
 from app.services.infrastructure.message_stream_index import (
-    ActivityNoticeIndex,
+    MessageStreamIndex,
     StreamRecord,
 )
 
@@ -636,13 +636,13 @@ class MessageStreamStore:
     def _index_path(self, session_id: str) -> Path:
         return self._stream_dir(session_id) / "index.json"
 
-    def _activity_index(self, session_id: str) -> ActivityNoticeIndex:
-        return ActivityNoticeIndex(self._stream_dir(session_id))
+    def _stream_index(self, session_id: str) -> MessageStreamIndex:
+        return MessageStreamIndex(self._stream_dir(session_id))
 
     def _publish_current_stream(
         self, session_id: str, mapping: Mapping[str, dict[str, str]], state: Mapping[str, Any],
     ) -> None:
-        activities = self._activity_index(session_id)
+        activities = self._stream_index(session_id)
         if not activities.available():
             activities.prepare()
         self._write_index(session_id, mapping)
@@ -1385,7 +1385,7 @@ class MessageStreamStore:
             self._validate_stream_id(turn_stream_id, context=f"session_id={session_id} artifact=request")
         async with self._index_lock_for(session_id):
             index = await run_sync_shielded(self._read_index, session_id)
-            activities = self._activity_index(session_id)
+            activities = self._stream_index(session_id)
             exact = None
             if execution_id is not None and turn_stream_id is None and activities.available():
                 exact = await run_sync_shielded(activities.execution_stream, thread_id, turn_id, execution_id)
@@ -1508,7 +1508,7 @@ class MessageStreamStore:
         self._path_resolver.resolve_thread_node(session_id, thread_id)
         if turn_stream_id is not None:
             self._validate_stream_id(turn_stream_id, context=f"session_id={session_id} artifact=request")
-        activities = self._activity_index(session_id)
+        activities = self._stream_index(session_id)
         async with self._index_lock_for(session_id):
             available = activities.available()
             exact = None
@@ -1822,7 +1822,7 @@ class MessageStreamStore:
             try:
                 snapshot_persisted = await asyncio.shield(append_task)
                 if affects_notices:
-                    await run_sync_shielded(self._activity_index(session_id).update, state, next_state, payload.get("activity_id"))
+                    await run_sync_shielded(self._stream_index(session_id).update, state, next_state, payload.get("activity_id"))
                 size_bytes = (
                     await run_sync_shielded(self._cached_stream_size_bytes, next_state, {
                         **self._event_ids.get(turn_stream_id, {}), event["event_id"]: event,
@@ -1845,7 +1845,7 @@ class MessageStreamStore:
             async def recover_append() -> None:
                 await self._load_state_from_disk(session_id, turn_stream_id)
                 if affects_notices:
-                    await run_sync_shielded(self._activity_index(session_id).recover, self._states[turn_stream_id])
+                    await run_sync_shielded(self._stream_index(session_id).recover, self._states[turn_stream_id])
 
             try:
                 await run_cleanup_shielded(recover_append)
@@ -2031,8 +2031,8 @@ class MessageStreamStore:
         self._touch_cached_state(turn_stream_id, cached)
         return cached
 
-    def _readable_activity_index(self, session_id: str) -> ActivityNoticeIndex | None:
-        index = self._activity_index(session_id)
+    def _readable_stream_index(self, session_id: str) -> MessageStreamIndex | None:
+        index = self._stream_index(session_id)
         available = index.available()
         if session_id in self._failed_activity_indexes or not available and self._index_path(session_id).is_file():
             raise MessageStreamError(f"消息流活动索引不可用，需重启工作区后端恢复: session_id={session_id}")
@@ -2042,7 +2042,7 @@ class MessageStreamStore:
         self, session_id: str, thread_id: str, turn_id: str, *,
         execution_id: str | None = None,
     ) -> ThreadActivityNoticePage:
-        index = self._readable_activity_index(session_id)
+        index = self._readable_stream_index(session_id)
         if index is None:
             return ThreadActivityNoticePage()
         return await run_sync_shielded(index.first_page, thread_id, turn_id, execution_id)
@@ -2056,7 +2056,7 @@ class MessageStreamStore:
             self._validate_stream_id(stream_id, context=f"session_id={session_id} artifact=request")
         except MessageStreamError as error:
             raise MessageStreamNotFoundError("活动提醒位置不存在") from error
-        index = self._readable_activity_index(session_id)
+        index = self._readable_stream_index(session_id)
         page = await run_sync_shielded(index.older_page, thread_id, stream_id, after) if index else None
         if page is None:
             raise MessageStreamNotFoundError("活动提醒位置不存在")
@@ -2070,7 +2070,7 @@ class MessageStreamStore:
             self._validate_stream_id(stream_id, context=f"session_id={session_id} artifact=request")
         except MessageStreamError:
             return set()
-        index = self._readable_activity_index(session_id)
+        index = self._readable_stream_index(session_id)
         if index is None or not notice_ids:
             return set()
         return await run_sync_shielded(index.verify, thread_id, stream_id, notice_ids)
@@ -2172,7 +2172,7 @@ class MessageStreamStore:
                 )
 
     def _settle_stream(
-        self, activities: ActivityNoticeIndex, stream_id: str, admission: ExecutionAdmission,
+        self, activities: MessageStreamIndex, stream_id: str, admission: ExecutionAdmission,
         terminal: ExecutionTerminalResult,
     ) -> None:
         files = sum(1 << bit for bit, path in enumerate(self._process_paths(admission.session_id, stream_id))
@@ -2187,7 +2187,7 @@ class MessageStreamStore:
     ) -> dict[str, Any] | None:
         """只把原 convergence 已提交结果镜像为原消息事件，稳定 ID 绑定提交。"""
         async with self._lock_for(turn_stream_id):
-            activities = self._activity_index(admission.session_id)
+            activities = self._stream_index(admission.session_id)
             record = await run_sync_shielded(activities.stream, turn_stream_id)
             if record is not None and record.expired:
                 self._require_stream_scope(record, admission.thread_id, admission.turn_id, admission.execution_id)
@@ -2243,13 +2243,13 @@ class MessageStreamStore:
                 await run_sync_shielded(self._settle_stream, activities, turn_stream_id, admission, terminal)
             return event
 
-    def _indexes_to_prepare(self) -> Iterator[tuple[str, ActivityNoticeIndex]]:
+    def _indexes_to_prepare(self) -> Iterator[tuple[str, MessageStreamIndex]]:
         for node in self._path_resolver.list_nodes(kind="session"):
-            activities = self._activity_index(node.node_id)
+            activities = self._stream_index(node.node_id)
             if activities.available() or activities.path.parent.is_dir():
                 yield node.node_id, activities
 
-    def preview_activity_index_upgrade(self) -> int | None:
+    def preview_stream_index_upgrade(self) -> int | None:
         """由原索引预检报告仍需迁移的最早版本。"""
         return min((version for _, index in self._indexes_to_prepare()
                     if (version := index.preview()) is not None), default=None)
@@ -2267,7 +2267,7 @@ class MessageStreamStore:
         return await run_sync_shielded(prepare)
 
     def _recovery_stream_ids(
-        self, session_id: str, activities: ActivityNoticeIndex, locations: Mapping[str, Mapping[str, str]],
+        self, session_id: str, activities: MessageStreamIndex, locations: Mapping[str, Mapping[str, str]],
     ) -> list[tuple[str, StreamRecord | None]]:
         retained = activities.retained_streams()
         paths = {path.stem for path in native_io_path(activities.path.parent).glob("*.jsonl")}
@@ -2297,7 +2297,7 @@ class MessageStreamStore:
         sessions = await self.prepare_activity_indexes() if prepared_sessions is None else prepared_sessions
         for session_id in sessions:
             locations = await run_sync_shielded(self._read_index, session_id)
-            activities = self._activity_index(session_id)
+            activities = self._stream_index(session_id)
             for turn_stream_id, indexed in await run_sync_shielded(
                 self._recovery_stream_ids, session_id, activities, locations,
             ):
@@ -2385,7 +2385,7 @@ class MessageStreamStore:
                             self._maintenance_after_session = session_id
                             self._maintenance_after_stream = None
                             continue
-                        index = self._readable_activity_index(session_id)
+                        index = self._readable_stream_index(session_id)
                         if index is not None:
                             partial_session = await self._retire_session_candidates(
                                 owner, session_id, index, now_us, deadline, batch, errors,
@@ -2410,7 +2410,7 @@ class MessageStreamStore:
         return batch
 
     async def _retire_session_candidates(
-        self, owner: TurnTerminalStatusWriter, session_id: str, index: ActivityNoticeIndex,
+        self, owner: TurnTerminalStatusWriter, session_id: str, index: MessageStreamIndex,
         now_us: int, deadline: float, batch: MessageStreamRetirementBatch, errors: list[Exception],
     ) -> bool:
         cursor = self._maintenance_after_stream
@@ -2431,7 +2431,7 @@ class MessageStreamStore:
         return len(rows) == remaining
 
     async def _retire_stream(
-        self, owner: TurnTerminalStatusWriter, session_id: str, index: ActivityNoticeIndex,
+        self, owner: TurnTerminalStatusWriter, session_id: str, index: MessageStreamIndex,
         stream_id: str, now_us: int, batch: MessageStreamRetirementBatch,
     ) -> None:
         lock = self._locks.get(stream_id)
@@ -2476,7 +2476,7 @@ class MessageStreamStore:
         """原执行排空后，结算目标在 Session 共享目录中的流和索引。"""
         async with self._index_lock_for(session_id):
             locations = await run_sync_shielded(self._read_index, session_id)
-            activities = self._readable_activity_index(session_id)
+            activities = self._readable_stream_index(session_id)
             if activities is None:
                 return
             streams = await run_sync_shielded(activities.begin_thread_cleanup, thread_id)
@@ -2531,7 +2531,7 @@ class MessageStreamStore:
         # 原 Turn 锁覆盖选页、正文复制及取消结算，不与裁剪或后续追加交错。
         async with self._lock_for(turn_stream_id):
             if turn_stream_id not in self._states:
-                activities = self._activity_index(session_id)
+                activities = self._stream_index(session_id)
                 record = await run_sync_shielded(activities.stream, turn_stream_id) if activities.available() else None
                 await self._load_retained_state(session_id, turn_stream_id, record)
             state = self._cached_state(turn_stream_id)

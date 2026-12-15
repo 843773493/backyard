@@ -20,6 +20,10 @@ from app.core.mounted_workspaces import MountedWorkspace, MountedWorkspaceRegist
 from app.core.path_utils import workspace_context
 from app.core.session_control_store import SessionControlStore
 from app.schemas.internal_v2.session import SessionCreateRequest
+from app.services.orchestration.message_stream.activities import (
+    ActivityHandlerRegistry,
+    ActivityRuntime,
+)
 from app.workspace_lifecycle import WorkspaceLifespan
 from tests.integration.backend.sessions.navigation.test_public_errors import (
     navigation_api as navigation_api,  # noqa: PLC0414
@@ -64,6 +68,16 @@ async def test_exact_delete_recovers_and_replays_original_receipt(deletion_case,
     target_turn, sibling_turn = (create_prefixed_id("turn") for _ in range(2))
     target_stream = await streams.open(session_id=session, thread_id=child, turn_id=target_turn)
     sibling_stream = await streams.open(session_id=session, thread_id=sibling, turn_id=sibling_turn)
+    target_notice = f"activity:{target_stream.turn_stream_id}:failure"
+    sibling_notice = f"activity:{sibling_stream.turn_stream_id}:failure"
+    notice_scope = {"notice_ids": [target_notice, sibling_notice]}
+    notice_path = f"/api/v1/sessions/{session}/threads"
+    for thread, stream, notice in ((child, target_stream, target_notice), (sibling, sibling_stream, sibling_notice)):
+        activity = ActivityRuntime(stream, ActivityHandlerRegistry())
+        await activity.started(activity_id="failure", kind="resource.operation")
+        await activity.failed(activity_id="failure", kind="resource.operation", summary="验证确认的 Thread 归属")
+        response = await client.put(f"{notice_path}/{thread}/status-notices/acknowledged", json=notice_scope)
+        assert response.raise_for_status().json()["data"]["acknowledged_ids"] == [notice]
     target_files = streams._process_paths(session, target_stream.turn_stream_id)
     sibling_files = streams._process_paths(session, sibling_stream.turn_stream_id)
     assert any(path.is_file() for path in target_files)
@@ -171,7 +185,7 @@ async def test_exact_delete_recovers_and_replays_original_receipt(deletion_case,
     assert target_input is not None and target_input.disposition == "withdrawn"
     sibling_input = container.message_service.composer_receipt(session, sibling, submissions[sibling])
     assert sibling_input is not None and sibling_input.disposition == "queued"
-    activities = streams._activity_index(session)
+    activities = streams._stream_index(session)
     unfinished = activities.stream(target_stream.turn_stream_id)
     assert unfinished is not None and unfinished.expired
     assert path.is_dir()
@@ -198,6 +212,10 @@ async def test_exact_delete_recovers_and_replays_original_receipt(deletion_case,
     assert activities.stream(sibling_stream.turn_stream_id) is not None
     assert streams._read_index(session) == {sibling: {sibling_turn: sibling_stream.turn_stream_id}}
     assert not path.exists() and sibling_path.is_dir() and main_path.is_dir()
+    removed = await client.post(f"{notice_path}/{child}/status-notices/state", json=notice_scope)
+    assert removed.status_code == 409
+    remaining = await client.post(f"{notice_path}/{sibling}/status-notices/state", json=notice_scope)
+    assert remaining.raise_for_status().json()["data"]["acknowledged_ids"] == [sibling_notice]
     assert descendant_path.is_dir() and resolver.get_node(descendant.session_id).parent_node_id == session
     sibling_ran = asyncio.Event()
 

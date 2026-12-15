@@ -48,7 +48,7 @@ async def list_activity_notices(
         page = await service.activities(session_id, thread_id, turn_id=turn_id, execution_id=execution_id, after=after)
     except NotFoundError as error:
         raise not_found_http_error(error) from error
-    except SessionDeletionPendingError as error:
+    except (ClientStateConflictError, SessionDeletionPendingError) as error:
         raise state_conflict_http_error(error) from error
     return APIResponse(data=page, request_id=request_id)
 
@@ -63,7 +63,7 @@ async def read_thread_notice_state(
         state = await service.snapshot(session_id, thread_id, body.notice_ids)
     except NotFoundError as error:
         raise not_found_http_error(error) from error
-    except SessionDeletionPendingError as error:
+    except (ClientStateConflictError, SessionDeletionPendingError) as error:
         raise state_conflict_http_error(error) from error
     return APIResponse(data=state, request_id=request_id)
 

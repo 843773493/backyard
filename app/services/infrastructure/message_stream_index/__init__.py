@@ -65,7 +65,7 @@ def _failed_activity_rows(state: Mapping[str, Any], activity_id: str | None = No
     return rows
 
 
-class ActivityNoticeIndex:
+class MessageStreamIndex:
     def __init__(self, stream_dir: Path) -> None:
         self.path = stream_dir / "activity-index.sqlite"
         # 位于 Session 节点，整个过程文件目录丢失时也能识别权威索引缺失。

@@ -14,7 +14,7 @@ import pytest
 from fastapi import FastAPI, HTTPException
 
 from app import main
-from app.api import message_stream, messages, session_navigation, sessions
+from app.api import message_stream, messages, session_navigation, sessions, thread_notices
 from app.api.deps import (
     get_job_service,
     get_message_stream_store,
@@ -22,6 +22,7 @@ from app.api.deps import (
     get_session_orchestrator,
     get_session_service,
     get_session_turn_history_service,
+    get_thread_notice_service,
 )
 from app.container import AppContainer
 from app.core.identifier import create_prefixed_id
@@ -60,12 +61,14 @@ async def navigation_api(
     app.include_router(sessions.router, prefix="/api/v1")
     app.include_router(messages.router, prefix="/api/v1")
     app.include_router(message_stream.router, prefix="/api/v1")
+    app.include_router(thread_notices.router, prefix="/api/v1")
     app.dependency_overrides[get_session_catalog_service] = lambda: catalog
     app.dependency_overrides[get_session_service] = lambda: container.session_service
     app.dependency_overrides[get_session_orchestrator] = lambda: container.session_orchestrator
     app.dependency_overrides[get_job_service] = lambda: container.job_service
     app.dependency_overrides[get_message_stream_store] = lambda: container.message_stream_store
     app.dependency_overrides[get_session_turn_history_service] = lambda: container.session_turn_history_service
+    app.dependency_overrides[get_thread_notice_service] = lambda: container.thread_notice_service
     await catalog.operations.start()
     try:
         async with httpx.AsyncClient(

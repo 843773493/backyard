@@ -34,7 +34,7 @@ def workspace_update_status(
         workspace_root=container.workspace_root,
         sessions_root=container.session_catalog.sessions_root,
         config_paths=container.config_service.get_snapshot().source_paths,
-        preview_message_stream_activity=container.message_stream_store.preview_activity_index_upgrade,
+        preview_message_stream_activity=container.message_stream_store.preview_stream_index_upgrade,
     )
     units = [
         MaintenanceUnitDTO(**asdict(status), workspace_id=container.workspace_id)

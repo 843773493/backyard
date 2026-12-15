@@ -326,20 +326,28 @@ async def test_remote_directory_selection_resolves_only_on_fixed_gateway(communi
     }, ensure_ascii=False, indent=2))
 
 
-async def test_file_tree_rename_cut_move_and_delete(communication_case):
+@pytest.mark.parametrize("parent_parts", [(), (".boxteam", "relocation-fixture")], ids=["root", "dot-directory"])
+async def test_file_tree_rename_cut_move_and_delete(communication_case, parent_parts):
     case = communication_case
-    original = case.workspace / "relocation-source.txt"
+    parent = case.workspace.joinpath(*parent_parts)
+    parent.mkdir(parents=True, exist_ok=True)
+    original = parent / "relocation-source.txt"
     original.write_text("normal workspace file", encoding="utf-8")
-    destination = case.workspace / "relocation-target"
+    destination = parent / "relocation-target"
     destination.mkdir()
     root = (await case.client.get("/api/v1/workspace/files")).json()["data"]["path"]
     title = "工作区文件操作"
     session_id = await create_session(case.client, title)
     result = await _browse(case, {"session_id": session_id, "session_title": title, "directory": str(destination.parent),
-        "relocations": {"root": root, "from": file_uri_child(root, original.name),
-                        "renamed": file_uri_child(root, "重命名.txt"), "folder": file_uri_child(root, destination.name),
-                        "moved": file_uri_child(root, destination.name, "重命名.txt")}},
+        "relocations": {
+            "root": root,
+            "parents": [file_uri_child(root, *parent_parts[:depth]) for depth in range(1, len(parent_parts) + 1)],
+            "from": file_uri_child(root, *parent_parts, original.name),
+            "renamed": file_uri_child(root, *parent_parts, "重命名.txt"),
+            "folder": file_uri_child(root, *parent_parts, destination.name),
+            "moved": file_uri_child(root, *parent_parts, destination.name, "重命名.txt"),
+        }},
         case.artifacts / f"run-{os.getpid()}/relocations")
     assert result["page_errors"] == []
-    assert not original.exists() and not (case.workspace / "重命名.txt").exists()
+    assert not original.exists() and not (parent / "重命名.txt").exists()
     assert list(destination.iterdir()) == []

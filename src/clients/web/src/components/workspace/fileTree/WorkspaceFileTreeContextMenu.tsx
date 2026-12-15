@@ -49,8 +49,7 @@ export default function WorkspaceFileTreeContextMenu(props: WorkspaceFileTreeCon
     const isRoot = parentFileTreePath(target.treePath) === target.treePath;
     const root = resourceFileRootUri(target.uri);
     const canChange = root?.includes("/resources/files/") && !isRoot
-      && !target.shortcutSource && !target.createdByOperationId && (target.kind === "file" || target.kind === "directory")
-      && !target.uri.slice(root.length).split("/").some(part => decodeURIComponent(part).toLowerCase() === ".boxteam");
+      && !target.shortcutSource && !target.createdByOperationId && (target.kind === "file" || target.kind === "directory");
     const perform = (id: string, label: string, failure: string, run: () => Promise<unknown>): FileTreeMenuAction => ({
       id, label, run: () => menu.runContextAction(failure, run),
     });

@@ -100,13 +100,14 @@ try {
   };
   if (fixture.relocations) {
     await context.grantPermissions(["clipboard-read", "clipboard-write"]);
-    const { root, from, renamed, folder, moved } = fixture.relocations;
+    const { root, parents, from, renamed, folder, moved } = fixture.relocations;
     const row = uri => thread.getByTitle(uri, { exact: true });
     const menu = label => page.getByRole("menuitem", { name: label, exact: true });
     const dialog = page.getByRole("dialog");
     const rootButton = thread.locator(".files-tree-root button.root").first();
     // 新会话默认展开工作区；等启动恢复结束，不能用禁用按钮的初始状态决定点击。
     await expect(rootButton).toHaveAttribute("aria-expanded", "true");
+    for (const parent of parents) await (await revealTreeRow(row(parent))).click();
     await (await revealTreeRow(row(from))).click({ button: "right" });
     await menu("重命名").click({ delay: 120 });
     await dialog.getByRole("textbox", { name: "新名称" }).fill("重命名.txt");

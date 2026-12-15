@@ -105,10 +105,16 @@ class DelegatedResultDelivery:
             if intent is None or intent.initial_state != "running":
                 return
             record = control.get_thread_creation_record(intent.creation_idempotency_key)
-        frozen = frozen_thread_seed(record)
         if record.task_reference is None:
             raise RuntimeError("delegated child 缺少冻结 parent thread address")
-        parent = json.loads(record.task_reference)
+        parent_thread_id = json.loads(record.task_reference)["parent_thread_id"]
+        source_id = f"subagent:{record.delegation_id}:result"
+        idempotency_key = f"subagent-result:{intent.admission_idempotency_key}"
+        if await self._dispatcher.recover_submission(
+            session_id, parent_thread_id, source_id=source_id, idempotency_key=idempotency_key,
+        ):
+            return
+        frozen = frozen_thread_seed(record)
         outcome = self._saver.runtime_execution_outcome(session_id, intent.thread_id, intent.execution_binding_id)
         if outcome == "unknown":
             return
@@ -135,10 +141,8 @@ class DelegatedResultDelivery:
         request_token = set_current_request_id(frozen.request_id)
         try:
             await self._dispatcher.submit(
-                session_id, parent["parent_thread_id"], message,
-                source_id=f"subagent:{record.delegation_id}:result",
-                idempotency_key=f"subagent-result:{intent.admission_idempotency_key}",
-                task_trigger="follow_up",
+                session_id, parent_thread_id, message,
+                source_id=source_id, idempotency_key=idempotency_key, task_trigger="follow_up",
             )
         finally:
             reset_current_request_id(request_token)

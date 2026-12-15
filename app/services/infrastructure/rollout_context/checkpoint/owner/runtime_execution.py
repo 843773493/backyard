@@ -764,6 +764,9 @@ class RuntimeExecutionOwnerMixin:
     def claim_runtime_wakeup(self, wakeup: RuntimeExecutionWakeup) -> int:
         return self._storage.executions.claim_runtime_wakeup(wakeup)
 
+    def runtime_wakeup_dispatch_settled(self, wakeup: RuntimeExecutionWakeup) -> bool:
+        return self._storage.executions.runtime_wakeup_dispatch_settled(wakeup)
+
     def finish_runtime_wakeup(
         self, wakeup: RuntimeExecutionWakeup, *, dispatch_generation: int,
         receipt: dict[str, object] | None = None, error: str | None = None,

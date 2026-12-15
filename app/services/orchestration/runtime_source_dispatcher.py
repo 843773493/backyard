@@ -111,6 +111,19 @@ class RuntimeSourceDispatcher:
         digest = runtime_source_operation_digest(session_id, thread_id, idempotency_key)
         return self._saver.runtime_wakeup_for_admission(session_id, thread_id, f"radm_{digest}")
 
+    async def recover_submission(
+        self, session_id: str, thread_id: str, *, source_id: str, idempotency_key: str,
+    ) -> bool:
+        """可信生产者凭已冻结身份恢复投递，不重新解释原提交正文。"""
+        wakeup = self.submitted(session_id, thread_id, idempotency_key=idempotency_key)
+        if wakeup is None:
+            return False
+        if wakeup.source_id != source_id:
+            raise RuntimeError("runtime wakeup 已提交的来源与恢复身份不一致")
+        if not self._saver.runtime_wakeup_dispatch_settled(wakeup):
+            await self.dispatch(wakeup)
+        return True
+
     def context_published(
         self, session_id: str, thread_id: str, message: PreparedInternalMessage,
         *, source_id: str, idempotency_key: str,

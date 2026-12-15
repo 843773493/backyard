@@ -353,6 +353,17 @@ class RuntimeWakeupStorageMixin:
                 (wakeup.admission_idempotency_key,),
             ).fetchone()[0])
 
+    def runtime_wakeup_dispatch_settled(self, wakeup: RuntimeExecutionWakeup) -> bool:
+        """已取得派发回执且原队列已终结时，恢复无需再领取这次派发。"""
+        with self._storage.read_connection(wakeup.session_id, wakeup.thread_id) as connection:
+            return connection.execute(
+                "SELECT 1 FROM runtime_execution_wakeups AS wakeup JOIN execution_queue AS queue "
+                "ON queue.checkpoint_ns = '' AND queue.job_id = wakeup.job_id AND queue.execution_id = wakeup.execution_id "
+                "WHERE wakeup.session_id = ? AND wakeup.thread_id = ? AND wakeup.admission_idempotency_key = ? "
+                "AND wakeup.state = 'dispatched' AND wakeup.dispatch_receipt_json IS NOT NULL AND queue.phase = 'terminal'",
+                (wakeup.session_id, wakeup.thread_id, wakeup.admission_idempotency_key),
+            ).fetchone() is not None
+
     def finish_runtime_wakeup(
         self, wakeup: RuntimeExecutionWakeup, *, dispatch_generation: int,
         receipt: Mapping[str, object] | None = None, error: str | None = None,

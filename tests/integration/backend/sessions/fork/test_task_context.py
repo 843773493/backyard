@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from contextlib import contextmanager
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from boxteam_plugin_sdk.request_context import (
@@ -23,6 +23,7 @@ from app.core.identifier import create_prefixed_id
 from app.core.resource_uri import thread_resource_uri
 from app.core.session_control_store import SessionControlStore
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
+from app.prompting import PromptSection, internal_message_factory
 from app.schemas.internal_v2.session import (
     SessionForkRequest,
     SessionTaskCompletedContext,
@@ -191,7 +192,7 @@ async def test_model_task_first_request_uses_selected_history(
     if selection is not None:
         arguments["context"] = selection
     case.control.arm_match("task-child", "thread.runtime.acquired", {
-        "session_id": session_id, "execution_origin": "internal",
+        "session_id": session_id, "task_trigger": "seed",
     })
     await case.plan(session_id, [
         _tool_reply("task", arguments, "call_task_context"),
@@ -290,6 +291,90 @@ async def test_model_task_first_request_uses_selected_history(
     case.write_actual(f"task-context-{mode}", {"child_request": case.request(child_call),
                       "child_thread_id": child_thread, "delegation_id": record.delegation_id,
                       "job_id": intent.job_id})
+
+
+@pytest.mark.parametrize("pending_dispatch", [False, True], ids=["settled", "pending"])
+async def test_task_result_startup_recovers_frozen_delivery(
+    source_case: RuntimeSourceCase, monkeypatch: pytest.MonkeyPatch, pending_dispatch: bool,
+) -> None:
+    case = source_case
+    container = case.container
+    session, parent = await _completed_parent(case)
+    dispatcher = container.runtime_source_dispatcher
+    saver = container.checkpointer
+
+    def wakeups():
+        return case.sql(session, parent,
+            "SELECT admission_idempotency_key,job_id,state,dispatch_receipt_json,dispatch_generation "
+            "FROM runtime_execution_wakeups")
+
+    async def wait_for_delivery(job: str) -> None:
+        await _wait_until(lambda: case.sql(session, parent,
+            "SELECT 1 FROM runtime_execution_wakeups AS wakeup JOIN execution_queue AS queue USING(job_id) "
+            "WHERE wakeup.job_id=? AND wakeup.state='dispatched' AND queue.phase='terminal'", (job,)) == [(1,)])
+
+    with monkeypatch.context() as interruption:
+        if pending_dispatch:
+            # 模拟已提交 canonical 正文与准入，进程尚未来得及派发。
+            interruption.setattr(dispatcher, "dispatch", AsyncMock())
+        case.control.arm_match("task-result-child", "thread.runtime.acquired", {
+            "session_id": session, "task_trigger": "seed",
+        })
+        _, _, report_call = await case.plan(session, [
+            _tool_reply("task", {"description": "验证冻结委派结果"}, "call_frozen_task_result"),
+            {"content": "父执行结束"}, {"content": "确认原委派结果"},
+        ])
+        accepted = await _send(case, session, "创建委派任务")
+        event = await asyncio.to_thread(case.control.acknowledged_match, "task-result-child")
+        try:
+            await case.plan(session, [{"content": "original-frozen-child-result"}], thread_id=event["details"]["thread_id"])
+        finally:
+            control_request(json.loads(case.control.environment["BOXTEAM_E2E_TEST_CONTROL"]), {
+                "action": "release_match", "barrier_id": "task-result-child",
+            })
+        await _job(case, accepted["job_id"])
+        await _job(case, event["details"]["job_id"])
+        await _wait_until(lambda: bool(wakeups()))
+        if not pending_dispatch:
+            await wait_for_delivery(wakeups()[0][1])
+
+    before, = wakeups()
+    admission, job, state, receipt, generation = before
+    assert (state == "dispatched") == (receipt is not None) == (not pending_dispatch)
+    wakeup = saver.runtime_wakeup_for_admission(session, parent, admission)
+    assert wakeup is not None
+    original_message = saver.runtime_wakeup_message(wakeup)
+    assert "original-frozen-child-result" in original_message.content
+    output = saver.execution_output
+
+    def changed_projection(*args, **kwargs):
+        return "changed-child-result", output(*args, **kwargs)[1]
+
+    projection = Mock(side_effect=changed_projection)
+    calls = case.call_count(session, parent)
+    monkeypatch.setattr(saver, "execution_output", projection)
+    await container.thread_initial_execution_service.start()
+    await wait_for_delivery(job)
+    assert not any(call.args[1] == event["details"]["thread_id"] for call in projection.call_args_list)
+    after, = wakeups()
+    assert after[:2] == before[:2] and after[2] == "dispatched" and after[3]
+    assert after[4] == generation + int(pending_dispatch)
+    if not pending_dispatch:
+        assert after == before
+        with container.thread_initial_execution_service._factory.for_owner_session(session) as owner:
+            intent, = owner.control_store.list_initial_execution_intents()
+        with pytest.raises(RuntimeError, match="preimage 冲突"):
+            await dispatcher.submit(session, parent,
+                internal_message_factory.build(kind="session_message", control="原操作的新消息", sections=(
+                    PromptSection("control_context", {"source_id": wakeup.source_id}),
+                    PromptSection("session_message", "不同正文"),
+                ), metadata={"source": "send_message_to_session", "kind": "result"}),
+                source_id=wakeup.source_id, idempotency_key=f"subagent-result:{intent.admission_idempotency_key}",
+                task_trigger="follow_up")
+    assert case.call_count(session, parent) == calls + int(pending_dispatch)
+    assert saver.runtime_wakeup_message(wakeup) == original_message
+    wire = _wire_text(case.request(report_call)["messages"])
+    assert "original-frozen-child-result" in wire and "changed-child-result" not in wire
 
 
 @pytest.mark.parametrize("phase", ["thread.creation.prepared", "copy.target.prepared", "materialized", "published",
@@ -411,7 +496,7 @@ async def test_child_task_uses_exact_caller_history_and_reports_to_caller(
         accepted = await _send_thread(case, session_id, thread_id, marker + "-question")
         await _job(case, accepted["job_id"])
     case.control.arm_match("nested-task-child", "thread.runtime.acquired", {
-        "session_id": session_id, "execution_origin": "internal",
+        "session_id": session_id, "task_trigger": "seed",
     })
     await case.plan(session_id, [
         _tool_reply("task", {"description": "nested-task-private-seed", "context": {"mode": "last_completed_turn_fork"}}, "call_nested_task"),

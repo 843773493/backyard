@@ -1819,14 +1819,8 @@ async function sendPrompt(owner, prompt, { expectQueued = false } = {}) {
   return { payload, jobId, turnId, requestId: responseBody.request_id, accepted: responseBody.data };
 }
 
-function expectedActivityPreview(durationMs, itemCount, boundary = null) {
-  assert.ok(durationMs == null || (Number.isInteger(durationMs) && durationMs >= 0), "Turn duration_ms 必须是非负整数或 null");
-  assert.ok(Number.isInteger(itemCount) && itemCount >= 0, "Turn item_count 必须是非负整数");
-  const duration = durationMs == null ? "—" : durationMs < 1000
-    ? `${durationMs}ms`
-    : `${new Intl.NumberFormat("zh-CN", {maximumFractionDigits: durationMs >= 10_000 ? 0 : 1}).format(durationMs / 1000)}s`;
-  return `耗时 ${duration} · Item ${itemCount} 项${boundary ? ` · ${boundary.title}` : ""}`;
-}
+// 精确舍入由格式化单测覆盖，集成测试核对后端耗时及 Workbench 中的展示。
+const activityDurationLabel = /^耗时 \d+(?:,\d{3})*(?:\.\d+)?(?:ms|s|m|h|d)$/;
 
 function expectedTurnBoundary(turn) {
   const states = [
@@ -1870,14 +1864,16 @@ async function waitForCompletedTurn(owner, prompt, finalText, expectedReasoning,
   );
   const durationMs = Number(await thinking.getAttribute("data-duration-ms"));
   const itemCount = Number(await thinking.getAttribute("data-item-count"));
-  const activityPreview = expectedActivityPreview(durationMs, itemCount);
+  assert.ok(Number.isInteger(durationMs) && durationMs >= 0, "Turn duration_ms 必须是非负整数");
+  assert.ok(Number.isInteger(itemCount) && itemCount >= 0, "Turn item_count 必须是非负整数");
   const activityPreviewElement = thinking.locator(".chat-activity-duration");
   await activityPreviewElement.waitFor({ state: "visible", timeout: 30_000 });
+  const durationLabel = await activityPreviewElement.innerText();
+  assert.match(durationLabel, activityDurationLabel);
   const originalViewport = page.viewportSize();
   await page.setViewportSize({ width: 640, height: 900 });
   assert.equal(await activityPreviewElement.isVisible(), true, "窄窗口优先保留可信耗时");
   if (originalViewport) await page.setViewportSize(originalViewport);
-  assert.equal(await activityPreviewElement.innerText(), activityPreview.split(" · ")[0]);
   assert.equal(await thinking.locator(".chat-activity-items").innerText(), `Item ${itemCount} 项`);
   assert.equal(itemCount, 4, "固定工具循环每轮必须投影 2 个 reasoning、1 个 tool call 和 1 个 tool result");
   assert.ok((await thinkingToggle.getAttribute("aria-description")).includes(`Item ${itemCount} 项`));
@@ -1889,7 +1885,7 @@ async function waitForCompletedTurn(owner, prompt, finalText, expectedReasoning,
     30_000,
   );
   await activityPreviewElement.waitFor({ state: "visible", timeout: 30_000 });
-  assert.equal(await activityPreviewElement.innerText(), activityPreview.split(" · ")[0]);
+  assert.equal(await activityPreviewElement.innerText(), durationLabel);
   await expect(thinking.locator(".chat-activity-group").first()).toBeVisible();
   await expandProcessDetails(thinking);
   const completedTool = turn.locator(".chat-tool-row.is-complete").filter({ hasText: "已运行 read_file" });
@@ -2351,12 +2347,16 @@ async function loadCompleteThreadHistory(owner, options = {}, timing = null) {
   return measureHistoryPhase(timing, "history.multi_page_merge_hydration", async () => mergeThreadHistoryPages(pages));
 }
 
-async function openOwner(owner) {
-  // 会话可先于原生编辑器完成恢复。先等恢复及展示态提交，再验证重新加载后的历史。
+async function openOwner(owner, { reload = true } = {}) {
+  if (reload) {
+    // 保存原版标签和阅读位置前，先等待当前文档的编辑器恢复。
+    await owner.page.waitForFunction(() => performance.getEntriesByName("code/didRestoreEditors", "mark").length > 0);
+    await owner.page.evaluate(() => globalThis.boxteamWorkbenchLifecycle.prepareToClose());
+    await drainPageResponseBodies(owner.page);
+    await owner.page.reload({ waitUntil: "domcontentloaded" });
+  }
+  // 新文档也要先完成原版标签恢复，再接收用户的会话选择及滚动。
   await owner.page.waitForFunction(() => performance.getEntriesByName("code/didRestoreEditors", "mark").length > 0);
-  await owner.page.evaluate(() => globalThis.boxteamWorkbenchLifecycle.prepareToClose());
-  await drainPageResponseBodies(owner.page);
-  await owner.page.reload({ waitUntil: "domcontentloaded" });
   const expansionSteps = [];
   let breadcrumb;
   try {
@@ -2657,11 +2657,14 @@ async function assertTranscriptDom(owner, history, stage, { onTurn = null, navig
   let inspectedIndex = null;
   try {
   const shell = threadSurface(owner).locator(".chat-stream-shell .chat-stream-virtual-shell");
+  const scroller = shell.locator(".chat-virtual-list");
+  let requestedHistory = expected.length < 2;
   await waitUntil(async () => {
-    if (Number(await shell.getAttribute("data-turn-count")) === history.items.length
+    if (requestedHistory && Number(await shell.getAttribute("data-turn-count")) === history.items.length
       && Number(await shell.getAttribute("data-transcript-item-count")) === expected.length) return true;
-    const scroller = threadSurface(owner).locator(".chat-stream-shell .chat-virtual-list");
+    // 回看多轮时先用真实滚轮退出跟随最新。首轮在初始测量时短暂可见，正文补读后仍可能被移出窗口。
     await scrollTranscript(owner, scroller, -await scroller.evaluate((element) => Math.max(1, element.clientHeight)));
+    requestedHistory = true;
     return false;
   }, `${stage}: 正常向上滚动加载全部 owner Turn`);
   const actual = [];
@@ -2775,6 +2778,7 @@ async function assertTurnDom(owner, turn, stage, history, timing = null,
     const logical = expected.map((part) => [part.logical_item_ordinal]);
     assert.deepEqual(logical, [...logical].sort((left, right) => left[0] - right[0] || left[1] - right[1]), `${stage}: history 必须按 view logical ordinal 排序`);
     assert.equal(new Set(expected.map((part) => part.id)).size, expected.length);
+    phase = "activity summary visibility";
     const activity = article.locator(".chat-thinking");
     await activity.waitFor({ state: "visible" });
     phase = "backend activity statistics";
@@ -2788,8 +2792,8 @@ async function assertTurnDom(owner, turn, stage, history, timing = null,
       assert.equal(await toggle.evaluate((element) => element.tagName), "BUTTON");
       if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
     } else {
-      assert.equal(await toggle.isDisabled(), true, `${stage}: 零活动 Turn 只显示不可展开统计`);
-      assert.equal(await toggle.getAttribute("aria-expanded"), null);
+      // 用量标题仍可操作，包括查看模型请求。没有过程内容就不提供展开状态。
+      assert.equal(await toggle.getAttribute("aria-expanded"), null, `${stage}: 零活动 Turn 只显示不可展开统计`);
       assert.equal(await activity.locator(".chat-thinking-body").count(), 0, `${stage}: 零活动 Turn 不创建空正文`);
     }
     await recordActivityCheckpoint("after activity expansion click");
@@ -2803,8 +2807,9 @@ async function assertTurnDom(owner, turn, stage, history, timing = null,
     phase = "historical boundary and preview";
     const boundary = expectedTurnBoundary(turn);
     assert.equal(await activity.getAttribute("data-status-kind"), boundary?.kind ?? null, `${stage}: 终态提示必须对应后端 Turn/tool 事实`);
-    const expectedPreview = expectedActivityPreview(turn.activity_stats.duration_ms, turn.activity_stats.item_count, boundary);
-    if (turn.activity_stats.duration_ms != null) assert.equal(await activity.locator(".chat-activity-duration").innerText(), expectedPreview.split(" · ")[0]);
+    if (turn.activity_stats.duration_ms != null) {
+      await expect(activity.locator(".chat-activity-duration")).toHaveText(activityDurationLabel);
+    }
     assert.equal(await activity.locator(".chat-activity-items").innerText(), `Item ${turn.activity_stats.item_count} 项`);
     phase = "canonical response part count";
     const countTarget = stage === "live" && timing?.targetTurnId === turn.turn_id ? timing : null;
@@ -6319,6 +6324,7 @@ async function publishedForkOwner(source, request, fork, sourceEvidence, targetS
     selectedMembers.map(member => sourceCanonical.get(member.item_id)?.bytes),
     "目标 visible canonical 原件必须逐字等于请求前冻结的 source，不能从目标投影反推预期");
   const selectedIds = new Set(selectedMembers.map((row) => row.item_id));
+  const cutTurnIds = new Set(sourceEvidence.members.filter((row) => !selectedIds.has(row.item_id)).map((row) => row.turn_id));
   assertForkInternalExecutionSet(sourceEvidence, after, selectedIds, request.mode);
   assert.deepEqual(after.items.map((turn) => turn.turn_id), before.items.filter((turn) =>
     selectedMembers.some((member) => member.turn_id === turn.turn_id)).map((turn) => turn.turn_id));
@@ -6331,9 +6337,11 @@ async function publishedForkOwner(source, request, fork, sourceEvidence, targetS
     const rootSelected = selectedIds.has(sourceEvidence.turns.find((row) => row.turn_id === original.turn_id).root_input_item_id);
     assert.deepEqual(copied.user_messages.map((message) => message.content), rootSelected
       ? original.user_messages.map((message) => message.content) : []);
-    const selectedParts = request.mode === "full_rollout_copy" ? original.response_items
-      : expectedForkPrefixItems(sourceEvidence.canonicalItems, selectedMembers,
-        sourceEvidence.turns.find(row => row.turn_id === copied.turn_id));
+    // 完整保留的 Turn 应沿用源历史投影，包含它对实时载体和 checkpoint 的归并。
+    const selectedParts = cutTurnIds.has(copied.turn_id)
+      ? expectedForkPrefixItems(sourceEvidence.canonicalItems, selectedMembers,
+        sourceEvidence.turns.find(row => row.turn_id === copied.turn_id))
+      : original.response_items;
     assert.deepEqual(copied.response_items.map((part) => [part.id, part.kind, part.text ?? part.result ?? part.tool_name]),
       selectedParts.map((part) => [part.id, part.kind, part.text ?? part.result ?? part.tool_name]));
     const tools = parts => parts.filter(part => ["tool_call", "tool_result"].includes(part.kind))
@@ -10845,27 +10853,33 @@ async function runMcpActivation(surface, boundary) {
 
 async function runForkSuccessorRewind(surfaces) {
   const source = await createProductSession(surfaces.b, "非协作 fork 续写与用户回退来源");
+  await openOwner(source, { reload: false });
   const base = await completeOwnerTurn(source, "保留在所有 fork 中的来源用户输入。", [
     finalResponse("fork-successor-base", "保留在所有 fork 中的来源回复。"),
-  ]);
+  ], [], { openBeforeSend: false });
   const tailReasoning = "精确截点之后的来源 reasoning，不得从 backing 重新进入前缀分支。";
   const tailFinal = "精确截点之后的来源 final，只允许完整 copy 继承。";
   const anchor = await completeOwnerTurn(source, "以此用户 root 作为前缀分支的 inclusive 截点。", [
     toolResponse("fork-successor-source-read", "read_file", { path: "README.md" }, tailReasoning),
     finalResponse("fork-successor-source-final", tailFinal),
-  ]);
+  ], [], { openBeforeSend: false });
   const sourceCalls = [...base.calls, ...anchor.calls];
   const sourceSealed = await mcpAssemblies(source, sourceCalls);
   const sourceByCall = new Map(sourceSealed.map(row => [row.call, row]));
   const sourceItems = await readRollout(source,
-    "SELECT item_id,item_sequence,semantic_kind,payload_length,source_revision,content_hash FROM item_catalog ORDER BY item_sequence");
+    "SELECT item_id,item_sequence,semantic_kind,payload_length,source_revision,content_hash,message_group_id FROM item_catalog ORDER BY item_sequence");
   const sourceByItem = new Map(sourceItems.map(row => [row.item_id, row]));
   const sourceTurns = await readRollout(source,
     "SELECT turn_id,root_input_item_id,final_item_id FROM turn_records WHERE turn_id IN (?,?) ORDER BY turn_ordinal",
     [base.sent.turnId, anchor.sent.turnId]);
   assert.deepEqual(sourceTurns.map(row => row.turn_id), [base.sent.turnId, anchor.sent.turnId]);
+  // 同一次调用的实时块也可组成消息组。封存请求读取 checkpoint 载体。
   const toolCarriers = await readRollout(source,
-    "SELECT item_id,semantic_kind,tool_call_id,status,projection_manifest_json FROM item_catalog WHERE json_extract(projection_manifest_json,'$.projection_identity.model_call_id')=? AND (json_type(projection_manifest_json,'$.projection_group')='object' OR json_type(projection_manifest_json,'$.projection_identity.projection_message_id')='text') ORDER BY item_sequence",
+    "SELECT item_id,semantic_kind,tool_call_id,status,projection_manifest_json FROM item_catalog "
+      + "WHERE json_extract(projection_manifest_json,'$.projection_identity.model_call_id')=? "
+      + "AND json_extract(projection_manifest_json,'$.projection_identity.block_id') IS NULL "
+      + "AND (json_type(projection_manifest_json,'$.projection_group')='object' "
+      + "OR json_type(projection_manifest_json,'$.projection_identity.projection_message_id')='text') ORDER BY item_sequence",
     [anchor.calls[0]]);
   assert.deepEqual(toolCarriers.map(row => row.semantic_kind), ["reasoning", "tool_call", "tool_result"]);
   const toolManifests = toolCarriers.map(row => JSON.parse(row.projection_manifest_json));
@@ -10877,11 +10891,18 @@ async function runForkSuccessorRewind(surfaces) {
     && row.projection_identity.projection_message_id.length > 0));
   assert.equal(toolCarriers[2].status, "completed");
   assert.equal(toolCarriers[2].tool_call_id, "fork-successor-source-read");
-  // 本负载的有效消息由真实 root/final 和已闭合 checkpoint 工具组组成；
-  // 原 membership 仍保留实时分片及被 replaces 取代的载体，不能把它们再次投给 Provider。
-  const prefixIds = [sourceTurns[0].root_input_item_id, sourceTurns[0].final_item_id, sourceTurns[1].root_input_item_id];
-  const fullIds = [...prefixIds, ...toolCarriers.map(row => row.item_id), sourceTurns[1].final_item_id];
-  assert.equal(new Set(fullIds).size, 7);
+  const finalGroup = turn => {
+    const final = sourceByItem.get(turn.final_item_id);
+    assert.ok(final?.message_group_id);
+    const parts = sourceItems.filter(row => row.message_group_id === final.message_group_id);
+    assert.deepEqual(parts.map(row => row.semantic_kind), ["reasoning", "assistant_output"]);
+    assert.equal(parts.at(-1).item_id, turn.final_item_id);
+    return parts.map(row => row.item_id);
+  };
+  // 完整复制保留两个已闭合的回复组；在第二轮用户输入截断时，只保留首轮回复组。
+  const prefixIds = [sourceTurns[0].root_input_item_id, ...finalGroup(sourceTurns[0]), sourceTurns[1].root_input_item_id];
+  const fullIds = [...prefixIds, ...toolCarriers.map(row => row.item_id), ...finalGroup(sourceTurns[1])];
+  assert.equal(new Set(fullIds).size, 9);
   assert.ok(fullIds.every(id => sourceByItem.has(id)));
   const full = await forkOwner(source, { mode: "full_rollout_copy" }, surfaces.a);
   const prefix = await forkOwner(source, {
@@ -10897,21 +10918,27 @@ async function runForkSuccessorRewind(surfaces) {
     .some(row => row.item_id === id && row.context_selected === 1)));
   const imported = async (entry) => {
     const { owner, fork } = entry;
-    const rows = await readRollout(owner,
-      "SELECT model_call_id FROM context_assemblies WHERE session_id=? AND thread_id=? ORDER BY model_call_id",
+    const headers = await readRollout(owner,
+      "SELECT assembly_id,model_call_id AS call,snapshot_json AS bytes FROM context_assemblies "
+        + "WHERE session_id=? AND thread_id=? ORDER BY model_call_id",
       [source.sessionId, source.threadId]);
-    const calls = rows.map(row => row.model_call_id);
-    assert.ok(calls.length > 0, "目标必须保留有原来源 owner 的封存历史 backing");
-    if (fork.request.mode === "full_rollout_copy") assert.deepEqual(calls, [...sourceCalls].sort());
+    assert.deepEqual(headers, [...sourceSealed].sort((a, b) => a.call.localeCompare(b.call))
+      .map(({ call, bytes, snapshot }) => ({ assembly_id: snapshot.assembly_id, call, bytes })),
+    "导入的封存清单必须逐字保持原来源 owner、身份、引用与 hash");
     const node = await sessionCatalogNode(owner);
-    const sealed = await testControl({ action: "read_assemblies", name: owner.name,
-      relative_path: await threadRolloutLocator(owner, node), session_id: source.sessionId,
-      thread_id: source.threadId, model_call_ids: calls });
-    for (const row of sealed) {
-      assert.ok(sourceByCall.has(row.call), "imported assembly 只能来自原实际 transport 调用");
-      assert.deepEqual(row, sourceByCall.get(row.call), "imported source 的 bytes、hash、refs 及 owner 必须逐字保真");
+    const fullCopy = fork.request.mode === "full_rollout_copy";
+    // 截点后的调用是审计前任。前缀保留原清单，排除其截点之后的工具正文。
+    const bodyCalls = fullCopy ? sourceCalls : [...base.calls, anchor.calls[0]];
+    if (!fullCopy) {
+      assert.deepEqual(await readRollout(owner, "SELECT item_id FROM item_catalog WHERE item_id=?",
+        [toolCarriers[2].item_id]), [], "前缀不得为展开审计清单而带入被裁掉的工具正文");
     }
-    return sealed;
+    const bodies = await testControl({ action: "read_assemblies", name: owner.name,
+      relative_path: await threadRolloutLocator(owner, node), session_id: source.sessionId,
+      thread_id: source.threadId, model_call_ids: bodyCalls });
+    assert.deepEqual(bodies, bodyCalls.map(call => sourceByCall.get(call)),
+      "目标携带的完整封存正文必须通过原读取器校验并与来源一致");
+    return { headers, bodies };
   };
   const proveCall = async (entry, calls, sent, first = false) => {
     const { owner, retainedIds } = entry;
@@ -10927,7 +10954,7 @@ async function runForkSuccessorRewind(surfaces) {
       [owner.sessionId, owner.threadId, sent.turnId, execution[0].execution_id, calls[0]]);
     assert.deepEqual([transport.identity.session_id, transport.identity.thread_id, transport.identity.model_call_id],
       [owner.sessionId, owner.threadId, calls[0]], "新调用必须属于真实 factory 绑定的新目标执行");
-    if (first) assert.ok(entry.imported.some(row => row.snapshot.assembly_id === snapshot.seal_binding.previous_assembly_id),
+    if (first) assert.ok(entry.imported.headers.some(row => row.assembly_id === snapshot.seal_binding.previous_assembly_id),
       "首次续写必须真实经过异 owner imported predecessor，不能以未触及 guard 的请求代替");
     const refs = snapshot.selection.filter(item => item.included && item.ref.ref_type === "canonical_item").map(item => item.ref);
     const ids = refs.map(ref => ref.ref_id);
@@ -10953,9 +10980,10 @@ async function runForkSuccessorRewind(surfaces) {
     assert.equal(entry.fork.result.export_release.state, "confirmed");
     entry.imported = await imported(entry);
     entry.binding = await graphBinding(entry.owner);
+    await openOwner(entry.owner, { reload: false });
     entry.first = await completeOwnerTurn(entry.owner, `${entry.label} 的首次本地新输入。`, [
       finalResponse(`fork-${entry.label}-first`, `${entry.label} 已使用精确冻结来源首次续写。`),
-    ]);
+    ], [], { openBeforeSend: false });
     entry.firstProof = await proveCall(entry, entry.first.calls, entry.first.sent, true);
     entry.beforeRestart = await loadCompleteThreadHistory(entry.owner);
     const inheritedRoots = entry.fork.targetEvidence.history.items
@@ -10976,15 +11004,16 @@ async function runForkSuccessorRewind(surfaces) {
     assert.deepEqual(await imported(entry), entry.imported, "冷恢复不能重写 imported source 封存事实");
     assert.deepEqual(await mcpAssemblies(entry.owner, entry.first.calls), [entry.firstProof.sealed],
       "重启不能重写首次本地调用的 sealed bytes/hash");
+    await openOwner(entry.owner, { reload: false });
     entry.afterRestart = await completeOwnerTurn(entry.owner, `${entry.label} 在 Backend 重启后的独立新输入。`, [
       finalResponse(`fork-${entry.label}-cold`, `${entry.label} 已在原 owner 冷恢复后继续。`),
-    ]);
+    ], [], { openBeforeSend: false });
     entry.coldProof = await proveCall(entry, entry.afterRestart.calls, entry.afterRestart.sent);
   }
   const main = cases[0], child = cases[1];
   const nativeBeforeReplay = await mcpAssemblies(main.owner, [...main.first.calls, ...main.afterRestart.calls]);
   const childBeforeReplay = await forkHistoryEvidence(child.owner);
-  await openOwner(main.owner);
+  await openOwner(main.owner, { reload: false });
   const beforeReplay = await forkHistoryEvidence(main.owner);
   const removedTurns = [main.first.sent.turnId, main.afterRestart.sent.turnId];
   const removedIds = beforeReplay.members.filter(row => removedTurns.includes(row.turn_id)).map(row => row.item_id);
@@ -10999,13 +11028,17 @@ async function runForkSuccessorRewind(surfaces) {
   await visitTranscriptIndex(main.owner, transcript, index);
   const article = threadSurface(main.owner).locator(`.chat-turn[data-turn-id="${main.first.sent.turnId}"]`);
   await article.locator(".chat-user-bubble").click({ button: "right" });
-  await main.owner.page.getByRole("menuitem", { name: "编辑并从此处继续", exact: true }).click();
-  await article.getByRole("textbox", { name: "编辑用户消息", exact: true }).fill(replacement);
+  // 原生菜单保留 100ms 防误触窗口，鼠标松开须在该窗口之后。
+  await main.owner.page.getByRole("menuitem", { name: "编辑并从此处继续", exact: true }).click({ delay: 120 });
+  const form = article.locator(".chat-request-edit-form");
+  const edit = form.getByRole("textbox", { name: "编辑用户消息", exact: true });
+  await expect(edit).toHaveValue(main.first.sent.prompt);
+  await edit.fill(replacement);
   const replayPath = `/api/v1/sessions/${main.owner.sessionId}/messages/${main.first.sent.accepted.message_id}/replay`;
   const [response] = await Promise.all([
     main.owner.page.waitForResponse(item => item.request().method() === "POST"
       && new URL(item.url()).pathname === replayPath, { timeout: 30_000 }),
-    article.getByRole("button", { name: "编辑并从此处继续", exact: true }).click(),
+    form.getByRole("button", { name: "编辑并从此处继续", exact: true }).click(),
   ]);
   assert.equal(response.status(), 200, await response.text());
   const replayRequest = response.request();
@@ -11031,6 +11064,9 @@ async function runForkSuccessorRewind(surfaces) {
   const replayTurn = await assertAcceptedTurn(main.owner, replaySent);
   assert.equal(replayTurn.status, "completed");
   const replayProof = await proveCall(main, replayCalls, replaySent);
+  assert.deepEqual(main.firstProof.wire.at(-1), { role: "user", content: main.first.sent.prompt });
+  assert.deepEqual(replayProof.wire, [...main.firstProof.wire.slice(0, -1), { role: "user", content: replacement }],
+    "编辑回退须逐项保留原模型请求前缀，只替换最新用户输入");
   assert.ok(removedIds.every(id => !replayProof.canonicalIds.includes(id)), "回退后的首个请求不能继承旧 Turn canonical item");
   const afterReplay = await forkHistoryEvidence(main.owner);
   assert.notDeepEqual(afterReplay.view, beforeReplay.view);
@@ -11047,7 +11083,7 @@ async function runForkSuccessorRewind(surfaces) {
     "回退只改变有效 view，不得改写被裁掉调用的 sealed bytes/hash");
   const next = await completeOwnerTurn(main.owner, "回退完成后的下一轮独立用户输入。", [
     finalResponse("fork-user-after-replay", "后续请求仍只消费回退后的有效上下文。"),
-  ]);
+  ], [], { openBeforeSend: false });
   const nextProof = await proveCall(main, next.calls, next.sent);
   for (const proof of [replayProof, nextProof]) {
     assert.ok(removedIds.every(id => !proof.canonicalIds.includes(id)));

@@ -9,6 +9,8 @@ import { observeRealtime } from '../../../support/workbench/realtime.mjs';
 
 const required = name => { if (!process.env[name]) throw new Error(`缺少 ${name}`); return process.env[name]; };
 const run = TestRunContext.fromTestFile('tests/integration/clients/web/test_execution_steering.py');
+const waitForRestoredEditors = page => page.waitForFunction(() =>
+  performance.getEntriesByName('code/didRestoreEditors', 'mark').length > 0, undefined, { timeout: 30_000 });
 const modelRequest = async callId => {
   const path = join(dirname(required('BOXTEAM_BROWSER_RESULT_PATH')), 'model-stream', `${callId}.json`);
   const { identity, request } = JSON.parse(await readFile(path, 'utf8'));
@@ -130,12 +132,16 @@ try {
   };
   for (const [index, target] of pages.entries()) {
     result.phase = `open-thread-client-${index + 1}`;
+    inspectedPage = target;
+    // 导航树可能先于原生编辑器恢复可用，恢复后再发起本场景的打开动作。
+    await waitForRestoredEditors(target);
     const workspace = target.getByTestId(`workspace-node-${JSON.stringify([result.owner.gateway_id, result.owner.workspace_id])}`);
     await workspace.locator('..').locator(`button[data-session-id="${session.session_id}"]`).dblclick({ timeout: 30_000 });
     await expect(composer(target)).toBeEnabled({ timeout: 30_000 });
     await expect.poll(() => controlEvents.some(item => item.client === index && item.thread === thread))
       .toBe(true);
   }
+  inspectedPage = undefined;
   if (transcript) {
     const [first, followup] = await planChatCalls(session.session_id, thread, [
       { label: 'inspect-batch', reasoning: '先同时查看项目说明和工作区配置。', calls: [
@@ -336,6 +342,7 @@ try {
       await expect(page.getByRole('menu', { name: '执行控制', exact: true })).toBeHidden();
       await page.reload({ waitUntil: 'domcontentloaded' });
       // 偏好由前端 Profile 持久化，与重载时恢复哪个编辑器无关。
+      await waitForRestoredEditors(page);
       await openSession(session.session_id);
       await expect(composer(page)).toBeEnabled({ timeout: 30_000 });
       defaults = await openDefaults(page, true);
@@ -739,6 +746,7 @@ try {
   const childPage = await childContext.newPage();
   observeControl(childPage, 2);
   await childPage.goto(required('BOXTEAM_BROWSER_BASE_URL'), { waitUntil: 'domcontentloaded' });
+  await waitForRestoredEditors(childPage);
   await expect(childPage.getByTestId(`workspace-node-${JSON.stringify([result.owner.gateway_id, result.owner.workspace_id])}`))
     .toBeVisible({ timeout: 30_000 });
   await childPage.evaluate(uri => globalThis.workbench.commands.executeCommand('_workbench.open', uri),

@@ -91,8 +91,8 @@ async def test_terminal_monitor_failure_blocks_dependencies_then_retries_same_wo
     try:
         peer, selected = maintenance_case.containers
         backend = main.app.state.workspace_lifespan
-        workspace = next(item for item in backend.workspaces if item.container is selected)
-        peer_lifetime = next(item for item in backend.workspaces if item.container is peer)
+        workspace = backend.workspaces[selected.workspace_id]
+        peer_lifetime = backend.workspaces[peer.workspace_id]
         workspace_owner = workspace._owner
         steering = selected.terminal_completion_notification_service
         monitor = steering._task
@@ -167,7 +167,7 @@ async def test_terminal_monitor_default_deadline_preserves_workspace_until_origi
     try:
         selected = maintenance_case.containers[-1]
         backend = main.app.state.workspace_lifespan
-        workspace = next(item for item in backend.workspaces if item.container is selected)
+        workspace = backend.workspaces[selected.workspace_id]
         workspace_owner = workspace._owner
         steering = selected.terminal_completion_notification_service
         monitor = steering._task

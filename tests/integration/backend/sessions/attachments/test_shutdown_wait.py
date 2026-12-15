@@ -74,8 +74,8 @@ async def test_attachment_close_retains_original_owner_until_sync_work_finishes(
         jobs = selected.job_service
         assert isinstance(jobs, JobService)
         backend = main.app.state.workspace_lifespan
-        selected_lifetime = next(item for item in backend.workspaces if item.container is selected)
-        peer_lifetime = next(item for item in backend.workspaces if item.container is peer)
+        selected_lifetime = backend.workspaces[selected.workspace_id]
+        peer_lifetime = backend.workspaces[peer.workspace_id]
         replay, controller = inprocess_model_replay
         body = b"attachment close must retain the original bytes\n"
         base = f"/api/v1/workspaces/{selected.workspace_id}"

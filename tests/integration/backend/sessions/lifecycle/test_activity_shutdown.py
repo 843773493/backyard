@@ -96,8 +96,8 @@ async def test_activity_close_wait_preserves_owner_and_dependencies(
         locator = selected.session_catalog.resolver.resolve_session_node(session.session_id)
         backend = main.app.state.workspace_lifespan
         registry = backend.registry
-        selected_lifetime = next(item for item in backend.workspaces if item.container is selected)
-        peer_lifetime = next(item for item in backend.workspaces if item.container is peer)
+        selected_lifetime = backend.workspaces[selected.workspace_id]
+        peer_lifetime = backend.workspaces[peer.workspace_id]
         original_unlock = sqlite_state.portalocker.unlock
         event_loop_thread = get_ident()
 
@@ -193,7 +193,7 @@ async def test_activity_native_close_failure_retries_original_stage(
     await _main_lifespan_state["after_http_startup"]()
     selected = mounted_case.containers[-1]
     backend = main.app.state.workspace_lifespan
-    workspace = next(item for item in backend.workspaces if item.container is selected)
+    workspace = backend.workspaces[selected.workspace_id]
     handle = selected.workspace_activity_service.store._database._ownership._lock_handle
     original_unlock = sqlite_state.portalocker.unlock
     failure = RuntimeError("活动库原生解锁失败")
@@ -266,7 +266,7 @@ async def test_failed_periodic_prune_is_reported_and_recovers_independently(
     try:
         selected = mounted_case.containers[-1]
         backend = main.app.state.workspace_lifespan
-        workspace = next(item for item in backend.workspaces if item.container is selected)
+        workspace = backend.workspaces[selected.workspace_id]
         owner = workspace._owner
         activity = selected.workspace_activity_service
         task_id = "workspace-activity-prune"

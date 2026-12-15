@@ -93,14 +93,14 @@ async def test_residency_shutdown_keeps_owner_and_dependencies_until_original_sc
     _main_lifespan_state = await lifetime.__aenter__()
     await _main_lifespan_state["after_http_startup"]()
     closing = observer = None
-    selected = maintenance_case.containers[-1]
+    peer_container, selected = maintenance_case.containers
     service = selected.agent_execution_service
     worker = service._sweep_task
     assert isinstance(worker, asyncio.Task)
     try:
         backend = main.app.state.workspace_lifespan
-        workspace = next(item for item in backend.workspaces if item.container is selected)
-        peer = next(item for item in backend.workspaces if item.container is not selected)
+        workspace = backend.workspaces[selected.workspace_id]
+        peer = backend.workspaces[peer_container.workspace_id]
         owner = workspace._owner
         await asyncio.wait_for(entered.wait(), 3)
         with workspace_context(selected.workspace_id, selected.workspace_root,
